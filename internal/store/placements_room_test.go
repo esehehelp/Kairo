@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -187,5 +188,113 @@ func TestCopiesVerifiedSinceTheLastReportCountAgainstTheRoom(t *testing.T) {
 	}
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A store being moved takes nothing new, and what it holds is not on its
+// node for a fetch: no input is read from it until the move is done, hours
+// later maybe. The object is brought to another store of the node, and a
+// fetch ordered onto its new root moves to another one at once.
+func TestAStoreBeingMovedTakesNoFetch(t *testing.T) {
+	store := importFixture(t)
+	ctx := context.Background()
+	if err := store.UpsertNode(ctx, Node{ID: "node2", Name: "node2", OS: "linux", Architecture: "amd64", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertExecutor(ctx, Executor{ID: "exec2", NodeID: "node2", Kind: "linux", Attributes: json.RawMessage(`{"environment":"linux"}`), Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertExecutor(ctx, Executor{ID: "win-exec", NodeID: "node", Kind: "windows", Attributes: json.RawMessage(`{"environment":"windows","pack_addr":"192.0.2.12:7475"}`), Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	addTestDisk(t, store, "node2", "/")
+	addTestDisk(t, store, "node2", "/big")
+	spec := func(a machine.Store) machine.Spec {
+		s := storesSpec(
+			machine.Store{ID: "d-scratch", Class: machine.StoreVolatile, Node: "node", Executor: "win-exec", Root: "D:/kairo", Filesystem: "D:"},
+			machine.Store{ID: "e-durable", Class: machine.StoreDurable, Node: "node", Executor: "win-exec", Root: "E:/kairo", Filesystem: "D:"},
+			a,
+			machine.Store{ID: "b-other", Class: machine.StoreVolatile, Node: "node2", Root: "/big/kairo-store", Filesystem: "/big"},
+		)
+		s.Nodes = append(s.Nodes, machine.Node{ID: "node2"})
+		return s
+	}
+	a := machine.Store{ID: "a-moved", Class: machine.StoreVolatile, Node: "node2", Root: "/srv/kairo-store", Filesystem: "/"}
+	if _, err := store.ApplyMachines(ctx, spec(a), false); err != nil {
+		t.Fatal(err)
+	}
+	sha := strings.Repeat("ab", 32)
+	packed := func(path, name string) string {
+		t.Helper()
+		imported, err := store.ImportData(ctx, ImportRequest{Project: "imp", Node: "node", Paths: []string{path}, Name: name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := imported[0].ObjectID
+		if err = store.RecordPack(ctx, PackMade{ObjectID: id, ExecutorID: "win-exec", PackPath: "D:/kairo/packs/" + id + ".tar.zst",
+			ManifestPath: "D:/kairo/packs/" + id + ".tar.zst.files.tsv", PackBytes: 100, ContentBytes: 900, Files: 3, PackSHA256: sha, ManifestSHA256: sha}); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	placedOn := func(objectID string) []string {
+		t.Helper()
+		var out []string
+		if err := eachRow(ctx, store.db, `SELECT store_id||':'||state FROM object_placements WHERE object_id=$1 ORDER BY store_id`, []any{objectID}, func(rows *sql.Rows) error {
+			var s string
+			if err := rows.Scan(&s); err != nil {
+				return err
+			}
+			out = append(out, s)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	first := packed("D:/data/first", "first")
+	if _, err := store.FetchData(ctx, FetchRequest{Project: "imp", Node: "node2", Objects: []string{first}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := placedOn(first); len(got) != 1 || got[0] != "a-moved:fetching" {
+		t.Fatalf("first placed %v", got)
+	}
+	if _, err := store.testExec(`UPDATE object_placements SET state='ready' WHERE object_id=$1`, first); err != nil {
+		t.Fatal(err)
+	}
+	// a-moved is moved to /big, and has more room than b-other there
+	a.Root, a.Filesystem, a.MovedFrom = "/big/kairo-a", "/big", "/srv/kairo-store"
+	if _, err := store.ApplyMachines(ctx, spec(a), false); err != nil {
+		t.Fatal(err)
+	}
+	little, lots := int64(minFetchHeadroom+5000), int64(minFetchHeadroom+1<<30)
+	if err := store.RecordStoreObservation(ctx, StoreObservation{StoreID: "b-other", ExecutorID: "exec2", Root: "/big/kairo-store", Usable: true, FreeBytes: &little, TotalBytes: &lots}); err != nil {
+		t.Fatal(err)
+	}
+	fetched, err := store.FetchData(ctx, FetchRequest{Project: "imp", Node: "node2", Objects: []string{first}})
+	if err != nil || len(fetched) != 1 || !fetched[0].Ordered {
+		t.Fatalf("an object on a store being moved is not brought elsewhere: %+v %v", fetched, err)
+	}
+	if got := placedOn(first); len(got) != 2 || got[1] != "b-other:fetching" {
+		t.Fatalf("first placed %v", got)
+	}
+	second := packed("D:/data/second", "second")
+	if _, err := store.FetchData(ctx, FetchRequest{Project: "imp", Node: "node2", Objects: []string{second}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := placedOn(second); len(got) != 1 || got[0] != "b-other:fetching" {
+		t.Fatalf("a fetch ordered onto a store being moved: %v", got)
+	}
+	// one ordered onto its new root before (as a fetch did then) moves at once
+	third := packed("D:/data/third", "third")
+	if _, err := store.testExec(`INSERT INTO object_placements(object_id,store_id,executor_id,root,path,state,created_at,updated_at) VALUES($1,'a-moved','exec2','/big/kairo-a',$2,'fetching',$3,$3)`,
+		third, "/big/kairo-a/inputs/"+third, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.FetchesToMake(ctx, "exec2"); err != nil {
+		t.Fatal(err)
+	}
+	if got := placedOn(third); len(got) != 1 || got[0] != "b-other:fetching" {
+		t.Fatalf("a fetch onto a store being moved stayed: %v", got)
 	}
 }

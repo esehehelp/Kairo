@@ -168,9 +168,11 @@ func placementStoresTx(ctx context.Context, q queryer, declared []machine.Store,
 	if err != nil {
 		return nil, err
 	}
+	// a store being moved takes nothing new: it is used again once the move
+	// is done, which can take hours (stores_moved.go)
 	stores := make([]machine.Store, 0, len(declared))
 	for _, d := range declared {
-		if d.Node == nodeID && d.Class == machine.StoreVolatile {
+		if d.Node == nodeID && d.Class == machine.StoreVolatile && d.MovedFrom == "" {
 			stores = append(stores, d)
 		}
 	}
@@ -205,14 +207,20 @@ func moveWaitingFetchesTx(ctx context.Context, tx *sql.Tx, me executorInfo, exec
 		objectID, storeID, projectID string
 		bytes                        int64
 	}
+	// and at once one to a store being moved, ordered at its new root (one at
+	// its old root may be being written: the move waits for that)
 	var fetches []waiting
-	err := eachRow(ctx, tx, `SELECT p.object_id,p.store_id,COALESCE(d.project_scope_id,''),COALESCE(d.pack_bytes,0)+COALESCE(d.content_bytes,0) FROM object_placements p JOIN data_objects d ON d.id=p.object_id
-		WHERE p.executor_id=$1 AND p.state='fetching' AND p.created_at::timestamptz<$2::text::timestamptz ORDER BY p.created_at,p.object_id`, []any{executorID, time.Now().UTC().Add(-fetchMoveAfter).Format(time.RFC3339Nano)}, func(rows *sql.Rows) error {
+	err := eachRow(ctx, tx, `SELECT p.object_id,p.store_id,p.root,p.created_at::timestamptz<$2::text::timestamptz,COALESCE(d.project_scope_id,''),COALESCE(d.pack_bytes,0)+COALESCE(d.content_bytes,0) FROM object_placements p JOIN data_objects d ON d.id=p.object_id
+		WHERE p.executor_id=$1 AND p.state='fetching' ORDER BY p.created_at,p.object_id`, []any{executorID, time.Now().UTC().Add(-fetchMoveAfter).Format(time.RFC3339Nano)}, func(rows *sql.Rows) error {
 		var w waiting
-		if err := rows.Scan(&w.objectID, &w.storeID, &w.projectID, &w.bytes); err != nil {
+		var root string
+		var old bool
+		if err := rows.Scan(&w.objectID, &w.storeID, &root, &old, &w.projectID, &w.bytes); err != nil {
 			return err
 		}
-		fetches = append(fetches, w)
+		if d, ok := byID[w.storeID]; old || ok && d.MovedFrom != "" && d.Root == root {
+			fetches = append(fetches, w)
+		}
 		return nil
 	})
 	if err != nil || len(fetches) == 0 {
@@ -272,8 +280,24 @@ func moveWaitingFetchesTx(ctx context.Context, tx *sql.Tx, me executorInfo, exec
 // orderFetchTx orders an object brought to a node, unless it is there or
 // being brought already (or the node has no store to bring it to).
 func orderFetchTx(ctx context.Context, tx *sql.Tx, declared []machine.Store, objectID, nodeID string) (bool, error) {
+	// one on a store being moved is not there: no input is read from it
+	// until the move is done, and the move can take hours
+	moving := map[string]bool{}
+	for _, d := range declared {
+		if d.MovedFrom != "" {
+			moving[d.ID] = true
+		}
+	}
 	var there bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM object_placements p JOIN executors x ON x.id=p.executor_id WHERE p.object_id=$1 AND x.node_id=$2)`, objectID, nodeID).Scan(&there); err != nil || there {
+	err := eachRow(ctx, tx, `SELECT p.store_id FROM object_placements p JOIN executors x ON x.id=p.executor_id WHERE p.object_id=$1 AND x.node_id=$2`, []any{objectID, nodeID}, func(rows *sql.Rows) error {
+		var storeID string
+		if err := rows.Scan(&storeID); err != nil {
+			return err
+		}
+		there = there || !moving[storeID]
+		return nil
+	})
+	if err != nil || there {
 		return false, err
 	}
 	s, executorID, ok, err := placementStoreWithRoomTx(ctx, tx, declared, nodeID, objectID)
