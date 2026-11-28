@@ -101,6 +101,11 @@ func (e *storeWorker) copyDue(ctx context.Context) {
 				e.shedCopy(ctx, s, o)
 				continue
 			}
+			if o.CoveredBy != nil {
+				tried[key] = true
+				e.checkCoverage(ctx, s, o)
+				continue
+			}
 			if !o.DescribeOnly {
 				if next == nil {
 					next = &orders[i]
@@ -189,6 +194,53 @@ func (e *storeWorker) shedCopy(ctx context.Context, s servedStore, o store.CopyO
 		return
 	}
 	e.Logger.Info("copy shed: its store is below its reserve", "object_id", o.ObjectID, "store_id", o.StoreID, "pack_bytes", o.PackBytes)
+}
+
+// checkCoverage checks the copy of a run snapshot against its run's output's
+// copy on the same store (store/snapshot_coverage.go): covered when every
+// file of the snapshot's list (its path, size and sha256) is in the
+// output's.
+func (e *storeWorker) checkCoverage(ctx context.Context, s servedStore, o store.CopyOrder) {
+	snapshot, err := readCopyList(s.decl.Root, o.Month, o.ObjectID)
+	var output string
+	if err == nil {
+		output, err = readCopyList(s.decl.Root, o.CoveredBy.OutputMonth, o.CoveredBy.OutputID)
+	}
+	if err == nil {
+		err = e.Store.RecordCoverage(ctx, e.ID, o.ObjectID, o.StoreID, listCovers(output, snapshot))
+	}
+	if err != nil {
+		e.copyProblem(o.ObjectID, "run snapshot not checked against its run's output", err)
+		return
+	}
+	e.copyProblem(o.ObjectID, "", nil)
+}
+
+// listCovers reports whether every file of file list inner (its path, size
+// and sha256: not its mtime) is in file list outer.
+func listCovers(outer, inner string) bool {
+	key := func(line string) (string, bool) {
+		fields := strings.Split(line, "\t")
+		if len(fields) < 3 {
+			return "", false
+		}
+		return fields[0] + "\t" + fields[1] + "\t" + fields[2], true
+	}
+	have := map[string]bool{}
+	for i, line := range strings.Split(strings.TrimSuffix(outer, "\n"), "\n") {
+		if k, ok := key(line); ok && i > 0 {
+			have[k] = true
+		}
+	}
+	for i, line := range strings.Split(strings.TrimSuffix(inner, "\n"), "\n") {
+		if i == 0 || line == "" {
+			continue
+		}
+		if k, ok := key(line); !ok || !have[k] {
+			return false
+		}
+	}
+	return true
 }
 
 // readCopyList reads the file list beside the copy of id made in month on

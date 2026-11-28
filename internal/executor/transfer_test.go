@@ -225,3 +225,22 @@ func TestHashUncachedReadsWhatWasWritten(t *testing.T) {
 		t.Fatalf("a directory hashed: %v", err)
 	}
 }
+
+// A snapshot's file list is covered by its run's output's when each of its
+// files (path, size, sha256; whatever its mtime) is in the output's.
+func TestASnapshotListIsCoveredByItsOutputs(t *testing.T) {
+	header := manifestHeader + "\n"
+	output := header + "ckpt/step_10.pt\t100\taaaa\t1\nlog.txt\t5\tbbbb\t2\n"
+	if !listCovers(output, header+"ckpt/step_10.pt\t100\taaaa\t9\n") {
+		t.Fatal("a file in the output, touched since, not covered")
+	}
+	if listCovers(output, header+"ckpt/step_10.pt\t100\tcccc\t1\n") {
+		t.Fatal("a file overwritten since covered")
+	}
+	if listCovers(output, header+"ckpt/step_5.pt\t100\taaaa\t1\n") {
+		t.Fatal("a file removed since covered")
+	}
+	if !listCovers(output, header) {
+		t.Fatal("an empty snapshot not covered")
+	}
+}

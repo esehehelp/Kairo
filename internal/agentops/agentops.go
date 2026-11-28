@@ -272,6 +272,12 @@ type (
 		StoreID    string `json:"store_id"`
 		List       string `json:"list"`
 	}
+	CoverageRequest struct {
+		ExecutorID string `json:"executor_id"`
+		ObjectID   string `json:"object_id"`
+		StoreID    string `json:"store_id"`
+		Covered    bool   `json:"covered"`
+	}
 	AbandonPackRequest struct {
 		ExecutorID string `json:"executor_id"`
 		ObjectID   string `json:"object_id"`
@@ -438,6 +444,7 @@ var (
 	InputIsFile      = Op[InputPathRequest, OK]{Name: "input-is-file", Observe: Refused}
 	ClaimShed        = Op[ObjectStoreRequest, OK]{Name: "claim-shed", Observe: Refused}
 	KeepIdentity     = Op[KeepIdentityRequest, OK]{Name: "keep-identity", Observe: Refused, MaxBody: MaxIdentityList * 2}
+	RecordCoverage   = Op[CoverageRequest, OK]{Name: "record-coverage", Observe: Refused}
 	RawPlaced        = Op[RawPlacedRequest, OK]{Name: "raw-placed", Observe: Refused, MaxBody: 64 << 20}
 	RawIdentity      = Op[RawIdentityRequest, RawIdentityAnswer]{Name: "raw-identity", Observe: Refused}
 	RawSources       = Op[RawIdentityRequest, RawSourcesAnswer]{Name: "raw-sources", Observe: Refused}
@@ -511,7 +518,7 @@ var (
 var All = []Named{
 	Register, Observations, ReserveNext, EnsurePreemption, Stores, StoreObservation, AttemptScratch, ScratchToSettle,
 	SettleScratch, RunOutput, PacksToMake, RecordPack, CopiesToMake, RecordDescribed, AbandonPack, InPlaceSources,
-	InputGone, InputIsFile, ClaimShed, KeepIdentity, RawPlaced, RawIdentity, RawSources, RawRead, RawRecords, InventoryDurable, AdoptCopies, RecordCopy, FetchesToMake, RecordFetch,
+	InputGone, InputIsFile, ClaimShed, KeepIdentity, RecordCoverage, RawPlaced, RawIdentity, RawSources, RawRead, RawRecords, InventoryDurable, AdoptCopies, RecordCopy, FetchesToMake, RecordFetch,
 	DeletionsToMake, SettleDeletion, SourcesInUse, EvictionsToMake, SettleEviction, ScrubsToMake, RecordScrub,
 	PackRead, NetBenches, NetBenchStatus, NetBenchStart, NetBenchPoints, NetBenchKind, NetBenchFinish, NetBenchAuthorize, UnlaunchedLeases, ValidateReservation, MarkLeasePrepared, ReleaseReservation, AuthorizeLaunch,
 	ActivateLaunch, SetLogPaths, LogProblem, MarkProcessExited, RecordTerminal, QuiescenceCandidates,

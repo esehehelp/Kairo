@@ -248,6 +248,13 @@ func (s *Server) agentOps() []agentOp {
 			func(ctx context.Context, b agentops.KeepIdentityRequest) (agentops.OK, error) {
 				return recorded(s.Store.KeepIdentity(ctx, b.ExecutorID, b.ObjectID, b.StoreID, b.List))
 			}),
+		handle(s, agentops.RecordCoverage,
+			func(ctx context.Context, b agentops.CoverageRequest) (string, error) {
+				return s.Store.ExecutorNode(ctx, b.ExecutorID)
+			},
+			func(ctx context.Context, b agentops.CoverageRequest) (agentops.OK, error) {
+				return recorded(s.Store.RecordCoverage(ctx, b.ExecutorID, b.ObjectID, b.StoreID, b.Covered))
+			}),
 		handle(s, agentops.InventoryDurable,
 			func(ctx context.Context, b agentops.InventoryRequest) (string, error) {
 				return s.Store.ExecutorNode(ctx, b.Listing.ExecutorID)

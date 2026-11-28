@@ -64,6 +64,10 @@ type CopyOrder struct {
 	Shed     bool `json:"shed,omitempty"`
 	Drop     bool `json:"drop,omitempty"`
 	SendList bool `json:"send_list,omitempty"`
+	// CoveredBy: the copy, of a run snapshot, is to be checked against its
+	// run's output's copy on the same store (snapshot_coverage.go,
+	// RecordCoverage).
+	CoveredBy *CoverCheck `json:"covered_by,omitempty"`
 }
 
 // CopyMade is a copy an executor wrote and read back: where, its size and
@@ -439,6 +443,11 @@ func (s *Store) CopiesToMake(ctx context.Context, executorID string) ([]CopyOrde
 		}
 		out = append(out, shed...)
 	}
+	covers, err := coverageOrdersTx(ctx, tx, me, executorID, declared)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, covers...)
 	return out, tx.Commit()
 }
 
