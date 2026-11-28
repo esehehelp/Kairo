@@ -36,12 +36,12 @@ var HistoryRetention = 72 * time.Hour
 // recordHistoryTx keeps observation o of a resource in resource_history,
 // unless the resource has a row less than HistoryInterval from it.
 func recordHistoryTx(ctx context.Context, tx *sql.Tx, o Observation) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO resource_history(resource_id,sampled_at,total_bytes,free_bytes,utilization,reserved)
+	_, err := tx.ExecContext(ctx, `INSERT INTO resource_history(resource_id,sampled_at,total_bytes,free_bytes,utilization,reserved,temperature_c)
 		SELECT $1,$2::timestamptz,$3,$4,$5,
-			(SELECT COALESCE(SUM(li.quantity),0) FROM lease_items li JOIN leases l ON l.id=li.lease_id WHERE li.resource_id=$1 AND l.state IN `+liveLeaseStates+`)
+			(SELECT COALESCE(SUM(li.quantity),0) FROM lease_items li JOIN leases l ON l.id=li.lease_id WHERE li.resource_id=$1 AND l.state IN `+liveLeaseStates+`),$7
 		WHERE NOT EXISTS(SELECT 1 FROM resource_history WHERE resource_id=$1 AND sampled_at>$2::timestamptz-$6*interval '1 second' AND sampled_at<$2::timestamptz+$6*interval '1 second')
 		ON CONFLICT DO NOTHING`,
-		o.ResourceID, o.ObservedAt, o.TotalBytes, o.FreeBytes, o.Utilization, HistoryInterval.Seconds())
+		o.ResourceID, o.ObservedAt, o.TotalBytes, o.FreeBytes, o.Utilization, HistoryInterval.Seconds(), o.TemperatureC)
 	return err
 }
 
@@ -110,10 +110,10 @@ type HardwareSamples struct {
 
 // metricsOf are the metrics of a series kind, in the order they are listed.
 var metricsOf = map[string][]string{
-	"gpu":      {"util", "mem_used", "mem_total", "power_w", "power_limit_w", "sm_clock_mhz", "mem_util"},
+	"gpu":      {"util", "mem_used", "mem_total", "power_w", "power_limit_w", "sm_clock_mhz", "mem_util", "temperature_max_c"},
 	"cpu":      {"total", "reserved", "power_w"},
 	"ram":      {"used", "total", "reserved"},
-	"disk":     {"used", "total", "reserved"},
+	"disk":     {"used", "total", "reserved", "temperature_max_c"},
 	"host_cpu": {"power_w"},
 }
 
@@ -166,20 +166,23 @@ func (s *Store) HardwareSamples(ctx context.Context, since, until time.Time, ste
 	}
 	interval := fmt.Sprintf("%d seconds", int64(step/time.Second))
 	err = eachRow(ctx, s.db, `SELECT `+deviceKey+`,date_bin($3::interval,h.sampled_at,$1::timestamptz),
-			AVG(h.utilization),AVG(h.total_bytes-h.free_bytes),AVG(h.total_bytes),AVG(h.reserved)
+			AVG(h.utilization),AVG(h.total_bytes-h.free_bytes),AVG(h.total_bytes),AVG(h.reserved),MAX(h.temperature_c)
 		FROM resource_history h JOIN resource_instances r ON r.id=h.resource_id
 		WHERE h.sampled_at>=$1::timestamptz AND h.sampled_at<$2::timestamptz AND r.kind IN('gpu','cpu','ram','disk')
 		GROUP BY 1,2`, []any{out.Since, out.Until, interval}, func(rows *sql.Rows) error {
 		var key string
 		var bucket time.Time
-		var util, used, total, reserved sql.NullFloat64
-		if err := rows.Scan(&key, &bucket, &util, &used, &total, &reserved); err != nil {
+		var util, used, total, reserved, temperature sql.NullFloat64
+		if err := rows.Scan(&key, &bucket, &util, &used, &total, &reserved, &temperature); err != nil {
 			return err
 		}
 		b := builders[key]
 		if b == nil {
 			return nil
 		}
+		// the hottest a bucket was (not its average: heat that comes and
+		// goes is what matters)
+		set(b, bucket, "temperature_max_c", temperature)
 		switch b.series.Kind {
 		case "gpu":
 			set(b, bucket, "util", util)

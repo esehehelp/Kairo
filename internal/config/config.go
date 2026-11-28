@@ -53,10 +53,19 @@ type Config struct {
 	InsecureHTTP bool       `toml:"insecure_http"`
 	Scheduler    Scheduler  `toml:"scheduler"`
 	Data         Data       `toml:"data"`
+	Thermal      Thermal    `toml:"thermal"`
 	Node         Node       `toml:"node"`
 	Bench        Bench      `toml:"bench"`
 	Executors    []Executor `toml:"executors"`
 	Providers    []Provider `toml:"providers"`
+}
+
+// Thermal is when a disk is hot (README: Disk temperatures): from DiskHotC
+// (default 70) until it falls under DiskCoolC (default 60), in degrees
+// Celsius. A disk's own warning threshold can be too high to rely on.
+type Thermal struct {
+	DiskHotC  float64 `toml:"disk_hot_c"`
+	DiskCoolC float64 `toml:"disk_cool_c"`
 }
 
 // Bench is a [bench] table, which no configuration has any more: a bench
@@ -374,6 +383,9 @@ func Load(path string) (Config, error) {
 	}
 	if c.Data.ScrubBytesPerDay < 0 {
 		return c, errors.New("data.scrub_bytes_per_day must not be negative")
+	}
+	if c.Thermal.DiskHotC < 0 || c.Thermal.DiskCoolC < 0 || c.Thermal.DiskHotC > 0 && c.Thermal.DiskCoolC >= c.Thermal.DiskHotC {
+		return c, errors.New("thermal.disk_cool_c must be under thermal.disk_hot_c, both positive")
 	}
 	// [node] names the control node itself. The daemon runs no jobs: every
 	// executor is a node agent's (`kairo agent`), whose containers run them.

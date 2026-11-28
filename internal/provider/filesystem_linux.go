@@ -39,7 +39,14 @@ func (p *Filesystem) Observe(context.Context) (Snapshot, error) {
 		snap.Resources = append(snap.Resources, store.ResourceInstance{ID: resourceID, NodeID: p.NodeID, ProviderID: p.ProviderID, Kind: "disk", StableIdentity: filesystem, Binding: binding, Attributes: json.RawMessage(`{}`), AdminState: "enabled"})
 		totalI := int64(st.Blocks) * int64(st.Bsize)
 		freeI := int64(st.Bavail) * int64(st.Bsize)
-		snap.Observations = append(snap.Observations, store.Observation{ResourceID: resourceID, ObservedAt: t.Format(time.RFC3339Nano), ValidUntil: t.Add(ttl).Format(time.RFC3339Nano), TotalBytes: &totalI, FreeBytes: &freeI, Evidence: json.RawMessage(`{}`)})
+		// the disks it is on: their temperature (the hottest's), and their
+		// health as evidence
+		disks := diskHealth(filesystem)
+		evidence := json.RawMessage(`{}`)
+		if len(disks) > 0 {
+			evidence, _ = json.Marshal(map[string]any{"disks": disks})
+		}
+		snap.Observations = append(snap.Observations, store.Observation{ResourceID: resourceID, ObservedAt: t.Format(time.RFC3339Nano), ValidUntil: t.Add(ttl).Format(time.RFC3339Nano), TotalBytes: &totalI, FreeBytes: &freeI, TemperatureC: hottest(disks), Evidence: evidence})
 	}
 	return snap, nil
 }

@@ -273,6 +273,7 @@ Task の入力（`task`・`data`・`object`）は同じ project の中しか読�
 - リソースの状態（隔離（quarantine）されている場合はその理由を含む）
 - 最終観測時点の総量と空き容量（GPU はメモリと使用率、`cpu` はコア数）
 - 稼働中の Lease が予約している量（`cpu`、`ram`、`disk`）
+- `TEMP`: 最新の温度（GPU、`disk` はそのファイルシステムが載っているディスクのうち最も熱いもの）。高温と判定されている `disk` には `HOT` が付きます（[ディスクの温度](#ディスクの温度)）
 - 最新の電力・クロックサンプル:
   - `POWER`: GPU の消費電力と有効な電力上限（例: `289/320 W`）、`cpu` の場合は CPU パッケージの消費電力
   - `CLOCKS`: GPU の SM クロック、P-state、有効なクロックイベント理由（例: `1905 MHz P2 sw-power`。詳細は[電力と消費電力量](#電力と消費電力量)を参照）
@@ -282,7 +283,7 @@ Task の入力（`task`・`data`・`object`）は同じ project の中しか読�
 
 表に続けて、根拠（evidence）付きの外部占有（`external_claim`）と、報告されているもののノードに宣言されていない GPU が表示されます（どちらも、無効になったノードのものは `--all` のときだけ）。外部占有の `since` は現在の占有エピソードが最初に観測された時刻であり、一度解消されてから再び発生した場合は新しい時刻からカウントし直されます。
 
-`--json` を指定すると、代わりに `GET /api/resources` のレスポンスがそのまま出力されます。JSON 内の各リソースには `total_bytes`、`free_bytes`、`utilization`、`reserved`、`holders`、および `device`（最新サンプル）も含まれます。なお、`kairo doctor` の末尾にも同じ表が出力されます。
+`--json` を指定すると、代わりに `GET /api/resources` のレスポンスがそのまま出力されます。JSON 内の各リソースには `total_bytes`、`free_bytes`、`utilization`、`temperature_c`、`hot_since`、`reserved`、`holders`、および `device`（最新サンプル）も含まれます。なお、`kairo doctor` の末尾にも同じ表が出力されます。
 
 #### 観測データとハードウェア履歴の保持・圧縮
 
@@ -299,9 +300,9 @@ Task の入力（`task`・`data`・`object`）は同じ project の中しか読�
 - `GET /api/hardware/samples`:
   - 追加パラメータとして `step`（`60s` のような期間指定または秒数。30 秒未満、および指定ウィンドウ幅の 1/2000 未満にはなりません）を受け付け、`since` に揃えた `step` 幅のバケットごとに履歴を平均化して `{"since", "until", "step_seconds", "series"}` を返します。
   - 各系列は `{"key", "kind", "nodes", "resources", "t", "metrics"}` の形式です。`t` にはサンプルが存在する各バケットの開始時刻（Unix ミリ秒）が入り、各メトリクスにはバケットごとに 1 つの値が入ります（バケット内のいずれのサンプルにも値がない場合は `null`）。
-  - **GPU**: UUID ごとに 1 つの系列となり、その GPU が宣言されているすべてのノードが `nodes` に列挙されます（`kind` は `gpu`。メトリクスは `util`・`mem_util`（%）、`mem_used`・`mem_total`（バイト）、およびデバイスサンプル由来の `power_w`・`power_limit_w`・`sm_clock_mhz`）。
+  - **GPU**: UUID ごとに 1 つの系列となり、その GPU が宣言されているすべてのノードが `nodes` に列挙されます（`kind` は `gpu`。メトリクスは `util`・`mem_util`（%）、`mem_used`・`mem_total`（バイト）、およびデバイスサンプル由来の `power_w`・`power_limit_w`・`sm_clock_mhz`、バケット内の最高温度 `temperature_max_c`（℃））。
   - **ノードの `cpu`**: `total`、`reserved`（ミリコア）、およびノード自身が読み取った CPU パッケージ電力 `power_w` を持ちます。
-  - **`ram` と `disk`**: `used`、`total`、`reserved`（バイト）を持ちます。
+  - **`ram` と `disk`**: `used`、`total`、`reserved`（バイト）を持ちます。`disk` はさらに、そのファイルシステムが載っているディスクのバケット内の最高温度 `temperature_max_c`（℃）を持ちます。
   - **ホストの CPU パッケージ**: コントローラ（`kairo controller`）が読み取ったホスト単位の CPU パッケージ電力は `host/<host>/cpu` という系列（`kind` は `host_cpu`、メトリクスは `power_w`、`nodes` はそのホストに属するノード一覧）として提供されます。コンテナノードにおける CPU パッケージ電力は、この系列からのみ取得できます。
 - `GET /api/hardware/leases`:
   - `{"since", "until", "leases"}` を返します。指定ウィンドウ内にリソースを保持していたすべての Lease が、リソースおよび開始時刻順で返されます。
@@ -912,6 +913,17 @@ Provider はデバイスの消費電力と動作状態を読み取り時刻と�
 - **CPU パッケージの扱い**: CPU パッケージはノード上で動くすべての処理で共有されるため、電力データはノード単位でのみ保持されます。ホストのコントローラも毎ポーリングで同じ `internal/cpupower` を使って CPU パッケージを読み取り、ホストの時系列 `host/<host>/cpu` として報告します（Proxmox ホストではホスト自身のみが RAPL を読み取れ、コンテナからは読み取れないためです）。
 - **データベースと保持期間**: サンプルは `device_samples` テーブルおよび `device_properties` テーブル、Attempt ごとの合計は `attempt_energy` テーブルに保存されます。サンプルは 72 時間保持され（デフォルトの 5 秒ポーリング時、GPU 1 台・報告 Provider 1 つあたり 1 日約 5 MB）、合計値は各 Attempt とともに保持されます。
 
+#### ディスクの温度
+
+ファイルシステムの Provider は、各ファイルシステム（`disk` リソース）の観測に、そのファイルシステムが載っている物理ディスクの温度を添えます（複数のディスクにまたがるときは最も熱いもの）。
+
+- **読み取り方**:
+  - **Windows**: ボリュームの物理ディスク（`IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS`）を求め、NVMe ディスクのヘルス情報（ログページ 2）と Identify を読みます。どちらもアクセス権なしで開いたハンドルで読むので、管理者権限は要りません。USB ブリッジの向こうのディスクなど、答えないディスクは温度なしです。
+  - **Linux**: マウントポイントのブロックデバイスから、パーティションの親や device mapper（LVM とその thin pool）・md の下のディスクまで sysfs でたどり、各ディスクの hwmon（NVMe コントローラのもの、または `drivetemp` モジュールを読み込んだ SATA ディスクのもの）の温度を読みます。
+- **記録**: 温度は観測の `temperature_c` に入り、ハードウェア履歴（`resource_history.temperature_c`）にも残ります（GPU の温度も同じ列に残ります）。NVMe ディスクでは、観測の根拠（evidence）の `disks` に、ディスクごとのモデル、ディスク自身の警告・危険温度（WCTEMP・CCTEMP）、critical warning、各温度を超えていた累計分数、熱による速度制限の回数、メディアエラー数、予告なしの電源断の回数も入ります。
+- **高温の判定**: ディスク自身の警告温度は、何も警告しないほど高く設定されていることがあります（GPU の隣で落ちた NVMe ドライブは 100℃ でした）。そのため Kairo は自分の閾値で判定します。温度が `[thermal] disk_hot_c`（デーモン設定、デフォルト 70）以上になったディスクは高温（`resource_instances.hot_since`、イベント `disk_hot`）となり、`disk_cool_c`（デフォルト 60）を下回るまでそのままです（イベント `disk_cooled`）。
+- **表示**: `kairo resource status` と `kairo store status` の `TEMP` 列に、温度と、高温なら `HOT` が出ます（ストアは、そのファイルシステムが載っているディスクの温度）。
+
 ### マシン宣言
 
 どのノードがどの GPU を保持するかは自動検出ではなく宣言によって管理します。
@@ -1257,6 +1269,7 @@ Executor は 5 分ごとにバックグラウンドで各ストアの状態を�
 | `output_bytes` / `outputs`（`OUTPUTS` 表示） | 最新報告で確認された Run output ディレクトリの合計バイト数と件数 |
 | `pack_bytes` / `packs`（`PACKS` 表示） | そのストア上で作成され未削除の pack（ソースが存在するもの、または保持されているソースに紐づくもの）の合計バイト数と件数 |
 | `copy_bytes` / `copies`（`COPIES` 表示） | durable store 上の検証済みコピーの合計バイト数と件数 |
+| `temperature_c` / `hot_since`（`TEMP` 表示） | ストアのファイルシステムが載っているディスクの最新の温度と、高温と判定されている場合はその開始時刻（[ディスクの温度](#ディスクの温度)） |
 | `pinned_bytes` | 現時点では `0` |
 | `cache_bytes` | そのストアに持ち込まれた入力データのサイズ |
 | `external_bytes` | ファイルシステム全体の使用量から Kairo の上記各クラス合計を差し引いた値（Kairo の管理外データ） |

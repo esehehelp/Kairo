@@ -70,6 +70,8 @@ type Store struct {
 	perf perfCache
 	// data is the data policy (scrub.go).
 	data DataPolicy
+	// thermal is when a disk is hot (thermal.go).
+	thermal ThermalPolicy
 }
 
 // Open connects to the PostgreSQL database dsn (a postgres:// URL or a

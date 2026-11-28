@@ -21,6 +21,11 @@ type ResourceUsage struct {
 	// Device is the device's latest power and operating point sample (a
 	// GPU's, a node's CPU package for its cpu), when its provider reads them.
 	Device *DeviceReading `json:"device,omitempty"`
+	// TemperatureC is the latest observation's (a GPU's; a disk's, of the
+	// hottest disk its filesystem is on); HotSince is since when a disk has
+	// been hot (thermal.go).
+	TemperatureC *float64 `json:"temperature_c,omitempty"`
+	HotSince     *string  `json:"hot_since,omitempty"`
 }
 
 // ResourceHolder is a live lease on a resource: its execution and that
@@ -37,11 +42,11 @@ type ResourceHolder struct {
 // ListResourceUsage is the usage of every resource, by resource ID.
 func (s *Store) ListResourceUsage(ctx context.Context) (map[string]ResourceUsage, error) {
 	out := map[string]ResourceUsage{}
-	err := eachRow(ctx, s.db, `SELECT r.id,o.total_bytes,o.free_bytes,o.utilization FROM resource_instances r
+	err := eachRow(ctx, s.db, `SELECT r.id,o.total_bytes,o.free_bytes,o.utilization,o.temperature_c,r.hot_since FROM resource_instances r
 		JOIN resource_observations o ON o.id=(SELECT id FROM resource_observations WHERE resource_id=r.id ORDER BY id DESC LIMIT 1)`, nil, func(rows *sql.Rows) error {
 		var id string
 		var u ResourceUsage
-		if err := rows.Scan(&id, &u.TotalBytes, &u.FreeBytes, &u.Utilization); err != nil {
+		if err := rows.Scan(&id, &u.TotalBytes, &u.FreeBytes, &u.Utilization, &u.TemperatureC, &u.HotSince); err != nil {
 			return err
 		}
 		out[id] = u

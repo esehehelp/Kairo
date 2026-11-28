@@ -72,6 +72,19 @@ func withoutDisabledNodes(s resourceStatus) resourceStatus {
 	return out
 }
 
+// temperatureText is a temperature in degrees Celsius ("-" when none), with
+// "HOT" while its disk is hot.
+func temperatureText(c *float64, hotSince *string) string {
+	if c == nil {
+		return "-"
+	}
+	text := strconv.FormatFloat(*c, 'f', 0, 64) + "C"
+	if hotSince != nil {
+		text += " HOT"
+	}
+	return text
+}
+
 // kindOrder is how the table lists the resources of a node.
 var kindOrder = map[string]int{"gpu": 0, "cpu": 1, "ram": 2, "disk": 3}
 
@@ -102,7 +115,7 @@ func renderResources(w io.Writer, s resourceStatus) error {
 			}
 			return a.StableIdentity < b.StableIdentity
 		})
-		rows := []string{"NODE\tKIND\tRESOURCE\tSTATE\tTOTAL\tFREE\tRESERVED\tPOWER\tCLOCKS\tHELD BY"}
+		rows := []string{"NODE\tKIND\tRESOURCE\tSTATE\tTOTAL\tFREE\tRESERVED\tTEMP\tPOWER\tCLOCKS\tHELD BY"}
 		for _, r := range resources {
 			state := r.DerivedState
 			if r.QuarantineReason != nil && *r.QuarantineReason != "" {
@@ -110,7 +123,7 @@ func renderResources(w io.Writer, s resourceStatus) error {
 			}
 			total, free, reserved := resourceAmounts(r)
 			power, clocks := deviceText(r.Device)
-			rows = append(rows, strings.Join([]string{r.NodeID, r.Kind, r.StableIdentity, state, total, free, reserved, power, clocks, dash(holdersText(r.Holders))}, "\t"))
+			rows = append(rows, strings.Join([]string{r.NodeID, r.Kind, r.StableIdentity, state, total, free, reserved, temperatureText(r.TemperatureC, r.HotSince), power, clocks, dash(holdersText(r.Holders))}, "\t"))
 		}
 		if err := writeTable(w, rows); err != nil {
 			return err

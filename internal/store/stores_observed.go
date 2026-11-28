@@ -260,12 +260,17 @@ type StoreStatus struct {
 	Packs     int   `json:"packs"`
 	// CopyBytes are the verified copies on a durable store; Copies counts
 	// them; Damaged lists those that did not read back as their pack.
-	CopyBytes     int64         `json:"copy_bytes"`
-	Copies        int           `json:"copies"`
-	ExternalBytes *int64        `json:"external_bytes,omitempty"`
-	Kept          []KeptScratch `json:"kept"`
-	Missing       []KeptScratch `json:"missing"`
-	Damaged       []DamagedCopy `json:"damaged"`
+	CopyBytes     int64  `json:"copy_bytes"`
+	Copies        int    `json:"copies"`
+	ExternalBytes *int64 `json:"external_bytes,omitempty"`
+	// TemperatureC is the latest temperature of the disk the store's
+	// filesystem is on (its node's disk resource), HotSince since when it
+	// has been hot (thermal.go).
+	TemperatureC *float64      `json:"temperature_c,omitempty"`
+	HotSince     *string       `json:"hot_since,omitempty"`
+	Kept         []KeptScratch `json:"kept"`
+	Missing      []KeptScratch `json:"missing"`
+	Damaged      []DamagedCopy `json:"damaged"`
 }
 
 // ListStoreStatus is every declared store with its latest observation and
@@ -453,6 +458,32 @@ func (s *Store) ListStoreStatus(ctx context.Context) ([]StoreStatus, error) {
 	})
 	if err != nil {
 		return nil, err
+	}
+	// the temperature of each store's disk
+	type diskKey struct{ node, filesystem string }
+	type diskTemp struct {
+		c        *float64
+		hotSince *string
+	}
+	temps := map[diskKey]diskTemp{}
+	err = eachRow(ctx, tx, `SELECT r.node_id,r.stable_identity,o.temperature_c,r.hot_since FROM resource_instances r
+		JOIN resource_observations o ON o.id=(SELECT id FROM resource_observations WHERE resource_id=r.id ORDER BY id DESC LIMIT 1)
+		WHERE r.kind='disk'`, nil, func(rows *sql.Rows) error {
+		var k diskKey
+		var d diskTemp
+		if err := rows.Scan(&k.node, &k.filesystem, &d.c, &d.hotSince); err != nil {
+			return err
+		}
+		temps[k] = d
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if d, ok := temps[diskKey{out[i].Node, out[i].Filesystem}]; ok {
+			out[i].TemperatureC, out[i].HotSince = d.c, d.hotSince
+		}
 	}
 	// a drained store, usable: draining while it holds copies, then drained
 	// (it can be undeclared)

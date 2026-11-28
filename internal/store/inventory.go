@@ -92,6 +92,9 @@ func (s *Store) RecordObservation(ctx context.Context, o Observation) error {
 	if err = recordHistoryTx(ctx, tx, o); err != nil {
 		return err
 	}
+	if err = diskThermalTx(ctx, tx, s.thermalPolicy(), o); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -195,6 +198,9 @@ func (s *Store) ApplyObservationBatch(ctx context.Context, providerID string, re
 			return err
 		}
 		if err = recordHistoryTx(ctx, tx, observation); err != nil {
+			return err
+		}
+		if err = diskThermalTx(ctx, tx, s.thermalPolicy(), observation); err != nil {
 			return err
 		}
 		if observation.Device != nil {
