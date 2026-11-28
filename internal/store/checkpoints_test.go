@@ -177,3 +177,37 @@ func TestAnOutputGoneBeforeItWasPackedIsAbandoned(t *testing.T) {
 		t.Fatalf("%d pack_abandoned events", n)
 	}
 }
+
+// A store being moved waits for the objects being packed there, and the
+// packs of an output or a scratch at its old root are still handed out (to
+// be abandoned if their directory is gone): abandoned, the move waits no
+// more for them.
+func TestAGonePackOfAStoreBeingMovedIsHandedOutAndFreesTheMove(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	addTestDisk(t, store, "node", "D:")
+	addTestDisk(t, store, "node", "E:")
+	ctx := context.Background()
+	scratch := machine.Store{ID: "d-scratch", Class: machine.StoreVolatile, Node: "node", Root: "D:/kairo", Filesystem: "D:"}
+	declareTestStore(t, store, scratch)
+	insertPacked(t, store, "obj_out", "executor", "d-scratch", "D:/kairo", strings.Repeat("ab", 32))
+	if _, err := store.testExec(`UPDATE data_objects SET state='packing',pack_path=NULL,source_path='D:/kairo/outputs/obj_out' WHERE id='obj_out'`); err != nil {
+		t.Fatal(err)
+	}
+	moving := scratch
+	moving.Root, moving.Filesystem, moving.MovedFrom = "E:/_kairo-d", "E:", "D:/kairo"
+	declareTestStore(t, store, moving)
+	if s := storeOf(t, store, "d-scratch"); !strings.Contains(s.MoveWait, "being packed") {
+		t.Fatalf("the move does not wait for the pack: %q", s.MoveWait)
+	}
+	orders, err := store.PacksToMake(ctx, "executor")
+	if err != nil || len(orders) != 1 || orders[0].ObjectID != "obj_out" || orders[0].Root != "D:/kairo" {
+		t.Fatalf("orders while moved %+v %v", orders, err)
+	}
+	if err := store.AbandonPack(ctx, "executor", "obj_out", "the directory to pack is gone"); err != nil {
+		t.Fatal(err)
+	}
+	if s := storeOf(t, store, "d-scratch"); s.MoveWait != "" {
+		t.Fatalf("the move still waits: %q", s.MoveWait)
+	}
+}

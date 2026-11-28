@@ -235,7 +235,16 @@ func (s *Store) PacksToMake(ctx context.Context, executorID string) ([]PackOrder
 		return nil, err
 	}
 	// Every order still to be packed, while the declaration still makes its
-	// directory Kairo's on a volatile store (one changed since waits).
+	// directory Kairo's on a volatile store (one changed since waits); and
+	// an output's or scratch's on a store being moved from its root, which
+	// the move waits for: its executor packs nothing there, but abandons it
+	// if its directory is gone (a disk that dropped off its bus lost it).
+	movingFrom := map[string]string{}
+	for _, d := range declared {
+		if d.MovedFrom != "" {
+			movingFrom[d.ID] = machine.StoreRootKey(d.MovedFrom)
+		}
+	}
 	out := []PackOrder{}
 	err = eachRow(ctx, tx, `SELECT d.id,d.kind,d.source_id,d.store_id,d.root,d.source_path,x.node_id,
 		CASE WHEN d.kind='output' THEN (SELECT o.bytes FROM run_outputs o WHERE o.run_id=d.source_id AND o.store_id=d.store_id)
@@ -250,7 +259,8 @@ func (s *Store) PacksToMake(ctx context.Context, executorID string) ([]PackOrder
 		}
 		// a move's directory is packed whole (to be brought), not identified
 		o.Identity = lifecycle == LifecycleTemporal && o.Kind != ObjectOutputMove
-		if sourceOwnership(declared, o.Kind, nodeID, o.StoreID, o.Root, o.Path, o.SourceID) != "" {
+		moving := (o.Kind == ObjectOutput || o.Kind == ObjectScratch) && movingFrom[o.StoreID] != "" && movingFrom[o.StoreID] == machine.StoreRootKey(o.Root)
+		if !moving && sourceOwnership(declared, o.Kind, nodeID, o.StoreID, o.Root, o.Path, o.SourceID) != "" {
 			return nil
 		}
 		if o.Kind == ObjectOutputMove {
