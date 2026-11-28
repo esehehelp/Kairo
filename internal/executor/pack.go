@@ -20,6 +20,7 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 
+	"kairo/internal/machine"
 	"kairo/internal/store"
 )
 
@@ -212,6 +213,29 @@ var errSourceGone = errors.New("the imported path is gone")
 // errDirGone: a directory of Kairo's to pack (a run's output, a scratch) is
 // not there any more, its store's root being there.
 var errDirGone = errors.New("the directory to pack is gone")
+
+// dirGone is errDirGone (wrapped) when the directory of kind and id under
+// root is not there while root is; nil otherwise (there, or not known to be
+// gone).
+func dirGone(root string, kind dirKind, id string) error {
+	if !validScratchID(id) {
+		return nil
+	}
+	r, err := openDirPath(filepath.Clean(root), false)
+	if err != nil {
+		return nil
+	}
+	defer r.Close()
+	kr, err := openPlainDir(r, kind.dir)
+	if err == nil {
+		defer kr.Close()
+		_, err = kr.Lstat(id)
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return fmt.Errorf("%w: %s", errDirGone, filepath.Join(root, kind.dir, id))
+}
 
 // sourceGone is err (a path missing on the way to p) as errSourceGone when
 // p's volume is there: an unplugged disk is not a deleted source.
@@ -711,6 +735,19 @@ func (e *storeWorker) packDue(ctx context.Context) {
 			continue
 		}
 		kind, known := kindOf(o.Kind)
+		if known && ok && s.decl.MovedFrom != "" && machine.StoreRootKey(s.decl.MovedFrom) == machine.StoreRootKey(o.Root) {
+			// a store being moved waits for its packs: one whose directory
+			// is gone at the old root is abandoned (nothing is packed there)
+			if gone := dirGone(o.Root, kind, o.SourceID); gone != nil {
+				if err := e.Store.AbandonPack(ctx, e.ID, o.ObjectID, gone.Error()); err != nil {
+					e.packProblem(o.ObjectID, "directory gone, not abandoned", err)
+					continue
+				}
+				e.packProblem(o.ObjectID, "", nil)
+				e.Logger.Warn("pack abandoned: its directory is gone", "object_id", o.ObjectID, "kind", o.Kind, "source_id", o.SourceID, "error", gone)
+			}
+			continue
+		}
 		switch {
 		case !known:
 			e.packProblem(o.ObjectID, "not packed", fmt.Errorf("unknown object kind %q", o.Kind))

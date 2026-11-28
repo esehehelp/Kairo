@@ -197,3 +197,31 @@ func TestAnOutputGoneBeforeItWasPackedIsAbandoned(t *testing.T) {
 		t.Fatalf("abandoned %v\n%s", fake.abandoned, logs.String())
 	}
 }
+
+// A store being moved waits for its packs, and its executor packs nothing
+// there meanwhile: one whose directory is gone at the old root is abandoned
+// all the same; one whose directory is there is left for after the move.
+func TestAGonePackOfAStoreBeingMovedIsAbandoned(t *testing.T) {
+	ctx := context.Background()
+	base := t.TempDir()
+	old := filepath.Join(base, "f-volatile")
+	dir, err := (localStoreFS{}).CreateKind(ctx, old, kindOutput, "exe_here")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "x"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakePacks{fakeOutputs: &fakeOutputs{fakeScratch: &fakeScratch{fakeStores: &fakeStores{}}}}
+	var logs bytes.Buffer
+	e := storesExecutor(t, fake, &logs)
+	e.storeWork().stores = []servedStore{{decl: machine.Store{ID: "f", Class: machine.StoreVolatile, Root: filepath.Join(base, "d-volatile"), MovedFrom: old}, fs: localStoreFS{}, usable: false}}
+	fake.orders = []store.PackOrder{
+		{ObjectID: "obj_gone", Kind: store.ObjectOutput, SourceID: "exe_gone", StoreID: "f", Root: old},
+		{ObjectID: "obj_here", Kind: store.ObjectOutput, SourceID: "exe_here", StoreID: "f", Root: old},
+	}
+	e.storeWork().packDue(ctx)
+	if len(fake.abandoned) != 1 || fake.abandoned[0] != "obj_gone" || len(fake.made) != 0 {
+		t.Fatalf("abandoned %v, made %+v\n%s", fake.abandoned, fake.made, logs.String())
+	}
+}
