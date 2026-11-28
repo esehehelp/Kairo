@@ -135,6 +135,10 @@ func packKindOpts(ctx context.Context, root string, kind dirKind, id, objectID s
 	}
 	defer kr.Close()
 	sr, err := openPlainDir(kr, id)
+	if errors.Is(err, fs.ErrNotExist) {
+		// the store is there, the directory not: gone
+		return res, fmt.Errorf("%w: %s", errDirGone, filepath.Join(root, kind.dir, id))
+	}
 	if err != nil {
 		return res, err
 	}
@@ -204,6 +208,10 @@ func packDir(ctx context.Context, root, dir, objectID string, identity bool) (pa
 
 // errSourceGone: what an import names is not there any more.
 var errSourceGone = errors.New("the imported path is gone")
+
+// errDirGone: a directory of Kairo's to pack (a run's output, a scratch) is
+// not there any more, its store's root being there.
+var errDirGone = errors.New("the directory to pack is gone")
 
 // sourceGone is err (a path missing on the way to p) as errSourceGone when
 // p's volume is there: an unplugged disk is not a deleted source.
@@ -730,6 +738,16 @@ func (e *storeWorker) packDue(ctx context.Context) {
 		}
 		if err == nil {
 			err = e.Store.RecordPack(ctx, packMade(e.ID, o, res))
+		}
+		if errors.Is(err, errDirGone) {
+			// nothing left to pack: abandoned (store.AbandonPack), asked no more
+			if aerr := e.Store.AbandonPack(ctx, e.ID, o.ObjectID, err.Error()); aerr != nil {
+				e.packProblem(o.ObjectID, "directory gone, not abandoned", aerr)
+				continue
+			}
+			e.packProblem(o.ObjectID, "", nil)
+			e.Logger.Warn("pack abandoned: its directory is gone", "object_id", o.ObjectID, "kind", o.Kind, "source_id", o.SourceID, "error", err)
+			continue
 		}
 		if err != nil {
 			e.packProblem(o.ObjectID, "not packed", err)

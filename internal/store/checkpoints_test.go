@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -145,5 +146,34 @@ func TestCheckpointNamesAndPaths(t *testing.T) {
 	}
 	if got := checkpointName("train", "/srv/ckpt/run/"); got != "checkpoints/train/run" {
 		t.Fatal(got)
+	}
+}
+
+// An output's or a scratch's pack its executor finds the directory of gone is
+// abandoned (its source settled deleted, event pack_abandoned); an operator
+// does not cancel one, and nobody abandons one of another executor's.
+func TestAnOutputGoneBeforeItWasPackedIsAbandoned(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	ctx := context.Background()
+	insertPacked(t, store, "obj_out", "executor", "d-scratch", "D:/kairo", strings.Repeat("ab", 32))
+	if _, err := store.testExec(`UPDATE data_objects SET state='packing',pack_path=NULL WHERE id='obj_out'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CancelImport(ctx, "obj_out", "alice"); !errors.Is(err, ErrNotAbandonable) {
+		t.Fatalf("an operator cancelled an output: %v", err)
+	}
+	if err := store.AbandonPack(ctx, "other", "obj_out", "gone"); !errors.Is(err, ErrNotAbandonable) {
+		t.Fatalf("another executor abandoned it: %v", err)
+	}
+	if err := store.AbandonPack(ctx, "executor", "obj_out", "the directory to pack is gone"); err != nil {
+		t.Fatal(err)
+	}
+	var state, source string
+	if err := store.db.QueryRowContext(ctx, `SELECT state,source_state FROM data_objects WHERE id='obj_out'`).Scan(&state, &source); err != nil || state != "abandoned" || source != SourceDeleted {
+		t.Fatalf("abandoned: %s %s %v", state, source, err)
+	}
+	if n := eventCount(t, store, "pack_abandoned"); n != 1 {
+		t.Fatalf("%d pack_abandoned events", n)
 	}
 }

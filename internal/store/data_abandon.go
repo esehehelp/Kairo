@@ -18,7 +18,11 @@ import (
 var ErrNotAbandonable = errors.New("not an import waiting to be packed")
 
 // AbandonPack: executorID was to pack the import objectID and found its
-// source gone (reason says how).
+// source gone (reason says how). A run's output directory or a failed
+// attempt's scratch gone before it was packed (its disk dropped off its bus
+// before it was written, say) is abandoned the same way: nothing is left to
+// pack, and its source is settled deleted (gone from its path; Kairo did not
+// delete it), with event pack_abandoned.
 func (s *Store) AbandonPack(ctx context.Context, executorID, objectID, reason string) error {
 	return s.abandonImport(ctx, objectID, executorID, "source gone: "+reason, "executor "+executorID)
 }
@@ -44,22 +48,29 @@ func (s *Store) abandonImport(ctx context.Context, objectID, executorID, reason,
 	if err != nil {
 		return err
 	}
+	// a directory of Kairo's gone before it was packed: only its executor
+	// says so
+	gone := executorID != "" && (kind == ObjectOutput || kind == ObjectScratch)
 	switch {
 	case executorID != "" && owner != executorID:
 		return fmt.Errorf("%w: object %s is packed by executor %s, not %s", ErrNotAbandonable, objectID, owner, executorID)
 	case state == "abandoned":
 		return tx.Commit()
-	case kind != ObjectImport || state != "packing":
+	case kind != ObjectImport && !gone || state != "packing":
 		return fmt.Errorf("%w: object %s is a %s object, %s", ErrNotAbandonable, objectID, kind, state)
 	}
 	t := now()
-	if err := errors.Join(checkTransition(recObject, state, "abandoned"), checkTransition(recSource, sourceState, SourceKept)); err != nil {
+	settled, event := SourceKept, "import_abandoned"
+	if kind != ObjectImport {
+		settled, event = SourceDeleted, "pack_abandoned"
+	}
+	if err := errors.Join(checkTransition(recObject, state, "abandoned"), checkTransition(recSource, sourceState, settled)); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE data_objects SET state='abandoned',source_state='kept',source_reason=$1,updated_at=$2 WHERE id=$3`, reason, t, objectID); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE data_objects SET state='abandoned',source_state=$1,source_reason=$2,updated_at=$3 WHERE id=$4`, settled, reason, t, objectID); err != nil {
 		return err
 	}
-	if err = appendCoordinationEventTx(ctx, tx, "import_abandoned", projectID, "object", objectID, nil, map[string]any{"reason": reason, "actor": actor}); err != nil {
+	if err = appendCoordinationEventTx(ctx, tx, event, projectID, "object", objectID, nil, map[string]any{"reason": reason, "actor": actor}); err != nil {
 		return err
 	}
 	return tx.Commit()

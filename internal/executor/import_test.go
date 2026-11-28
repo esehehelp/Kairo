@@ -170,3 +170,30 @@ func TestAnIdentityIsThePacksFileListWithoutThePack(t *testing.T) {
 		t.Fatalf("the identity's list differs from the pack's: %s, %s", id.manifestHash, pack.manifestHash)
 	}
 }
+
+// A run's output directory gone before it was packed (its store's root
+// there) is abandoned, asked no more; one whose store's root is not there
+// (a disk not mounted) is not.
+func TestAnOutputGoneBeforeItWasPackedIsAbandoned(t *testing.T) {
+	ctx := context.Background()
+	base := t.TempDir()
+	root := filepath.Join(base, "volatile")
+	if err := os.MkdirAll(filepath.Join(root, outputDirName), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakePacks{fakeOutputs: &fakeOutputs{fakeScratch: &fakeScratch{fakeStores: &fakeStores{}}}}
+	var logs bytes.Buffer
+	e := storesExecutor(t, fake, &logs)
+	e.storeWork().stores = []servedStore{
+		{decl: machine.Store{ID: "c-scratch", Class: machine.StoreVolatile, Root: root}, fs: localStoreFS{}, usable: true},
+		{decl: machine.Store{ID: "g-scratch", Class: machine.StoreVolatile, Root: filepath.Join(base, "unmounted")}, fs: localStoreFS{}, usable: true},
+	}
+	fake.orders = []store.PackOrder{
+		{ObjectID: "obj_gone", Kind: store.ObjectOutput, SourceID: "exe_gone", StoreID: "c-scratch", Root: root},
+		{ObjectID: "obj_unmounted", Kind: store.ObjectOutput, SourceID: "exe_2", StoreID: "g-scratch", Root: filepath.Join(base, "unmounted")},
+	}
+	e.storeWork().packDue(ctx)
+	if len(fake.abandoned) != 1 || fake.abandoned[0] != "obj_gone" || !strings.Contains(logs.String(), "pack abandoned") {
+		t.Fatalf("abandoned %v\n%s", fake.abandoned, logs.String())
+	}
+}
