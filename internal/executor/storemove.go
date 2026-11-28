@@ -12,12 +12,13 @@ import (
 
 // Moving a store (store/stores_moved.go): a store declared with moved_from
 // is renamed by the executor serving it from that root to its declared one,
-// once the daemon says nothing uses it there any more (MoveWait empty), and
-// only by a rename (one filesystem: nothing is copied). A marker written
-// into the old root before the rename and found in the new one after says
-// it is this store moved there (and not a directory made there otherwise);
-// the observation then says so (MovedFrom) and the daemon records the store
-// there. Until then the store is not usable.
+// once the daemon says nothing uses it there any more (MoveWait empty); to
+// another filesystem, which no rename crosses, it is copied instead
+// (storemove_copy.go). A marker written into the old root before the rename
+// and found in the new one after says it is this store moved there (and not
+// a directory made there otherwise); the observation then says so
+// (MovedFrom) and the daemon records the store there. Until then the store
+// is not usable.
 
 const (
 	// storeMoveMarker is the marker a store being moved carries at its root.
@@ -63,10 +64,15 @@ func (e *storeWorker) moveStore(sfs storeFS, decl machine.Store) (moved bool, pr
 		return false, fmt.Sprintf("being moved to %s: %v", to, err)
 	}
 	parent.Close()
-	// One rename: never across filesystems (Windows refuses another
-	// volume, Linux another device), and on Windows not while anything
-	// there is open; tried again at the next refresh.
-	if err = os.Rename(from, to); err != nil {
+	// One rename, on Windows not while anything there is open (tried again
+	// at the next refresh); across filesystems (Windows refuses another
+	// volume, Linux another device) a copy, in the background.
+	if err = renameStore(from, to); crossDevice(err) {
+		copied, problem := copyStoreAcross(decl.ID, from, to)
+		if !copied {
+			return false, problem
+		}
+	} else if err != nil {
 		return false, fmt.Sprintf("being moved from %s to %s: %v", from, to, err)
 	}
 	r, err := openDirPath(to, false)

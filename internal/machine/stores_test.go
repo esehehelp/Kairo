@@ -80,7 +80,6 @@ func TestStoreValidation(t *testing.T) {
 		{"POSIX backslash", store(base + "root = \"/srv/a\\\\b\"\n"), "whitespace or a backslash"},
 		{"control character", store(base + "root = \"D:/k\\u0001\"\n"), "control character"},
 		// A store is moved by a rename: within its drive, and not into itself.
-		{"moved from another drive", store(base + "root = \"D:/_k\"\nmoved_from = \"E:/k\"\n"), "not on the drive of root"},
 		{"moved from a POSIX path", store(base + "root = \"D:/_k\"\nmoved_from = \"/srv/k\"\n"), "not paths of one kind"},
 		{"moved into itself", store(base + "root = \"D:/k/inner\"\nmoved_from = \"D:/k\"\n"), "one inside the other"},
 		{"moved from a relative path", store(base + "root = \"D:/_k\"\nmoved_from = \"k\"\n"), "moved_from: root \"k\" is not an absolute path"},
@@ -100,8 +99,9 @@ func TestStoreValidation(t *testing.T) {
 	if _, err := Parse(nodes + store(base+"root = \"D:/k\"\n") + durable("D:/kept")); err != nil {
 		t.Fatalf("roots side by side: %v", err)
 	}
-	// moved_from: on the drive, or where the store is already (no move)
-	for _, from := range []string{"D:/kairo-store", "d:/_K"} {
+	// moved_from: on the drive, another (copied there), or where the store
+	// is already (no move)
+	for _, from := range []string{"D:/kairo-store", "d:/_K", "F:/_kairo-volatile"} {
 		spec, err := Parse(nodes + store(base+"root = \"D:/_k\"\nmoved_from = \""+from+"\"\n"))
 		if err != nil || spec.Stores[0].MovedFrom != from {
 			t.Fatalf("moved_from %s: %+v %v", from, spec.Stores, err)

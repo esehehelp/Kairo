@@ -65,7 +65,7 @@ func TestAStoreIsMovedAndItsRecordsFollow(t *testing.T) {
 		want   string
 	}{
 		{"not where it is", []machine.Store{scratch, func() machine.Store { s := moving; s.MovedFrom = "E:/elsewhere"; return s }()}, "is not where the store is (E:/kairo)"},
-		{"something else changed", []machine.Store{scratch, func() machine.Store { s := moving; s.ReserveFreeBytes = 1; return s }()}, "changes nothing but its root"},
+		{"something else changed", []machine.Store{scratch, func() machine.Store { s := moving; s.ReserveFreeBytes = 1; return s }()}, "changes nothing but its root and filesystem"},
 		{"a new store", []machine.Store{scratch, durable, {ID: "f-new", Class: machine.StoreVolatile, Node: "node", Root: "D:/_new", Filesystem: "D:", MovedFrom: "D:/old"}}, "is not declared yet"},
 	} {
 		if _, err := store.ApplyMachines(ctx, storesSpec(c.stores...), false); err == nil || !strings.Contains(err.Error(), c.want) {

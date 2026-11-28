@@ -52,9 +52,9 @@ func checkStoreMove(from machine.Store, existed bool, to *machine.Store) error {
 		return fmt.Errorf("store %s: moved_from %s is not where the store is (%s)", to.ID, to.MovedFrom, from.Root)
 	}
 	same := from
-	same.Root, same.MovedFrom = to.Root, to.MovedFrom
+	same.Root, same.MovedFrom, same.Filesystem = to.Root, to.MovedFrom, to.Filesystem
 	if !sameStore(same, *to) {
-		return fmt.Errorf("store %s: a store being moved changes nothing but its root (apply its other changes before or after)", to.ID)
+		return fmt.Errorf("store %s: a store being moved changes nothing but its root and filesystem (apply its other changes before or after)", to.ID)
 	}
 	return nil
 }

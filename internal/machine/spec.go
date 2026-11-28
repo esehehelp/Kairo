@@ -160,10 +160,10 @@ func (s Spec) validateStores() error {
 	return nil
 }
 
-// checkMove checks that a store's data at from can be renamed to root: one
-// family of path, on one drive (a rename never crosses filesystems; on a
-// POSIX node the executor finds out), neither inside the other. From the
-// same place as root it is no move at all, which is not refused.
+// checkMove checks that a store's data at from can be moved to root: one
+// family of path, neither inside the other (on one filesystem the move is a
+// rename, to another a copy). From the same place as root it is no move at
+// all, which is not refused.
 func checkMove(from, root string) error {
 	f, r := StoreRootKey(from), StoreRootKey(root)
 	switch {
@@ -171,8 +171,6 @@ func checkMove(from, root string) error {
 		return nil
 	case strings.HasPrefix(from, "/") != strings.HasPrefix(root, "/"):
 		return fmt.Errorf("moved_from %s and root %s are not paths of one kind of node", from, root)
-	case !strings.HasPrefix(from, "/") && f[:1] != r[:1]:
-		return fmt.Errorf("moved_from %s is not on the drive of root %s (a store is moved only within its filesystem)", from, root)
 	case RootsOverlap(from, root):
 		return fmt.Errorf("moved_from %s and root %s are one inside the other", from, root)
 	}
