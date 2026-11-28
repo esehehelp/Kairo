@@ -18,12 +18,15 @@ import (
 // here is read by admission: a setting that fails never holds back a job, it
 // is recorded as a fact.
 
-// Owners of a device setting, by precedence: a manual setting overrides a
-// bench run's, which overrides the policy's.
+// Owners of a device setting, by precedence: Kairo's thermal setting (a GPU
+// held to a lower power limit while a disk of its host is hot: thermal.go)
+// overrides a manual setting, which overrides a bench run's, which overrides
+// the policy's.
 const (
-	OwnerManual = "manual"
-	OwnerBench  = "bench"
-	OwnerPolicy = "policy"
+	OwnerThermal = "thermal"
+	OwnerManual  = "manual"
+	OwnerBench   = "bench"
+	OwnerPolicy  = "policy"
 )
 
 // HostPolicyRef is the Ref of a CPU's policy setting, which belongs to its
@@ -480,7 +483,7 @@ func checkSettingLeaseTx(ctx context.Context, tx *sql.Tx, policy machine.DeviceP
 // effect).
 func deviceSettingsTx(ctx context.Context, q queryer, hostID, deviceID string) ([]DeviceSetting, error) {
 	rows, err := q.QueryContext(ctx, `SELECT owner_kind,owner_ref,settings_json,requested_by,requested_at FROM device_settings WHERE host_id=$1 AND device_id=$2
-		ORDER BY CASE owner_kind WHEN 'manual' THEN 0 WHEN 'bench' THEN 1 ELSE 2 END`, hostID, deviceID)
+		ORDER BY CASE owner_kind WHEN 'thermal' THEN 0 WHEN 'manual' THEN 1 WHEN 'bench' THEN 2 ELSE 3 END`, hostID, deviceID)
 	if err != nil {
 		return nil, err
 	}

@@ -129,7 +129,7 @@ func serve(args []string) error {
 		return err
 	}
 	st.SetDataPolicy(store.DataPolicy{ScrubInterval: scrubEvery, ScrubBytesPerDay: daemonConfig.Data.ScrubBytesPerDay, ConfineFrom: confineFrom, RunSnapshotInterval: runSnapshotEvery, Replicas: daemonConfig.Data.Replicas})
-	st.SetThermalPolicy(store.ThermalPolicy{DiskHotC: daemonConfig.Thermal.DiskHotC, DiskCoolC: daemonConfig.Thermal.DiskCoolC})
+	st.SetThermalPolicy(store.ThermalPolicy{DiskHotC: daemonConfig.Thermal.DiskHotC, DiskCoolC: daemonConfig.Thermal.DiskCoolC, GPUPowerPct: daemonConfig.Thermal.GPUPowerPct})
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	// The external-command helper (internal/extcmd) and the gang reconciler log through the default.
 	slog.SetDefault(logger)

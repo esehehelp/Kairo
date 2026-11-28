@@ -63,9 +63,12 @@ type Config struct {
 // Thermal is when a disk is hot (README: Disk temperatures): from DiskHotC
 // (default 70) until it falls under DiskCoolC (default 60), in degrees
 // Celsius. A disk's own warning threshold can be too high to rely on.
+// Meanwhile its host's GPUs are held to GPUPowerPct percent of their default
+// power limit (default 70; 100: not held).
 type Thermal struct {
-	DiskHotC  float64 `toml:"disk_hot_c"`
-	DiskCoolC float64 `toml:"disk_cool_c"`
+	DiskHotC    float64 `toml:"disk_hot_c"`
+	DiskCoolC   float64 `toml:"disk_cool_c"`
+	GPUPowerPct float64 `toml:"gpu_power_pct"`
 }
 
 // Bench is a [bench] table, which no configuration has any more: a bench
@@ -386,6 +389,9 @@ func Load(path string) (Config, error) {
 	}
 	if c.Thermal.DiskHotC < 0 || c.Thermal.DiskCoolC < 0 || c.Thermal.DiskHotC > 0 && c.Thermal.DiskCoolC >= c.Thermal.DiskHotC {
 		return c, errors.New("thermal.disk_cool_c must be under thermal.disk_hot_c, both positive")
+	}
+	if c.Thermal.GPUPowerPct < 0 || c.Thermal.GPUPowerPct > 100 {
+		return c, errors.New("thermal.gpu_power_pct must be within 0 and 100")
 	}
 	// [node] names the control node itself. The daemon runs no jobs: every
 	// executor is a node agent's (`kairo agent`), whose containers run them.
