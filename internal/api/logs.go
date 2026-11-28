@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"kairo/internal/store"
 )
@@ -33,6 +34,26 @@ const (
 // follower polls from the next offset. A log that has not arrived yet reads
 // as empty. After the execution ends, an unrecorded stream returns 409 no_log
 // with the cause and any recorded scratch location.
+// attemptProgress is the progress kept of an attempt (?since= RFC 3339:
+// from then), oldest first.
+func (s *Server) attemptProgress(w http.ResponseWriter, r *http.Request) {
+	var since time.Time
+	if v := r.URL.Query().Get("since"); v != "" {
+		t, err := time.Parse(time.RFC3339Nano, v)
+		if err != nil {
+			writeError(w, fmt.Errorf("since: %w", err))
+			return
+		}
+		since = t
+	}
+	samples, err := s.Store.AttemptProgress(r.Context(), r.PathValue("id"), since)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"attempt_id": r.PathValue("id"), "progress": samples})
+}
+
 func (s *Server) attemptLog(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	stream := query.Get("stream")

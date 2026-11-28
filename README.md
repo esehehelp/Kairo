@@ -41,6 +41,7 @@ Task は永続的な論理オブジェクトであり、一連のイミュータ
   - [実行時間の推定](#実行時間の推定)
   - [Executor のティック処理](#executor-のティック処理)
   - [Attempt ログ](#attempt-ログ)
+  - [進捗の履歴](#進捗の履歴)
   - [電力と消費電力量](#電力と消費電力量)
   - [マシン宣言](#マシン宣言)
   - [コードスナップショット](#コードスナップショット)
@@ -552,6 +553,7 @@ key_file = "/etc/kairo/pack-key.pem"
 | `POST` | `/api/executions/{id}/withdraw` | `admin` |
 | `GET` | `/api/attempts`, `/api/events`, `/api/pause-operations/{id}` | `read` |
 | `GET` | `/api/attempts/{id}/log` | `read` |
+| `GET` | `/api/attempts/{id}/progress` | `read` |
 | `GET` | `/api/scopes`, `/api/scopes/{id}` | `read` |
 | `POST` | `/api/scopes/{id}/pause`, `/api/scopes/{id}/resume` | `admin` |
 | `GET` | `/api/nodes/quarantines` | `read` |
@@ -892,6 +894,15 @@ Attempt の標準出力（stdout）と標準エラー出力（stderr）は、Exe
 - **ログ転送とリトライ**: エージェントは空のファイルも含めてすべてのログを転送します。デーモンが受け取れなかったログ（デーモンへ到達できない場合や、デーモン側のディスク満杯により `internal` エラーが返された場合）は、スイープのたびにデーモン側のコピーの末尾から再送されるため、ノード側のファイルに記録された内容は失われません。30 秒間デーモンに到達していないログはストリームごとに Attempt に記録され（`log_forward_failed`）、その後追いついた際も記録されます。Attempt が終了する際は、終了が記録される前にログが転送されます。
 
 発生した各問題はコーディネーションイベント（`attempt_log_problem`、`attempt_log_problem_resolved`）として記録され、`task show` では Attempt の `log issue:` 行として（API では `log_problems` として）表示されます（例: `log issue: stderr not shipped to the daemon: ... (10-27 10:01 to 10-27 10:04, caught up)`）。
+
+### 進捗の履歴
+
+Attempt がハートビートで報告する進捗（SDK の `ProgressEnvelope`: `unit`、`current`、`total`、`message`、`detail` など）は、最新のものが `attempts.progress_json` を上書きするだけでなく、`attempt_progress` テーブルにも時系列で残ります。実行が終わったあとでも、その Run がどのデバイスでいつどれだけの速さで進んだか（起動直後のコンパイル、オーナー使用中の減速、データ待ち、プリエンプト前後など）を読み返せるようにするためです。実行時間の推定やプランナーの学習データになります。
+
+- **残す間隔**: Attempt ごとに、最初の報告、`current` が動いている間は 30 秒に 1 件、動いていない間は 5 分に 1 件、`unit` か `total` が変わったとき（段階の切り替わり）は間隔にかかわらず残します。空の報告は残しません。
+- **列**: `attempt_id`、`observed_at`（デーモンが受けた時刻）、`unit`、`current`、`total`、`message`（それぞれ型が合わなければ空）、`progress_json`（報告されたそのまま）。
+- **保持**: 消しません（10 時間の学習で約 1,200 件）。
+- **API**: `GET /api/attempts/{id}/progress[?since=RFC3339]` は `{"attempt_id", "progress": [{"observed_at", "unit", "current", "total", "message", "progress"}]}` を古い順に返します。
 
 ### 電力と消費電力量
 

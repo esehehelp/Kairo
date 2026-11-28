@@ -55,6 +55,9 @@ func (s *Store) Heartbeat(ctx context.Context, attemptID, leaseID string, epoch 
 	if n, _ := res.RowsAffected(); n != 1 {
 		return ErrStaleEpoch
 	}
+	if err = recordProgressTx(ctx, tx, attemptID, t, progress); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
