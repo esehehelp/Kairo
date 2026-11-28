@@ -381,9 +381,13 @@ func (s *Store) RawPlaced(ctx context.Context, executorID, storeID, root string,
 	if err != nil {
 		return err
 	}
+	// A store being moved is still where it is moved from, and a stream
+	// running while the move waits for it places its files there (the move
+	// records them at the new root once it is done).
 	served := storeID == ""
 	for _, d := range declared {
-		served = served || d.ID == storeID && d.Class == machine.StoreVolatile && d.Root == root && me.serves(d, executorID)
+		at := d.Root == root || d.MovedFrom != "" && machine.StoreRootKey(d.MovedFrom) == machine.StoreRootKey(root)
+		served = served || d.ID == storeID && d.Class == machine.StoreVolatile && at && me.serves(d, executorID)
 	}
 	if !served {
 		return fmt.Errorf("%w: executor %s serves no volatile store %s at %s", ErrStreamReportRefused, executorID, storeID, root)

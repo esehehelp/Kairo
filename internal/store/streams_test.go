@@ -292,4 +292,16 @@ func TestATaskIsLaunchedWithItsStreams(t *testing.T) {
 	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM raw_placements`).Scan(&left); err != nil || left != 0 {
 		t.Fatalf("placements left %d %v", left, err)
 	}
+
+	// while the store is moved elsewhere, a stream running there still
+	// places its files where it is (an F: drive moved off killed a run whose
+	// raw cache was refused there)
+	addTestDisk(t, store, "node", "E:")
+	declareTestStore(t, store, machine.Store{ID: "vol", Class: machine.StoreVolatile, Node: "node", Executor: "ctr", Root: "E:/_kairo-vol", Filesystem: "E:", MovedFrom: "D:/kairo-vol"})
+	if err := store.RawPlaced(ctx, "ctr", "vol", "D:/kairo-vol", f); err != nil {
+		t.Fatalf("placed where a store being moved is: %v", err)
+	}
+	if err := store.RawPlaced(ctx, "ctr", "vol", "C:/elsewhere", f); !errors.Is(err, ErrStreamReportRefused) {
+		t.Fatalf("placed at neither root: %v", err)
+	}
 }
