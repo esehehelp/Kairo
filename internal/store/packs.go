@@ -147,6 +147,9 @@ func (s *Store) PacksToMake(ctx context.Context, executorID string) ([]PackOrder
 	if err != nil {
 		return nil, err
 	}
+	if err := moveStuckImportsTx(ctx, tx, executorID, declared); err != nil {
+		return nil, err
+	}
 	type due struct {
 		kind, sourceID, storeID, root, path, projectID string
 	}

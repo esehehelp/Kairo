@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"path"
-	"sort"
 	"strings"
 	"unicode"
 
@@ -182,55 +181,48 @@ func (s *Store) ImportData(ctx context.Context, req ImportRequest) ([]ImportedOb
 	if err != nil {
 		return nil, err
 	}
-	// the packing store and its executor
-	var executorIDs []string
-	err = eachRow(ctx, tx, `SELECT id FROM executors WHERE node_id=$1 ORDER BY id`, []any{req.Node}, func(rows *sql.Rows) error {
-		var executorID string
-		if err := rows.Scan(&executorID); err != nil {
-			return err
-		}
-		executorIDs = append(executorIDs, executorID)
-		return nil
-	})
+	// the packing store and its executor: the stores an executor of the
+	// node packs on, by id, with that executor (none being moved)
+	type packer = placementStore
+	packers, err := placementStoresTx(ctx, tx, declared, req.Node)
 	if err != nil {
 		return nil, err
-	}
-	var volatile []machine.Store
-	for _, d := range declared {
-		if d.Node == req.Node && d.Class == machine.StoreVolatile {
-			volatile = append(volatile, d)
-		}
-	}
-	sort.Slice(volatile, func(i, j int) bool { return volatile[i].ID < volatile[j].ID })
-	// the stores an executor of the node packs on, by id, with that executor
-	type packer struct {
-		store    machine.Store
-		executor string
-	}
-	var packers []packer
-	for _, d := range volatile {
-		for _, executorID := range executorIDs {
-			info, err := executorInfoTx(ctx, tx, executorID)
-			if err != nil {
-				return nil, err
-			}
-			if info.serves(d, executorID) {
-				packers = append(packers, packer{d, executorID})
-				break
-			}
-		}
 	}
 	if len(packers) == 0 {
 		return nil, fmt.Errorf("%w: node %q has no volatile store an executor packs on (none declared, or none an enabled executor serves)", ErrImportRefused, req.Node)
 	}
+	stores := make([]machine.Store, len(packers))
+	for i, p := range packers {
+		stores[i] = p.store
+	}
+	room, err := fetchRoomTx(ctx, tx, stores, "")
+	if err != nil {
+		return nil, err
+	}
 	// packerOf is the store a directory is packed on: the one on its
-	// filesystem, else the first
+	// filesystem while it has room (its free bytes over its reserve), else
+	// the one with the most room, the first by id among equals (issue #53: a
+	// directory on a drive with no store went to the first by id, which had
+	// none)
 	packerOf := func(dir string) packer {
-		best, bestLen := packers[0], -1
-		for _, p := range packers {
+		var own *packer
+		bestLen := -1
+		for i, p := range packers {
 			if fs := machine.StoreRootKey(p.store.Filesystem); machine.PathUnder(dir, p.store.Filesystem) && len(fs) > bestLen {
-				best, bestLen = p, len(fs)
+				own, bestLen = &packers[i], len(fs)
 			}
+		}
+		if own != nil && room[own.store.ID] > 0 {
+			return *own
+		}
+		best := packers[0]
+		for _, p := range packers[1:] {
+			if room[p.store.ID] > room[best.store.ID] {
+				best = p
+			}
+		}
+		if room[best.store.ID] <= 0 && own != nil {
+			return *own // none has room: it waits where it is, and moves once one has
 		}
 		return best
 	}
