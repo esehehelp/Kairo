@@ -108,7 +108,7 @@ func storeMoveWait(ctx context.Context, q dbtx.Queryer, d machine.Store) (string
 	return strings.Join(parts, "; "), nil
 }
 
-// storesBeingMoved are the declared stores being moved, by id.
+// StoresBeingMoved are the declared stores being moved, by id.
 func StoresBeingMoved(declared []machine.Store) map[string]machine.Store {
 	out := map[string]machine.Store{}
 	for _, d := range declared {
@@ -119,7 +119,7 @@ func StoresBeingMoved(declared []machine.Store) map[string]machine.Store {
 	return out
 }
 
-// storeBeingMovedTx says why an execution naming storeID is not launched now
+// StoreBeingMovedTx says why an execution naming storeID is not launched now
 // (empty: it may be): its store is being moved.
 func StoreBeingMovedTx(ctx context.Context, tx *sql.Tx, storeID string) (string, error) {
 	if storeID == "" {

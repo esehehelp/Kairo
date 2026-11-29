@@ -14,7 +14,7 @@ import (
 )
 
 // What Kairo keeps is packed where it was written, once nothing writes there
-// any more: a run's output directory once the run has ended (runEndedTx) and
+// any more: a run's output directory once the run has ended (RunEndedTx) and
 // the last attempt that got it has quiesced, and a failed attempt's kept
 // scratch once that attempt has quiesced (a lost one's processes may still
 // write: it waits until it is reconciled). Each becomes a data object
@@ -107,7 +107,7 @@ const maxManifestBytes = 256 << 20
 
 var rankRun = regexp.MustCompile(`^(.+)-rank[0-9]+$`)
 
-// runEndedTx reports whether a run (runIDTx) has ended: a Task's run once the
+// RunEndedTx reports whether a run (RunIDTx) has ended: a Task's run once the
 // Task is no longer pending or running, or once a later run of it (a rerun)
 // was made; a direct execution's once it is terminal. A gang rank's run ends
 // with its leader's.

@@ -38,7 +38,7 @@ type DataPolicy struct {
 	Replicas bool
 }
 
-// confinesAll reports whether every launch at t is confined.
+// ConfinesAll reports whether every launch at t is confined.
 func (s *Store) ConfinesAll(t time.Time) bool {
 	from := s.policy.ConfineFrom
 	return !from.IsZero() && !t.Before(from)

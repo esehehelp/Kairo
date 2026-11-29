@@ -59,6 +59,8 @@ type dataStore = data.Store
 
 // Store is Kairo's record and its decisions. The data lifecycle is
 // store/data's (its methods are the Store's); the rest is this package's.
+// A Store is made by Open or OpenExisting: its zero value has no data
+// lifecycle.
 type Store struct {
 	*dataStore
 	// db is the pool. Its connections are read-only by default

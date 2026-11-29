@@ -13,7 +13,7 @@ import (
 // A run's output directory is where its attempts write what is to be kept:
 // <root>/outputs/<run id> on a volatile store of the executor launching the
 // attempt, handed to it as KAIRO_OUTPUT_DIR. A run is an execution with the
-// continuations that follow it (runIDTx: after a suspend, and after its
+// continuations that follow it (RunIDTx: after a suspend, and after its
 // attempt was lost), so a run suspended and continued finds what it wrote
 // there before (its checkpoint: /kairo/output in its container), and a rerun
 // or another Task never writes into another run's directory. A continuation
@@ -64,7 +64,7 @@ func RunIDTx(ctx context.Context, q dbtx.Queryer, executionID string) (string, e
 	return runID, err
 }
 
-// outputOwnership says why path is not, as declared now, the output
+// OutputOwnership says why path is not, as declared now, the output
 // directory of runID on the volatile store storeID of node nodeID with root
 // root ("" when it is): scratchOwnership's rules, for <root>/outputs/<run id>.
 func OutputOwnership(declared []machine.Store, nodeID, storeID, root, path, runID string) string {
@@ -96,7 +96,7 @@ func OutputOwnership(declared []machine.Store, nodeID, storeID, root, path, runI
 
 // RecordRunOutput records the output directory an executor made, or found
 // made, for an attempt it is launching (authorized, not started): the
-// attempt's run (runIDTx), on a volatile store of the attempt's node in the
+// attempt's run (RunIDTx), on a volatile store of the attempt's node in the
 // executor's namespace, at the store's declared root, at
 // <root>/outputs/<run id>. The run's directory on that store is recorded
 // once; each later attempt of the run that gets it is noted on it. Repeating

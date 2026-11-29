@@ -21,7 +21,7 @@ type StoreChange struct {
 	To    *machine.Store `json:"to,omitempty"`
 }
 
-// declaredStores are the stored store declarations, by id.
+// DeclaredStores are the stored store declarations, by id.
 func DeclaredStores(ctx context.Context, q dbtx.Queryer) ([]machine.Store, error) {
 	rows, err := q.QueryContext(ctx, `SELECT declaration_json FROM machine_stores ORDER BY id`)
 	if err != nil {
@@ -66,7 +66,7 @@ func (s *Store) NodeStores(ctx context.Context, nodeID string) ([]machine.Store,
 	return out, nil
 }
 
-// checkStoresTx checks what the declaration alone cannot: a store's executor
+// CheckStoresTx checks what the declaration alone cannot: a store's executor
 // is one of its node's, and its filesystem is exactly the identity of a disk
 // resource registered on its node (the one its admission accounting uses).
 func CheckStoresTx(ctx context.Context, tx *sql.Tx, stores []machine.Store) error {
@@ -112,7 +112,7 @@ func CheckStoresTx(ctx context.Context, tx *sql.Tx, stores []machine.Store) erro
 	return nil
 }
 
-// storeChangesTx compares spec's stores with the stored ones.
+// StoreChangesTx compares spec's stores with the stored ones.
 func StoreChangesTx(ctx context.Context, tx *sql.Tx, spec machine.Spec) ([]StoreChange, int, error) {
 	current, err := DeclaredStores(ctx, tx)
 	if err != nil {
@@ -153,7 +153,7 @@ func sameStore(a, b machine.Store) bool {
 	return bytes.Equal(x, y)
 }
 
-// checkScratchBeingDeletedTx refuses stores (the whole new declaration)
+// CheckScratchBeingDeletedTx refuses stores (the whole new declaration)
 // under which a scratch an executor has claimed for deletion would no longer
 // be its volatile store's scratch directory: it is being deleted under the
 // declaration as it is, which stays until the executor has settled it.
@@ -217,7 +217,7 @@ func CheckScratchBeingDeletedTx(ctx context.Context, tx *sql.Tx, stores []machin
 	return nil
 }
 
-// applyStoresTx writes the store changes. A store no longer declared keeps
+// ApplyStoresTx writes the store changes. A store no longer declared keeps
 // its scratch records (and its data): nothing is deleted with a declaration.
 func ApplyStoresTx(ctx context.Context, tx *sql.Tx, changes []StoreChange, t string) error {
 	for _, change := range changes {

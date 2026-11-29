@@ -720,7 +720,7 @@ func planTaskExecutionDecision(ctx context.Context, tx *sql.Tx, task orchestrati
 	// it, one from a checkpoint on the node of the checkpoint; so does a
 	// continuation after a loss (its reference is a path there)
 	if reason == "rerun" {
-		node, err := data.RerunNodeTx(ctx, tx, task.taskScopeID, ordinal)
+		node, err := rerunNodeTx(ctx, tx, task.taskScopeID, ordinal)
 		if err != nil {
 			return plannedOrchestrationDecision{}, err
 		}

@@ -565,3 +565,14 @@ func rerunSnapshotTx(ctx context.Context, tx *sql.Tx, task taskRow, template orc
 	}
 	return source, nil
 }
+
+// rerunNodeTx is the node a task's rerun at ordinal is to be planned onto
+// ("" for none: a rerun asked for by hand).
+func rerunNodeTx(ctx context.Context, tx *sql.Tx, taskScopeID string, ordinal int) (string, error) {
+	var node sql.NullString
+	err := tx.QueryRowContext(ctx, `SELECT node_id FROM orchestration_task_reruns WHERE task_scope_id=$1 AND execution_ordinal=$2`, taskScopeID, ordinal).Scan(&node)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return node.String, err
+}

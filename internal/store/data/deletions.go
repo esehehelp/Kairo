@@ -55,7 +55,7 @@ type ObjectDeletion struct {
 	Reason     string `json:"reason,omitempty"`
 }
 
-// sourceOwnership is scratchOwnership, outputOwnership or importOwnership
+// sourceOwnership is scratchOwnership, OutputOwnership or importOwnership
 // by the object's kind.
 func sourceOwnership(declared []machine.Store, kind, nodeID, storeID, root, path, sourceID string) string {
 	switch kind {

@@ -79,7 +79,7 @@ func (s *Store) ProtectCheckpoint(ctx context.Context, attemptID, ref string) (s
 	return objects[0].ObjectID, nil
 }
 
-// nodePath: ref is an absolute path of a node (C:\..., C:/..., /...), not a
+// NodePath: ref is an absolute path of a node (C:\..., C:/..., /...), not a
 // URI or a UNC path.
 func NodePath(ref string) bool {
 	if len(ref) >= 3 && ref[1] == ':' && (ref[2] == '\\' || ref[2] == '/') {
@@ -89,7 +89,7 @@ func NodePath(ref string) bool {
 	return strings.HasPrefix(ref, "/") && !strings.HasPrefix(ref, "//")
 }
 
-// checkpointName is checkpoints/<task>/<the path's last component>, the task
+// CheckpointName is checkpoints/<task>/<the path's last component>, the task
 // left out when that is too long a name.
 func CheckpointName(task, ref string) string {
 	base := ref[strings.LastIndexAny(strings.TrimRight(ref, `/\`), `/\`)+1:]

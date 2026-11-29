@@ -32,7 +32,7 @@ import (
 // (evictions.go), not while an input names it.
 //
 // An object is not dropped while an execution not yet ended, or a task
-// pending or running, names it as an input (pinnedSourceTx), nor while it is
+// pending or running, names it as an input (PinnedSourceTx), nor while it is
 // being brought somewhere; nor is anything but packed, durable data a run
 // left or that was imported.
 

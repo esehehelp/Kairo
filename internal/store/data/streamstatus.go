@@ -64,7 +64,7 @@ func (s *Store) RecordAttemptStreams(ctx context.Context, attemptID string, stre
 	return tx.Commit()
 }
 
-// taskAttemptStreams are what the loaders of a task's attempts said last, by
+// TaskAttemptStreams are what the loaders of a task's attempts said last, by
 // attempt, streams by name.
 func (s *Store) TaskAttemptStreams(ctx context.Context, taskScopeID string) (map[string][]AttemptStream, error) {
 	out := map[string][]AttemptStream{}

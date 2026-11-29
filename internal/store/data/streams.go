@@ -43,7 +43,7 @@ func StreamEnv(name string) string { return orchestration.StreamEnv(name) }
 // not say exactly where each rank of each stream stood.
 var ErrStreamPositions = errors.New("stream positions")
 
-// executionStreamsTx is the streams an execution reads (none: nil).
+// ExecutionStreamsTx is the streams an execution reads (none: nil).
 func ExecutionStreamsTx(ctx context.Context, q dbtx.Queryer, executionID string) ([]orchestration.StreamDecl, error) {
 	var body sql.NullString
 	if err := q.QueryRowContext(ctx, `SELECT streams_json FROM execution_requests WHERE id=$1`, executionID).Scan(&body); err != nil || !body.Valid {
@@ -133,7 +133,7 @@ func streamPositions(decls []orchestration.StreamDecl, payload []byte) (map[stri
 	return out, nil
 }
 
-// checkStreamPositionsTx refuses a checkpointed payload of an execution
+// CheckStreamPositionsTx refuses a checkpointed payload of an execution
 // reading streams that does not say where each rank of each stood.
 func CheckStreamPositionsTx(ctx context.Context, q dbtx.Queryer, executionID string, payload []byte) error {
 	decls, err := ExecutionStreamsTx(ctx, q, executionID)
@@ -144,7 +144,7 @@ func CheckStreamPositionsTx(ctx context.Context, q dbtx.Queryer, executionID str
 	return err
 }
 
-// launchStreamsTx is the streams the attempt of an execution reads: from
+// LaunchStreamsTx is the streams the attempt of an execution reads: from
 // the start, or, for a continuation, from where the checkpoint it goes on
 // from (its command's accepted payload) says each rank stood.
 func LaunchStreamsTx(ctx context.Context, q dbtx.Queryer, executionID string) ([]LaunchStream, error) {

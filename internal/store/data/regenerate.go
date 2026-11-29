@@ -37,7 +37,7 @@ import (
 // regenerationRequest is the rerun request id ordering object made again.
 func regenerationRequest(objectID string) string { return "regenerate:" + objectID }
 
-// orderRegenerations brings to its node (transfer.go), or orders made again
+// OrderRegenerations brings to its node (transfer.go), or orders made again
 // there, each temporal input an execution waits for there and lacks: brought
 // when its directory is present on another node, made again otherwise.
 func (s *Store) OrderRegenerations(ctx context.Context) error {
@@ -128,11 +128,8 @@ func (s *Store) regenerateTx(ctx context.Context, tx *sql.Tx, objectID, node str
 	if runs, err := producerRunsOnTx(ctx, tx, producer.String, node); err != nil || !runs {
 		return err
 	}
-	ordinal, err := s.orch.RerunTask(ctx, tx, producer.String, regenerationRequest(objectID))
+	ordinal, err := s.orch.RerunTask(ctx, tx, producer.String, regenerationRequest(objectID), node)
 	if err != nil {
-		return err
-	}
-	if _, err = tx.ExecContext(ctx, `UPDATE orchestration_task_reruns SET node_id=$1 WHERE task_scope_id=$2 AND execution_ordinal=$3`, node, producer.String, ordinal); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE data_objects SET regeneration_ordinal=$1,regeneration_problem=NULL,updated_at=$2 WHERE id=$3`, ordinal, dbtx.Now(), objectID); err != nil {
@@ -181,17 +178,6 @@ func producerRunsOnTx(ctx context.Context, q dbtx.Queryer, producer, node string
 	return false, rows.Err()
 }
 
-// rerunNodeTx is the node a task's rerun at ordinal is to be planned onto
-// ("" for none: a rerun asked for by hand).
-func RerunNodeTx(ctx context.Context, tx *sql.Tx, taskScopeID string, ordinal int) (string, error) {
-	var node sql.NullString
-	err := tx.QueryRowContext(ctx, `SELECT node_id FROM orchestration_task_reruns WHERE task_scope_id=$1 AND execution_ordinal=$2`, taskScopeID, ordinal).Scan(&node)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	return node.String, err
-}
-
 // listedFile is a file as a file list has it, its mtime aside.
 type listedFile struct{ bytes, sha256 string }
 
@@ -208,7 +194,7 @@ func parseFileList(list string) map[string]listedFile {
 	return out
 }
 
-// compareFileLists says how list differs from want ("" when it holds the
+// CompareFileLists says how list differs from want ("" when it holds the
 // same files: paths, sizes and sha256s).
 func CompareFileLists(want, list string) string {
 	a, b := parseFileList(want), parseFileList(list)
@@ -315,7 +301,7 @@ func linkRegenerationsTx(ctx context.Context, tx *sql.Tx, objectID, runID, list 
 	return nil
 }
 
-// regenerationWaitTx says, of a temporal object not on node, how it is to
+// RegenerationWaitTx says, of a temporal object not on node, how it is to
 // be had there: a problem (hard) its reader cannot wait out, or what it
 // waits for.
 func RegenerationWaitTx(ctx context.Context, q dbtx.Queryer, objectID, node string) (string, bool, error) {

@@ -14,7 +14,7 @@ import (
 )
 
 // A packed data object is copied to a durable store, the first declared by
-// id with room for it (one copy for now: copyTargetsTx, copyRoomTx), by an
+// id with room for it (one copy for now: CopyTargetsTx, copyRoomTx), by an
 // executor serving that store: copied locally
 // when the pack is on a store of the same node in its namespace, else
 // fetched from the agent of the pack's node (the address its executor
@@ -156,7 +156,7 @@ func storeServerTx(ctx context.Context, q dbtx.Queryer, s machine.Store) (execut
 	return executorInfo{}, false, nil
 }
 
-// copyTargetsTx are the durable stores objects are copied to, in the order
+// CopyTargetsTx are the durable stores objects are copied to, in the order
 // they are taken: the declared durable stores by id but those being moved or
 // drained and those naming an executor that is gone or disabled.
 func CopyTargetsTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store) ([]machine.Store, error) {

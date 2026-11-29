@@ -79,14 +79,14 @@ func landingDeadline(bytes int64) time.Duration {
 	return max(time.Hour, 4*time.Duration(float64(max(bytes, 0))/50e6*float64(time.Second)))
 }
 
-// outputHome is where a run's output directory is: active on a volatile
+// OutputHome is where a run's output directory is: active on a volatile
 // store, with its executor, node and last measured size.
 type OutputHome struct {
 	RunID, StoreID, ExecutorID, NodeID, Root, Path string
 	Bytes                                          int64
 }
 
-// runOutputHomeTx is where runID's output directory is now (its latest
+// RunOutputHomeTx is where runID's output directory is now (its latest
 // active one on a store still declared as it was made); ok is false when it
 // has none.
 func RunOutputHomeTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, runID string) (OutputHome, bool, error) {
@@ -122,7 +122,7 @@ func landingStoreTx(ctx context.Context, q dbtx.Queryer, declared []machine.Stor
 	return machine.Store{}, "", false, nil
 }
 
-// orderOutputMoveTx orders the output directory of a continuation's run
+// OrderOutputMoveTx orders the output directory of a continuation's run
 // moved from home to node to: packed where it is (an output-move object),
 // then brought (a move landing). estimate is the planner's reasons, kept
 // with it. ok is false when node has no volatile store to bring it to.
@@ -425,7 +425,7 @@ func moveDroppedTx(ctx context.Context, tx *sql.Tx, made PackMade, project *stri
 	return dbtx.AppendEvent(ctx, tx, "output_move_done", project, "object", made.ObjectID, nil, map[string]any{"run_id": runID, "store_id": storeID})
 }
 
-// launchStoreTx is the store an attempt's scratch, output and cache go on:
+// LaunchStoreTx is the store an attempt's scratch, output and cache go on:
 // the one its execution names, else the store holding its run's output
 // directory (landed there, or written there by an earlier attempt) when the
 // launching executor serves it, else "" (the executor's first).
@@ -453,7 +453,7 @@ func LaunchStoreTx(ctx context.Context, q dbtx.Queryer, named sql.NullString, ru
 	return "", nil
 }
 
-// reconcileOutputLandings makes the landings of reruns from a checkpoint,
+// ReconcileOutputLandings makes the landings of reruns from a checkpoint,
 // orders brought the ones whose output is packed now, and gives up the ones
 // past their deadline or whose execution ended first.
 func (s *Store) ReconcileOutputLandings(ctx context.Context) error {

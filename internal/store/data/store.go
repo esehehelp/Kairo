@@ -24,8 +24,9 @@ type Orchestration interface {
 	// adopted into it).
 	EnsureProject(ctx context.Context, tx *sql.Tx, name string) (string, error)
 	// RerunTask orders a rerun of the task of scope taskScopeID for
-	// request, as Kairo's own: its execution ordinal.
-	RerunTask(ctx context.Context, tx *sql.Tx, taskScopeID, request string) (int, error)
+	// request, as Kairo's own, to be planned onto node: its execution
+	// ordinal.
+	RerunTask(ctx context.Context, tx *sql.Tx, taskScopeID, request, node string) (int, error)
 }
 
 // Store is the data lifecycle's part of the store.

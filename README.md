@@ -116,7 +116,7 @@ Kairo が持つのは協調の事実です。どの仕事がどの資源を持�
 | `access` | HTTP API とエージェント操作、トークン、TLS、プライベートファイル | `api`, `agentops`, `tlsutil`, `secfile`, `store`（`tokens`） | [認証と TLS](#認証と-tls), [HTTP API](#http-api) |
 | `support` | 決定ロック（decision lock）配下のストアトランザクションとイベントログ、ストアの各部が共有するセンチネルエラー・エポック照合・ホスト宣言の読み出し、設定、環境変数ルール、ID、時刻、外部コマンド、ビルドスタンプ、テスト | `store/dbtx`, `config`, `envspec`, `id`, `instant`, `extcmd`, `buildinfo`, `conformance`, `pgtest` | [データベース](#データベース), [検証とテスト](#検証とテスト) |
 
-`store` パッケージは、ドメインごとのパッケージを組み合わせてできています。いちばん下の `store/dbtx` がトランザクションと各部の共有部品を持ち、その上に `store/provenance`（コードスナップショットとイメージ）、`store/selectors`（Executor セレクタ）、`store/data`（データのライフサイクル）が載ります。`store.Store` は `data.Store` を埋め込んでいるので、API や CLI からは 1 つの Store として見えます。`store/data` は `store` を import せず、プランナーやオーケストレーションへの呼び出しは `data.Orchestration`（プロジェクトスコープの作成と Task の再実行）だけを通ります。
+`store` パッケージは、ドメインごとのパッケージを組み合わせてできています。いちばん下の `store/dbtx` がトランザクションと各部の共有部品を持ち、その上に `store/provenance`（コードスナップショットとイメージ）、`store/selectors`（Executor セレクタ）、`store/data`（データのライフサイクル）が載ります。`store.Store` は `data.Store` を埋め込んでいるので、API や CLI からは 1 つの Store として見えます。`store/data` は `store` を import しません。プランナーやオーケストレーションの関数を呼ぶのは `data.Orchestration`（プロジェクトスコープの作成と、ノードを指定した Task の再実行）だけです。ただし SQL では、ほかの層のテーブル（Execution、Lease、Task など）も読み、チェックポイントの Command は `commands` に直接書きます。
 
 ### Execution のライフサイクル
 

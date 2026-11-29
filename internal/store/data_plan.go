@@ -37,7 +37,7 @@ func selectorNodesTx(ctx context.Context, q queryer, selector string) (map[strin
 
 // pinInputNodeTx plans an execution onto the node of the store it names
 // (spec.Store), else, with inputs, onto the best node for them
-// (inputsNodesTx) that has an executor its labels match, else onto the
+// (data.InputsNodesTx) that has an executor its labels match, else onto the
 // first node that has one (the inputs are brought there), unless its
 // executor selector names a node itself: a node no executor of which the
 // labels match would never take it (issue #17). With no such node anywhere
@@ -115,7 +115,7 @@ func pinInputNodeTx(ctx context.Context, q queryer, project string, spec *Execut
 }
 
 // loadInputsWaits notes, on each candidate with inputs (of ids), why it is
-// not admitted yet for them (inputsWaitTx). A gang's inputs are its rank
+// not admitted yet for them (data.InputsWaitTx). A gang's inputs are its rank
 // 0's, which is not planned onto them: they are not waited for.
 func loadInputsWaits(ctx context.Context, tx *sql.Tx, candidates []*planCandidate, ids []string) error {
 	inputs := map[string]string{}
@@ -196,6 +196,12 @@ func (dataCallbacks) EnsureProject(ctx context.Context, tx *sql.Tx, name string)
 	return scope.ID, err
 }
 
-func (dataCallbacks) RerunTask(ctx context.Context, tx *sql.Tx, taskScopeID, request string) (int, error) {
-	return markTaskRerunTx(ctx, tx, taskScopeID, request, "kairo", nil, "")
+func (dataCallbacks) RerunTask(ctx context.Context, tx *sql.Tx, taskScopeID, request, node string) (int, error) {
+	ordinal, err := markTaskRerunTx(ctx, tx, taskScopeID, request, "kairo", nil, "")
+	if err != nil {
+		return 0, err
+	}
+	// planned onto node (rerunNodeTx)
+	_, err = tx.ExecContext(ctx, `UPDATE orchestration_task_reruns SET node_id=$1 WHERE task_scope_id=$2 AND execution_ordinal=$3`, node, taskScopeID, ordinal)
+	return ordinal, err
 }

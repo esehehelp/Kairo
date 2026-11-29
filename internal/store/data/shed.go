@@ -17,7 +17,7 @@ import (
 // its free bytes as last reported, less the copies being made there or
 // verified there since, plus the copies shed there since (a report is minutes
 // old: without these, every round would see the same shortfall again), fall
-// more than shedMinShort under its reserve_free_bytes, its executor is
+// more than ShedMinShort under its reserve_free_bytes, its executor is
 // ordered to remove copies of objects that have verified, undamaged copies
 // on other durable stores, at their declared roots, on at least
 // minOtherHosts hosts (machine.Host, as replicas count them: the stores of
@@ -74,7 +74,7 @@ func drainFresh(scrub time.Duration) string {
 	return time.Now().UTC().Add(-scrub).Format(time.RFC3339Nano)
 }
 
-// shedMinShort: a shortfall this small is left alone (a pack being made on
+// ShedMinShort: a shortfall this small is left alone (a pack being made on
 // the same filesystem comes and goes).
 var ShedMinShort int64 = 1 << 30
 

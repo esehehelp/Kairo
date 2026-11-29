@@ -66,7 +66,7 @@ type Launch struct {
 	Confine bool `json:"confine,omitempty"`
 	// Store: the volatile store this attempt's scratch, output and cache
 	// directories are to go on: the one its execution names, else the one
-	// of this node holding its run's output directory (launchStoreTx), else
+	// of this node holding its run's output directory (data.LaunchStoreTx), else
 	// "" (the executor's first).
 	Store string `json:"store,omitempty"`
 	// Source: the code snapshot the attempt runs in (sources.go), CWD

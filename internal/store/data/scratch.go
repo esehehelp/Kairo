@@ -24,7 +24,7 @@ import (
 // left untouched. A scratch is deleted only once its executor has claimed it
 // (state deleting, taken only while the declaration says to delete it);
 // until it is settled, a machine declaration under which it would not be
-// deleted is refused (checkScratchBeingDeletedTx), so the declaration cannot
+// deleted is refused (CheckScratchBeingDeletedTx), so the declaration cannot
 // change under a deletion.
 
 // AttemptScratch is an attempt's scratch directory as its executor made it.

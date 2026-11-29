@@ -26,7 +26,7 @@ import (
 // work: the GPUs' gemm throughput; CPU work: the CPU's). It goes to another
 // node only when it is expected to end there sooner by at least moveMinGain
 // (and a tenth of the time it would take where the directory is): the
-// directory is then ordered moved (orderOutputMoveTx), and it waits for it
+// directory is then ordered moved (data.OrderOutputMoveTx), and it waits for it
 // (output_moving), holding what it needs there from when the directory is
 // expected to arrive (from the node it comes from). One move per continuation, one at a time per run; a
 // move needs the agent holding the directory (its executor live). Every

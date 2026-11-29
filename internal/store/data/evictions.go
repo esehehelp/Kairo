@@ -23,7 +23,7 @@ import (
 // durable copy) first, then temporal data (temporal.go: it can be made
 // again by its task), each least recently used first (the later of when it
 // was last handed to an attempt and when it was made or brought). Nothing is evicted that an execution not yet
-// ended, or a task pending or running, names as an input (pinnedSourceTx).
+// ended, or a task pending or running, names as an input (PinnedSourceTx).
 // The executor serving the store claims each (evicting) as it is ordered,
 // deletes it (a temporal directory only if it still holds just what its
 // identity lists) and settles it: evicted, or kept with why (and not

@@ -7,7 +7,7 @@ import (
 	"kairo/internal/store/dbtx"
 )
 
-// handOverRetiredDataTx gives the data work of node's disabled executors to
+// HandOverRetiredDataTx gives the data work of node's disabled executors to
 // the executor that serves its store now (storeServerTx): what Kairo still
 // has to do with what they wrote (pack it, remove its source once copied,
 // pack it again to bring it, keep or settle a scratch, land an output).

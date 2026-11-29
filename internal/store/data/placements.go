@@ -24,7 +24,7 @@ import (
 // fetchRoomTx), by that executor, which checks the pack against its size and sha256 and each
 // file against the pack's file list (object_placements: fetching, then
 // ready). A fetch is ordered for each input an execution waiting on a node
-// lacks there (orderInputFetches), or by kairo data fetch. What is brought
+// lacks there (OrderInputFetches), or by kairo data fetch. What is brought
 // stays: it is read in place by every later execution on that node that
 // names it.
 
@@ -77,7 +77,7 @@ func inputDirOf(root, objectID string) string {
 
 // fetchRoomTx is what each volatile store of stores can still take for a
 // fetch: its free bytes as last reported (usable), less its
-// reserve_free_bytes (at least minFetchHeadroom), its filesystem's growth
+// reserve_free_bytes (at least MinFetchHeadroom), its filesystem's growth
 // (the room what runs there writes into, growth.go) and the pack and
 // unpacked tree of each pending fetch except objectID's own; unknownRoom for
 // one never reported.
@@ -114,11 +114,11 @@ func fetchRoomTx(ctx context.Context, q dbtx.Queryer, stores []machine.Store, ob
 	return room, nil
 }
 
-// fetchMoveAfter: a fetch not ready this long after it was ordered, on a
+// FetchMoveAfter: a fetch not ready this long after it was ordered, on a
 // store without room for it, is moved (moveWaitingFetchesTx).
 const FetchMoveAfter = time.Hour
 
-// minFetchHeadroom is what a fetch leaves free on a store declaring no
+// MinFetchHeadroom is what a fetch leaves free on a store declaring no
 // reserve (the agent's own check: executor/pack.go headroom).
 const MinFetchHeadroom = 1 << 30
 
@@ -211,7 +211,7 @@ func placementStoresTx(ctx context.Context, q dbtx.Queryer, declared []machine.S
 // of the node it serves with the most room, if one has room for it (event
 // fetch_moved): a fetch waiting
 // for room it will not get would keep its execution waiting for good. Only
-// a fetch ordered fetchMoveAfter ago or more is moved: the agent checks the
+// a fetch ordered FetchMoveAfter ago or more is moved: the agent checks the
 // room before it writes anything, but the daemon cannot tell a fetch it
 // refused from one it is writing (that store's free bytes fall as it
 // writes), and one being written is done well within that.
@@ -732,7 +732,7 @@ func (s *Store) RecordFetch(ctx context.Context, made FetchMade) error {
 	return tx.Commit()
 }
 
-// orderInputFetches orders brought, for every execution waiting on a node
+// OrderInputFetches orders brought, for every execution waiting on a node
 // (its executor selector naming one), each input it lacks there that is a
 // packed object.
 func (s *Store) OrderInputFetches(ctx context.Context) error {

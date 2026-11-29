@@ -9,7 +9,7 @@ import (
 	"kairo/internal/store/dbtx"
 )
 
-// importMoveAfter: an import is moved only once it has waited this long, so
+// ImportMoveAfter: an import is moved only once it has waited this long, so
 // one being packed (its store's free space falling as it writes) stays.
 const ImportMoveAfter = 10 * time.Minute
 
@@ -19,7 +19,7 @@ const ImportMoveAfter = 10 * time.Minute
 // node's volatile store with the most room, if one has room (event
 // import_moved): an import waiting for room it does not get keeps what reads
 // it waiting for good (issue #53: 0.3 MB under a 12 GiB reserve). Only one
-// that has waited importMoveAfter moves.
+// that has waited ImportMoveAfter moves.
 func moveStuckImportsTx(ctx context.Context, tx *sql.Tx, executorID string, declared []machine.Store) error {
 	type waiting struct{ objectID, storeID, projectID string }
 	var imports []waiting

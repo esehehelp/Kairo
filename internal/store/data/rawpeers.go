@@ -123,7 +123,7 @@ func (s *Store) AuthorizeRawRead(ctx context.Context, nodeID, sha256, token stri
 	return read, nil
 }
 
-// nodePackAddrTx is the transfer endpoint a node's agent serves (an enabled
+// NodePackAddrTx is the transfer endpoint a node's agent serves (an enabled
 // executor's pack_addr), "" for none.
 func NodePackAddrTx(ctx context.Context, q dbtx.Queryer, nodeID string) (string, error) {
 	var addr string

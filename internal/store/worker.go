@@ -734,7 +734,7 @@ func (s *Store) ReregisterExecutor(ctx context.Context, executorID string, adopt
 // Each is recorded (event executor_undeclared); the ids disabled are
 // returned. The data work of the node's disabled executors (these, and any
 // disabled before) goes to whoever serves their stores now
-// (handOverRetiredDataTx).
+// (data.HandOverRetiredDataTx).
 func (s *Store) UndeclareExecutors(ctx context.Context, nodeID string, declared []string) ([]string, error) {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {

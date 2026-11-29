@@ -18,16 +18,16 @@ import (
 //
 // A released source with a good copy (goodCopyTx) whose store the
 // declaration still makes Kairo's goes back to be deleted (source present
-// again, source_reason releasedPrefix): its deletion order says Released, so
+// again, source_reason ReleasedPrefix): its deletion order says Released, so
 // its executor removes it as any source (through handles, its marker checked,
 // no link followed) without checking it against its pack. Work of an
 // executor disabled since goes to the one serving its store now
-// (handOverRetiredDataTx). One whose store the declaration no longer makes
+// (HandOverRetiredDataTx). One whose store the declaration no longer makes
 // Kairo's, on a node that is retired (disabled), has nothing left that Kairo
 // could delete: it is settled deleted at once. Anything else is refused with
 // why.
 
-// releasedPrefix begins the source_reason of a released source.
+// ReleasedPrefix begins the source_reason of a released source.
 const ReleasedPrefix = "released by "
 
 // ReleaseRequest selects kept sources to release: objects by id, or every

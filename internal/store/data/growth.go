@@ -32,7 +32,7 @@ const growthQuery = `SELECT resource_id,COALESCE(MAX(peak-free_bytes),0)::bigint
 	FROM resource_history h JOIN resource_instances r ON r.id=h.resource_id
 	WHERE r.kind='disk' AND h.sampled_at>$1::timestamptz AND h.free_bytes IS NOT NULL %s) g GROUP BY resource_id`
 
-// diskGrowthsTx is the growth of every disk with history, by resource id.
+// DiskGrowthsTx is the growth of every disk with history, by resource id.
 func DiskGrowthsTx(ctx context.Context, q dbtx.Queryer, at time.Time) (map[string]int64, error) {
 	out := map[string]int64{}
 	err := dbtx.EachRow(ctx, q, fmt.Sprintf(growthQuery, ""), []any{at.Add(-growthWindow).UTC().Format(time.RFC3339Nano)}, func(rows *sql.Rows) error {
@@ -47,7 +47,7 @@ func DiskGrowthsTx(ctx context.Context, q dbtx.Queryer, at time.Time) (map[strin
 	return out, err
 }
 
-// storeGrowthTx is the growth of the filesystem store d is on (0 when that
+// StoreGrowthTx is the growth of the filesystem store d is on (0 when that
 // disk is not known or has no history).
 func StoreGrowthTx(ctx context.Context, q dbtx.Queryer, d machine.Store, at time.Time) (int64, error) {
 	var resourceID string
@@ -67,8 +67,8 @@ func StoreGrowthTx(ctx context.Context, q dbtx.Queryer, d machine.Store, at time
 	return max(growth, 0), err
 }
 
-// leaveFreeTx is what a fetch or a pack onto store d leaves free: its
-// reserve_free_bytes (at least minFetchHeadroom) and its filesystem's
+// LeaveFreeTx is what a fetch or a pack onto store d leaves free: its
+// reserve_free_bytes (at least MinFetchHeadroom) and its filesystem's
 // growth.
 func LeaveFreeTx(ctx context.Context, q dbtx.Queryer, d machine.Store, at time.Time) (int64, error) {
 	growth, err := StoreGrowthTx(ctx, q, d, at)

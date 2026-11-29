@@ -82,5 +82,8 @@ var (
 	ErrReleaseRefused      = data.ErrReleaseRefused
 	ErrStreamPositions     = data.ErrStreamPositions
 	ErrStreamReportRefused = data.ErrStreamReportRefused
-	RunOfSnapshot          = data.RunOfSnapshot
 )
+
+// RunOfSnapshot is the run a snapshot's source id names
+// (data.RunOfSnapshot).
+func RunOfSnapshot(sourceID string) string { return data.RunOfSnapshot(sourceID) }

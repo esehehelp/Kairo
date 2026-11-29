@@ -35,7 +35,7 @@ import (
 // executor's namespace (a launch that finds one not there aborts saying
 // why). While a task that is pending or running, or an execution not yet
 // ended, names an input, the directory it was made in is not deleted once
-// copied (pinnedSourceTx): it is packed and copied as usual and deleted once
+// copied (PinnedSourceTx): it is packed and copied as usual and deleted once
 // no one waits to read it.
 
 // LaunchInput is an input as an attempt is handed it: the directory it is
@@ -105,7 +105,7 @@ func latestRunTx(ctx context.Context, q dbtx.Queryer, projectScopeID, task strin
 	return runID, err
 }
 
-// inputSourceTx is what an input of an execution of a project names now
+// InputSourceTx is what an input of an execution of a project names now
 // (see inputSource).
 func InputSourceTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, projectScopeID string, in datainput.Input) (inputSource, error) {
 	var src inputSource
@@ -252,7 +252,7 @@ func runOutputPlaceTx(ctx context.Context, q dbtx.Queryer, declared []machine.St
 	return p, state == "active" && OutputOwnership(declared, p.node, p.StoreID, root, p.Path, runID) == "", nil
 }
 
-// resolveInputsTx is the inputs of an execution as its attempt on executor
+// ResolveInputsTx is the inputs of an execution as its attempt on executor
 // is handed them: each read where it is on the executor's node, in its
 // namespace, or the problem.
 func ResolveInputsTx(ctx context.Context, q *sql.Tx, executionID, projectScopeID, executorID string, inputsJSON sql.NullString) ([]LaunchInput, error) {
@@ -321,7 +321,7 @@ func sameNamespace(declared []machine.Store, p inputPlace, me executorInfo, exec
 	return true
 }
 
-// inputsNodesTx are the nodes an execution with inputs is best planned
+// InputsNodesTx are the nodes an execution with inputs is best planned
 // onto, best first: those (by id) every input is on, then those any input is
 // on (the first input's first), then the nodes the inputs' data objects were
 // made on.
@@ -375,10 +375,10 @@ func InputsNodesTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store
 	return out, nil
 }
 
-// inputsWaitTx says why an execution with inputs is not admitted yet (""
+// InputsWaitTx says why an execution with inputs is not admitted yet (""
 // when it may be): an input that cannot be had at all, or one not on the
 // node it is planned onto (yet: those that are packed objects are brought
-// there, orderInputFetches).
+// there, OrderInputFetches).
 func InputsWaitTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, projectScopeID, selector, inputsJSON string) (string, error) {
 	inputs, err := decodeInputs(inputsJSON)
 	if err != nil {
@@ -436,7 +436,7 @@ func InputsWaitTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store,
 	return "waiting for its inputs: " + strings.Join(missing, ", "), nil
 }
 
-// pinnedSourceTx says why an object's source is not to be deleted yet (""
+// PinnedSourceTx says why an object's source is not to be deleted yet (""
 // when it may be): a task of its project that is pending or running, or an
 // execution of it not yet ended, names it as an input (its task's latest
 // run's output, its name, or its id).
