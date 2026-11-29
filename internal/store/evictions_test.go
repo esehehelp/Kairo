@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"strings"
 	"testing"
+	"time"
 
 	"kairo/internal/datainput"
 )
@@ -123,6 +124,31 @@ regenerable = true
 	observe(1500)
 	if got := evictions(); len(got) != 0 {
 		t.Fatalf("evicted above the floor: %v", got)
+	}
+	// above the floor, but not with the room what runs there writes into
+	// (450 written in the last hour) and what a fetch is still to bring
+	// (t1, 100) on top: 50 short, the placement goes (issue #48)
+	history(t, store, "node-disk-D:", 30*time.Minute, 1950)
+	history(t, store, "node-disk-D:", 10*time.Minute, 1500)
+	if got := evictions(); len(got) != 0 {
+		t.Fatalf("evicted with room for the growth: %v", got)
+	}
+	if _, err := store.testExec(`INSERT INTO object_placements(object_id,store_id,executor_id,root,path,state,created_at,updated_at) VALUES($1,'d-scratch','win-exec','D:/kairo',$2,'fetching',$3,$3)`,
+		ids["t1"], "D:/kairo/inputs/"+ids["t1"], now()); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(evictions(), ","); got != "placement:dur" {
+		t.Fatalf("evictions for a fetch on top of the growth: %s", got)
+	}
+	// (as it was, for what follows)
+	if _, err := store.testExec(`DELETE FROM object_placements WHERE state='fetching'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`UPDATE object_placements SET state='ready' WHERE object_id=$1`, ids["dur"]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`DELETE FROM resource_history`); err != nil {
+		t.Fatal(err)
 	}
 	// 340 short: the placement (50), then t3 (300; t2 is read, t1 read lately).
 	observe(660)

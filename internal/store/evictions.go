@@ -13,7 +13,11 @@ import (
 
 // Evicting: a volatile store whose free space, as its executor last
 // reported it, is below its floor (its declared reserve_free_bytes, else a
-// tenth of its total) has things evicted until it would be above it: what
+// tenth of its total), with the room what runs on its filesystem writes
+// into (its growth, growth.go) and what the fetches ordered to it are still
+// to bring on top (issue #48: a fetch makes its room by evicting, it does
+// not take the room a running attempt writes into), has things evicted
+// until it would be above it: what
 // was brought there (placements.go: it can be brought again from its
 // durable copy) first, then temporal data (temporal.go: it can be made
 // again by its task), each least recently used first (the later of when it
@@ -22,7 +26,8 @@ import (
 // The executor serving the store claims each (evicting) as it is ordered,
 // deletes it (a temporal directory only if it still holds just what its
 // identity lists) and settles it: evicted, or kept with why (and not
-// ordered again for evictRetryAfter).
+// ordered again for evictRetryAfter; a raw file kept because an attempt
+// still reads it, too, so that the next round goes on to others).
 
 // evictRetryAfter is how long a temporal object kept instead of evicted is
 // not ordered evicted again.
@@ -115,7 +120,16 @@ func (s *Store) EvictionsToMake(ctx context.Context, executorID string) ([]Evict
 		if err != nil {
 			return nil, err
 		}
-		need := evictionFloor(d, total.Int64) - free.Int64
+		growth, err := storeGrowthTx(ctx, tx, d, time.Now())
+		if err != nil {
+			return nil, err
+		}
+		var fetching int64
+		if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(COALESCE(d.pack_bytes,0)+COALESCE(d.content_bytes,0)),0)::bigint FROM object_placements p JOIN data_objects d ON d.id=p.object_id
+			WHERE p.store_id=$1 AND p.root=$2 AND p.state='fetching'`, d.ID, d.Root).Scan(&fetching); err != nil {
+			return nil, err
+		}
+		need := evictionFloor(d, total.Int64) + growth + fetching - free.Int64
 		for _, o := range claimed {
 			need -= o.Bytes
 		}
@@ -264,12 +278,18 @@ func evictionsOnStoreTx(ctx context.Context, tx *sql.Tx, d machine.Store, execut
 	if claimed {
 		rawState = "evicting"
 	}
-	err = eachRow(ctx, tx, `SELECT sha256,bytes,last_used_at,created_at FROM raw_placements WHERE store_id=$1 AND root=$2 AND executor_id=$3 AND state=$4`,
+	err = eachRow(ctx, tx, `SELECT sha256,bytes,last_used_at,created_at,kept_at FROM raw_placements WHERE store_id=$1 AND root=$2 AND executor_id=$3 AND state=$4`,
 		[]any{d.ID, d.Root, executorID, rawState}, func(rows *sql.Rows) error {
 			c := candidate{order: EvictionOrder{Kind: EvictRaw, StoreID: d.ID, Root: d.Root}}
 			var last string
-			if err := rows.Scan(&c.order.ObjectID, &c.order.Bytes, &last, &c.created); err != nil {
+			var kept sql.NullString
+			if err := rows.Scan(&c.order.ObjectID, &c.order.Bytes, &last, &c.created, &kept); err != nil {
 				return err
+			}
+			if !claimed && kept.Valid {
+				if at, err := time.Parse(time.RFC3339Nano, kept.String); err != nil || at.After(heldSince) {
+					return nil // kept lately: an attempt still reads it
+				}
 			}
 			c.lastUsed = sql.NullString{String: last, Valid: true}
 			raws = append(raws, c)
@@ -324,7 +344,7 @@ func (s *Store) SettleEviction(ctx context.Context, settled EvictionSettled) err
 		if settled.Evicted {
 			_, err = tx.ExecContext(ctx, `DELETE FROM raw_placements WHERE store_id=$1 AND sha256=$2`, settled.StoreID, settled.ObjectID)
 		} else {
-			_, err = tx.ExecContext(ctx, `UPDATE raw_placements SET state='ready',last_used_at=$1 WHERE store_id=$2 AND sha256=$3`, t, settled.StoreID, settled.ObjectID)
+			_, err = tx.ExecContext(ctx, `UPDATE raw_placements SET state='ready',kept_at=$1 WHERE store_id=$2 AND sha256=$3`, t, settled.StoreID, settled.ObjectID)
 		}
 	case EvictPlacement:
 		var executorID, state string

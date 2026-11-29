@@ -40,13 +40,32 @@ func (e *storeWorker) makeEvictions() {
 	e.startRound(&e.evictions, evictInterval, evictRoundTimeout, e.evictDue)
 }
 
+// evictAsksPerRound is how many times a round asks for evictions again when
+// it kept some it was ordered (a raw file an attempt still reads): the daemon
+// does not order those again for a while, so the next ask goes on to others
+// (issue #48).
+const evictAsksPerRound = 8
+
 // evictDue evicts every object the daemon orders from a usable volatile
-// store this executor serves at the ordered root, and settles each.
+// store this executor serves at the ordered root, and settles each; while
+// it keeps some, it asks again, up to evictAsksPerRound times.
 func (e *storeWorker) evictDue(ctx context.Context) {
+	kept := map[string]bool{}
+	for range evictAsksPerRound {
+		if e.evictOrdered(ctx, kept) == 0 || ctx.Err() != nil {
+			return
+		}
+	}
+}
+
+// evictOrdered evicts what the daemon orders now, but what this round kept
+// already (a daemon from before #48 orders it again at once); how many more
+// it kept.
+func (e *storeWorker) evictOrdered(ctx context.Context, keptBefore map[string]bool) (kept int) {
 	orders, err := e.Store.EvictionsToMake(ctx, e.ID)
 	if err != nil {
 		e.roundProblem(&e.evictions, "", "evictions to make not read", err)
-		return
+		return 0
 	}
 	e.roundProblem(&e.evictions, "", "", nil)
 	served := map[string]servedStore{}
@@ -55,7 +74,7 @@ func (e *storeWorker) evictDue(ctx context.Context) {
 	}
 	for _, o := range orders {
 		s, ok := served[o.StoreID]
-		if !ok || !s.usable || s.decl.Class != machine.StoreVolatile || s.decl.Root != o.Root || !e.due(&e.evictions, o.ObjectID) {
+		if !ok || !s.usable || s.decl.Class != machine.StoreVolatile || s.decl.Root != o.Root || keptBefore[o.Kind+":"+o.ObjectID] || !e.due(&e.evictions, o.ObjectID) {
 			continue
 		}
 		if _, isLocal := s.fs.(localStoreFS); !isLocal {
@@ -85,11 +104,14 @@ func (e *storeWorker) evictDue(ctx context.Context) {
 		}
 		e.roundProblem(&e.evictions, o.ObjectID, "", nil)
 		if !settled.Evicted {
+			kept++
+			keptBefore[o.Kind+":"+o.ObjectID] = true
 			e.Logger.Warn("kept instead of evicted", "object_id", o.ObjectID, "kind", o.Kind, "store_id", o.StoreID, "reason", settled.Reason)
 			continue
 		}
 		e.Logger.Info("evicted for room", "object_id", o.ObjectID, "kind", o.Kind, "store_id", o.StoreID, "bytes", o.Bytes)
 	}
+	return kept
 }
 
 // evictTemporal deletes a temporal object's directory (see above), then its

@@ -122,6 +122,9 @@ type planCapacity struct {
 	// is placed does not take the node under it and is not suspended at
 	// once for its owner
 	floor int64
+	// growth: of a disk, the room what runs on it writes into (growth.go):
+	// a disk reservation is admitted only above it
+	growth int64
 }
 
 type planLease struct {
@@ -453,6 +456,10 @@ func (m *planModel) loadExecutors(ctx context.Context, tx *sql.Tx, callerID stri
 }
 
 func (m *planModel) loadResources(ctx context.Context, tx *sql.Tx) error {
+	growths, err := diskGrowthsTx(ctx, tx, m.stamp)
+	if err != nil {
+		return err
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT ri.id,ri.node_id,ri.kind,ri.stable_identity,o.valid_until,o.total_bytes,o.free_bytes,
 		ri.kind<>'gpu' OR `+declaredGPUFilter+`,CASE WHEN ri.kind='ram' THEN o.evidence_json END
 		FROM resource_instances ri
@@ -494,7 +501,7 @@ func (m *planModel) loadResources(ctx context.Context, tx *sql.Tx) error {
 		if _, seen := m.capacity[key]; seen || !fresh {
 			continue
 		}
-		row := planCapacity{resourceID: resourceID, total: total, free: free}
+		row := planCapacity{resourceID: resourceID, total: total, free: free, growth: growths[resourceID]}
 		if evidence.Valid {
 			var e struct {
 				FloorBytes int64 `json:"floor_bytes"`
@@ -983,7 +990,7 @@ func (m *planModel) fit(node string, demand planDemand, ov planOverlay, freed fu
 		available -= ov.capacity[key]
 		floor := int64(0)
 		if c.kind == "disk" {
-			floor = max(c.minFreeAfter, m.watermark(row))
+			floor = max(c.minFreeAfter, m.watermark(row)) + row.growth
 		}
 		if available-c.quantity >= floor {
 			f.capacity = append(f.capacity, planCapacityChoice{resourceID: row.resourceID, key: key, quantity: c.quantity})
@@ -997,6 +1004,8 @@ func (m *planModel) fit(node string, demand planDemand, ov planOverlay, freed fu
 			f.fail("insufficient_cpu", fmt.Sprintf("%s: %s CPU needed, %s free", node, formatMillis(c.quantity), formatMillis(have)), false)
 		} else if c.kind == "ram" && row.floor > 0 {
 			f.fail("insufficient_ram", fmt.Sprintf("%s: %s ram needed, %s free (%s kept free on the node)", node, formatBytes(c.quantity), formatBytes(have), formatBytes(row.floor)), false)
+		} else if c.kind == "disk" && row.growth > 0 {
+			f.fail("insufficient_disk", fmt.Sprintf("%s: %s %s needed, %s free (%s kept free for what runs there: its writes in the last hour)", node, formatBytes(c.quantity), name, formatBytes(have), formatBytes(row.growth)), false)
 		} else {
 			f.fail("insufficient_"+c.kind, fmt.Sprintf("%s: %s %s needed, %s free", node, formatBytes(c.quantity), name, formatBytes(have)), false)
 		}

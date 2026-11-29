@@ -65,8 +65,8 @@ func (e *storeWorker) landOne(ctx context.Context, s servedStore, o store.FetchO
 	name := landingPrefix + o.RunID
 	packName, listName := name+packSuffix, name+packSuffix+manifestSuffix
 	needed := fetchBytesNeeded(dir, packName, o)
-	if free := freeOn(ctx, s); free >= 0 && free-needed < headroom(s) {
-		return made, fmt.Errorf("%d bytes free on %s, %d to bring, %d to leave free", free, s.decl.ID, needed, headroom(s))
+	if free := freeOn(ctx, s); free >= 0 && free-needed < headroom(s, o.LeaveFree) {
+		return made, fmt.Errorf("%d bytes free on %s, %d to bring, %d to leave free", free, s.decl.ID, needed, headroom(s, o.LeaveFree))
 	}
 	copyOrder := store.CopyOrder{ObjectID: o.ObjectID, PackBytes: o.PackBytes, PackSHA256: o.PackSHA256, ManifestSHA256: o.ManifestSHA256, Source: o.Source}
 	if err = e.fetchAs(ctx, copyOrder, served, dir, o.ObjectID+packSuffix, o.ObjectID+packSuffix+manifestSuffix, packName, listName); err != nil {

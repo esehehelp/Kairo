@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"time"
 
 	"kairo/internal/id"
 	"kairo/internal/machine"
@@ -63,6 +64,10 @@ type PackOrder struct {
 	// Since: a run snapshot (runsnapshots.go) holds the files of its run's
 	// output directory changed after this time (RFC 3339; "" every file).
 	Since string `json:"since,omitempty"`
+	// LeaveFree is what the pack leaves free on its store's filesystem:
+	// the store's reserve and the room what runs there writes into
+	// (growth.go).
+	LeaveFree int64 `json:"leave_free,omitempty"`
 }
 
 // PackMade is a pack an executor made for an object: where (the pack and its
@@ -328,6 +333,24 @@ func (s *Store) PacksToMake(ctx context.Context, executorID string) ([]PackOrder
 				return nil, err
 			}
 		}
+	}
+	// what each pack leaves free on its store's filesystem (growth.go)
+	leave := map[string]int64{}
+	byID := map[string]machine.Store{}
+	for _, d := range declared {
+		byID[d.ID] = d
+	}
+	for i := range out {
+		d, ok := byID[out[i].StoreID]
+		if !ok {
+			continue
+		}
+		if _, ok := leave[d.ID]; !ok {
+			if leave[d.ID], err = leaveFreeTx(ctx, tx, d, time.Now()); err != nil {
+				return nil, err
+			}
+		}
+		out[i].LeaveFree = leave[d.ID]
 	}
 	return out, tx.Commit()
 }

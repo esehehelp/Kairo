@@ -18,12 +18,22 @@ type fakeEvictions struct {
 	*fakeCopies
 	emu       sync.Mutex
 	evictions []store.EvictionOrder
-	settled   []store.EvictionSettled
+	// then: what is ordered once something was kept (the daemon holds what
+	// was kept and orders others)
+	then    []store.EvictionOrder
+	settled []store.EvictionSettled
+	asked   int
 }
 
 func (f *fakeEvictions) EvictionsToMake(context.Context, string) ([]store.EvictionOrder, error) {
 	f.emu.Lock()
 	defer f.emu.Unlock()
+	f.asked++
+	for _, s := range f.settled {
+		if !s.Evicted && f.then != nil {
+			return append([]store.EvictionOrder(nil), f.then...), nil
+		}
+	}
 	return append([]store.EvictionOrder(nil), f.evictions...), nil
 }
 
@@ -100,6 +110,12 @@ func TestEvictionsDeleteWhatCanBeHadAgain(t *testing.T) {
 	e.storeWork().evictDue(ctx)
 	if got := settled(); got != "obj_1:kept,obj_2:kept" {
 		t.Fatalf("settled %s", got)
+	}
+	// what was kept, the round asks again: once for what the daemon orders
+	// then (issue #48: not the same held files every round); what it kept
+	// already it leaves (a daemon from before orders it again at once)
+	if fake.asked != 2 {
+		t.Fatalf("asked %d times in a round that kept some", fake.asked)
 	}
 	if !exists(filepath.Join(output, "shard.bin")) || !exists(filepath.Join(imported, "added.txt")) || !exists(filepath.Join(volatile, packsDirName, "obj_2"+packSuffix+manifestSuffix)) {
 		t.Fatal("a kept directory, or its identity, went")

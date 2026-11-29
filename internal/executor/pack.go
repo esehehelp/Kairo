@@ -772,8 +772,8 @@ func (e *storeWorker) packDue(ctx context.Context) {
 			continue
 		}
 		if o.Bytes != nil {
-			if _, free, err := s.fs.Usage(ctx, s.decl.Root); err == nil && free-*o.Bytes < headroom(s) {
-				e.packProblem(o.ObjectID, "not packed", fmt.Errorf("%d bytes free on %s, %d to pack, %d to leave free", free, s.decl.ID, *o.Bytes, headroom(s)))
+			if _, free, err := s.fs.Usage(ctx, s.decl.Root); err == nil && free-*o.Bytes < headroom(s, o.LeaveFree) {
+				e.packProblem(o.ObjectID, "not packed", fmt.Errorf("%d bytes free on %s, %d to pack, %d to leave free", free, s.decl.ID, *o.Bytes, headroom(s, o.LeaveFree)))
 				continue
 			}
 		}
@@ -816,14 +816,16 @@ func (e *storeWorker) packDue(ctx context.Context) {
 const minHeadroom = 1 << 30
 
 // headroom is the free space a pack or a fetch must leave on its store's
-// filesystem: the store's reserve_free_bytes, else minHeadroom. What else is
-// on that filesystem (a running attempt's checkpoints, the system) must not
-// find it full because Kairo packed or brought something there.
-func headroom(s servedStore) int64 {
+// filesystem: what its order says (leave, the store's reserve and the room
+// what runs there writes into, store/growth.go), at least the store's
+// reserve_free_bytes, else minHeadroom. What else is on that filesystem (a
+// running attempt's checkpoints, the system) must not find it full because
+// Kairo packed or brought something there.
+func headroom(s servedStore, leave int64) int64 {
 	if s.decl.ReserveFreeBytes > 0 {
-		return s.decl.ReserveFreeBytes
+		return max(s.decl.ReserveFreeBytes, leave)
 	}
-	return minHeadroom
+	return max(minHeadroom, leave)
 }
 
 func (e *storeWorker) packImport(ctx context.Context, o store.PackOrder, s servedStore, served bool) {
@@ -833,8 +835,8 @@ func (e *storeWorker) packImport(ctx context.Context, o store.PackOrder, s serve
 	size, err := s.fs.Size(ctx, o.Path)
 	if err == nil {
 		var free int64
-		if _, free, err = s.fs.Usage(ctx, s.decl.Root); err == nil && free-size < headroom(s) {
-			err = fmt.Errorf("%d bytes free on %s, %d to pack, %d to leave free", free, s.decl.ID, size, headroom(s))
+		if _, free, err = s.fs.Usage(ctx, s.decl.Root); err == nil && free-size < headroom(s, o.LeaveFree) {
+			err = fmt.Errorf("%d bytes free on %s, %d to pack, %d to leave free", free, s.decl.ID, size, headroom(s, o.LeaveFree))
 		}
 	}
 	started := time.Now()

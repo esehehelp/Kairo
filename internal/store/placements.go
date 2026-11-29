@@ -43,6 +43,9 @@ type FetchOrder struct {
 	// (outputlandings.go): unpacked as <root>/outputs/<run id> with its
 	// marker, not as an input.
 	RunID string `json:"run_id,omitempty"`
+	// LeaveFree is what the fetch leaves free on the store's filesystem:
+	// its reserve and the room what runs there writes into (growth.go).
+	LeaveFree int64 `json:"leave_free,omitempty"`
 }
 
 // FetchMade is an object an executor brought: where it is unpacked and the
@@ -72,9 +75,10 @@ func inputDirOf(root, objectID string) string {
 
 // fetchRoomTx is what each volatile store of stores can still take for a
 // fetch: its free bytes as last reported (usable), less its
-// reserve_free_bytes (at least minFetchHeadroom) and the pack and unpacked
-// tree of each pending fetch except objectID's own; unknownRoom for one
-// never reported.
+// reserve_free_bytes (at least minFetchHeadroom), its filesystem's growth
+// (the room what runs there writes into, growth.go) and the pack and
+// unpacked tree of each pending fetch except objectID's own; unknownRoom for
+// one never reported.
 func fetchRoomTx(ctx context.Context, q queryer, stores []machine.Store, objectID string) (map[string]int64, error) {
 	room := map[string]int64{}
 	for _, s := range stores {
@@ -99,11 +103,11 @@ func fetchRoomTx(ctx context.Context, q queryer, stores []machine.Store, objectI
 			WHERE p.store_id=$1 AND p.state='fetching' AND p.object_id<>$2`, s.ID, objectID).Scan(&fetching); err != nil {
 			return nil, err
 		}
-		reserve := s.ReserveFreeBytes
-		if reserve < minFetchHeadroom {
-			reserve = minFetchHeadroom
+		leave, err := leaveFreeTx(ctx, q, s, time.Now())
+		if err != nil {
+			return nil, err
 		}
-		room[s.ID] = free.Int64 - reserve - fetching
+		room[s.ID] = free.Int64 - leave - fetching
 	}
 	return room, nil
 }
@@ -573,10 +577,18 @@ func (s *Store) FetchesToMake(ctx context.Context, executorID string) ([]FetchOr
 	}
 	expires := time.Now().UTC().Add(fetchTokenLife).Format(time.RFC3339Nano)
 	out := []FetchOrder{}
+	leave := map[string]int64{}
 	for _, x := range rows {
-		if d, ok := byID[x.order.StoreID]; !ok || d.Class != machine.StoreVolatile || d.Root != x.order.Root || !me.serves(d, executorID) {
+		d, ok := byID[x.order.StoreID]
+		if !ok || d.Class != machine.StoreVolatile || d.Root != x.order.Root || !me.serves(d, executorID) {
 			continue // brought only to the store as it is still declared, by an executor serving it
 		}
+		if _, ok := leave[d.ID]; !ok {
+			if leave[d.ID], err = leaveFreeTx(ctx, tx, d, time.Now()); err != nil {
+				return nil, err
+			}
+		}
+		x.order.LeaveFree = leave[d.ID]
 		var local, remote []source
 		type copyRow struct{ storeID, root, month, copier string }
 		var copyRows []copyRow
