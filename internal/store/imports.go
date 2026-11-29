@@ -340,14 +340,14 @@ type DataObject struct {
 	RegenerationProblem *string `json:"regeneration_problem,omitempty"`
 	// PackProblem: why it is not packed yet, as the executor to pack it
 	// last said (issue #53).
-	PackProblem *string `json:"pack_problem,omitempty"`
-	Files               *int64  `json:"files,omitempty"`
-	ContentBytes        *int64  `json:"content_bytes,omitempty"`
-	PackBytes           *int64  `json:"pack_bytes,omitempty"`
-	Copies              int     `json:"copies"`
-	CopyPath            *string `json:"copy_path,omitempty"`
-	CreatedAt           string  `json:"created_at"`
-	PackedAt            *string `json:"packed_at,omitempty"`
+	PackProblem  *string `json:"pack_problem,omitempty"`
+	Files        *int64  `json:"files,omitempty"`
+	ContentBytes *int64  `json:"content_bytes,omitempty"`
+	PackBytes    *int64  `json:"pack_bytes,omitempty"`
+	Copies       int     `json:"copies"`
+	CopyPath     *string `json:"copy_path,omitempty"`
+	CreatedAt    string  `json:"created_at"`
+	PackedAt     *string `json:"packed_at,omitempty"`
 }
 
 // DataObjectFilter narrows kairo data list. Task and Execution select run
