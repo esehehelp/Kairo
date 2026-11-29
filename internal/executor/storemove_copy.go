@@ -142,6 +142,12 @@ func copyTree(from, partial string, c *storeCopy) error {
 				return fmt.Errorf("%s: %w", rel, err)
 			}
 			files[rel] = info.Size()
+		case d.Type()&fs.ModeIrregular != 0:
+			// a WSL symbolic link (Go takes it for an irregular file) as
+			// the same link: a venv without its bin/python is broken
+			if _, err := copyLXLink(longPath(p), longPath(dst)); err != nil {
+				return fmt.Errorf("%s: %w", rel, err)
+			}
 		}
 		// anything else (a socket, a pipe, a junction) holds nothing to copy
 		return nil

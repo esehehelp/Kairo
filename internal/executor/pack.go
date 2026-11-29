@@ -332,9 +332,14 @@ func packInto(ctx context.Context, r *os.Root, root string, sr *os.Root, src str
 
 // symlinkTarget is what the symbolic link rel under src points at, as it
 // says (never resolved); false for a link of another kind (a junction or
-// other reparse point) or one that cannot be read.
+// other reparse point) or one that cannot be read. A WSL symbolic link (a
+// Linux container's, on NTFS) is one too, though Go takes it for an
+// irregular file: a venv's bin/python, uv's cache entries.
 func symlinkTarget(src *os.Root, rel string, info fs.FileInfo) (string, bool) {
 	if info.Mode()&os.ModeSymlink == 0 {
+		if info.Mode()&os.ModeIrregular != 0 {
+			return lxSymlinkTarget(src, rel)
+		}
 		return "", false
 	}
 	target, err := src.Readlink(filepath.FromSlash(rel))
