@@ -210,4 +210,17 @@ func TestAGonePackOfAStoreBeingMovedIsHandedOutAndFreesTheMove(t *testing.T) {
 	if s := storeOf(t, store, "d-scratch"); s.MoveWait != "" {
 		t.Fatalf("the move still waits: %q", s.MoveWait)
 	}
+	// a temporal output there being packed for a move to another node: the
+	// move waits for that pack too, which is handed out (pve0, 2026-11-29)
+	insertPacked(t, store, "obj_tmp", "executor", "d-scratch", "D:/kairo", strings.Repeat("cd", 32))
+	if _, err := store.testExec(`UPDATE data_objects SET lifecycle='temporal',source_state='present',transfer_state='packing',source_path='D:/kairo/outputs/obj_tmp' WHERE id='obj_tmp'`); err != nil {
+		t.Fatal(err)
+	}
+	if s := storeOf(t, store, "d-scratch"); !strings.Contains(s.MoveWait, "packed for transfer") {
+		t.Fatalf("the move does not wait for the transfer pack: %q", s.MoveWait)
+	}
+	orders, err = store.PacksToMake(ctx, "executor")
+	if err != nil || len(orders) != 1 || orders[0].ObjectID != "obj_tmp" || !orders[0].Transfer || orders[0].Root != "D:/kairo" {
+		t.Fatalf("transfer orders while moved %+v %v", orders, err)
+	}
 }

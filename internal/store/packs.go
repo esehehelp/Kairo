@@ -306,7 +306,11 @@ func (s *Store) PacksToMake(ctx context.Context, executorID string) ([]PackOrder
 				keepSource[o.ObjectID] = true
 			}
 		}
-		if o.Transfer && sourceOwnership(declared, o.Kind, nodeID, o.StoreID, o.Root, o.Path, o.SourceID) != "" {
+		// a pack for a move of an output at the old root of a store being
+		// moved is handed out too: the store's move waits for it, and its
+		// executor makes it there while the move waits (as a first pack)
+		moving := (o.Kind == ObjectOutput || o.Kind == ObjectScratch) && movingFrom[o.StoreID] != "" && movingFrom[o.StoreID] == machine.StoreRootKey(o.Root)
+		if o.Transfer && !moving && sourceOwnership(declared, o.Kind, nodeID, o.StoreID, o.Root, o.Path, o.SourceID) != "" {
 			return nil
 		}
 		if bytes.Valid {
