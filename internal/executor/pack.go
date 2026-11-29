@@ -968,5 +968,25 @@ func (nopWriteCloser) Close() error { return nil }
 
 // packProblem is roundProblem for packing.
 func (e *storeWorker) packProblem(objectID, message string, err error) {
+	e.mu.Lock()
+	before := e.packs.problems[objectID]
+	e.mu.Unlock()
 	e.roundProblem(&e.packs, objectID, message, err)
+	if objectID == "" {
+		return
+	}
+	// the daemon is told when it changes, for kairo data list and the
+	// wait of a task reading the object (issue #53)
+	now := ""
+	if message != "" {
+		now = message + ": " + err.Error()
+	}
+	if now == before {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), scratchCallTimeout)
+	defer cancel()
+	if rerr := e.Store.RecordPackProblem(ctx, e.ID, objectID, now); rerr != nil {
+		e.Logger.Warn("pack problem not recorded", "object_id", objectID, "error", rerr)
+	}
 }

@@ -185,6 +185,13 @@ func (s *Server) agentOps() []agentOp {
 			func(ctx context.Context, b agentops.AbandonPackRequest) (agentops.OK, error) {
 				return recorded(s.Store.AbandonPack(ctx, b.ExecutorID, b.ObjectID, b.Reason))
 			}),
+		handle(s, agentops.PackProblem,
+			func(ctx context.Context, b agentops.PackProblemRequest) (string, error) {
+				return s.Store.ExecutorNode(ctx, b.ExecutorID)
+			},
+			func(ctx context.Context, b agentops.PackProblemRequest) (agentops.OK, error) {
+				return recorded(s.Store.RecordPackProblem(ctx, b.ExecutorID, b.ObjectID, b.Problem))
+			}),
 		handle(s, agentops.InPlaceSources, byExecutor,
 			func(ctx context.Context, b agentops.ExecutorRequest) (agentops.InPlaceSourcesAnswer, error) {
 				sources, err := s.Store.InPlaceSources(ctx, b.ExecutorID)

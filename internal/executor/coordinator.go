@@ -55,6 +55,9 @@ type Coordinator interface {
 	RecordCoverage(ctx context.Context, executorID, objectID, storeID, outputID string, covered bool) error
 	// AbandonPack: the source of an import to pack is gone.
 	AbandonPack(ctx context.Context, executorID, objectID, reason string) error
+	// RecordPackProblem: why an object to pack is not packed yet ("" once
+	// it is, or the problem is gone; issue #53).
+	RecordPackProblem(ctx context.Context, executorID, objectID, problem string) error
 	// ClaimShed: a copy of a store below its reserve (or of a dropped
 	// object) is about to be removed.
 	ClaimShed(ctx context.Context, executorID, objectID, storeID string) error

@@ -112,6 +112,8 @@ type fakeDrops struct {
 	made []store.PackMade
 }
 
+func (f *fakeDrops) RecordPackProblem(context.Context, string, string, string) error { return nil }
+
 func (f *fakeDrops) RecordPack(_ context.Context, made store.PackMade) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

@@ -378,6 +378,10 @@ func (s *Store) RecordPack(ctx context.Context, made PackMade) error {
 	if executorID != made.ExecutorID {
 		return fmt.Errorf("object %s is executor %s's to pack, not %s's", made.ObjectID, executorID, made.ExecutorID)
 	}
+	// packed: why it was not is gone
+	if _, err = tx.ExecContext(ctx, `UPDATE data_objects SET pack_problem=NULL,pack_problem_at=NULL WHERE id=$1 AND pack_problem IS NOT NULL`, made.ObjectID); err != nil {
+		return err
+	}
 	if made.Transfer || made.Dropped {
 		return recordTransferTx(ctx, tx, made, root, projectID)
 	}
@@ -437,3 +441,27 @@ func (s *Store) RecordPack(ctx context.Context, made PackMade) error {
 }
 
 var sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// RecordPackProblem keeps why executorID has not packed objectID yet, as it
+// says (issue #53: kairo data list and the wait of a task reading it show
+// it); "" clears it. An object no longer that executor's to pack (moved to
+// another store since) is left as it is.
+func (s *Store) RecordPackProblem(ctx context.Context, executorID, objectID, problem string) error {
+	if len(problem) > 1000 {
+		problem = problem[:1000]
+	}
+	_, err := s.exec(ctx, `UPDATE data_objects SET pack_problem=NULLIF($1,''),pack_problem_at=CASE WHEN $1='' THEN NULL ELSE $2 END WHERE id=$3 AND executor_id=$4`,
+		problem, now(), objectID, executorID)
+	return err
+}
+
+// packProblemTx is why objectID is not packed yet, as its executor last said
+// ("" for nothing said).
+func packProblemTx(ctx context.Context, q queryer, objectID string) (string, error) {
+	var problem sql.NullString
+	err := q.QueryRowContext(ctx, `SELECT pack_problem FROM data_objects WHERE id=$1`, objectID).Scan(&problem)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return problem.String, err
+}

@@ -505,6 +505,11 @@ func inputsWaitTx(ctx context.Context, q queryer, declared []machine.Store, proj
 			if why, brought, err := transferWaitTx(ctx, q, src.objectID, node); err != nil {
 				return "", err
 			} else if brought {
+				if problem, err := packProblemTx(ctx, q, src.objectID); err != nil {
+					return "", err
+				} else if problem != "" {
+					why += "; not packed yet: " + problem
+				}
 				missing = append(missing, in.Name+" ("+why+")")
 				continue
 			}
@@ -519,7 +524,13 @@ func inputsWaitTx(ctx context.Context, q queryer, declared []machine.Store, proj
 		case node != "" && !src.on(node) && src.temporal:
 			missing = append(missing, in.Name+" (temporal data, not identified yet)")
 		case node != "" && !src.on(node) && !src.packed:
-			missing = append(missing, in.Name+" (brought to "+node+" once packed)")
+			why := "brought to " + node + " once packed"
+			if problem, err := packProblemTx(ctx, q, src.objectID); err != nil {
+				return "", err
+			} else if problem != "" {
+				why += "; not packed yet: " + problem
+			}
+			missing = append(missing, in.Name+" ("+why+")")
 		case node != "" && !src.on(node):
 			missing = append(missing, in.Name+" (being brought to "+node+")")
 		}

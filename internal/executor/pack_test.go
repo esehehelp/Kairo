@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -327,6 +328,18 @@ type fakePacks struct {
 	orders    []store.PackOrder
 	made      []store.PackMade
 	abandoned []string
+	// problems: why each object is not packed, as last said
+	problems map[string]string
+}
+
+func (f *fakePacks) RecordPackProblem(_ context.Context, _, objectID, problem string) error {
+	f.pmu.Lock()
+	defer f.pmu.Unlock()
+	if f.problems == nil {
+		f.problems = map[string]string{}
+	}
+	f.problems[objectID] = problem
+	return nil
 }
 
 func (f *fakePacks) AbandonPack(_ context.Context, _, objectID, _ string) error {
@@ -387,6 +400,22 @@ func TestPackRoundPacksWhatIsOrdered(t *testing.T) {
 	}
 	if entries := unpack(t, scr.PackPath); len(entries) != 1 || entries["core"] != "dump" {
 		t.Fatalf("scratch packed: %v", entries)
+	}
+	// one without room for what it is to leave free: why goes to the
+	// daemon, and is cleared once it is packed (issue #53)
+	if _, err := (localStoreFS{}).CreateKind(ctx, root, kindOutput, "exe_2"); err != nil {
+		t.Fatal(err)
+	}
+	one := int64(1)
+	fake.orders = []store.PackOrder{{ObjectID: "obj_room", Kind: store.ObjectOutput, SourceID: "exe_2", StoreID: "c-scratch", Root: root, Bytes: &one, LeaveFree: math.MaxInt64 / 2}}
+	e.storeWork().packDue(ctx)
+	if p := fake.problems["obj_room"]; !strings.Contains(p, "to leave free") {
+		t.Fatalf("problem told: %q", p)
+	}
+	fake.orders[0].LeaveFree = 0
+	e.storeWork().packDue(ctx)
+	if p, told := fake.problems["obj_room"]; !told || p != "" {
+		t.Fatalf("problem once packed: %q %v", p, told)
 	}
 }
 

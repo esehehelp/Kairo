@@ -1652,6 +1652,7 @@ durable store が保管するのは、作り直せないもの（学習の結果
 `kairo data list [--project P] [--kind output|scratch|import] [--task NAME] [--execution ID] [--limit N] [--json]`（`GET /api/data/objects`、レスポンス `{"objects": [...]}`、新しい順、デフォルト 200 件）でデータオブジェクトを確認できます。
 
 - **表示内容**: 種別（kind）、プロジェクト、名前、ノード、状態（`packing`、`packed`、`abandoned`）、ファイル数、コンテンツおよび pack のバイト数、検証済みコピー数（およびそのうち 1 つのパス）、ソースの状態（`present`、`deleting`、`deleted`、`kept`、`evicting`、`evicted` とその理由）。
+- **まだ pack されていない理由**: pack する Executor が、pack できない理由（ストアの空きが足りない、など）をデーモンに知らせます（エージェント操作 `pack-problem`、`data_objects.pack_problem`。理由が変わったときだけ送り、pack されると消えます。issue #53: 0.3 MB の import が 12 GiB の予約を待ち続け、それが agent のログにしか出ていませんでした）。表の下に `<object>: not packed yet: <理由>` として出ます（`--json` では `pack_problem`）。そのオブジェクトを読むために待っている Execution の待機理由（`inputs_not_ready`）にも、`; not packed yet: <理由>` として付きます。
 - **`--task`（クエリパラメータ `task`）**: 指定した Task 名の全 Run の output を選択します。特定プロジェクトに絞るには `--project` を併用します。
 - **`--execution`（クエリパラメータ `execution`）**: 指定した Execution が属する Run の output を選択します。継続（continuation）の Execution であってもその Run 全体が対象になります（Gang の leader を指定した場合は、各メンバーの output も含まれます）。
 - これらのフィルタは `--json` 指定時にも適用されます。

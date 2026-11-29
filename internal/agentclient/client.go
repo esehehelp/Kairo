@@ -205,6 +205,12 @@ func (c *Client) AbandonPack(ctx context.Context, executorID, objectID, reason s
 	return done(ctx, c, agentops.AbandonPack, agentops.AbandonPackRequest{ExecutorID: executorID, ObjectID: objectID, Reason: reason})
 }
 
+// RecordPackProblem records why an object this executor is to pack is not
+// packed yet ("" clears it).
+func (c *Client) RecordPackProblem(ctx context.Context, executorID, objectID, problem string) error {
+	return done(ctx, c, agentops.PackProblem, agentops.PackProblemRequest{ExecutorID: executorID, ObjectID: objectID, Problem: problem})
+}
+
 // InventoryDurable reports what a durable store's directory holds.
 func (c *Client) InventoryDurable(ctx context.Context, l store.DurableListing) (store.DurableInventory, error) {
 	return do(ctx, c, agentops.InventoryDurable, agentops.InventoryRequest{Listing: l})

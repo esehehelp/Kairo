@@ -331,6 +331,9 @@ func formatDataObjects(objects []store.DataObject) string {
 		if o.RegenerationProblem != nil {
 			fmt.Fprintf(&b, "%s: %s\n", o.ID, *o.RegenerationProblem)
 		}
+		if o.PackProblem != nil {
+			fmt.Fprintf(&b, "%s: not packed yet: %s\n", o.ID, *o.PackProblem)
+		}
 	}
 	return b.String()
 }
