@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"syscall"
 	"testing"
 )
 
@@ -195,12 +196,22 @@ func TestARootThatCannotBeWrittenIsNotUsed(t *testing.T) {
 	if err := fs.Ensure(ctx, root, testFilesystem(base), true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Lstat(filepath.Join(root, probeName)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("probe left: %v", err)
+	if left, _ := filepath.Glob(filepath.Join(root, probeName+"*")); len(left) != 0 {
+		t.Fatalf("probe left: %v", left)
 	}
-	if err := os.Mkdir(filepath.Join(root, probeName), 0o755); err != nil {
+	// a file of that name is someone's: never opened, nor removed
+	if err := os.WriteFile(filepath.Join(root, probeName), []byte("mine"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := fs.Ensure(ctx, root, testFilesystem(base), true); err != nil {
+		t.Fatal(err)
+	}
+	if body, err := os.ReadFile(filepath.Join(root, probeName)); err != nil || string(body) != "mine" {
+		t.Fatalf("a file named as the probe: %q %v", body, err)
+	}
+	saved := probeCreate
+	defer func() { probeCreate = saved }()
+	probeCreate = func(*os.Root, string) (*os.File, error) { return nil, syscall.EIO }
 	if err := fs.Ensure(ctx, root, testFilesystem(base), true); err == nil {
 		t.Fatal("a root that cannot be written taken")
 	}

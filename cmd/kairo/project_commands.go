@@ -63,8 +63,10 @@ func projectValidate(args []string) error {
 	return err
 }
 
-func readProjectSpec(in specInput) (orchestration.Validated, error) {
-	manifest, err := orchestration.Decode(in.source)
+// parseSpec parses a declaration as apply does: the files of each Hugging
+// Face raw listed at its commit before it is normalized.
+func parseSpec(source []byte) (orchestration.Validated, error) {
+	manifest, err := orchestration.Decode(source)
 	if err != nil {
 		return orchestration.Validated{}, err
 	}
@@ -72,11 +74,17 @@ func readProjectSpec(in specInput) (orchestration.Validated, error) {
 	if err := resolveRawListings(&manifest); err != nil {
 		return orchestration.Validated{}, err
 	}
-	validated, err := orchestration.Normalize(manifest)
+	return orchestration.Normalize(manifest)
+}
+
+// readProjectSpec is the declaration an apply sends: parsed (parseSpec), and
+// every task in an image, as the daemon refuses it, before anything is
+// staged.
+func readProjectSpec(in specInput) (orchestration.Validated, error) {
+	validated, err := parseSpec(in.source)
 	if err != nil {
 		return validated, err
 	}
-	// as the daemon refuses it, before anything is staged
 	return validated, validated.Manifest.EveryTaskInAnImage()
 }
 
@@ -174,7 +182,7 @@ func projectApply(args []string) error {
 		}
 	}
 	if len(applied.Kept) > 0 {
-		fmt.Printf("%d task(s) written the same as declared but expanded otherwise now (the defaults changed since) keep what they were declared with: %s\n", len(applied.Kept), strings.Join(applied.Kept, ", "))
+		fmt.Printf("%d task(s) written the same as declared but expanded otherwise now (what the project declares for its tasks, such as its defaults, changed since) keep what they were declared with: %s\n", len(applied.Kept), strings.Join(applied.Kept, ", "))
 	}
 	return nil
 }

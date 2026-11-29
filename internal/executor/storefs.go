@@ -2,6 +2,8 @@ package executor
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -200,7 +202,15 @@ func (localStoreFS) Ensure(_ context.Context, root, filesystem string, create bo
 	return probeWrite(root)
 }
 
-// probeName is the file probeWrite writes and removes in a store's root.
+// probeCreate makes the probe file (a test makes it fail).
+var probeCreate = func(r *os.Root, name string) (*os.File, error) {
+	return r.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+}
+
+// probeName is the prefix of the file probeWrite makes and removes in a
+// store's root: one of its own each time (made, never opened if there), so
+// nothing there is truncated and two executors probing one root do not
+// remove each other's.
 const probeName = ".kairo-probe"
 
 // probeWrite writes a byte to a file in root, syncs and removes it: a disk
@@ -213,7 +223,12 @@ func probeWrite(root string) error {
 		return err
 	}
 	defer r.Close()
-	f, err := r.OpenFile(probeName, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	var nonce [8]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return err
+	}
+	name := probeName + "-" + hex.EncodeToString(nonce[:])
+	f, err := probeCreate(r, name)
 	if err == nil {
 		_, err = f.Write([]byte{0})
 		if err == nil {
@@ -224,7 +239,7 @@ func probeWrite(root string) error {
 		}
 	}
 	if err == nil {
-		err = r.Remove(probeName)
+		err = r.Remove(name)
 	}
 	if err != nil {
 		return fmt.Errorf("root %s cannot be written (its disk may be failing or gone): %w", root, err)

@@ -297,4 +297,17 @@ func TestAStoreBeingMovedTakesNoFetch(t *testing.T) {
 	if got := placedOn(third); len(got) != 1 || got[0] != "b-other:fetching" {
 		t.Fatalf("a fetch onto a store being moved stayed: %v", got)
 	}
+	// one ordered onto its old root before the move, the object brought to
+	// another store since: dropped once it has waited (the move waits for
+	// it otherwise, and nothing fetches to a store being moved)
+	if _, err := store.testExec(`INSERT INTO object_placements(object_id,store_id,executor_id,root,path,state,created_at,updated_at) VALUES($1,'a-moved','exec2','/srv/kairo-store',$2,'fetching',$3,$3)`,
+		second, "/srv/kairo-store/inputs/"+second, time.Now().Add(-2*fetchMoveAfter).UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.FetchesToMake(ctx, "exec2"); err != nil {
+		t.Fatal(err)
+	}
+	if got := placedOn(second); len(got) != 1 || got[0] != "b-other:fetching" {
+		t.Fatalf("a stale fetch to the old root stays: %v", got)
+	}
 }

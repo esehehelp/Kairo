@@ -9,7 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
+
+	"github.com/BurntSushi/toml"
 
 	"kairo/internal/orchestration"
 )
@@ -45,7 +48,7 @@ func projectSplit(args []string) error {
 	if err != nil {
 		return err
 	}
-	validated, err := orchestration.Parse(text)
+	validated, err := parseSpec(text)
 	if err != nil {
 		return err
 	}
@@ -58,7 +61,7 @@ func projectSplit(args []string) error {
 	if err != nil {
 		return err
 	}
-	result, err := pruneSpec(text, orchestration.Parse, states)
+	result, err := pruneSpec(text, parseSpec, states)
 	if err != nil {
 		return err
 	}
@@ -91,7 +94,7 @@ func projectSplit(args []string) error {
 			return err
 		}
 	}
-	if err := sameDeclaration(validated, result.Kept, projectSource, taskText, dir, filepath.Dir(projectPathOr(elsewhere, projectPath))); err != nil {
+	if err := sameDeclaration(validated, text, result.Kept, projectSource, taskText, elsewhere == "", dir, filepath.Dir(projectPathOr(elsewhere, projectPath))); err != nil {
 		return fmt.Errorf("%s cannot be split as it is: %w", path, err)
 	}
 
@@ -117,18 +120,32 @@ func projectSplit(args []string) error {
 			return err
 		}
 	}
+	// only what this run made goes again (a file another made meanwhile stays)
+	var made []string
 	undo := func() {
-		for _, p := range written {
+		for _, p := range made {
 			_ = os.Remove(p)
 		}
 	}
+	create := func(path string, body []byte) error {
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if err != nil {
+			return err
+		}
+		made = append(made, path)
+		_, err = f.Write(body)
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		return err
+	}
 	if elsewhere == "" {
-		if err := os.WriteFile(projectPath, projectText, 0o644); err != nil {
+		if err := create(projectPath, projectText); err != nil {
 			undo()
 			return err
 		}
 	}
-	if err := os.WriteFile(taskPath, taskText, 0o644); err != nil {
+	if err := create(taskPath, taskText); err != nil {
 		undo()
 		return err
 	}
@@ -164,8 +181,13 @@ func projectSplit(args []string) error {
 			Files []orchestration.SpecFile `json:"files"`
 		}
 		if err := client.callJSON(http.MethodPost, "/api/projects/"+url.PathEscape(project)+"/files", change, &changed); err != nil {
-			undo()
-			return err
+			// refused: nothing changed; no answer: it may have, and the
+			// files stay (kairo project files says which it took)
+			if ae := (*apiError)(nil); errors.As(err, &ae) {
+				undo()
+				return err
+			}
+			return fmt.Errorf("%w\nthe new files stay and %s too: kairo project files %s says which the project is declared from now", err, path, project)
 		}
 		printSpecFiles(changed.Files)
 	}
@@ -185,19 +207,43 @@ func projectPathOr(elsewhere, here string) string {
 
 // sameDeclaration checks that a kairo_project.toml (projectSource, in
 // projectDir) and kairo_task.toml (taskText) declare what the spec file of
-// validated (in specDir) does, but for the tasks left out: each kept task
-// with the same digest, and each source, image, raw and stream of the file
-// the same (a source's root where it resolves to).
-func sameDeclaration(validated orchestration.Validated, kept []string, projectSource, taskText []byte, specDir, projectDir string) error {
+// validated (text, in specDir) does, but for the tasks left out: each kept
+// task with the same digest, and each source, image, raw and stream of the
+// file the same (a source's root where it resolves to). Split in place
+// (whole: the kairo_project.toml is the file's head), every table but the
+// tasks is the same too, [defaults] with them (one written after the last
+// task would go with it).
+func sameDeclaration(validated orchestration.Validated, text []byte, kept []string, projectSource, taskText []byte, whole bool, specDir, projectDir string) error {
 	composed, err := orchestration.ComposeSpec(projectSource, taskText)
 	if err != nil {
 		return err
 	}
-	pair, err := orchestration.Parse(composed)
+	pair, err := parseSpec(composed)
 	if err != nil {
 		return err
 	}
 	var differ []string
+	if whole {
+		var before, after map[string]any
+		if _, err := toml.Decode(string(text), &before); err != nil {
+			return err
+		}
+		if _, err := toml.Decode(string(projectSource), &after); err != nil {
+			return err
+		}
+		delete(before, "tasks")
+		for key := range before {
+			if !reflect.DeepEqual(before[key], after[key]) {
+				differ = append(differ, key)
+			}
+		}
+		for key := range after {
+			if _, ok := before[key]; !ok {
+				differ = append(differ, key)
+			}
+		}
+		sort.Strings(differ)
+	}
 	for _, name := range kept {
 		if pair.TaskDigests[name] != validated.TaskDigests[name] {
 			differ = append(differ, "task "+name)

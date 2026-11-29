@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -51,10 +52,12 @@ func readProgress(progress json.RawMessage) (progressFields, bool) {
 	if json.Unmarshal(progress, &raw) != nil || len(raw) == 0 {
 		return progressFields{}, false
 	}
-	// a value of another type (or null) is left out
+	// a value of another type (or null) is left out; a NUL is not text to
+	// PostgreSQL (the history column refuses it, and the heartbeat with it)
 	text := func(name string) *string {
 		var s string
 		if v, ok := raw[name]; ok && json.Unmarshal(v, &s) == nil && string(v) != "null" {
+			s = strings.ReplaceAll(s, "\x00", "")
 			return &s
 		}
 		return nil

@@ -23,10 +23,13 @@ import (
 const coverageBatch = 50
 
 // CoverCheck asks for a run snapshot's copy to be checked against its run's
-// output's copy on the same store (in OutputMonth).
+// output's copy on the same store (in OutputMonth), each file list read as
+// recorded (its sha256): a list read short covers nothing.
 type CoverCheck struct {
-	OutputID    string `json:"output_id"`
-	OutputMonth string `json:"output_month"`
+	OutputID             string `json:"output_id"`
+	OutputMonth          string `json:"output_month"`
+	ManifestSHA256       string `json:"manifest_sha256,omitempty"`
+	OutputManifestSHA256 string `json:"output_manifest_sha256,omitempty"`
 }
 
 // coverageOrdersTx are the run snapshots executor me is to check against
@@ -42,7 +45,7 @@ func coverageOrdersTx(ctx context.Context, tx *sql.Tx, me executorInfo, executor
 		return nil, nil
 	}
 	var out []CopyOrder
-	err := eachRow(ctx, tx, `SELECT DISTINCT ON (s.id) s.id,cs.store_id,cs.root,cs.month,o.id,co.month FROM data_objects s
+	err := eachRow(ctx, tx, `SELECT DISTINCT ON (s.id) s.id,cs.store_id,cs.root,cs.month,o.id,co.month,COALESCE(s.manifest_sha256,''),COALESCE(o.manifest_sha256,'') FROM data_objects s
 		JOIN object_copies cs ON cs.object_id=s.id AND cs.state='verified' AND cs.check_problem IS NULL
 		JOIN unnest($1::text[],$2::text[]) AS st(store_id,root) ON st.store_id=cs.store_id AND st.root=cs.root
 		JOIN data_objects o ON o.kind='output' AND o.source_id=split_part(s.source_id,'~',1) AND o.state='packed' AND o.lifecycle='durable' AND o.dropped_at IS NULL
@@ -50,7 +53,7 @@ func coverageOrdersTx(ctx context.Context, tx *sql.Tx, me executorInfo, executor
 		WHERE s.kind='run-snapshot' AND s.state='packed' AND s.lifecycle='durable' AND s.dropped_at IS NULL AND s.coverage_checked_at IS NULL
 		ORDER BY s.id,o.packed_at DESC LIMIT $3`, []any{ids, roots, coverageBatch}, func(rows *sql.Rows) error {
 		o := CopyOrder{CoveredBy: &CoverCheck{}}
-		if err := rows.Scan(&o.ObjectID, &o.StoreID, &o.Root, &o.Month, &o.CoveredBy.OutputID, &o.CoveredBy.OutputMonth); err != nil {
+		if err := rows.Scan(&o.ObjectID, &o.StoreID, &o.Root, &o.Month, &o.CoveredBy.OutputID, &o.CoveredBy.OutputMonth, &o.CoveredBy.ManifestSHA256, &o.CoveredBy.OutputManifestSHA256); err != nil {
 			return err
 		}
 		out = append(out, o)
@@ -64,10 +67,12 @@ func coverageOrdersTx(ctx context.Context, tx *sql.Tx, me executorInfo, executor
 var ErrCoverageRefused = errors.New("coverage not recorded")
 
 // RecordCoverage records what executorID found checking run snapshot
-// objectID's copy on storeID against its run's output: covered, it is
-// dropped (unless an input in use names it, or it is being brought
-// somewhere); not, it is kept. Either way it is not checked again.
-func (s *Store) RecordCoverage(ctx context.Context, executorID, objectID, storeID string, covered bool) error {
+// objectID's copy on storeID against output outputID of its run: covered,
+// it is dropped (unless an input in use names it, it is being brought
+// somewhere, or that output is no longer durable with a good copy on
+// storeID now: what covered it is gone); not, it is kept. Either way it is
+// not checked again.
+func (s *Store) RecordCoverage(ctx context.Context, executorID, objectID, storeID, outputID string, covered bool) error {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
 		return err
@@ -106,6 +111,16 @@ func (s *Store) RecordCoverage(ctx context.Context, executorID, objectID, storeI
 	t := now()
 	if _, err = tx.ExecContext(ctx, `UPDATE data_objects SET coverage_checked_at=$1 WHERE id=$2`, t, objectID); err != nil {
 		return err
+	}
+	// what it was checked against: still its run's output, durable, with a
+	// good copy where it was compared (a report reaches the daemon after the
+	// check; the output may have been dropped or found damaged meanwhile)
+	if covered {
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM data_objects o JOIN object_copies c ON c.object_id=o.id AND c.store_id=$3 AND c.state='verified' AND c.check_problem IS NULL
+			WHERE o.id=$1 AND o.kind='output' AND o.source_id=$2 AND o.state='packed' AND o.lifecycle='durable' AND o.dropped_at IS NULL)`, outputID, RunOfSnapshot(sourceID), storeID).Scan(&covered)
+		if err != nil {
+			return err
+		}
 	}
 	if covered {
 		why, err := pinnedSourceTx(ctx, tx, objectID)

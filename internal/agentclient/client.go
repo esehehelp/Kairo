@@ -189,8 +189,8 @@ func (c *Client) CopiesToMake(ctx context.Context, executorID string) ([]store.C
 
 // RecordCoverage records what checking a run snapshot's copy against its
 // run's output found (covered: every file of it is in the output).
-func (c *Client) RecordCoverage(ctx context.Context, executorID, objectID, storeID string, covered bool) error {
-	return done(ctx, c, agentops.RecordCoverage, agentops.CoverageRequest{ExecutorID: executorID, ObjectID: objectID, StoreID: storeID, Covered: covered})
+func (c *Client) RecordCoverage(ctx context.Context, executorID, objectID, storeID, outputID string, covered bool) error {
+	return done(ctx, c, agentops.RecordCoverage, agentops.CoverageRequest{ExecutorID: executorID, ObjectID: objectID, StoreID: storeID, OutputID: outputID, Covered: covered})
 }
 
 // RecordDescribed records that the description of a verified copy is written

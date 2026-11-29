@@ -72,11 +72,19 @@ func nvmeQuery(h windows.Handle, dataType, value uint32, length int) ([]byte, er
 	if err := windows.DeviceIoControl(h, ioctlStorageQueryProperty, &in[0], uint32(len(in)), &out[0], uint32(len(out)), &got, nil); err != nil {
 		return nil, err
 	}
-	offset := 8 + int(binary.LittleEndian.Uint32(out[8+16:]))
-	if offset+length > int(got) {
+	// the descriptor as returned: its data after the protocol specific
+	// header, as long as asked for, within what was returned (a payload
+	// read short, or placed in the header, is no health log)
+	if int64(got) < 8+protocolSpecificDataSize || int64(got) > int64(len(out)) {
 		return nil, windows.ERROR_INVALID_DATA
 	}
-	return out[offset : offset+length], nil
+	dataOffset := int64(binary.LittleEndian.Uint32(out[8+16:]))
+	dataLength := int64(binary.LittleEndian.Uint32(out[8+20:]))
+	offset := 8 + dataOffset
+	if dataOffset < protocolSpecificDataSize || dataLength < int64(length) || offset+int64(length) > int64(got) {
+		return nil, windows.ERROR_INVALID_DATA
+	}
+	return out[offset : offset+int64(length)], nil
 }
 
 // identified are the disks whose model and thresholds were read (identify:

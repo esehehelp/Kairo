@@ -122,7 +122,7 @@ func pruneTarget(arg string, client *apiClient) (path string, parse func([]byte)
 		return "", nil, err
 	}
 	if len(in.files) == 1 && in.files[0].Role == orchestration.SpecRoleSpec {
-		return in.specPath, orchestration.Parse, nil
+		return in.specPath, parseSpec, nil
 	}
 	if in.taskPath == "" {
 		return "", nil, fmt.Errorf("no %s beside %s: nothing to prune", orchestration.TaskFileName, in.specPath)
@@ -136,7 +136,7 @@ func pruneTarget(arg string, client *apiClient) (path string, parse func([]byte)
 		if err != nil {
 			return orchestration.Validated{}, err
 		}
-		return orchestration.Parse(source)
+		return parseSpec(source)
 	}, nil
 }
 

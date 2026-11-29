@@ -122,3 +122,26 @@ func TestAProjectIsAppliedFromItsFiles(t *testing.T) {
 		t.Fatalf("apply a task file with no task: %v %q", err, out)
 	}
 }
+
+// Split in place keeps every table of the file but the tasks: [defaults]
+// written after the last task, which a split would leave out with it, is
+// refused rather than lost.
+func TestSplitKeepsWhatFollowsTheTasks(t *testing.T) {
+	text := []byte(applySpec + "[defaults]\nqueue = \"q\"\n")
+	validated, err := parseSpec(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := pruneSpec(text, parseSpec, map[string]string{"t": "succeeded", "u": "succeeded"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := []byte(strings.TrimRight(result.Head, "\r\n") + "\n")
+	err = sameDeclaration(validated, text, result.Kept, head, []byte(result.Blocks), true, ".", ".")
+	if err == nil || !strings.Contains(err.Error(), "defaults") {
+		t.Fatalf("defaults after the tasks: %v", err)
+	}
+	if err := sameDeclaration(validated, []byte(applySpec), nil, head, nil, true, ".", "."); err != nil {
+		t.Fatalf("a file with none: %v", err)
+	}
+}

@@ -276,7 +276,9 @@ type (
 		ExecutorID string `json:"executor_id"`
 		ObjectID   string `json:"object_id"`
 		StoreID    string `json:"store_id"`
-		Covered    bool   `json:"covered"`
+		// OutputID: the output the snapshot was checked against
+		OutputID string `json:"output_id,omitempty"`
+		Covered  bool   `json:"covered"`
 	}
 	AbandonPackRequest struct {
 		ExecutorID string `json:"executor_id"`

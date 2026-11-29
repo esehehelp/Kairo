@@ -52,7 +52,7 @@ type Coordinator interface {
 	RecordDescribed(ctx context.Context, executorID, objectID, storeID string) error
 	// RecordCoverage: what checking a run snapshot's copy against its run's
 	// output found.
-	RecordCoverage(ctx context.Context, executorID, objectID, storeID string, covered bool) error
+	RecordCoverage(ctx context.Context, executorID, objectID, storeID, outputID string, covered bool) error
 	// AbandonPack: the source of an import to pack is gone.
 	AbandonPack(ctx context.Context, executorID, objectID, reason string) error
 	// ClaimShed: a copy of a store below its reserve (or of a dropped

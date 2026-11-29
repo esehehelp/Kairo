@@ -193,7 +193,8 @@ func (s *Store) MergeProject(ctx context.Context, req MergeRequest) (MergeResult
 			return out, err
 		}
 		sum := sha256.Sum256(spec)
-		if _, err = tx.ExecContext(ctx, `UPDATE orchestration_tasks SET name=$1,spec_json=$2,spec_digest=$3,execution_template_json=$4 WHERE task_scope_id=$5`,
+		// rewritten: what it was written as before is not what it is now
+		if _, err = tx.ExecContext(ctx, `UPDATE orchestration_tasks SET name=$1,spec_json=$2,spec_digest=$3,execution_template_json=$4,declared_digest=NULL WHERE task_scope_id=$5`,
 			declared.Name, string(spec), hex.EncodeToString(sum[:]), string(template), t.scope); err != nil {
 			return out, err
 		}

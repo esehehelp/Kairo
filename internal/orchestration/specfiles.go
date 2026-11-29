@@ -46,14 +46,24 @@ func SpecRoleOf(file string) string {
 	return SpecRoleSpec
 }
 
-// SpecPathKey is what two spellings of one file's path share: forward
-// slashes, and on a Windows drive (C:/...) no case.
+// SpecPathKey is what two spellings of one file's path share: on a Windows
+// drive (C:/... or C:\...) forward slashes and no case; a POSIX path as it
+// is (a backslash is a character of a name there).
 func SpecPathKey(file string) string {
-	p := strings.ReplaceAll(file, `\`, "/")
-	if len(p) >= 2 && p[1] == ':' {
-		return strings.ToLower(p)
+	if windowsPath(file) {
+		return strings.ToLower(strings.ReplaceAll(file, `\`, "/"))
 	}
-	return p
+	return file
+}
+
+func windowsPath(file string) bool {
+	return len(file) >= 3 && file[1] == ':' && (file[2] == '/' || file[2] == '\\') && (file[0]|0x20 >= 'a' && file[0]|0x20 <= 'z')
+}
+
+// SpecPathAbsolute reports whether file is an absolute path: of a Windows
+// drive, or a POSIX one.
+func SpecPathAbsolute(file string) bool {
+	return windowsPath(file) || strings.HasPrefix(file, "/")
 }
 
 // String is the file as people name it: host:path.

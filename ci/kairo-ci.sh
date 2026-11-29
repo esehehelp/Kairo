@@ -40,11 +40,21 @@ paths=$(git ls-tree --name-only "$sha" | sed 's/.*/"&"/' | paste -sd, -)
 # kairo_task.toml (this commit's checks; earlier commits' stay declared in the daemon).
 spec=$work/spec
 mkdir -p "$spec"
+# one run at a time writes and applies the pair (two at once could apply one commit's checks with the other's tree);
+# a lock left by a run killed meanwhile is taken over after 30 minutes
+lock=$work/spec.lock
+waited=0
+until mkdir "$lock" 2>/dev/null; do
+  if [ "$waited" -ge 1800 ]; then echo "kairo-ci: $lock held for 30 minutes: taken over" >&2; break; fi
+  sleep 5; waited=$((waited + 5))
+done
+trap 'rmdir "$lock" 2>/dev/null || true' EXIT
 generated=$work/kairo-ci-$sha.toml
 sed -e "s/@SHA@/$sha/g" -e "s|@CI_LINUX_NODE@|$CI_LINUX_NODE|g" -e "s|@CI_LINUX_SITE@|$CI_LINUX_SITE|g" -e "s|@TREE@|../tree/$sha|g" -e "s|@PATHS@|$paths|g" ci/tasks.toml.in > "$generated"
 awk -v project="$spec/kairo_project.toml" -v tasks="$spec/kairo_task.toml" 'BEGIN { out = project } /^\[\[tasks\]\]/ { out = tasks } { print > out }' "$generated"
 rm -f "$generated"
 kairo project apply "$spec"
+rmdir "$lock" 2>/dev/null || true
 rm -rf "$tree"
 if [ -z "$wait" ]; then
   echo "declared; follow with: kairo task list kairo-ci | grep $sha"

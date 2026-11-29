@@ -70,7 +70,12 @@ cwd = "/work"
 			t.Errorf("%s: %s", path, got)
 		}
 	}
-	if SpecPathKey(`D:\Dev\X\kairo.toml`) != SpecPathKey("d:/dev/x/kairo.toml") || SpecPathKey("/srv/X") == SpecPathKey("/srv/x") {
+	if SpecPathKey(`D:\Dev\X\kairo.toml`) != SpecPathKey("d:/dev/x/kairo.toml") || SpecPathKey("/srv/X") == SpecPathKey("/srv/x") || SpecPathKey(`/repo/a\b.toml`) == SpecPathKey("/repo/a/b.toml") {
 		t.Error("path keys")
+	}
+	for path, absolute := range map[string]bool{"D:/x/kairo.toml": true, `d:\x`: true, "/srv/x": true, "x/kairo.toml": false, "D:x": false, "": false} {
+		if SpecPathAbsolute(path) != absolute {
+			t.Errorf("%q absolute: %v", path, !absolute)
+		}
 	}
 }

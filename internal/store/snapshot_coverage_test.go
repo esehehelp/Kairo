@@ -62,16 +62,27 @@ func TestARunSnapshotItsOutputCoversIsDropped(t *testing.T) {
 	if len(got) != 2 || got["obj_s1"] == nil || got["obj_s1"].OutputID != "obj_out" || got["obj_s1"].OutputMonth != "202611" || got["obj_s2"] == nil {
 		t.Fatalf("checks %+v", got)
 	}
-	if err := store.RecordCoverage(ctx, "executor", "obj_s1", "e-durable", true); !errors.Is(err, ErrCoverageRefused) {
+	if err := store.RecordCoverage(ctx, "executor", "obj_s1", "e-durable", "obj_out", true); !errors.Is(err, ErrCoverageRefused) {
 		t.Fatalf("a report from an executor not serving the store: %v", err)
 	}
-	if err := store.RecordCoverage(ctx, "durable-exec", "obj_out", "e-durable", true); !errors.Is(err, ErrCoverageRefused) {
+	if err := store.RecordCoverage(ctx, "durable-exec", "obj_out", "e-durable", "obj_out", true); !errors.Is(err, ErrCoverageRefused) {
 		t.Fatalf("a report of no snapshot: %v", err)
 	}
-	if err := store.RecordCoverage(ctx, "durable-exec", "obj_s1", "e-durable", true); err != nil {
+	if err := store.RecordCoverage(ctx, "durable-exec", "obj_s1", "e-durable", "obj_out", true); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.RecordCoverage(ctx, "durable-exec", "obj_s2", "e-durable", false); err != nil {
+	if err := store.RecordCoverage(ctx, "durable-exec", "obj_s2", "e-durable", "obj_out", false); err != nil {
+		t.Fatal(err)
+	}
+	// covered by an output dropped since it was checked: kept
+	object("obj_s3", ObjectRunSnapshot, "exe_1~3")
+	if _, err := store.testExec(`UPDATE data_objects SET dropped_at='2026-11-29T00:00:00Z' WHERE id='obj_out'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RecordCoverage(ctx, "durable-exec", "obj_s3", "e-durable", "obj_out", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`UPDATE data_objects SET dropped_at=NULL WHERE id='obj_out'`); err != nil {
 		t.Fatal(err)
 	}
 	state := func(id string) (lifecycle string, dropped bool) {
@@ -86,6 +97,9 @@ func TestARunSnapshotItsOutputCoversIsDropped(t *testing.T) {
 	}
 	if l, d := state("obj_s2"); l != LifecycleDurable || d {
 		t.Fatalf("not covered: %s dropped %v", l, d)
+	}
+	if l, d := state("obj_s3"); l != LifecycleDurable || d {
+		t.Fatalf("covered by an output dropped since: %s dropped %v", l, d)
 	}
 	if got = checks(); len(got) != 0 {
 		t.Fatalf("checked again: %+v", got)

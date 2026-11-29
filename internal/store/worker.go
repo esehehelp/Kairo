@@ -55,8 +55,15 @@ func (s *Store) Heartbeat(ctx context.Context, attemptID, leaseID string, epoch 
 	if n, _ := res.RowsAffected(); n != 1 {
 		return ErrStaleEpoch
 	}
-	if err = recordProgressTx(ctx, tx, attemptID, t, progress); err != nil {
+	// the progress history is a record of the run, not its liveness: one
+	// not kept leaves the heartbeat taken (a savepoint undoes it alone)
+	if _, err = tx.ExecContext(ctx, `SAVEPOINT progress_history`); err != nil {
 		return err
+	}
+	if err = recordProgressTx(ctx, tx, attemptID, t, progress); err != nil {
+		if _, undo := tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT progress_history`); undo != nil {
+			return errors.Join(err, undo)
+		}
 	}
 	return tx.Commit()
 }

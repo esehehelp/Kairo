@@ -42,6 +42,8 @@ func checkSpecFile(f orchestration.SpecFile) error {
 	switch {
 	case strings.TrimSpace(f.Host) == "" || strings.TrimSpace(f.Path) == "":
 		return fmt.Errorf("%w: a spec file needs its host and path", ErrSpecFileRefused)
+	case !orchestration.SpecPathAbsolute(f.Path):
+		return fmt.Errorf("%w: %s is no absolute path", ErrSpecFileRefused, f.Path)
 	case f.Role != orchestration.SpecRoleOf(f.Path):
 		return fmt.Errorf("%w: %s is a %s file by its name, not a %s file", ErrSpecFileRefused, f, orchestration.SpecRoleOf(f.Path), f.Role)
 	}
@@ -88,22 +90,24 @@ func checkSpecFilesTx(ctx context.Context, tx *sql.Tx, projectScopeID, project s
 		}
 		return nil
 	}
+	var projectFiles []specFileRow
+	for _, r := range known {
+		if r.Role == orchestration.SpecRoleProject {
+			projectFiles = append(projectFiles, r)
+		}
+	}
 	for _, f := range files {
+		// split: no spec file holding both, registered or not (a merge may
+		// have brought one)
+		if f.Role == orchestration.SpecRoleSpec && len(projectFiles) > 0 {
+			return fmt.Errorf("%w: project %s is declared from %s (it was split): apply that directory, not %s", ErrSpecFileRefused, project, describeSpecFiles(projectFiles), f)
+		}
 		found := false
 		for _, r := range known {
 			found = found || sameSpecFile(r, f)
 		}
 		if found {
 			continue
-		}
-		var projectFiles []specFileRow
-		for _, r := range known {
-			if r.Role == orchestration.SpecRoleProject {
-				projectFiles = append(projectFiles, r)
-			}
-		}
-		if f.Role == orchestration.SpecRoleSpec && len(projectFiles) > 0 {
-			return fmt.Errorf("%w: project %s is declared from %s (it was split): apply that directory, not %s", ErrSpecFileRefused, project, describeSpecFiles(projectFiles), f)
 		}
 		return fmt.Errorf("%w: project %s is declared from %s, not %s (one place per file: kairo project files %s --add or --move changes them)", ErrSpecFileRefused, project, describeSpecFiles(known), f, project)
 	}

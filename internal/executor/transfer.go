@@ -207,7 +207,10 @@ func (e *storeWorker) checkCoverage(ctx context.Context, s servedStore, o store.
 		output, err = readCopyList(s.decl.Root, o.CoveredBy.OutputMonth, o.CoveredBy.OutputID)
 	}
 	if err == nil {
-		err = e.Store.RecordCoverage(ctx, e.ID, o.ObjectID, o.StoreID, listCovers(output, snapshot))
+		// each list as recorded, or it covers nothing (one read short, or
+		// changed on disk, would cover what it no longer lists)
+		covered := listSHA(snapshot) == o.CoveredBy.ManifestSHA256 && listSHA(output) == o.CoveredBy.OutputManifestSHA256 && listCovers(output, snapshot)
+		err = e.Store.RecordCoverage(ctx, e.ID, o.ObjectID, o.StoreID, o.CoveredBy.OutputID, covered)
 	}
 	if err != nil {
 		e.copyProblem(o.ObjectID, "run snapshot not checked against its run's output", err)
@@ -216,8 +219,15 @@ func (e *storeWorker) checkCoverage(ctx context.Context, s servedStore, o store.
 	e.copyProblem(o.ObjectID, "", nil)
 }
 
+// listSHA is the sha256 of a file list, as hex.
+func listSHA(list string) string {
+	sum := sha256.Sum256([]byte(list))
+	return hex.EncodeToString(sum[:])
+}
+
 // listCovers reports whether every file of file list inner (its path, size
-// and sha256: not its mtime) is in file list outer.
+// and sha256: not its mtime) is in file list outer; a list of no file covers
+// nothing (it holds links only, or was read short).
 func listCovers(outer, inner string) bool {
 	key := func(line string) (string, bool) {
 		fields := strings.Split(line, "\t")
@@ -232,6 +242,7 @@ func listCovers(outer, inner string) bool {
 			have[k] = true
 		}
 	}
+	files := 0
 	for i, line := range strings.Split(strings.TrimSuffix(inner, "\n"), "\n") {
 		if i == 0 || line == "" {
 			continue
@@ -239,8 +250,9 @@ func listCovers(outer, inner string) bool {
 		if k, ok := key(line); !ok || !have[k] {
 			return false
 		}
+		files++
 	}
-	return true
+	return files > 0
 }
 
 // readCopyList reads the file list beside the copy of id made in month on

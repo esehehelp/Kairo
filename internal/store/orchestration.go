@@ -283,7 +283,17 @@ func applyProjectTx(ctx context.Context, tx *sql.Tx, spec orchestration.Validate
 	if len(unknown) > 0 {
 		return ApplyResult{}, fmt.Errorf("depends on %s, which neither this file nor an earlier apply of project %s declares", strings.Join(unknown, ", "), spec.Manifest.Project.Name)
 	}
+	// the dependencies of the tasks declared now: a task declared before
+	// keeps the ones it was declared with (one kept as declared while the
+	// project's tasks were renamed by a merge would otherwise gain another)
+	created := map[string]bool{}
+	for _, name := range applied.Created {
+		created[name] = true
+	}
 	for _, task := range spec.Manifest.Tasks {
+		if !created[task.Name] {
+			continue
+		}
 		for _, dependency := range task.DependsOn {
 			if _, err = tx.ExecContext(ctx, `INSERT INTO orchestration_task_dependencies(task_scope_id,dependency_task_scope_id) VALUES($1,$2) ON CONFLICT DO NOTHING`, taskScopes[task.Name], taskScopes[dependency]); err != nil {
 				return ApplyResult{}, err

@@ -198,9 +198,10 @@ func TestAnOutputGoneBeforeItWasPackedIsAbandoned(t *testing.T) {
 	}
 }
 
-// A store being moved waits for its packs, and its executor packs nothing
-// there meanwhile: one whose directory is gone at the old root is abandoned
-// all the same; one whose directory is there is left for after the move.
+// A store being moved waits for its packs: one whose directory is gone at
+// the old root is abandoned; one whose directory is there is made there, at
+// the old root, while the move waits (else each waits for the other), and
+// not once its copy may have begun (the move waits for nothing).
 func TestAGonePackOfAStoreBeingMovedIsAbandoned(t *testing.T) {
 	ctx := context.Background()
 	base := t.TempDir()
@@ -215,13 +216,23 @@ func TestAGonePackOfAStoreBeingMovedIsAbandoned(t *testing.T) {
 	fake := &fakePacks{fakeOutputs: &fakeOutputs{fakeScratch: &fakeScratch{fakeStores: &fakeStores{}}}}
 	var logs bytes.Buffer
 	e := storesExecutor(t, fake, &logs)
-	e.storeWork().stores = []servedStore{{decl: machine.Store{ID: "f", Class: machine.StoreVolatile, Root: filepath.Join(base, "d-volatile"), MovedFrom: old}, fs: localStoreFS{}, usable: false}}
+	decl := machine.Store{ID: "f", Class: machine.StoreVolatile, Root: filepath.Join(base, "d-volatile"), MovedFrom: old}
 	fake.orders = []store.PackOrder{
 		{ObjectID: "obj_gone", Kind: store.ObjectOutput, SourceID: "exe_gone", StoreID: "f", Root: old},
 		{ObjectID: "obj_here", Kind: store.ObjectOutput, SourceID: "exe_here", StoreID: "f", Root: old},
 	}
+	// the move waits for nothing: its copy may be under way
+	e.storeWork().stores = []servedStore{{decl: decl, fs: localStoreFS{}, usable: false}}
 	e.storeWork().packDue(ctx)
 	if len(fake.abandoned) != 1 || fake.abandoned[0] != "obj_gone" || len(fake.made) != 0 {
 		t.Fatalf("abandoned %v, made %+v\n%s", fake.abandoned, fake.made, logs.String())
+	}
+	// the move waits for the pack: made at the old root
+	decl.MoveWait = "1 object being packed there"
+	e.storeWork().stores = []servedStore{{decl: decl, fs: localStoreFS{}, usable: false}}
+	fake.orders = fake.orders[1:]
+	e.storeWork().packDue(ctx)
+	if len(fake.made) != 1 || fake.made[0].ObjectID != "obj_here" || !strings.HasPrefix(filepath.ToSlash(fake.made[0].PackPath), filepath.ToSlash(old)+"/packs/") {
+		t.Fatalf("made %+v\n%s", fake.made, logs.String())
 	}
 }

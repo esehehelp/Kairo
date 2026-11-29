@@ -65,6 +65,19 @@ func TestAProjectIsDeclaredFromItsFilesOnly(t *testing.T) {
 	if !errors.Is(err, ErrSpecFileRefused) || !strings.Contains(err.Error(), "it was split") {
 		t.Fatalf("the spec file it was split from: %v", err)
 	}
+	// even one registered still (added again, or brought by a merge)
+	if _, err := store.ChangeProjectSpecFiles(ctx, "experiments", SpecFilesChange{Add: []orchestration.SpecFile{specFile("D:/Dev/exp/kairo.toml")}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.ApplyProject(ctx, fromFiles(t, first, "D:/Dev/exp/kairo.toml")); !errors.Is(err, ErrSpecFileRefused) {
+		t.Fatalf("a registered spec file of a split project: %v", err)
+	}
+	if _, err := store.ChangeProjectSpecFiles(ctx, "experiments", SpecFilesChange{Drop: []orchestration.SpecFile{specFile("D:/Dev/exp/kairo.toml")}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ChangeProjectSpecFiles(ctx, "experiments", SpecFilesChange{Add: []orchestration.SpecFile{specFile("exp/kairo_task.toml")}}); !errors.Is(err, ErrSpecFileRefused) {
+		t.Fatalf("a relative path: %v", err)
+	}
 
 	// another repository of the project: once added
 	other := []string{"D:/Dev/exp/kairo_project.toml", "D:/Dev/exp-dict/kairo_task.toml"}

@@ -79,13 +79,20 @@ func fetchRoomTx(ctx context.Context, q queryer, stores []machine.Store, objectI
 	room := map[string]int64{}
 	for _, s := range stores {
 		var free sql.NullInt64
-		err := q.QueryRowContext(ctx, `SELECT free_bytes FROM store_observations WHERE store_id=$1 AND usable`, s.ID).Scan(&free)
-		if errors.Is(err, sql.ErrNoRows) || err == nil && !free.Valid {
+		var usable bool
+		err := q.QueryRowContext(ctx, `SELECT free_bytes,usable FROM store_observations WHERE store_id=$1`, s.ID).Scan(&free, &usable)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			room[s.ID] = unknownRoom // never reported: taken as having room
+			continue
+		case err != nil:
+			return nil, err
+		case !usable:
+			room[s.ID] = 0 // reported unusable (a disk gone, a probe failed): none
+			continue
+		case !free.Valid:
 			room[s.ID] = unknownRoom
 			continue
-		}
-		if err != nil {
-			return nil, err
 		}
 		var fetching int64
 		if err = q.QueryRowContext(ctx, `SELECT COALESCE(SUM(COALESCE(d.pack_bytes,0)+COALESCE(d.content_bytes,0)),0)::bigint FROM object_placements p JOIN data_objects d ON d.id=p.object_id
@@ -254,6 +261,7 @@ func moveWaitingFetchesTx(ctx context.Context, tx *sql.Tx, me executorInfo, exec
 				to = []machine.Store{s}
 			}
 		}
+		moved := false
 		for _, s := range to {
 			t := now()
 			result, err := tx.ExecContext(ctx, `UPDATE object_placements SET store_id=$1,root=$2,path=$3,token_hash=NULL,token_expires_at=NULL,updated_at=$4
@@ -263,6 +271,7 @@ func moveWaitingFetchesTx(ctx context.Context, tx *sql.Tx, me executorInfo, exec
 				return err
 			}
 			if n, _ := result.RowsAffected(); n == 1 {
+				moved = true
 				var project *string
 				if w.projectID != "" {
 					project = &w.projectID
@@ -272,6 +281,26 @@ func moveWaitingFetchesTx(ctx context.Context, tx *sql.Tx, me executorInfo, exec
 				}
 			}
 			break
+		}
+		// A fetch to a store being moved, ordered before the move, that no
+		// other store takes because the object is brought to (or is on)
+		// another store of the node already: dropped, or the move waits for
+		// it for good (its executor fetches nothing to a store being moved).
+		if d, ok := byID[w.storeID]; !moved && ok && d.MovedFrom != "" {
+			result, err := tx.ExecContext(ctx, `DELETE FROM object_placements p WHERE p.object_id=$1 AND p.store_id=$2 AND p.executor_id=$3 AND p.state='fetching'
+				AND EXISTS(SELECT 1 FROM object_placements o JOIN executors x ON x.id=o.executor_id WHERE o.object_id=$1 AND o.store_id<>$2 AND x.node_id=$4)`, w.objectID, w.storeID, executorID, me.nodeID)
+			if err != nil {
+				return err
+			}
+			if n, _ := result.RowsAffected(); n == 1 {
+				var project *string
+				if w.projectID != "" {
+					project = &w.projectID
+				}
+				if err = appendCoordinationEventTx(ctx, tx, "fetch_dropped", project, "object", w.objectID, nil, map[string]any{"store_id": w.storeID, "reason": "the store is being moved, and the object is brought to another store of the node"}); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	return nil

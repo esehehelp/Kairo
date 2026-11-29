@@ -253,7 +253,7 @@ func (s *Server) agentOps() []agentOp {
 				return s.Store.ExecutorNode(ctx, b.ExecutorID)
 			},
 			func(ctx context.Context, b agentops.CoverageRequest) (agentops.OK, error) {
-				return recorded(s.Store.RecordCoverage(ctx, b.ExecutorID, b.ObjectID, b.StoreID, b.Covered))
+				return recorded(s.Store.RecordCoverage(ctx, b.ExecutorID, b.ObjectID, b.StoreID, b.OutputID, b.Covered))
 			}),
 		handle(s, agentops.InventoryDurable,
 			func(ctx context.Context, b agentops.InventoryRequest) (string, error) {

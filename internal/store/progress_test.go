@@ -92,4 +92,11 @@ func TestAnAttemptsProgressIsKeptOverItsRun(t *testing.T) {
 	if all, _ := store.AttemptProgress(ctx, attempt, time.Time{}); len(all) != len(want)+1 || *all[len(all)-1].Unit != "eval" {
 		t.Fatalf("after a heartbeat: %+v", all)
 	}
+	// a NUL in its text is no text to PostgreSQL: left out, the heartbeat taken
+	if err := store.Heartbeat(ctx, attempt, launch.Lease.ID, launch.Lease.CoordinationEpoch, []byte(`{"unit":"eval-2","current":2,"message":"a\u0000b"}`)); err != nil {
+		t.Fatalf("a NUL in a message: %v", err)
+	}
+	if all, _ := store.AttemptProgress(ctx, attempt, time.Time{}); *all[len(all)-1].Message != "ab" {
+		t.Fatalf("the message kept: %q", *all[len(all)-1].Message)
+	}
 }

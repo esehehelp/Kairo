@@ -742,7 +742,7 @@ func (e *storeWorker) packDue(ctx context.Context) {
 		kind, known := kindOf(o.Kind)
 		if known && ok && s.decl.MovedFrom != "" && machine.StoreRootKey(s.decl.MovedFrom) == machine.StoreRootKey(o.Root) {
 			// a store being moved waits for its packs: one whose directory
-			// is gone at the old root is abandoned (nothing is packed there)
+			// is gone at the old root is abandoned
 			if gone := dirGone(o.Root, kind, o.SourceID); gone != nil {
 				if err := e.Store.AbandonPack(ctx, e.ID, o.ObjectID, gone.Error()); err != nil {
 					e.packProblem(o.ObjectID, "directory gone, not abandoned", err)
@@ -750,8 +750,16 @@ func (e *storeWorker) packDue(ctx context.Context) {
 				}
 				e.packProblem(o.ObjectID, "", nil)
 				e.Logger.Warn("pack abandoned: its directory is gone", "object_id", o.ObjectID, "kind", o.Kind, "source_id", o.SourceID, "error", gone)
+				continue
 			}
-			continue
+			// and one whose directory is there is made there, at the old
+			// root, while the move still waits (the copy starts once
+			// nothing is packed there: none is under way meanwhile); else
+			// the move and the pack each wait for the other for good
+			if s.decl.MoveWait == "" {
+				continue
+			}
+			s.decl.Root, s.usable = o.Root, true
 		}
 		switch {
 		case !known:
