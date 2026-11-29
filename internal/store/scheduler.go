@@ -51,6 +51,8 @@ type Launch struct {
 	Env map[string]string `json:"env,omitempty"`
 	// ScratchTmpdir: the execution points TMPDIR, TMP and TEMP at its scratch.
 	ScratchTmpdir bool `json:"scratch_tmpdir,omitempty"`
+	// Ports are what its container publishes on the node's loopback.
+	Ports []Port `json:"ports,omitempty"`
 	// RunID is the run the execution belongs to (outputs.go): its output
 	// directory is <root>/outputs/<run id>. Empty from a daemon older than
 	// output directories.
@@ -735,6 +737,9 @@ func (s *Store) AuthorizeLaunch(ctx context.Context, reservation *Reservation) (
 		if launch.Image, err = launchImageTx(ctx, tx, executionID); err != nil {
 			return nil, err
 		}
+		if launch.Ports, err = launchPortsTx(ctx, tx, executionID); err != nil {
+			return nil, err
+		}
 		if launch.Streams, err = launchStreamsTx(ctx, tx, executionID); err != nil {
 			return nil, err
 		}
@@ -818,6 +823,10 @@ func (s *Store) AuthorizeLaunch(ctx context.Context, reservation *Reservation) (
 	if err != nil {
 		return nil, err
 	}
+	ports, err := launchPortsTx(ctx, tx, executionID)
+	if err != nil {
+		return nil, err
+	}
 	streams, err := launchStreamsTx(ctx, tx, executionID)
 	if err != nil {
 		return nil, err
@@ -853,6 +862,7 @@ func (s *Store) AuthorizeLaunch(ctx context.Context, reservation *Reservation) (
 		Source:               source,
 		StreamSource:         streamSource,
 		Image:                image,
+		Ports:                ports,
 		Streams:              streams,
 		BenchDisk:            benchDisk,
 	}

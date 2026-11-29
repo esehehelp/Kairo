@@ -1,6 +1,7 @@
 package orchestration
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -77,5 +78,31 @@ cwd = "/work"
 		if SpecPathAbsolute(path) != absolute {
 			t.Errorf("%q absolute: %v", path, !absolute)
 		}
+	}
+}
+
+// [[tasks.execution.ports]]: the host port is the container's when not
+// given, each host port once, a port 1 to 65535; a task with none has the
+// digest it had before ports were declared.
+func TestPortsOfATask(t *testing.T) {
+	base := "schema_version = 1\n[project]\nname = \"p\"\n[[tasks]]\nname = \"svc\"\nqueue = \"q\"\npolicy = \"RunToCompletion@v1\"\ndepends_on = []\n[tasks.execution]\nschema_version = 2\nargv = [\"serve\"]\ncwd = \"/w\"\n"
+	v, err := Parse([]byte(base + "[[tasks.execution.ports]]\ncontainer = 8080\n[[tasks.execution.ports]]\ncontainer = 9000\nhost = 8180\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v.Manifest.Tasks[0].Execution.Ports; len(got) != 2 || got[0] != (Port{Container: 8080, Host: 8080}) || got[1] != (Port{Container: 9000, Host: 8180}) {
+		t.Fatalf("ports %+v", got)
+	}
+	for _, bad := range []string{"[[tasks.execution.ports]]\ncontainer = 0\n", "[[tasks.execution.ports]]\ncontainer = 80\nhost = 70000\n", "[[tasks.execution.ports]]\ncontainer = 80\n[[tasks.execution.ports]]\ncontainer = 81\nhost = 80\n"} {
+		if _, err := Parse([]byte(base + bad)); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+	none, err := Parse([]byte(base))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body, _ := json.Marshal(none.Manifest.Tasks[0]); strings.Contains(string(body), "ports") {
+		t.Fatalf("a task with no ports names them: %s", body)
 	}
 }

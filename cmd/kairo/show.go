@@ -61,6 +61,13 @@ func renderTask(w io.Writer, project string, t *taskDetail, now time.Time) {
 		if len(e.Env) > 0 {
 			line("env", "%s", keyValues(e.Env))
 		}
+		if len(e.Ports) > 0 {
+			ports := make([]string, 0, len(e.Ports))
+			for _, p := range e.Ports {
+				ports = append(ports, fmt.Sprintf("127.0.0.1:%d -> %d", p.Host, p.Container))
+			}
+			line("ports", "%s (on its node)", strings.Join(ports, ", "))
+		}
 	}
 	if len(t.Dependencies) > 0 {
 		line("depends on", "%s", taskRefs(t.Dependencies))

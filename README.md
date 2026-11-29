@@ -882,7 +882,7 @@ Run の output ディレクトリ（[`output` ディレクトリ](#output-ディ
 
 待機理由コードは以下のとおりです。
 
-`no_executor` / `no_fabric` / `fabric_partitioned` / `fabric_unmeasured` / `fabric_links_short` / `not_before` / `inputs_not_ready` / `store_moving` / `output_moving` / `output_elsewhere` / `output_unavailable` / `owner_use` / `awaiting_executor` / `gpu_leased` / `held_for_higher_priority` / `gpu_memory_low` / `insufficient_gpu` / `insufficient_cpu` / `insufficient_ram` / `insufficient_disk` / `external_claim` / `unattributed_activity` / `stale_observation` / `disk_low_watermark` / `preempting`
+`no_executor` / `no_fabric` / `fabric_partitioned` / `fabric_unmeasured` / `fabric_links_short` / `not_before` / `inputs_not_ready` / `store_moving` / `port_in_use` / `output_moving` / `output_elsewhere` / `output_unavailable` / `owner_use` / `awaiting_executor` / `gpu_leased` / `held_for_higher_priority` / `gpu_memory_low` / `insufficient_gpu` / `insufficient_cpu` / `insufficient_ram` / `insufficient_disk` / `external_claim` / `unattributed_activity` / `stale_observation` / `disk_low_watermark` / `preempting`
 
 ### 実行時間の推定
 
@@ -1267,6 +1267,12 @@ Kairo が渡した領域以外に Attempt が書き込んだ内容はインス�
 - **環境変数と `/dev/shm`**: コンテナの環境変数は「イメージの環境変数 → 宣言された env → Kairo の環境変数」の順に構築されます。イメージの環境変数のうち `KAIRO_` で始まるものは渡しません（Kairo の名前は Kairo が決めます）。Kairo が渡すパスはすべて上記のコンテナ内パスとなり、その配下を指すパスも書き換えられます（例: 継続時の `KAIRO_CONTINUATION_REF`）。エージェント自身の環境変数はコンテナには渡されません。`/dev/shm` はメモリの最大半分を上限とする tmpfs です（PyTorch のデータローダワーカーがバッチ共有に使用します。ここに書き込まれた分はメモリ使用量となります）。
 - **GPU の受け渡し**: Lease された GPU は UUID から特定されたデバイスノード（`/dev/nvidia<minor>`）および制御デバイスとしてコンテナに渡されます。ドライバのライブラリとプログラム群は `nvidia-container-cli list` が列挙するものをドライババージョンごとに 1 回 `<log dir>/containers/nvidia/<version>` にまとめて配置し（soname 付きでリンク）、`/kairo/nvidia` にマウントします（`lib` を `LD_LIBRARY_PATH` の先頭に、`bin` を `PATH` の末尾に追加）。`CUDA_VISIBLE_DEVICES` には UUID が設定されます。なお、ネストされたコンテナ内では cgroup のデバイスプログラムを読み込めないためデバイスアクセス自体はフェンスされません。その GPU が Attempt の所有物であるのは、Kairo が Lease していることに基づきます。
 - **プロセス帰属・チェックポイント・後始末**: Incus のコンテナ内のプロセスはホストの `/proc` から見え、`KAIRO_ATTEMPT_ID` を持つため、GPU プロセスの帰属が機能します。止め方・生死・使用量はランタイムを通します（上記）。コンテナが公開するチェックポイントはコンテナ内パス（`/kairo/output/...`）を指すためインポートは行われず（[実行中ジョブのチェックポイント保護](#実行中ジョブのチェックポイント保護) を参照）、チェックポイント公開が指示する Run スナップショットによって保持されます。また、Executor は 10 分ごと、およびコンテナ上の Attempt 終了直後に、もはやそこで実行されていない Attempt のインスタンスを削除します（ランナーが強制終了された場合はランナーによる削除が行われないためです）。
+- **ポートの公開（`[[tasks.execution.ports]]`）**: コンテナが待ち受けるポートを、そのノードの loopback に公開します（issue #56）。ノード上で動くもの（たとえば同じ PC のルーター）からだけ届き、LAN からは届きません。
+  - 書き方: `[[tasks.execution.ports]]` に `container = 8080`（コンテナ側）と `host = 8180`（ホスト側。省略するとコンテナ側と同じ）を書きます。ホスト側の番号は、1 つの Execution の中で重複できません。直接投入する Execution では `ports = [{"container": 8080, "host": 8180}]` です。ポートを公開するには image が必要です。
+  - wslc（Windows）: `wslc run --publish 127.0.0.1:<host>:<container>` で公開します。Windows の `127.0.0.1:<host>` から届きます。
+  - Incus: proxy device（ホストの `tcp:127.0.0.1:<host>` で待ち受け、コンテナの `127.0.0.1:<container>` へつなぐ）で公開します。Incus のコンテナは LAN のアドレスも持つので、そのアドレスの `<container>` 番にも届きます。
+  - ホスト側のポートはノードの資源です。同じホストのポートを公開する Execution は、同じノードでは同時に動きません。先の Execution の Lease が生きている間、後の Execution は待ちます（待機理由 `port_in_use`）。別のノードでよければ、そちらに置かれます。Kairo の外のプロセスが使っているポートは見ていないので、その場合はコンテナの起動が失敗します。
+  - `kairo task show` の `ports:` に、公開先（`127.0.0.1:<host> -> <container>`）が出ます。
 - **現時点の制約**: 実行中コンテナの状態そのものを保持する機能はまだなく、処理の継続はジョブ自身のチェックポイントから再開します。
 
 ### データストア

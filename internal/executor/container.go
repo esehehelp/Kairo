@@ -95,6 +95,9 @@ type containerSpec struct {
 	DriverRoot string   `json:"driver_root,omitempty"`
 	// RunDir is the node path of /kairo/run.
 	RunDir string `json:"run_dir"`
+	// Ports are what the container publishes on the node's loopback
+	// (store.Port, issue #56): 127.0.0.1:Host reaches its Container port.
+	Ports []store.Port `json:"ports,omitempty"`
 
 	// In the container: the argv, its directory and environment (declared,
 	// then Kairo's), the paths it may write and its /tmp.
@@ -373,6 +376,7 @@ func (e *Local) containerCommand(launch *store.Launch, opts containerOptions) (*
 		Tmp:      containerRoot + "/scratch/tmp",
 		Argv:     launch.Argv,
 		Streams:  launch.Streams,
+		Ports:    launch.Ports,
 	}
 	spec.Runtime = opts.runtime
 	if e.APIProxy != "" && opts.runtime == "incus" {

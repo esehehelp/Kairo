@@ -498,3 +498,51 @@ func TestPlannerPlacesNothingWhereEveryVolatileStoreIsMoving(t *testing.T) {
 		t.Fatalf("nothing reserved once the move is done: %+v", c.wait(job.ID))
 	}
 }
+
+// A host port an execution's container publishes is its node's (issue #56):
+// another execution publishing it waits while the first holds its lease
+// (port_in_use), and goes to another node if it may; one publishing ports
+// needs an image (a container publishes them).
+func TestAPublishedHostPortIsTheNodes(t *testing.T) {
+	c := newPlanCluster(t)
+	c.node("a", 0, 16000, 64, 100)
+	c.node("b", 0, 16000, 64, 100)
+	for _, id := range []string{"a", "b"} {
+		if err := c.store.UpsertExecutor(c.ctx, Executor{ID: "exec-" + id, NodeID: id, Kind: "linux", Attributes: json.RawMessage(`{"site":"` + id + `","pool":"all","runtime":"incus"}`), Enabled: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	service := func(name, node string) ExecutionSpec {
+		spec := planSpec(name, "p1", 0, 0, 1000, 1)
+		spec.Image, spec.Ports = testImagePin, []Port{{Container: 8080, Host: 8180}}
+		if node != "" {
+			spec.ExecutorSelector = json.RawMessage(`{"labels":{"pool":"all"},"node":"` + node + `"}`)
+		}
+		return spec
+	}
+	first := c.submit(service("first", "a"))
+	if r := c.reserve("exec-a"); r == nil || r.Execution.ID != first.ID {
+		t.Fatalf("first reserved %+v", r)
+	}
+	second := c.submit(service("second", "a"))
+	if r := c.reserve("exec-a"); r != nil {
+		t.Fatalf("reserved %s on a host port in use", r.Execution.ClientRequestID)
+	}
+	if w := c.wait(second.ID); w.Reason != "port_in_use" || !strings.Contains(w.Message, "host port 8180") {
+		t.Fatalf("second waits for %+v", w)
+	}
+	third := c.submit(service("third", ""))
+	if r := c.reserve("exec-b"); r == nil || r.Execution.ID != third.ID {
+		t.Fatalf("third reserved %+v (another node's port is free)", r)
+	}
+	bare := planSpec("bare", "p1", 0, 0, 1000, 1)
+	bare.Ports = []Port{{Container: 8080}}
+	if _, _, err := c.store.SubmitExecution(c.ctx, bare); err == nil || !strings.Contains(err.Error(), "give the execution an image") {
+		t.Fatalf("ports with no image: %v", err)
+	}
+	twice := service("twice", "")
+	twice.Ports = append(twice.Ports, Port{Container: 9090, Host: 8180})
+	if _, _, err := c.store.SubmitExecution(c.ctx, twice); err == nil || !strings.Contains(err.Error(), "published twice") {
+		t.Fatalf("a host port twice: %v", err)
+	}
+}

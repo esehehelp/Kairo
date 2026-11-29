@@ -85,6 +85,11 @@ func wslcRunArgs(spec containerSpec) []string {
 		}
 		args = append(args, "--volume", v)
 	}
+	// published on Windows' loopback only (WSL brings 127.0.0.1 of its VM
+	// to Windows'; the LAN does not reach it)
+	for _, p := range spec.Ports {
+		args = append(args, "--publish", fmt.Sprintf("127.0.0.1:%d:%d", p.Host, p.Container))
+	}
 	return append(args, spec.Image, containerInitArg, containerSpecIn)
 }
 

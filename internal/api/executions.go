@@ -30,6 +30,8 @@ type submitExecutionRequest struct {
 	Env       map[string]string        `json:"env,omitempty"`
 	// ScratchTmpdir: TMPDIR, TMP and TEMP point at the attempt's scratch.
 	ScratchTmpdir bool `json:"scratch_tmpdir,omitempty"`
+	// Ports: what the container publishes on its node's loopback.
+	Ports []store.Port `json:"ports,omitempty"`
 	// NotBefore, StartBy, FinishBy: RFC 3339 times with an offset.
 	NotBefore string `json:"not_before,omitempty"`
 	StartBy   string `json:"start_by,omitempty"`
@@ -78,7 +80,7 @@ func (s *Server) submitExecution(w http.ResponseWriter, r *http.Request) {
 		Argv:            body.Argv, CWD: body.CWD, ExecutorSelector: executor,
 		Priority: body.Priority, Checkpointable: body.Checkpointable, Preemptible: body.Preemptible,
 		InputContinuationRef: body.InputContinuationRef, Exclusive: body.Exclusive, Capacity: body.Capacity,
-		Env: body.Env, ScratchTmpdir: body.ScratchTmpdir,
+		Env: body.Env, ScratchTmpdir: body.ScratchTmpdir, Ports: body.Ports,
 		NotBefore: body.NotBefore, StartBy: body.StartBy, FinishBy: body.FinishBy,
 		Inputs: body.Inputs, Confine: body.Confine, Store: body.Store, Image: body.Image,
 	})

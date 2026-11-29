@@ -163,6 +163,7 @@ type planDemand struct {
 	priority int // borrows lendable CPU of leases of no higher priority
 	gpus     []gpuDemand
 	capacity []capDemand
+	ports    []int // host ports its container publishes (ports.go)
 }
 
 type planRank struct {
@@ -207,6 +208,8 @@ type planModel struct {
 	// storeMoving: node -> why nothing is placed there (every volatile store
 	// of it being moved)
 	storeMoving map[string]string
+	// portHolders: portKey -> the live lease whose execution publishes it
+	portHolders map[string]string
 	labels      map[string]string  // scope id -> name
 	totals      map[string]float64 // kind -> installation total, for shares
 	// leaseEnds is when each live lease is expected to give back what it
@@ -238,10 +241,11 @@ type planModel struct {
 type planOverlay struct {
 	devices  map[string]string
 	capacity map[capKey]int64
+	ports    map[string]string // portKey -> execution placed now
 }
 
 func newOverlay() planOverlay {
-	return planOverlay{devices: map[string]string{}, capacity: map[capKey]int64{}}
+	return planOverlay{devices: map[string]string{}, capacity: map[capKey]int64{}, ports: map[string]string{}}
 }
 
 func (o planOverlay) clone() planOverlay {
@@ -251,6 +255,9 @@ func (o planOverlay) clone() planOverlay {
 	}
 	for k, v := range o.capacity {
 		c.capacity[k] = v
+	}
+	for k, v := range o.ports {
+		c.ports[k] = v
 	}
 	return c
 }
@@ -269,6 +276,7 @@ type planFit struct {
 	gpus     []string // resource ids
 	devices  []string
 	capacity []planCapacityChoice
+	ports    []string // portKey
 	reason   string
 	message  string
 	terminal bool
@@ -289,6 +297,9 @@ func (o planOverlay) take(f planFit, executionID string) {
 	for _, d := range f.devices {
 		o.devices[d] = executionID
 	}
+	for _, k := range f.ports {
+		o.ports[k] = executionID
+	}
 	for _, c := range f.capacity {
 		o.capacity[c.key] += c.quantity
 	}
@@ -298,7 +309,7 @@ func loadPlanModel(ctx context.Context, tx *sql.Tx, policy SchedulingPolicy, cal
 	m := &planModel{
 		stamp: time.Now().UTC(), policy: policy, gpus: map[string][]planGPU{}, devices: map[string]*planDevice{},
 		capacity: map[capKey]planCapacity{}, leases: map[string]*planLease{}, lowDisk: map[string][]string{},
-		labels: map[string]string{}, totals: map[string]float64{},
+		labels: map[string]string{}, totals: map[string]float64{}, portHolders: map[string]string{},
 	}
 	if err := m.loadExecutors(ctx, tx, callerID); err != nil {
 		return nil, err
@@ -552,7 +563,7 @@ func (m *planModel) loadLeases(ctx context.Context, tx *sql.Tx) error {
 			FROM resource_requests rr WHERE rr.execution_id=e.id AND rr.request_type='exclusive' AND rr.kind='gpu'),0),
 		u.ram_bytes,u.disk_written_bytes,u.observed_at,
 		COALESCE((SELECT rr.quantity-(rr.constraints_json::jsonb->>'min_quantity')::bigint FROM resource_requests rr WHERE rr.execution_id=e.id AND rr.request_type='capacity' AND rr.kind='cpu' AND rr.constraints_json::jsonb->>'min_quantity' IS NOT NULL),0),
-		e.queue_scope_id,e.task_scope_id,e.argv_json,COALESCE(a.started_at,''),a.exited_at IS NOT NULL
+		e.queue_scope_id,e.task_scope_id,e.argv_json,COALESCE(a.started_at,''),a.exited_at IS NOT NULL,e.ports_json
 		FROM leases l JOIN executors x ON x.id=l.executor_id JOIN execution_requests e ON e.id=l.execution_id
 		LEFT JOIN attempts a ON a.id=l.attempt_id LEFT JOIN attempt_usage u ON u.attempt_id=l.attempt_id
 		WHERE l.state IN `+liveLeaseStates+` ORDER BY l.id`)
@@ -570,11 +581,18 @@ func (m *planModel) loadLeases(ctx context.Context, tx *sql.Tx) error {
 		var executorEnabled, checkpointable, preemptible bool
 		var leaseState, attemptState, executionState, started string
 		var u usage
+		var portsRaw sql.NullString
 		if err = rows.Scan(&l.id, &l.executionID, &l.attemptID, &l.executorID, &l.nodeID, &executorEnabled, &leaseState, &l.epoch, &attemptState,
 			&l.priority, &checkpointable, &preemptible, &executionState, &l.projectID, &l.label, &started, &l.gang, &l.allowsUnattributed,
-			&u.ram, &u.disk, &u.at, &l.cpuLendable, &l.queueID, &l.taskID, &l.argvJSON, &l.attemptStarted, &l.attemptExited); err != nil {
+			&u.ram, &u.disk, &u.at, &l.cpuLendable, &l.queueID, &l.taskID, &l.argvJSON, &l.attemptStarted, &l.attemptExited, &portsRaw); err != nil {
 			rows.Close()
 			return err
+		}
+		// the host ports its execution publishes are the node's while it lives
+		if ports, err := decodePorts(portsRaw); err == nil {
+			for _, p := range ports {
+				m.portHolders[portKey(l.nodeID, p.Host)] = l.id
+			}
 		}
 		l.startedAt, _ = time.Parse(time.RFC3339Nano, started)
 		l.victim = l.attemptID != "" && leaseState == "active" && attemptState == "running" && executionState == "started" && checkpointable && preemptible && executorEnabled
@@ -835,6 +853,23 @@ func (m *planModel) fit(node string, demand planDemand, ov planOverlay, freed fu
 	if moving := m.storeMoving[node]; moving != "" {
 		f.fail("store_moving", moving, false)
 		return f
+	}
+	// a host port is the node's: one execution publishes it at a time
+	for _, host := range demand.ports {
+		key := portKey(node, host)
+		if id := m.portHolders[key]; id != "" {
+			by := id
+			if l := m.leases[id]; l != nil && l.label != "" {
+				by = l.label
+			}
+			f.fail("port_in_use", fmt.Sprintf("%s: host port %d is published by %s", node, host, by), false)
+			return f
+		}
+		if ov.ports[key] != "" {
+			f.fail("port_in_use", fmt.Sprintf("%s: host port %d is published by another execution placed now", node, host), false)
+			return f
+		}
+		f.ports = append(f.ports, key)
 	}
 	if kinds := m.owners[node]; len(kinds) != 0 {
 		f.fail("owner_use", node+": its owner is using its "+strings.Join(kinds, " and "), false)
@@ -1963,7 +1998,24 @@ func loadDemandsTx(ctx context.Context, tx *sql.Tx, executionIDs []string) (map[
 	for _, id := range executionIDs {
 		demands[id] = demandOf(requests[id])
 	}
-	return demands, nil
+	err = eachRow(ctx, tx, `SELECT id,ports_json FROM execution_requests WHERE id=ANY($1::text[]) AND ports_json IS NOT NULL`, []any{executionIDs}, func(rows *sql.Rows) error {
+		var id string
+		var raw sql.NullString
+		if err := rows.Scan(&id, &raw); err != nil {
+			return err
+		}
+		ports, err := decodePorts(raw)
+		if err != nil {
+			return err
+		}
+		d := demands[id]
+		for _, p := range ports {
+			d.ports = append(d.ports, p.Host)
+		}
+		demands[id] = d
+		return nil
+	})
+	return demands, err
 }
 
 // demandOf groups an execution's resource requests (in loadResourceRequestsTx

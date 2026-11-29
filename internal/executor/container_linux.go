@@ -176,6 +176,10 @@ func runInstance(ctx context.Context, spec containerSpec, logf func(string, ...a
 		// init gives it its address)
 		devices["kairo-gang"] = map[string]string{"type": "nic", "nictype": "bridged", "parent": g.Device, "mtu": strconv.Itoa(g.MTU), "name": gangNIC}
 	}
+	// its published ports: the host's loopback port forwarded into it
+	for name, d := range portDevices(spec.Ports) {
+		devices[name] = d
+	}
 	body, err := json.Marshal(map[string]any{
 		"config": map[string]string{
 			"security.privileged": strconv.FormatBool(nested),

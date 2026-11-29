@@ -89,6 +89,9 @@ type ExecutionSpec struct {
 	// its scratch directory (when it has one). Left out of the digest when
 	// false.
 	ScratchTmpdir bool `json:"scratch_tmpdir,omitempty"`
+	// Ports are what its container publishes on its node's loopback
+	// (ports.go). Left out of the digest when empty.
+	Ports []Port `json:"ports,omitempty"`
 	// NotBefore: not admitted, and holding nothing, before this time (RFC
 	// 3339 with an offset); StartBy and FinishBy: when it should have started
 	// and ended, which order it within its priority (planner.go). Left out of

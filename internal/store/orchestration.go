@@ -816,6 +816,7 @@ func taskExecutionSpec(scope ScopePath, template orchestration.Execution, client
 		Capacity:             convertCapacity(template.Capacity),
 		Env:                  template.Env,
 		ScratchTmpdir:        template.ScratchTmpdir,
+		Ports:                convertPorts(template.Ports),
 		Inputs:               template.Inputs,
 		Confine:              template.Confine,
 		Store:                template.Store,
@@ -991,6 +992,15 @@ func convertExclusive(values []orchestration.ExclusiveRequest) []ExclusiveReques
 			OnUnattributedActivity: value.OnUnattributedActivity, OnStaleObservation: value.OnStaleObservation}
 	}
 	return result
+}
+
+// convertPorts are a task's published ports as an execution's.
+func convertPorts(ports []orchestration.Port) []Port {
+	var out []Port
+	for _, p := range ports {
+		out = append(out, Port{Container: p.Container, Host: p.Host})
+	}
+	return out
 }
 
 func convertCapacity(value orchestration.CapacityRequest) CapacityRequest {

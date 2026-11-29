@@ -126,6 +126,11 @@ type Execution struct {
 	// by default: a temporary directory emptied with every attempt loses
 	// caches such as torch's compile cache. Absent from the JSON when false.
 	ScratchTmpdir bool `toml:"scratch_tmpdir" json:"scratch_tmpdir,omitempty"`
+	// Ports are [[tasks.execution.ports]]: what the container listens on
+	// (container), published on its node's loopback (host, the same port
+	// when not given): a service the node itself reaches (issue #56).
+	// Absent from the JSON when none, so existing task digests do not change.
+	Ports []Port `toml:"ports" json:"ports,omitempty"`
 	// NotBefore: the execution is not admitted, and reserves nothing, before
 	// this time; from notBeforeHold before it, what it needs is held for it
 	// where it is going (store/planner.go). StartBy and FinishBy are when it
@@ -571,10 +576,31 @@ func mergeTables(base, over map[string]any) map[string]any {
 	return out
 }
 
+// Port is one of [[tasks.execution.ports]].
+type Port struct {
+	Container int `toml:"container" json:"container"`
+	Host      int `toml:"host" json:"host,omitempty"`
+}
+
 func normalizeExecution(value *Execution) error {
 	if value.SchemaVersion != 2 {
 		return fmt.Errorf("schema_version must be 2, got %d", value.SchemaVersion)
 	}
+	hosts := map[int]bool{}
+	for i := range value.Ports {
+		p := &value.Ports[i]
+		if p.Host == 0 {
+			p.Host = p.Container
+		}
+		if p.Container < 1 || p.Container > 65535 || p.Host < 1 || p.Host > 65535 {
+			return fmt.Errorf("ports: container %d, host %d: a port is 1 to 65535", p.Container, p.Host)
+		}
+		if hosts[p.Host] {
+			return fmt.Errorf("ports: host port %d is published twice", p.Host)
+		}
+		hosts[p.Host] = true
+	}
+	sort.Slice(value.Ports, func(i, j int) bool { return value.Ports[i].Host < value.Ports[j].Host })
 	value.CWD = strings.TrimSpace(value.CWD)
 	if len(value.Argv) == 0 || strings.TrimSpace(value.Argv[0]) == "" || value.CWD == "" {
 		return errors.New("argv and cwd are required")
