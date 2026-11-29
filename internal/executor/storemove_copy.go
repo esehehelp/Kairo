@@ -18,8 +18,10 @@ import (
 // executor serving it, once nothing uses it (as any move waits): its tree
 // goes to <new root>.kairo-move-partial beside the new root (regular files
 // with their contents, modes and mtimes, which later checks against packs
-// compare; directories; symbolic links as links, where the system lets one be
-// made), is compared with the old (each regular file's path and size), and
+// compare; a file's other names (hard links, as raw views make) as links to
+// its first copy, not copies of their own; directories; symbolic links as
+// links, where the system lets one be made), is compared with the old (each
+// regular file's path and size), and
 // is renamed to the new root, on its own filesystem. The old root is left as
 // it was, for its operator to remove (Kairo no longer uses it). A copy cut
 // short is begun again.
@@ -90,6 +92,7 @@ func copyTree(from, partial string, c *storeCopy) error {
 		}
 	}
 	var total int64
+	counted := map[string]bool{}
 	err := filepath.WalkDir(from, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -98,6 +101,12 @@ func copyTree(from, partial string, c *storeCopy) error {
 			info, err := d.Info()
 			if err != nil {
 				return err
+			}
+			if key, linked := fileIdentity(p, info); linked {
+				if counted[key] {
+					return nil
+				}
+				counted[key] = true
 			}
 			total += info.Size()
 		}
@@ -113,6 +122,8 @@ func copyTree(from, partial string, c *storeCopy) error {
 	}
 	var dirs []dirTime
 	files := map[string]int64{}
+	// the copy of each file with other names, by its identity
+	linked := map[string]string{}
 	err = filepath.WalkDir(from, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -138,8 +149,22 @@ func copyTree(from, partial string, c *storeCopy) error {
 				_ = os.Symlink(target, longPath(dst))
 			}
 		case d.Type().IsRegular():
+			key, multi := fileIdentity(p, info)
+			if first, ok := linked[key]; multi && ok {
+				// another name of a file copied already: a link to its copy
+				// (a copy of its own where a link cannot be made)
+				if err := os.Link(longPath(first), longPath(dst)); err == nil {
+					files[rel] = info.Size()
+					return nil
+				}
+			}
 			if err := copyFile(p, dst, info, c); err != nil {
 				return fmt.Errorf("%s: %w", rel, err)
+			}
+			if multi {
+				if _, ok := linked[key]; !ok {
+					linked[key] = dst
+				}
 			}
 			files[rel] = info.Size()
 		case d.Type()&fs.ModeIrregular != 0:

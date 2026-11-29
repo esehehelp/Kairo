@@ -47,6 +47,14 @@ func TestAStoreMovedToAnotherFilesystemIsCopied(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// a raw view's file: another name of a raw file, kept as one
+	view := filepath.Join(from, "views", "rv_1", "x.whl")
+	if err := os.MkdirAll(filepath.Dir(view), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(from, "cache", "scp_1", "uv", "x.whl"), view); err != nil {
+		t.Fatal(err)
+	}
 	decl := machine.Store{ID: "f", Class: machine.StoreVolatile, Node: "node", Root: to, Filesystem: testFilesystem(dir), MovedFrom: from}
 	fake := &fakeStores{}
 	var logs bytes.Buffer
@@ -87,6 +95,11 @@ func TestAStoreMovedToAnotherFilesystemIsCopied(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(to, storeMoveMarker)); err != nil {
 		t.Fatalf("the move's marker: %v", err)
+	}
+	a, errA := os.Stat(filepath.Join(to, "cache", "scp_1", "uv", "x.whl"))
+	b, errB := os.Stat(filepath.Join(to, "views", "rv_1", "x.whl"))
+	if errA != nil || errB != nil || !os.SameFile(a, b) {
+		t.Fatalf("the hard link was not kept as one: %v %v", errA, errB)
 	}
 	if _, err := os.Stat(to + movePartialSuffix); !os.IsNotExist(err) {
 		t.Fatalf("the partial copy is left: %v", err)

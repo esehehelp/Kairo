@@ -448,18 +448,60 @@ func (s *Store) DataPlacement(ctx context.Context, objectID, node string) (Place
 	var objectState, lifecycle, transfer, sourceState string
 	var verifiedCopy bool
 	err := s.db.QueryRowContext(ctx, `SELECT d.state,d.lifecycle,COALESCE(d.transfer_state,''),d.source_state,
-		EXISTS(SELECT 1 FROM object_copies c WHERE c.object_id=d.id AND c.state='verified' AND c.check_problem IS NULL),
-		COALESCE(p.state,''),COALESCE(CASE WHEN p.state='ready' THEN p.path END,'')
-		FROM data_objects d LEFT JOIN LATERAL (
-			SELECT p.state,p.path FROM object_placements p JOIN executors x ON x.id=p.executor_id
-			WHERE p.object_id=d.id AND x.node_id=$2
-			ORDER BY CASE p.state WHEN 'ready' THEN 0 WHEN 'fetching' THEN 1 ELSE 2 END,p.store_id LIMIT 1
-		) p ON true WHERE d.id=$1`, objectID, node).Scan(&objectState, &lifecycle, &transfer, &sourceState, &verifiedCopy, &status.State, &status.Path)
+		EXISTS(SELECT 1 FROM object_copies c WHERE c.object_id=d.id AND c.state='verified' AND c.check_problem IS NULL)
+		FROM data_objects d WHERE d.id=$1`, objectID).Scan(&objectState, &lifecycle, &transfer, &sourceState, &verifiedCopy)
 	if errors.Is(err, sql.ErrNoRows) {
 		return status, fmt.Errorf("%w: object %s", ErrNotFound, objectID)
 	}
-	if err != nil || status.State == "ready" {
+	if err != nil {
 		return status, err
+	}
+	// its placement on the node: one ready first, then one being brought;
+	// one on a store being moved (or declared at another root now) only
+	// while there is none of those: it is not read there until the move is
+	// done, and is told as being brought
+	declared, err := declaredStores(ctx, s.db)
+	if err != nil {
+		return status, err
+	}
+	byID := map[string]machine.Store{}
+	for _, d := range declared {
+		byID[d.ID] = d
+	}
+	best, bestRank := PlacementStatus{}, 99
+	err = eachRow(ctx, s.db, `SELECT p.store_id,p.root,p.state,p.path FROM object_placements p JOIN executors x ON x.id=p.executor_id
+		WHERE p.object_id=$1 AND x.node_id=$2 ORDER BY p.store_id`, []any{objectID, node}, func(rows *sql.Rows) error {
+		var storeID, root, state, path string
+		if err := rows.Scan(&storeID, &root, &state, &path); err != nil {
+			return err
+		}
+		d, ok := byID[storeID]
+		current := !ok || d.Root == root && d.MovedFrom == ""
+		rank := 4
+		switch {
+		case current && state == "ready":
+			rank = 0
+		case current && state == "fetching":
+			rank = 1
+		case current:
+			rank = 2
+		case state == "ready" || state == "fetching":
+			rank, state = 3, "fetching"
+		}
+		if rank < bestRank {
+			best, bestRank = PlacementStatus{State: state}, rank
+			if rank == 0 {
+				best.Path = path
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return status, err
+	}
+	status = best
+	if status.State == "ready" || bestRank == 3 {
+		return status, nil
 	}
 	switch {
 	case objectState == "abandoned":

@@ -69,9 +69,11 @@ var lifecycle = map[lifecycleRecord]map[string][]string{
 		"evicting": {"ready", noRecord},    // kept, or evicted
 	},
 	recScratch: {
-		noRecord:        {"active"},
-		"active":        {ScratchDeleting, "kept", "missing"},
-		"missing":       {ScratchDeleting, "kept", "active"}, // settled while missing, or found again
+		noRecord: {"active"},
+		"active": {ScratchDeleting, "kept", "missing"},
+		// settled while missing, found again, or released on a retired node
+		// (data_release.go: nothing is left there to delete)
+		"missing":       {ScratchDeleting, "kept", "active", "deleted"},
 		ScratchDeleting: {"deleted", "kept"},
 		"kept":          {"missing", "deleted"}, // deleted once copied to a durable store
 		"deleted":       {},

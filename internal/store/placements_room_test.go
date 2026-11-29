@@ -278,6 +278,10 @@ func TestAStoreBeingMovedTakesNoFetch(t *testing.T) {
 	if got := placedOn(first); len(got) != 2 || got[1] != "b-other:fetching" {
 		t.Fatalf("first placed %v", got)
 	}
+	// its status is the fetch, not the old root's path it is not read at
+	if st, err := store.DataPlacement(ctx, first, "node2"); err != nil || st.State != "fetching" || st.Path != "" {
+		t.Fatalf("placement status %+v %v", st, err)
+	}
 	second := packed("D:/data/second", "second")
 	if _, err := store.FetchData(ctx, FetchRequest{Project: "imp", Node: "node2", Objects: []string{second}}); err != nil {
 		t.Fatal(err)

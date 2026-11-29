@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"kairo/internal/datainput"
 	"kairo/internal/machine"
 )
 
@@ -130,5 +131,66 @@ func TestAKeptSourceIsDeletedOnceReleased(t *testing.T) {
 	}
 	if s, _, _ := sourceState("obj_here"); s != SourceDeleted {
 		t.Fatalf("obj_here once deleted: %s", s)
+	}
+	// one read in place by an execution submitted since its order was
+	// listed: its claim is refused (released, nothing else would keep it)
+	reader, _, err := store.SubmitExecution(ctx, ExecutionSpec{ClientRequestID: "reader", Scope: ScopePath{Project: "rel", Queue: "q", Task: "reader"},
+		Argv: []string{"read"}, CWD: "/w", ExecutorSelector: json.RawMessage(`{"labels":{}}`), Inputs: []datainput.Input{{Name: "in", Object: "obj_handed"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`UPDATE data_objects SET project_scope_id=$1 WHERE id='obj_handed'`, reader.ProjectScopeID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SettleDeletion(ctx, ObjectDeletion{ObjectID: "obj_handed", ExecutorID: "executor", State: SourceDeleting}); !errors.Is(err, ErrStaleEpoch) || !strings.Contains(err.Error(), "read in place") {
+		t.Fatalf("a source read in place claimed: %v", err)
+	}
+}
+
+// A kept scratch on a retired node is often missing by then (its directory
+// went with the node): released, it is settled deleted with the rest, not
+// refused (which rolled back the whole release).
+func TestAMissingScratchOnARetiredNodeIsReleased(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	addTestDisk(t, store, "node", "E:")
+	ctx := context.Background()
+	if err := store.UpsertNode(ctx, Node{ID: "gone", Name: "gone", OS: "linux", Architecture: "amd64", Enabled: false}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertExecutor(ctx, Executor{ID: "gone-exec", NodeID: "gone", Kind: "linux", Attributes: json.RawMessage(`{}`), Enabled: false}); err != nil {
+		t.Fatal(err)
+	}
+	declareTestStore(t, store, machine.Store{ID: "e-durable", Class: machine.StoreDurable, Node: "node", Executor: "executor", Root: "E:/kairo", Filesystem: "E:"})
+	execution, _, err := store.SubmitExecution(ctx, ExecutionSpec{ClientRequestID: "scratch", Scope: ScopePath{Project: "rel", Queue: "q", Task: "t"},
+		Argv: []string{"run"}, CWD: "/w", ExecutorSelector: json.RawMessage(`{"labels":{}}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`INSERT INTO attempts(id,execution_id,state,executor_id,coordination_epoch) VALUES('att-gone',$1,'exited','gone-exec',1)`, execution.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`INSERT INTO attempt_scratch(attempt_id,store_id,executor_id,root,path,state,bytes,created_at,updated_at,missing_at)
+		VALUES('att-gone','gone-scratch','gone-exec','/srv/kairo','/srv/kairo/scratch/att-gone','missing',0,$1,$1,$1)`, now()); err != nil {
+		t.Fatal(err)
+	}
+	insertPacked(t, store, "obj_scratch", "gone-exec", "gone-scratch", "/srv/kairo", strings.Repeat("cd", 32))
+	if _, err := store.testExec(`UPDATE data_objects SET kind=$1,source_id='att-gone',source_path='/srv/kairo/scratch/att-gone',source_state='kept',source_reason='not deleted: a special file' WHERE id='obj_scratch'`, ObjectScratch); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`INSERT INTO object_copies(object_id,store_id,executor_id,root,month,state,created_at,updated_at,verified_at)
+		VALUES('obj_scratch','e-durable','executor','E:/kairo','202611','verified',$1,$1,$1)`, now()); err != nil {
+		t.Fatal(err)
+	}
+	out, err := store.ReleaseSources(ctx, ReleaseRequest{Objects: []string{"obj_scratch"}, Confirm: true}, "operator-test")
+	if err != nil || len(out) != 1 || !out[0].Gone {
+		t.Fatalf("released %+v %v", out, err)
+	}
+	var source, scratch string
+	if err := store.db.QueryRowContext(ctx, `SELECT d.source_state,s.state FROM data_objects d JOIN attempt_scratch s ON s.attempt_id=d.source_id WHERE d.id='obj_scratch'`).Scan(&source, &scratch); err != nil {
+		t.Fatal(err)
+	}
+	if source != SourceDeleted || scratch != "deleted" {
+		t.Fatalf("source %s, scratch %s", source, scratch)
 	}
 }

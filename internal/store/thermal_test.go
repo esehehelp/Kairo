@@ -72,6 +72,17 @@ func TestADiskIsHotFromItsThresholdUntilItCools(t *testing.T) {
 	if err != nil || usage[diskID].TemperatureC == nil || *usage[diskID].TemperatureC != 71 {
 		t.Fatalf("usage %+v %v", usage[diskID], err)
 	}
+	// a cool sample measured before it was found hot again, arriving late,
+	// does not cool it
+	late := at.Add(-30 * time.Second)
+	cool, total, free := 50.0, int64(1<<40), int64(1<<39)
+	if err := store.RecordObservation(ctx, Observation{ResourceID: diskID, ObservedAt: late.Format(time.RFC3339Nano), ValidUntil: late.Add(time.Minute).Format(time.RFC3339Nano),
+		TotalBytes: &total, FreeBytes: &free, TemperatureC: &cool, Evidence: json.RawMessage(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if hot, events := state(); !hot || len(events) != 3 {
+		t.Fatalf("a late cool sample: hot %v, events %v", hot, events)
+	}
 	var kept int
 	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM resource_history WHERE resource_id=$1 AND temperature_c IS NOT NULL`, diskID).Scan(&kept); err != nil || kept == 0 {
 		t.Fatalf("history with temperatures: %d %v", kept, err)

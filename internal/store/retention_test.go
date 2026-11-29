@@ -22,6 +22,11 @@ func TestPruneObservationsKeepsEachResourcesLatest(t *testing.T) {
 		}
 	}
 	// gpu-0: many old rows and fresh ones; gpu-1: only old rows (its latest must survive).
+	// Each measured after the one before (one older than a resource's newest
+	// is history only), so the setup's are taken away first.
+	if _, err := store.testExec(`DELETE FROM resource_observations WHERE resource_id IN('gpu-0','gpu-1')`); err != nil {
+		t.Fatal(err)
+	}
 	for i := 0; i < 12000; i++ {
 		observe("gpu-0", old.Add(time.Duration(i)*time.Millisecond))
 	}
@@ -44,8 +49,7 @@ func TestPruneObservationsKeepsEachResourcesLatest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// gpu-0 keeps its two fresh rows (setupSchedulerInventory's row is fresh too);
-	// gpu-1 keeps only its latest.
+	// gpu-0 keeps its two fresh rows; gpu-1 keeps only its latest.
 	if got := count("gpu-1"); got != 1 {
 		t.Fatalf("gpu-1 kept %d rows, want its latest only", got)
 	}

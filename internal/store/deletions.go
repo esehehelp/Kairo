@@ -211,6 +211,18 @@ func (s *Store) SettleDeletion(ctx context.Context, settled ObjectDeletion) erro
 		if why := sourceOwnership(declared, kind, nodeID, storeID, root, path, sourceID); why != "" {
 			return fmt.Errorf("%w: object %s's source is not deleted: %s", ErrStaleEpoch, settled.ObjectID, why)
 		}
+		// read in place by an input declared or launched since the order
+		// was listed (a released source goes without the pack check, so
+		// nothing else would keep it): not deleted now
+		if kind != ObjectScratch && (kind != ObjectImport || deleteSource) {
+			pinned, err := pinnedSourceTx(ctx, tx, settled.ObjectID)
+			if err != nil {
+				return err
+			}
+			if pinned != "" {
+				return fmt.Errorf("%w: object %s's source is read in place (%s): not deleted now", ErrStaleEpoch, settled.ObjectID, pinned)
+			}
+		}
 	case SourceDeleted:
 		if state != SourceDeleting {
 			return fmt.Errorf("object %s's source is deleted only once claimed (%s), not while %s", settled.ObjectID, SourceDeleting, state)

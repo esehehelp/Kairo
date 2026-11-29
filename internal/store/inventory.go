@@ -86,16 +86,34 @@ func (s *Store) RecordObservation(ctx context.Context, o Observation) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, `INSERT INTO resource_observations(resource_id,observed_at,valid_until,total_bytes,free_bytes,utilization,temperature_c,evidence_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, o.ResourceID, o.ObservedAt, o.ValidUntil, o.TotalBytes, o.FreeBytes, o.Utilization, o.TemperatureC, validJSON(o.Evidence)); err != nil {
-		return err
-	}
-	if err = recordHistoryTx(ctx, tx, o); err != nil {
-		return err
-	}
-	if err = diskThermalTx(ctx, tx, s.thermalPolicy(), o); err != nil {
+	if err = recordObservationTx(ctx, tx, s.thermalPolicy(), o); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// recordObservationTx keeps o in the resource's history and, unless it was
+// measured before the resource's newest observation (one delivered late),
+// makes it the current one and lets it mark a disk hot or cooled: every
+// reader takes the last observation recorded as the resource's state, and a
+// late one would put an older measure (a cool temperature, more free
+// bytes) over a newer one.
+func recordObservationTx(ctx context.Context, tx *sql.Tx, p ThermalPolicy, o Observation) error {
+	if err := recordHistoryTx(ctx, tx, o); err != nil {
+		return err
+	}
+	var late bool
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT (observed_at)::timestamptz>($2)::timestamptz FROM resource_observations
+		WHERE resource_id=$1 ORDER BY id DESC LIMIT 1),false)`, o.ResourceID, o.ObservedAt).Scan(&late); err != nil {
+		return err
+	}
+	if late {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO resource_observations(resource_id,observed_at,valid_until,total_bytes,free_bytes,utilization,temperature_c,evidence_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, o.ResourceID, o.ObservedAt, o.ValidUntil, o.TotalBytes, o.FreeBytes, o.Utilization, o.TemperatureC, validJSON(o.Evidence)); err != nil {
+		return err
+	}
+	return diskThermalTx(ctx, tx, p, o)
 }
 
 // ApplyObservationBatch persists one provider poll and only clears a known
@@ -193,14 +211,7 @@ func (s *Store) ApplyObservationBatch(ctx context.Context, providerID string, re
 		if err = ownedByProvider(observation.ResourceID); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO resource_observations(resource_id,observed_at,valid_until,total_bytes,free_bytes,utilization,temperature_c,evidence_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, observation.ResourceID, observation.ObservedAt, observation.ValidUntil, observation.TotalBytes, observation.FreeBytes, observation.Utilization, observation.TemperatureC, validJSON(observation.Evidence))
-		if err != nil {
-			return err
-		}
-		if err = recordHistoryTx(ctx, tx, observation); err != nil {
-			return err
-		}
-		if err = diskThermalTx(ctx, tx, s.thermalPolicy(), observation); err != nil {
+		if err = recordObservationTx(ctx, tx, s.thermalPolicy(), observation); err != nil {
 			return err
 		}
 		if observation.Device != nil {
