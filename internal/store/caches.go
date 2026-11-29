@@ -23,9 +23,11 @@ import (
 //   - whatever the room, one unused for cacheUnusedFor.
 //
 // Its executor reports each cache's bytes with the store (StoreObservation
-// Caches; project_caches). A cache is used when it was first found, and
-// while an attempt of its project has its scratch on the store (the cache is
-// made on the store the scratch is: attempt_scratch's times).
+// Caches; project_caches). A cache was last used when an attempt of its
+// project last had its scratch on the store (the cache is made on the store
+// the scratch is: attempt_scratch's times), or, with no such attempt, when
+// it was first found (a cache from before the reports began is as old as
+// its project's last attempt there, not as new as the first report).
 
 // EvictCache: a project's cache directory (ObjectID its project scope id).
 const EvictCache = "cache"
@@ -86,9 +88,9 @@ type cacheCandidate struct {
 func cachesOnStoreTx(ctx context.Context, q queryer, d machine.Store, executorID, state string) ([]cacheCandidate, error) {
 	var out []cacheCandidate
 	err := eachRow(ctx, q, `SELECT c.project_scope_id,c.bytes,c.kept_at,
-		GREATEST((c.first_seen_at)::timestamptz,COALESCE((SELECT MAX(GREATEST((k.created_at)::timestamptz,(k.updated_at)::timestamptz)) FROM attempt_scratch k
+		COALESCE((SELECT MAX(GREATEST((k.created_at)::timestamptz,(k.updated_at)::timestamptz)) FROM attempt_scratch k
 			JOIN attempts a ON a.id=k.attempt_id JOIN execution_requests e ON e.id=a.execution_id
-			WHERE k.store_id=c.store_id AND e.project_scope_id=c.project_scope_id),(c.first_seen_at)::timestamptz)),
+			WHERE k.store_id=c.store_id AND e.project_scope_id=c.project_scope_id),(c.first_seen_at)::timestamptz),
 		EXISTS(SELECT 1 FROM leases l JOIN execution_requests e ON e.id=l.execution_id JOIN executors x ON x.id=l.executor_id
 			WHERE e.project_scope_id=c.project_scope_id AND x.node_id=$5 AND l.state IN `+liveLeaseStates+`)
 		FROM project_caches c WHERE c.store_id=$1 AND c.root=$2 AND c.executor_id=$3 AND c.state=$4`,

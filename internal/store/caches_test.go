@@ -100,22 +100,31 @@ func TestAProjectsCacheGoesWhenUnusedOrShortOfRoom(t *testing.T) {
 	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM coordination_events WHERE event_type='evicted' AND aggregate_id=$1`, scope["old"]).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("evicted events %d %v", n, err)
 	}
-	// short of room (floor 1000, 200 short): the least recently used, a
+	// a was used an hour ago (an attempt of a had its scratch there): its
+	// use, not when it was first found, says how recent it is
+	if _, err := store.testExec(`INSERT INTO attempts(id,execution_id,state,executor_id,coordination_epoch) VALUES('att-a',$1,'exited','vol-exec',1)`, exec["a"]); err != nil {
+		t.Fatal(err)
+	}
+	hourAgo := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano)
+	if _, err := store.testExec(`INSERT INTO attempt_scratch(attempt_id,store_id,executor_id,root,path,state,bytes,created_at,updated_at) VALUES('att-a','d-vol','vol-exec','D:/kairo','D:/kairo/scratch/att-a','deleted',0,$1,$1)`, hourAgo); err != nil {
+		t.Fatal(err)
+	}
+	// short of room (floor 1000, 200 short): the least recently used, b
 	report(800, map[string]int64{scope["a"]: 200, scope["b"]: 300, scope["busy"]: 400})
 	if _, err := store.testExec(`UPDATE store_observations SET observed_at='2000-01-01T00:00:00Z' WHERE store_id='d-vol'`); err != nil {
 		t.Fatal(err)
 	}
-	if got := evictions(); got != "cache:a" {
+	if got := evictions(); got != "cache:b" {
 		t.Fatalf("evictions short of room: %s", got)
 	}
-	// kept (in use after all): b next, a not again for a while
-	settle("a", false)
-	if got := evictions(); got != "cache:b" {
-		t.Fatalf("after a was kept: %s", got)
+	// kept (in use after all): a next, b not again for a while
+	settle("b", false)
+	if got := evictions(); got != "cache:a" {
+		t.Fatalf("after b was kept: %s", got)
 	}
-	settle("b", true)
+	settle("a", true)
 	if got := evictions(); got != "" {
-		t.Fatalf("a kept lately, busy live, ordered: %s", got)
+		t.Fatalf("b kept lately, busy live, ordered: %s", got)
 	}
 	// a report no longer finding a cache forgets it
 	report(800, map[string]int64{scope["busy"]: 400})
