@@ -87,6 +87,8 @@ func (e *storeWorker) evictOrdered(ctx context.Context, keptBefore map[string]bo
 			err = e.evictTemporal(ctx, s, o)
 		case store.EvictRaw:
 			err = removeRaw(s.decl.Root, o.ObjectID)
+		case store.EvictCache:
+			err = e.evictCache(ctx, s, o)
 		default:
 			continue
 		}

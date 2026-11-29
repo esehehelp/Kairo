@@ -133,7 +133,10 @@ func (f *observedStoreFS) List(context.Context, string) ([]string, []string, err
 	return []string{"att_1"}, nil, f.listErr
 }
 
-func (f *observedStoreFS) ListKind(context.Context, string, dirKind) ([]string, []string, error) {
+func (f *observedStoreFS) ListKind(_ context.Context, _ string, kind dirKind) ([]string, []string, error) {
+	if kind != kindOutput {
+		return nil, nil, nil // (no project caches)
+	}
 	return []string{"run_1"}, nil, nil
 }
 

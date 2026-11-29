@@ -119,8 +119,13 @@ type Local struct {
 	outputs    map[string]string
 	outputRuns map[string]string
 	// caches: each attempt being launched's cache directory (confine.go),
-	// until its environment is built.
-	caches map[string]string
+	// until its environment is built; cacheUsers: the attempts launched by
+	// this instance with each project's cache, by project, until they end;
+	// cacheMu is held while a cache is made for a launch and while one is
+	// evicted (caches.go).
+	caches     map[string]string
+	cacheUsers map[string]map[string]bool
+	cacheMu    sync.Mutex
 
 	// PackClient fetches packs from other agents, their CA trusted (the
 	// store worker's copies and fetches, transfer.go).
@@ -1034,6 +1039,7 @@ func (e *Local) finishAttempt(r AttemptRecord, exit int, closeLogs func()) {
 	e.mu.Lock()
 	delete(e.running, r.AttemptID)
 	delete(e.outputRuns, r.AttemptID)
+	e.endCacheUseLocked(r.AttemptID)
 	e.mu.Unlock()
 	e.forgetLogProblems(r.AttemptID)
 }

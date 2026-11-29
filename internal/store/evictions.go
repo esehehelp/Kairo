@@ -40,6 +40,7 @@ const (
 	// EvictRaw: a raw file kept for streams (<root>/raw/<sha256>, ObjectID
 	// its sha256): fetched again from upstream when read again.
 	EvictRaw = "raw"
+	// (EvictCache, a project's cache directory: caches.go)
 )
 
 // EvictionOrder is something its executor is to evict from StoreID at Root:
@@ -111,6 +112,13 @@ func (s *Store) EvictionsToMake(ctx context.Context, executorID string) ([]Evict
 		}
 		out = append(out, dropped...)
 		claimed = append(claimed, dropped...)
+		// a project cache unused for long goes whatever the room (caches.go)
+		unused, err := unusedCacheEvictionsTx(ctx, tx, d, executorID)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, unused...)
+		claimed = append(claimed, unused...)
 		var total, free sql.NullInt64
 		var observed string
 		err = tx.QueryRowContext(ctx, `SELECT total_bytes,free_bytes,observed_at FROM store_observations WHERE store_id=$1 AND usable`, d.ID).Scan(&total, &free, &observed)
@@ -160,6 +168,18 @@ func (s *Store) EvictionsToMake(ctx context.Context, executorID string) ([]Evict
 				continue
 			}
 			var claim sql.Result
+			if o.Kind == EvictCache {
+				// only while no lease of its project is live on the node
+				claimedCache, err := claimCacheTx(ctx, tx, o, "short of room")
+				if err != nil {
+					return nil, err
+				}
+				if claimedCache {
+					need -= o.Bytes
+					out = append(out, o)
+				}
+				continue
+			}
 			if o.Kind == EvictRaw {
 				// a loader reading it reads on: the file goes once it is closed
 				claim, err = tx.ExecContext(ctx, `UPDATE raw_placements SET state='evicting' WHERE store_id=$1 AND sha256=$2 AND state='ready'`, d.ID, o.ObjectID)
@@ -301,8 +321,28 @@ func evictionsOnStoreTx(ctx context.Context, tx *sql.Tx, d machine.Store, execut
 	byUse(placements)
 	byUse(raws)
 	byUse(temporal)
-	out := make([]EvictionOrder, 0, len(placements)+len(raws)+len(temporal))
-	for _, c := range append(append(placements, raws...), temporal...) {
+	// project caches (caches.go): after what is had again by a copy, before
+	// what only its task makes again; one whose project has a live lease on
+	// the node, or kept lately, is no candidate
+	cacheState := "present"
+	if claimed {
+		cacheState = "evicting"
+	}
+	caches, err := cachesOnStoreTx(ctx, tx, d, executorID, cacheState)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]EvictionOrder, 0, len(placements)+len(raws)+len(caches)+len(temporal))
+	for _, c := range append(placements, raws...) {
+		out = append(out, c.order)
+	}
+	for _, c := range caches {
+		if !claimed && (c.live || keptLately(c.keptAt)) {
+			continue
+		}
+		out = append(out, c.order)
+	}
+	for _, c := range temporal {
 		out = append(out, c.order)
 	}
 	return out, nil
@@ -325,6 +365,15 @@ func (s *Store) SettleEviction(ctx context.Context, settled EvictionSettled) err
 	var nodeID string
 	var bytes int64
 	switch settled.Kind {
+	case EvictCache:
+		var done bool
+		nodeID, bytes, done, err = settleCacheEvictionTx(ctx, tx, settled, t)
+		if err != nil {
+			return err
+		}
+		if done {
+			return tx.Commit()
+		}
 	case EvictRaw:
 		var executorID, state string
 		err = tx.QueryRowContext(ctx, `SELECT r.executor_id,r.state,r.bytes,x.node_id FROM raw_placements r JOIN executors x ON x.id=r.executor_id
@@ -411,7 +460,7 @@ func (s *Store) SettleEviction(ctx context.Context, settled EvictionSettled) err
 			_, err = tx.ExecContext(ctx, `UPDATE data_objects SET source_state='present',source_reason=$1,last_used_at=$2,updated_at=$3 WHERE id=$4`, nullable(settled.Reason), t, t, settled.ObjectID)
 		}
 	default:
-		return fmt.Errorf("an eviction is of a placement or temporal data, not %q", settled.Kind)
+		return fmt.Errorf("an eviction is of a placement, a raw file, a project cache or temporal data, not %q", settled.Kind)
 	}
 	if err != nil {
 		return err

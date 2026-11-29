@@ -218,6 +218,8 @@ func (e *storeWorker) scanStore(ctx context.Context, s servedStore, obs *store.S
 	} else if obs.Problem == "" {
 		obs.Problem = "outputs: " + err.Error()
 	}
+	// and the project caches (caches.go)
+	e.scanCaches(ctx, s, obs)
 	obs.ScanSeconds = time.Since(started).Seconds()
 }
 

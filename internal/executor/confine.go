@@ -12,8 +12,9 @@ import (
 // gets its project's cache directory there, <root>/cache/<project scope id>
 // (marker .kairo-cache naming the project), named by KAIRO_CACHE_DIR: what
 // attempts of the project keep for one another (compiled kernels, package
-// caches), on the node, from one attempt to the next. Kairo does not delete
-// it.
+// caches), on the node, from one attempt to the next. Kairo removes it only
+// while no attempt of the project runs on the node: when the store is short
+// of room, or once unused for 14 days (store/caches.go, caches.go).
 //
 // A confined attempt (store.Launch.Confine) may write only to its scratch,
 // its run's output directory and its project's cache directory; everything
@@ -46,7 +47,14 @@ func (e *Local) makeCache(launch *store.Launch) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), scratchCallTimeout)
 	defer cancel()
+	// (not while an eviction removes it; once made, it is this attempt's
+	// until it ends)
+	e.cacheMu.Lock()
 	dir, err := s.fs.CreateKind(ctx, s.decl.Root, kindCache, project)
+	if err == nil {
+		e.useCache(project, launch.Attempt.ID)
+	}
+	e.cacheMu.Unlock()
 	if err != nil {
 		e.Logger.Warn("attempt starts without a cache directory: not made", "attempt_id", launch.Attempt.ID, "store_id", s.decl.ID, "error", err)
 		return

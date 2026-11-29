@@ -45,6 +45,10 @@ type storeWorker struct {
 	// directory none of whose attempts runs here, by run.
 	outputSized map[string]int64
 
+	// cacheSized is each project cache's size and when it was measured, by
+	// store and project (caches.go).
+	cacheSized map[string]cacheSize
+
 	// raws are the raw caches of the volatile stores, by store (rawcache.go).
 	raws map[string]*rawCache
 

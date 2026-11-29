@@ -44,6 +44,11 @@ type StoreObservation struct {
 	// its executor (the move's marker found there): the move is over
 	// (completeStoreMove).
 	MovedFrom string `json:"moved_from,omitempty"`
+	// Caches are the project cache directories found under the root
+	// (project scope id -> bytes, -1 when found but not measured this time;
+	// caches.go); CachesScanned says the whole of <root>/cache was read.
+	Caches        map[string]int64 `json:"caches,omitempty"`
+	CachesScanned bool             `json:"caches_scanned,omitempty"`
 }
 
 // StoreStaleAfter is how old a store's latest observation may be before its
@@ -146,6 +151,9 @@ func (s *Store) RecordStoreObservation(ctx context.Context, obs StoreObservation
 	}
 	outputs, err := recordOutputsObservedTx(ctx, tx, obs, t)
 	if err != nil {
+		return err
+	}
+	if err = recordCachesObservedTx(ctx, tx, obs, t); err != nil {
 		return err
 	}
 	// cache: the objects brought here for executions to read (placements.go)
