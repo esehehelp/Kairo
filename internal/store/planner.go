@@ -56,6 +56,7 @@ import (
 	"time"
 
 	"kairo/internal/instant"
+	"kairo/internal/machine"
 )
 
 // notBeforeHold is how long before its not_before an execution starts to hold
@@ -203,8 +204,11 @@ type planModel struct {
 	leases    map[string]*planLease
 	leaseIDs  []string
 	lowDisk   map[string][]string // node -> messages
-	labels    map[string]string   // scope id -> name
-	totals    map[string]float64  // kind -> installation total, for shares
+	// storeMoving: node -> why nothing is placed there (every volatile store
+	// of it being moved)
+	storeMoving map[string]string
+	labels      map[string]string  // scope id -> name
+	totals      map[string]float64 // kind -> installation total, for shares
 	// leaseEnds is when each live lease is expected to give back what it
 	// holds (estimate.go); a lease without one is not expected to.
 	leaseEnds map[string]time.Time
@@ -316,7 +320,41 @@ func loadPlanModel(ctx context.Context, tx *sql.Tx, policy SchedulingPolicy, cal
 		l.label = m.labels[l.label]
 	}
 	m.findLowDisk()
+	if err := m.findMovingStores(ctx, tx); err != nil {
+		return nil, err
+	}
 	return m, nil
+}
+
+// findMovingStores notes each node whose volatile stores are all being moved
+// (stores_moved.go): an attempt there gets no scratch nor output directory
+// until a move is done, so nothing is placed there meanwhile (store_moving).
+// pve1's CI checks failed at launch while its one store moved (2026-11-29).
+func (m *planModel) findMovingStores(ctx context.Context, tx *sql.Tx) error {
+	declared, err := declaredStores(ctx, tx)
+	if err != nil {
+		return err
+	}
+	usable := map[string]bool{}
+	moving := map[string][]string{}
+	for _, d := range declared {
+		if d.Class != machine.StoreVolatile {
+			continue
+		}
+		if d.MovedFrom == "" {
+			usable[d.Node] = true
+			continue
+		}
+		moving[d.Node] = append(moving[d.Node], fmt.Sprintf("%s from %s to %s", d.ID, d.MovedFrom, d.Root))
+	}
+	m.storeMoving = map[string]string{}
+	for node, stores := range moving {
+		if !usable[node] {
+			sort.Strings(stores)
+			m.storeMoving[node] = node + ": its volatile store is being moved (" + strings.Join(stores, "; ") + "), and an attempt gets no scratch nor output directory until it is done"
+		}
+	}
+	return nil
 }
 
 // loadLabels adds the names of scopes not named yet: only those of leases and
@@ -792,6 +830,10 @@ func (m *planModel) fit(node string, demand planDemand, ov planOverlay, freed fu
 	f := planFit{ok: true, node: node}
 	if low := m.lowDisk[node]; len(low) != 0 {
 		f.fail("disk_low_watermark", node+": "+strings.Join(low, "; "), false)
+		return f
+	}
+	if moving := m.storeMoving[node]; moving != "" {
+		f.fail("store_moving", moving, false)
 		return f
 	}
 	if kinds := m.owners[node]; len(kinds) != 0 {

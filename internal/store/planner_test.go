@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"kairo/internal/machine"
 )
 
 // planCluster is a test installation: nodes with an executor each (labels
@@ -459,5 +461,40 @@ func TestPlannerNeverPreemptsForCPU(t *testing.T) {
 	}
 	if w := c.wait(waiter.ID); w.Reason != "insufficient_cpu" {
 		t.Fatalf("waiter waits for %+v", w)
+	}
+}
+
+// A node whose volatile stores are all being moved admits nothing meanwhile,
+// and says so (store_moving): an attempt there would get no scratch nor
+// output directory, and fail at its launch (pve1's CI checks, 2026-11-29).
+// Once the move is done, it admits again.
+func TestPlannerPlacesNothingWhereEveryVolatileStoreIsMoving(t *testing.T) {
+	c := newPlanCluster(t)
+	c.node("a", 0, 16000, 64, 100)
+	addTestDisk(t, c.store, "a", "/big")
+	before := machine.Store{ID: "a-vol", Class: machine.StoreVolatile, Node: "a", Root: "/srv/kairo-store", Filesystem: "/"}
+	moving := before
+	moving.Root, moving.Filesystem, moving.MovedFrom = "/big/kairo/store", "/big", "/srv/kairo-store"
+	declare := func(s machine.Store) {
+		t.Helper()
+		if _, err := c.store.ApplyMachines(c.ctx, machine.Spec{Nodes: []machine.Node{{ID: "a"}}, Stores: []machine.Store{s}}, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	declare(before)
+	declare(moving)
+	job := c.submit(planSpec("job", "p1", 0, 0, 1000, 1))
+	if r := c.reserve("exec-a"); r != nil {
+		t.Fatalf("reserved %s on a node whose store is being moved", r.Execution.ClientRequestID)
+	}
+	if w := c.wait(job.ID); w.Reason != "store_moving" || !strings.Contains(w.Message, "a-vol from /srv/kairo-store to /big/kairo/store") {
+		t.Fatalf("job waits for %+v", w)
+	}
+	// its executor reports the move done
+	if err := c.store.RecordStoreObservation(c.ctx, StoreObservation{StoreID: "a-vol", ExecutorID: "exec-a", Root: "/big/kairo/store", Usable: true, MovedFrom: "/srv/kairo-store"}); err != nil {
+		t.Fatal(err)
+	}
+	if r := c.reserve("exec-a"); r == nil {
+		t.Fatalf("nothing reserved once the move is done: %+v", c.wait(job.ID))
 	}
 }
