@@ -260,7 +260,11 @@ type StoreStatus struct {
 	Packs     int   `json:"packs"`
 	// CopyBytes are the verified copies on a durable store; Copies counts
 	// them; Damaged lists those that did not read back as their pack.
-	CopyBytes     int64  `json:"copy_bytes"`
+	CopyBytes int64 `json:"copy_bytes"`
+	// RawBytes are the raw files streams placed on the store (its raw
+	// cache, streams.go); Raws counts them.
+	RawBytes      int64  `json:"raw_bytes"`
+	Raws          int    `json:"raws"`
 	Copies        int    `json:"copies"`
 	ExternalBytes *int64 `json:"external_bytes,omitempty"`
 	// TemperatureC is the latest temperature of the disk the store's
@@ -346,6 +350,21 @@ func (s *Store) ListStoreStatus(ctx context.Context) ([]StoreStatus, error) {
 	if err != nil {
 		return nil, err
 	}
+	err = eachRow(ctx, tx, `SELECT store_id,COUNT(*),COALESCE(SUM(bytes),0)::bigint FROM raw_placements GROUP BY store_id`, nil, func(rows *sql.Rows) error {
+		var storeID string
+		var n int
+		var bytes int64
+		if err := rows.Scan(&storeID, &n, &bytes); err != nil {
+			return err
+		}
+		if i, ok := index[storeID]; ok {
+			out[i].Raws, out[i].RawBytes = n, bytes
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
 	err = eachRow(ctx, tx, `SELECT store_id,COUNT(*),COALESCE(SUM(pack_bytes),0)::bigint FROM data_objects WHERE state='packed' AND lifecycle='durable' AND source_state NOT IN('deleted','kept') GROUP BY store_id`, nil, func(rows *sql.Rows) error {
 		var storeID string
 		var n int
@@ -402,7 +421,7 @@ func (s *Store) ListStoreStatus(ctx context.Context) ([]StoreStatus, error) {
 		st.ScratchKeptBytes += unrecorded
 		st.PinnedBytes, st.CacheBytes, st.OutputBytes = pinned, cache, outputs
 		if total.Valid && free.Valid {
-			external := max(0, total.Int64-free.Int64-st.ScratchActiveBytes-st.ScratchKeptBytes-pinned-cache-outputs-st.PackBytes-st.CopyBytes)
+			external := max(0, total.Int64-free.Int64-st.ScratchActiveBytes-st.ScratchKeptBytes-pinned-cache-outputs-st.PackBytes-st.CopyBytes-st.RawBytes)
 			st.ExternalBytes = &external
 		}
 		switch at, parseErr := time.Parse(time.RFC3339Nano, observedAt); {
