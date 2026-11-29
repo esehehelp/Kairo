@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"kairo/internal/store/selectors"
 )
 
 // lossProject applies the orchestrated project, its train task declared
@@ -68,7 +70,7 @@ func trainExecutions(t *testing.T, store *Store) []struct{ reason, continuation,
 		if err := rows.Scan(&x.reason, &x.continuation, &selector); err != nil {
 			t.Fatal(err)
 		}
-		x.node = selectorNode(selector)
+		x.node = selectors.Node(selector)
 		out = append(out, x)
 	}
 	return out

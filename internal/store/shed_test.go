@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"kairo/internal/machine"
+	"kairo/internal/store/data"
 )
 
 // A durable store below its reserve sheds copies of objects that have good
@@ -19,9 +20,9 @@ import (
 // two nodes of one declared host are that host's, and a record of a copy at
 // a root its store no longer declares is none.
 func TestADurableStoreBelowItsReserveShedsCopiesKeptElsewhere(t *testing.T) {
-	reserve, packBytes := 2*shedMinShort+1000, 2*shedMinShort+200
+	reserve, packBytes := 2*data.ShedMinShort+1000, 2*data.ShedMinShort+200
 	store := openCoordinationStore(t)
-	store.SetDataPolicy(DataPolicy{Replicas: true})
+	store.SetDataPolicy(data.DataPolicy{Replicas: true})
 	setupSchedulerInventory(t, store)
 	addTestDisk(t, store, "node", "D:")
 	ctx := context.Background()
@@ -69,7 +70,7 @@ func TestADurableStoreBelowItsReserveShedsCopiesKeptElsewhere(t *testing.T) {
 	if _, err := store.testExec(`UPDATE data_objects SET pack_bytes=$1 WHERE id='obj_1'`, packBytes); err != nil {
 		t.Fatal(err)
 	}
-	orders := func() []CopyOrder {
+	orders := func() []data.CopyOrder {
 		t.Helper()
 		out, err := store.CopiesToMake(ctx, "durable-exec")
 		if err != nil {
@@ -77,9 +78,9 @@ func TestADurableStoreBelowItsReserveShedsCopiesKeptElsewhere(t *testing.T) {
 		}
 		return out
 	}
-	shedOrders := func() []CopyOrder {
+	shedOrders := func() []data.CopyOrder {
 		t.Helper()
-		var out []CopyOrder
+		var out []data.CopyOrder
 		for _, o := range orders() {
 			if o.Shed {
 				out = append(out, o)
@@ -93,7 +94,7 @@ func TestADurableStoreBelowItsReserveShedsCopiesKeptElsewhere(t *testing.T) {
 	observe := func(free int64) {
 		t.Helper()
 		total := 10 * reserve
-		if err := store.RecordStoreObservation(ctx, StoreObservation{StoreID: "c-durable", ExecutorID: "durable-exec", Root: "C:/_kairo-durable", Usable: true, FreeBytes: &free, TotalBytes: &total}); err != nil {
+		if err := store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: "c-durable", ExecutorID: "durable-exec", Root: "C:/_kairo-durable", Usable: true, FreeBytes: &free, TotalBytes: &total}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -111,7 +112,7 @@ func TestADurableStoreBelowItsReserveShedsCopiesKeptElsewhere(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	observe(reserve - shedMinShort + 50)
+	observe(reserve - data.ShedMinShort + 50)
 	if shed := shedOrders(); len(shed) != 0 {
 		t.Fatalf("shed after dropping an obsolete copy order: %+v", shed)
 	}
@@ -119,12 +120,12 @@ func TestADurableStoreBelowItsReserveShedsCopiesKeptElsewhere(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The shortfall exceeds the threshold. Obj_1 is the biggest that may go.
-	observe(reserve - shedMinShort - 50)
+	observe(reserve - data.ShedMinShort - 50)
 	shed := shedOrders()
 	if len(shed) != 1 || shed[0].ObjectID != "obj_1" || shed[0].StoreID != "c-durable" || shed[0].Month != "202611" || shed[0].Root != "C:/_kairo-durable" {
 		t.Fatalf("shed %+v", shed)
 	}
-	if err := store.ClaimShed(ctx, "executor", "obj_1", "c-durable"); !errors.Is(err, ErrShedRefused) {
+	if err := store.ClaimShed(ctx, "executor", "obj_1", "c-durable"); !errors.Is(err, data.ErrShedRefused) {
 		t.Fatalf("claimed by an executor not serving the store: %v", err)
 	}
 	// Readers that start after the order must still prevent the claim.
@@ -133,7 +134,7 @@ func TestADurableStoreBelowItsReserveShedsCopiesKeptElsewhere(t *testing.T) {
 			VALUES('obj_1','g-durable','durable-exec','G:/kairo','202611','copying',$1,$2,$2)`, source, now()); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.ClaimShed(ctx, "durable-exec", "obj_1", "c-durable"); !errors.Is(err, ErrShedRefused) {
+		if err := store.ClaimShed(ctx, "durable-exec", "obj_1", "c-durable"); !errors.Is(err, data.ErrShedRefused) {
 			t.Fatalf("claimed while a replica reads from %v: %v", source, err)
 		}
 		if _, err := store.testExec(`DELETE FROM object_copies WHERE object_id='obj_1' AND store_id='g-durable'`); err != nil {
@@ -149,16 +150,16 @@ func TestADurableStoreBelowItsReserveShedsCopiesKeptElsewhere(t *testing.T) {
 	if err != nil || len(fetches) != 1 || !fetches[0].Source.Local || fetches[0].Source.StoreID != "c-durable" {
 		t.Fatalf("local fetch: %+v %v", fetches, err)
 	}
-	if err := store.ClaimShed(ctx, "durable-exec", "obj_1", "c-durable"); !errors.Is(err, ErrShedRefused) {
+	if err := store.ClaimShed(ctx, "durable-exec", "obj_1", "c-durable"); !errors.Is(err, data.ErrShedRefused) {
 		t.Fatalf("claimed while a fetch is reading: %v", err)
 	}
-	if err := store.RecordFetch(ctx, FetchMade{ObjectID: "obj_1", StoreID: "d-scratch", ExecutorID: "durable-exec", Path: path, Bytes: 10}); err != nil {
+	if err := store.RecordFetch(ctx, data.FetchMade{ObjectID: "obj_1", StoreID: "d-scratch", ExecutorID: "durable-exec", Path: path, Bytes: 10}); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.ClaimShed(ctx, "durable-exec", "obj_1", "c-durable"); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.ClaimShed(ctx, "executor", "obj_1", "c-durable"); !errors.Is(err, ErrShedRefused) {
+	if err := store.ClaimShed(ctx, "executor", "obj_1", "c-durable"); !errors.Is(err, data.ErrShedRefused) {
 		t.Fatalf("missing copy claimed by an executor not serving the store: %v", err)
 	}
 	if err := store.ClaimShed(ctx, "durable-exec", "obj_1", "c-durable"); err != nil {
@@ -181,7 +182,7 @@ func TestADurableStoreBelowItsReserveShedsCopiesKeptElsewhere(t *testing.T) {
 	// obj_3 has one other copy, obj_6 two on one other node, obj_7 one
 	// where f declares its root: never shed
 	for _, id := range []string{"obj_3", "obj_6", "obj_7"} {
-		if err := store.ClaimShed(ctx, "durable-exec", id, "c-durable"); !errors.Is(err, ErrShedRefused) {
+		if err := store.ClaimShed(ctx, "durable-exec", id, "c-durable"); !errors.Is(err, data.ErrShedRefused) {
 			t.Fatalf("a copy of %s leaving one other node was claimed: %v", id, err)
 		}
 	}
@@ -200,7 +201,7 @@ func TestADurableStoreBelowItsReserveShedsCopiesKeptElsewhere(t *testing.T) {
 	}
 	checkReplicas("obj_4")
 	// Even with room for all three, the store does not take back obj_1 yet.
-	observe(reserve + shedMinShort + packBytes + 200)
+	observe(reserve + data.ShedMinShort + packBytes + 200)
 	checkReplicas("obj_4,obj_5")
 	if _, err := store.testExec(`UPDATE coordination_events SET created_at='2000-01-01T00:00:00Z' WHERE event_type='copy_shed' AND aggregate_id='obj_1'`); err != nil {
 		t.Fatal(err)
@@ -208,7 +209,7 @@ func TestADurableStoreBelowItsReserveShedsCopiesKeptElsewhere(t *testing.T) {
 	checkReplicas("obj_1,obj_4,obj_5")
 	// obj_2 has copies on e and f: on two hosts while node-e and node-f are
 	// undeclared (each its own), on one once a host holds both
-	observe(reserve - shedMinShort - 50)
+	observe(reserve - data.ShedMinShort - 50)
 	if shed = shedOrders(); len(shed) != 1 || shed[0].ObjectID != "obj_2" {
 		t.Fatalf("shed with copies on two hosts: %+v", shed)
 	}
@@ -218,7 +219,7 @@ func TestADurableStoreBelowItsReserveShedsCopiesKeptElsewhere(t *testing.T) {
 	if shed = shedOrders(); len(shed) != 0 {
 		t.Fatalf("shed leaving copies on one host: %+v", shed)
 	}
-	if err := store.ClaimShed(ctx, "durable-exec", "obj_2", "c-durable"); !errors.Is(err, ErrShedRefused) || !strings.Contains(err.Error(), "hosts") {
+	if err := store.ClaimShed(ctx, "durable-exec", "obj_2", "c-durable"); !errors.Is(err, data.ErrShedRefused) || !strings.Contains(err.Error(), "hosts") {
 		t.Fatalf("a copy of obj_2 leaving one other host was claimed: %v", err)
 	}
 }

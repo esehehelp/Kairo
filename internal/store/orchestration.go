@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"kairo/internal/orchestration"
+	"kairo/internal/store/data"
 )
 
 type ProjectStatus struct {
@@ -328,7 +329,7 @@ func (s *Store) ReconcileProjectTasks(ctx context.Context) error {
 	for _, step := range []struct {
 		name string
 		run  func(context.Context) error
-	}{{"ordering input fetches", s.orderInputFetches}, {"reconciling output landings", s.reconcileOutputLandings}, {"ordering regenerations", s.orderRegenerations}} {
+	}{{"ordering input fetches", s.OrderInputFetches}, {"reconciling output landings", s.ReconcileOutputLandings}, {"ordering regenerations", s.OrderRegenerations}} {
 		if err := step.run(ctx); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", step.name, err))
 		}
@@ -719,7 +720,7 @@ func planTaskExecutionDecision(ctx context.Context, tx *sql.Tx, task orchestrati
 	// it, one from a checkpoint on the node of the checkpoint; so does a
 	// continuation after a loss (its reference is a path there)
 	if reason == "rerun" {
-		node, err := rerunNodeTx(ctx, tx, task.taskScopeID, ordinal)
+		node, err := data.RerunNodeTx(ctx, tx, task.taskScopeID, ordinal)
 		if err != nil {
 			return plannedOrchestrationDecision{}, err
 		}
@@ -733,20 +734,20 @@ func planTaskExecutionDecision(ctx context.Context, tx *sql.Tx, task orchestrati
 		node, _ := trigger["node"].(string)
 		// on the node holding its run's output directory now, which holds
 		// the checkpoint (/kairo/output): it may have moved since the
-		// checkpoint was published (outputlandings.go)
+		// checkpoint was published (data/outputlandings.go)
 		if pred, _ := trigger["predecessor_execution_id"].(string); pred != "" {
-			runID, err := runIDTx(ctx, tx, pred)
+			runID, err := data.RunIDTx(ctx, tx, pred)
 			if err != nil {
 				return plannedOrchestrationDecision{}, err
 			}
-			declared, err := declaredStores(ctx, tx)
+			declared, err := data.DeclaredStores(ctx, tx)
 			if err != nil {
 				return plannedOrchestrationDecision{}, err
 			}
-			if home, ok, err := runOutputHomeTx(ctx, tx, declared, runID); err != nil {
+			if home, ok, err := data.RunOutputHomeTx(ctx, tx, declared, runID); err != nil {
 				return plannedOrchestrationDecision{}, err
 			} else if ok {
-				node = home.nodeID
+				node = home.NodeID
 			}
 		}
 		if node != "" && spec.Gang == nil {

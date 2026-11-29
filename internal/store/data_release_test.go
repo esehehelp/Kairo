@@ -9,6 +9,7 @@ import (
 
 	"kairo/internal/datainput"
 	"kairo/internal/machine"
+	"kairo/internal/store/data"
 )
 
 // A source Kairo kept once copied stays until an operator releases it:
@@ -55,19 +56,19 @@ func TestAKeptSourceIsDeletedOnceReleased(t *testing.T) {
 			}
 		}
 	}
-	kept("obj_here", "executor", "d-scratch", "D:/kairo", ObjectOutput, true)
-	kept("obj_handed", "old-exec", "d-scratch", "D:/kairo", ObjectOutput, true)
-	kept("obj_gone", "gone-exec", "gone-scratch", "/srv/kairo", ObjectOutput, true)
-	kept("obj_nocopy", "executor", "d-scratch", "D:/kairo", ObjectOutput, false)
-	kept("obj_import", "executor", "d-scratch", "D:/kairo", ObjectImport, true)
+	kept("obj_here", "executor", "d-scratch", "D:/kairo", data.ObjectOutput, true)
+	kept("obj_handed", "old-exec", "d-scratch", "D:/kairo", data.ObjectOutput, true)
+	kept("obj_gone", "gone-exec", "gone-scratch", "/srv/kairo", data.ObjectOutput, true)
+	kept("obj_nocopy", "executor", "d-scratch", "D:/kairo", data.ObjectOutput, false)
+	kept("obj_import", "executor", "d-scratch", "D:/kairo", data.ObjectImport, true)
 
-	release := func(confirm bool, objects ...string) map[string]ReleasedSource {
+	release := func(confirm bool, objects ...string) map[string]data.ReleasedSource {
 		t.Helper()
-		out, err := store.ReleaseSources(ctx, ReleaseRequest{Objects: objects, All: len(objects) == 0, Confirm: confirm}, "operator-test")
+		out, err := store.ReleaseSources(ctx, data.ReleaseRequest{Objects: objects, All: len(objects) == 0, Confirm: confirm}, "operator-test")
 		if err != nil {
 			t.Fatal(err)
 		}
-		by := map[string]ReleasedSource{}
+		by := map[string]data.ReleasedSource{}
 		for _, r := range out {
 			by[r.ObjectID] = r
 		}
@@ -85,27 +86,27 @@ func TestAKeptSourceIsDeletedOnceReleased(t *testing.T) {
 	if len(got) != 4 || !got["obj_here"].Released || !got["obj_handed"].Released || !got["obj_gone"].Gone || got["obj_nocopy"].Refused == "" {
 		t.Fatalf("dry run %+v", got)
 	}
-	if s, _, _ := sourceState("obj_here"); s != SourceKept {
+	if s, _, _ := sourceState("obj_here"); s != data.SourceKept {
 		t.Fatalf("a dry run changed obj_here to %s", s)
 	}
 	if got = release(false, "obj_import"); got["obj_import"].Refused == "" {
 		t.Fatalf("an import's directory released: %+v", got)
 	}
-	if _, err := store.ReleaseSources(ctx, ReleaseRequest{Objects: []string{"obj_none"}}, "operator-test"); !errors.Is(err, ErrReleaseRefused) {
+	if _, err := store.ReleaseSources(ctx, data.ReleaseRequest{Objects: []string{"obj_none"}}, "operator-test"); !errors.Is(err, data.ErrReleaseRefused) {
 		t.Fatalf("an unknown object: %v", err)
 	}
 
 	got = release(true)
-	if s, reason, _ := sourceState("obj_here"); s != SourcePresent || !strings.HasPrefix(reason, releasedPrefix+"operator-test") {
+	if s, reason, _ := sourceState("obj_here"); s != data.SourcePresent || !strings.HasPrefix(reason, data.ReleasedPrefix+"operator-test") {
 		t.Fatalf("obj_here released: %s %q", s, reason)
 	}
-	if s, _, executor := sourceState("obj_handed"); s != SourcePresent || executor != "executor" {
+	if s, _, executor := sourceState("obj_handed"); s != data.SourcePresent || executor != "executor" {
 		t.Fatalf("obj_handed released: %s, executor %s (want the store's executor now)", s, executor)
 	}
-	if s, reason, _ := sourceState("obj_gone"); s != SourceDeleted || !strings.Contains(reason, "retired") {
+	if s, reason, _ := sourceState("obj_gone"); s != data.SourceDeleted || !strings.Contains(reason, "retired") {
 		t.Fatalf("obj_gone: %s %q", s, reason)
 	}
-	if s, _, _ := sourceState("obj_nocopy"); s != SourceKept {
+	if s, _, _ := sourceState("obj_nocopy"); s != data.SourceKept {
 		t.Fatalf("obj_nocopy, without a copy: %s", s)
 	}
 	orders, err := store.DeletionsToMake(ctx, "executor")
@@ -120,16 +121,16 @@ func TestAKeptSourceIsDeletedOnceReleased(t *testing.T) {
 		t.Fatalf("deletion orders %+v, want obj_here and obj_handed released", orders)
 	}
 	// the claim keeps the source released; deleted, it is settled
-	if err := store.SettleDeletion(ctx, ObjectDeletion{ObjectID: "obj_here", ExecutorID: "executor", State: SourceDeleting}); err != nil {
+	if err := store.SettleDeletion(ctx, data.ObjectDeletion{ObjectID: "obj_here", ExecutorID: "executor", State: data.SourceDeleting}); err != nil {
 		t.Fatal(err)
 	}
 	if orders, err = store.DeletionsToMake(ctx, "executor"); err != nil || len(orders) != 2 || !orders[0].Released || !orders[1].Released {
 		t.Fatalf("orders once claimed %+v %v", orders, err)
 	}
-	if err := store.SettleDeletion(ctx, ObjectDeletion{ObjectID: "obj_here", ExecutorID: "executor", State: SourceDeleted}); err != nil {
+	if err := store.SettleDeletion(ctx, data.ObjectDeletion{ObjectID: "obj_here", ExecutorID: "executor", State: data.SourceDeleted}); err != nil {
 		t.Fatal(err)
 	}
-	if s, _, _ := sourceState("obj_here"); s != SourceDeleted {
+	if s, _, _ := sourceState("obj_here"); s != data.SourceDeleted {
 		t.Fatalf("obj_here once deleted: %s", s)
 	}
 	// one read in place by an execution submitted since its order was
@@ -142,7 +143,7 @@ func TestAKeptSourceIsDeletedOnceReleased(t *testing.T) {
 	if _, err := store.testExec(`UPDATE data_objects SET project_scope_id=$1 WHERE id='obj_handed'`, reader.ProjectScopeID); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.SettleDeletion(ctx, ObjectDeletion{ObjectID: "obj_handed", ExecutorID: "executor", State: SourceDeleting}); !errors.Is(err, ErrStaleEpoch) || !strings.Contains(err.Error(), "read in place") {
+	if err := store.SettleDeletion(ctx, data.ObjectDeletion{ObjectID: "obj_handed", ExecutorID: "executor", State: data.SourceDeleting}); !errors.Is(err, ErrStaleEpoch) || !strings.Contains(err.Error(), "read in place") {
 		t.Fatalf("a source read in place claimed: %v", err)
 	}
 }
@@ -175,14 +176,14 @@ func TestAMissingScratchOnARetiredNodeIsReleased(t *testing.T) {
 		t.Fatal(err)
 	}
 	insertPacked(t, store, "obj_scratch", "gone-exec", "gone-scratch", "/srv/kairo", strings.Repeat("cd", 32))
-	if _, err := store.testExec(`UPDATE data_objects SET kind=$1,source_id='att-gone',source_path='/srv/kairo/scratch/att-gone',source_state='kept',source_reason='not deleted: a special file' WHERE id='obj_scratch'`, ObjectScratch); err != nil {
+	if _, err := store.testExec(`UPDATE data_objects SET kind=$1,source_id='att-gone',source_path='/srv/kairo/scratch/att-gone',source_state='kept',source_reason='not deleted: a special file' WHERE id='obj_scratch'`, data.ObjectScratch); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.testExec(`INSERT INTO object_copies(object_id,store_id,executor_id,root,month,state,created_at,updated_at,verified_at)
 		VALUES('obj_scratch','e-durable','executor','E:/kairo','202611','verified',$1,$1,$1)`, now()); err != nil {
 		t.Fatal(err)
 	}
-	out, err := store.ReleaseSources(ctx, ReleaseRequest{Objects: []string{"obj_scratch"}, Confirm: true}, "operator-test")
+	out, err := store.ReleaseSources(ctx, data.ReleaseRequest{Objects: []string{"obj_scratch"}, Confirm: true}, "operator-test")
 	if err != nil || len(out) != 1 || !out[0].Gone {
 		t.Fatalf("released %+v %v", out, err)
 	}
@@ -190,7 +191,7 @@ func TestAMissingScratchOnARetiredNodeIsReleased(t *testing.T) {
 	if err := store.db.QueryRowContext(ctx, `SELECT d.source_state,s.state FROM data_objects d JOIN attempt_scratch s ON s.attempt_id=d.source_id WHERE d.id='obj_scratch'`).Scan(&source, &scratch); err != nil {
 		t.Fatal(err)
 	}
-	if source != SourceDeleted || scratch != "deleted" {
+	if source != data.SourceDeleted || scratch != "deleted" {
 		t.Fatalf("source %s, scratch %s", source, scratch)
 	}
 }

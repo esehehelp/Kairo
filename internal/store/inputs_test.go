@@ -8,6 +8,7 @@ import (
 
 	"kairo/internal/datainput"
 	"kairo/internal/machine"
+	"kairo/internal/store/data"
 )
 
 // A task input is the output directory of the latest run of the task it
@@ -78,7 +79,7 @@ task = "train"
 	if len(train.Inputs) != 0 {
 		t.Fatalf("train has no inputs: %+v", train.Inputs)
 	}
-	out := RunOutput{AttemptID: train.Attempt.ID, LeaseID: train.Lease.ID, Epoch: train.Lease.CoordinationEpoch, RunID: train.RunID,
+	out := data.RunOutput{AttemptID: train.Attempt.ID, LeaseID: train.Lease.ID, Epoch: train.Lease.CoordinationEpoch, RunID: train.RunID,
 		StoreID: "w-scratch", ExecutorID: "executor", Root: "/var/kairo", Path: "/var/kairo/outputs/" + train.RunID}
 	if err := store.RecordRunOutput(ctx, out); err != nil {
 		t.Fatal(err)
@@ -105,7 +106,7 @@ task = "train"
 	}
 	objectID := orders[0].ObjectID
 	sha := strings.Repeat("ab", 32)
-	if err := store.RecordPack(ctx, PackMade{ObjectID: objectID, ExecutorID: "executor", PackPath: "/var/kairo/packs/" + objectID + ".tar.zst",
+	if err := store.RecordPack(ctx, data.PackMade{ObjectID: objectID, ExecutorID: "executor", PackPath: "/var/kairo/packs/" + objectID + ".tar.zst",
 		ManifestPath: "/var/kairo/packs/" + objectID + ".tar.zst.files.tsv", PackBytes: 100, ContentBytes: 900, Files: 3, PackSHA256: sha, ManifestSHA256: sha}); err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +117,7 @@ task = "train"
 	if deletions, err := store.DeletionsToMake(ctx, "executor"); err != nil || len(deletions) != 0 {
 		t.Fatalf("a source decay reads is not deleted: %+v %v", deletions, err)
 	}
-	if why, err := pinnedSourceTx(ctx, store.db, objectID); err != nil || !strings.Contains(why, "decay") {
+	if why, err := data.PinnedSourceTx(ctx, store.db, objectID); err != nil || !strings.Contains(why, "decay") {
 		t.Fatalf("pinned: %q %v", why, err)
 	}
 	finish(decay)
@@ -131,7 +132,7 @@ task = "train"
 func TestAnInputNotHereIsAProblem(t *testing.T) {
 	store := importFixture(t)
 	ctx := context.Background()
-	imported, err := store.ImportData(ctx, ImportRequest{Project: "imp", Node: "node", Paths: []string{"D:/data/sumire"}})
+	imported, err := store.ImportData(ctx, data.ImportRequest{Project: "imp", Node: "node", Paths: []string{"D:/data/sumire"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,11 +170,11 @@ func TestAnInputNotHereIsAProblem(t *testing.T) {
 	if r, err := store.ReserveNext(ctx, "win-exec"); err != nil || r != nil {
 		t.Fatalf("an execution naming data the project lacks is admitted: %+v %v", r, err)
 	}
-	declared, err := declaredStores(ctx, store.db)
+	declared, err := data.DeclaredStores(ctx, store.db)
 	if err != nil {
 		t.Fatal(err)
 	}
-	why, err := inputsWaitTx(ctx, store.db, declared, waiting.ProjectScopeID, `{"labels":{"environment":"windows"}}`, `[{"name":"gone","data":"nothing"}]`)
+	why, err := data.InputsWaitTx(ctx, store.db, declared, waiting.ProjectScopeID, `{"labels":{"environment":"windows"}}`, `[{"name":"gone","data":"nothing"}]`)
 	if err != nil || !strings.Contains(why, "input gone: the project has no data nothing") {
 		t.Fatalf("wait: %q %v", why, err)
 	}

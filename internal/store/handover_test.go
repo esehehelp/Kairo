@@ -11,6 +11,7 @@ import (
 
 	"kairo/internal/datainput"
 	"kairo/internal/machine"
+	"kairo/internal/store/data"
 )
 
 // Temporal data an executor wrote, then retired for another on its node (a
@@ -58,7 +59,7 @@ labels = { environment = "windows" }
 `)); err != nil {
 		t.Fatal(err)
 	}
-	imported, err := store.ImportData(ctx, ImportRequest{Project: "imp", Node: "node", Paths: []string{"D:/data/shards"}, Name: "shards", RegenerableBy: "build"})
+	imported, err := store.ImportData(ctx, data.ImportRequest{Project: "imp", Node: "node", Paths: []string{"D:/data/shards"}, Name: "shards", RegenerableBy: "build"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +70,7 @@ labels = { environment = "windows" }
 	}
 	list := "path\tbytes\tsha256\tmtime_ns\nshard-0.bin\t4\t" + strings.Repeat("ab", 32) + "\t1\n"
 	sum := sha256.Sum256([]byte(list))
-	if err = store.RecordPack(ctx, PackMade{ObjectID: object, ExecutorID: writer, ManifestPath: "D:/kairo/packs/" + object + ".tar.zst.files.tsv",
+	if err = store.RecordPack(ctx, data.PackMade{ObjectID: object, ExecutorID: writer, ManifestPath: "D:/kairo/packs/" + object + ".tar.zst.files.tsv",
 		ContentBytes: 4, Files: 1, ManifestSHA256: hex.EncodeToString(sum[:]), Identity: true, Manifest: list}); err != nil {
 		t.Fatal(err)
 	}

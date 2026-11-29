@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"kairo/internal/machine"
+	"kairo/internal/store/data"
 )
 
 // Replicas go to the least protected objects first: those whose copies are
@@ -14,7 +15,7 @@ import (
 // the fewest copies, then the smallest.
 func TestReplicasGoToTheObjectsOnTheFewestHostsFirst(t *testing.T) {
 	store := openCoordinationStore(t)
-	store.SetDataPolicy(DataPolicy{Replicas: true})
+	store.SetDataPolicy(data.DataPolicy{Replicas: true})
 	setupSchedulerInventory(t, store)
 	addTestDisk(t, store, "node", "D:")
 	ctx := context.Background()
@@ -66,7 +67,7 @@ func TestReplicasGoToTheObjectsOnTheFewestHostsFirst(t *testing.T) {
 	replicate := func(free int64) []string {
 		t.Helper()
 		total := 100 * gib
-		if err := store.RecordStoreObservation(ctx, StoreObservation{StoreID: "z-new", ExecutorID: "fresh-exec", Root: "/srv/z", Usable: true, FreeBytes: &free, TotalBytes: &total}); err != nil {
+		if err := store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: "z-new", ExecutorID: "fresh-exec", Root: "/srv/z", Usable: true, FreeBytes: &free, TotalBytes: &total}); err != nil {
 			t.Fatal(err)
 		}
 		orders, err := store.CopiesToMake(ctx, "fresh-exec")
@@ -83,14 +84,14 @@ func TestReplicasGoToTheObjectsOnTheFewestHostsFirst(t *testing.T) {
 		return got
 	}
 	// the only copy goes first, though it is the biggest
-	if got := replicate(shedMinShort + 3*gib + gib/2); strings.Join(got, ",") != "obj_one" {
+	if got := replicate(data.ShedMinShort + 3*gib + gib/2); strings.Join(got, ",") != "obj_one" {
 		t.Fatalf("first replica %v", got)
 	}
 	if _, err := store.testExec(`UPDATE object_copies SET state='verified',verified_at='2026-11-06T01:02:03Z' WHERE object_id='obj_one' AND store_id='z-new'`); err != nil {
 		t.Fatal(err)
 	}
 	// then two copies on one host, before two copies on two hosts
-	if got := replicate(shedMinShort + 2*gib + gib/2); strings.Join(got, ",") != "obj_two" {
+	if got := replicate(data.ShedMinShort + 2*gib + gib/2); strings.Join(got, ",") != "obj_two" {
 		t.Fatalf("second replica %v", got)
 	}
 }

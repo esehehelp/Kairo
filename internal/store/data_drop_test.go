@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"kairo/internal/machine"
+	"kairo/internal/store/data"
 )
 
 // Dropping data keeps only its file list: nothing changes without Confirm;
@@ -40,7 +41,7 @@ func TestDroppedDataKeepsOnlyItsFileList(t *testing.T) {
 	for _, id := range []string{"obj_mix", "obj_scratch"} {
 		insertPacked(t, store, id, "executor", "d-scratch", "D:/kairo", sha)
 		if _, err := store.testExec(`UPDATE data_objects SET project_scope_id='scp_corpus',name=$1,kind=$2,manifest_sha256=$3 WHERE id=$4`,
-			"datasets/"+id, map[string]string{"obj_mix": ObjectImport, "obj_scratch": ObjectScratch}[id], listSHA, id); err != nil {
+			"datasets/"+id, map[string]string{"obj_mix": data.ObjectImport, "obj_scratch": data.ObjectScratch}[id], listSHA, id); err != nil {
 			t.Fatal(err)
 		}
 		for _, s := range []struct{ id, root string }{{"c-durable", "C:/_kairo-durable"}, {"e-durable", "E:/kairo"}} {
@@ -64,25 +65,25 @@ func TestDroppedDataKeepsOnlyItsFileList(t *testing.T) {
 		return l, dropped
 	}
 
-	if _, err := store.DropData(ctx, DropRequest{Project: "corpus", Objects: []string{"obj_none"}}, "tester"); !errors.Is(err, ErrDropRefused) {
+	if _, err := store.DropData(ctx, data.DropRequest{Project: "corpus", Objects: []string{"obj_none"}}, "tester"); !errors.Is(err, data.ErrDropRefused) {
 		t.Fatalf("an object not there: %v", err)
 	}
 	// without Confirm, only what would go
-	got, err := store.DropData(ctx, DropRequest{Project: "corpus", NamePrefix: "datasets/"}, "tester")
+	got, err := store.DropData(ctx, data.DropRequest{Project: "corpus", NamePrefix: "datasets/"}, "tester")
 	if err != nil || len(got) != 2 {
 		t.Fatalf("dry run %+v %v", got, err)
 	}
 	if got[0].ObjectID != "obj_mix" || got[0].Refused != "" || got[0].Dropped || got[0].Copies != 2 || got[0].Placements != 1 || got[1].Refused == "" {
 		t.Fatalf("dry run %+v", got)
 	}
-	if l, dropped := lifecycle(); l != LifecycleDurable || dropped {
+	if l, dropped := lifecycle(); l != data.LifecycleDurable || dropped {
 		t.Fatalf("a dry run changed the object: %s %v", l, dropped)
 	}
-	got, err = store.DropData(ctx, DropRequest{Project: "corpus", NamePrefix: "datasets/", Reason: "a mix: made again from raw", Confirm: true}, "tester")
+	got, err = store.DropData(ctx, data.DropRequest{Project: "corpus", NamePrefix: "datasets/", Reason: "a mix: made again from raw", Confirm: true}, "tester")
 	if err != nil || !got[0].Dropped || got[1].Dropped {
 		t.Fatalf("drop %+v %v", got, err)
 	}
-	if l, dropped := lifecycle(); l != LifecycleTemporal || !dropped {
+	if l, dropped := lifecycle(); l != data.LifecycleTemporal || !dropped {
 		t.Fatalf("dropped object %s %v", l, dropped)
 	}
 
@@ -91,7 +92,7 @@ func TestDroppedDataKeepsOnlyItsFileList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var drops []CopyOrder
+	var drops []data.CopyOrder
 	for _, o := range orders {
 		if o.Drop {
 			drops = append(drops, o)
@@ -102,13 +103,13 @@ func TestDroppedDataKeepsOnlyItsFileList(t *testing.T) {
 	if len(drops) != 2 || !drops[0].Shed || !drops[0].SendList || drops[0].ObjectID != "obj_mix" {
 		t.Fatalf("drop orders %+v", drops)
 	}
-	if err := store.ClaimShed(ctx, "durable-exec", "obj_mix", "c-durable"); !errors.Is(err, ErrShedRefused) {
+	if err := store.ClaimShed(ctx, "durable-exec", "obj_mix", "c-durable"); !errors.Is(err, data.ErrShedRefused) {
 		t.Fatalf("a copy removed before the list is kept: %v", err)
 	}
-	if err := store.KeepIdentity(ctx, "durable-exec", "obj_mix", "c-durable", list+"extra\n"); !errors.Is(err, ErrIdentityRefused) {
+	if err := store.KeepIdentity(ctx, "durable-exec", "obj_mix", "c-durable", list+"extra\n"); !errors.Is(err, data.ErrIdentityRefused) {
 		t.Fatalf("another list kept: %v", err)
 	}
-	if err := store.KeepIdentity(ctx, "durable-exec", "obj_scratch", "c-durable", list); !errors.Is(err, ErrIdentityRefused) {
+	if err := store.KeepIdentity(ctx, "durable-exec", "obj_scratch", "c-durable", list); !errors.Is(err, data.ErrIdentityRefused) {
 		t.Fatalf("the list of an object not dropped kept: %v", err)
 	}
 	if err := store.KeepIdentity(ctx, "durable-exec", "obj_mix", "c-durable", list); err != nil {
@@ -143,20 +144,20 @@ func TestDroppedDataKeepsOnlyItsFileList(t *testing.T) {
 
 	// what was brought to the volatile store goes, though it has room
 	evictions, err := store.EvictionsToMake(ctx, "durable-exec")
-	if err != nil || len(evictions) != 1 || evictions[0].ObjectID != "obj_mix" || evictions[0].Kind != EvictPlacement {
+	if err != nil || len(evictions) != 1 || evictions[0].ObjectID != "obj_mix" || evictions[0].Kind != data.EvictPlacement {
 		t.Fatalf("evictions %+v %v", evictions, err)
 	}
-	if err := store.SettleEviction(ctx, EvictionSettled{ObjectID: "obj_mix", Kind: EvictPlacement, StoreID: "d-scratch", ExecutorID: "durable-exec", Evicted: true}); err != nil {
+	if err := store.SettleEviction(ctx, data.EvictionSettled{ObjectID: "obj_mix", Kind: data.EvictPlacement, StoreID: "d-scratch", ExecutorID: "durable-exec", Evicted: true}); err != nil {
 		t.Fatal(err)
 	}
 
 	// a reader of it waits for the project to make it again and import it
-	why, hard, err := regenerationWaitTx(ctx, store.db, "obj_mix", "node")
+	why, hard, err := data.RegenerationWaitTx(ctx, store.db, "obj_mix", "node")
 	if err != nil || !hard || !strings.Contains(why, "dropped data") {
 		t.Fatalf("reader's wait %q %v %v", why, hard, err)
 	}
 	// dropping it again is no change
-	if got, err = store.DropData(ctx, DropRequest{Project: "corpus", Objects: []string{"obj_mix"}, Confirm: true}, "tester"); err != nil || len(got) != 1 || !got[0].Dropped {
+	if got, err = store.DropData(ctx, data.DropRequest{Project: "corpus", Objects: []string{"obj_mix"}, Confirm: true}, "tester"); err != nil || len(got) != 1 || !got[0].Dropped {
 		t.Fatalf("again %+v %v", got, err)
 	}
 }

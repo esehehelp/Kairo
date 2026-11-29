@@ -7,13 +7,14 @@ import (
 	"time"
 
 	"kairo/internal/machine"
+	"kairo/internal/store/data"
 )
 
 // Where an execution goes when its run's output directory is on one node
 // (README: Admission, a run's output directory). The directory holds what
 // the run wrote, its checkpoint among it (/kairo/output in the container):
 // an execution of the run runs where the directory is, or has it brought
-// to where it goes first (outputlandings.go).
+// to where it goes first (data/outputlandings.go).
 //
 // A continuation after a suspend may go to any node its declaration allows.
 // The pass estimates, for each node it could run on, when it would end
@@ -43,7 +44,7 @@ const moveMinGain = 10 * time.Minute
 type candidateOutput struct {
 	runID  string
 	reason string // the execution's orchestration reason ("" when it has none)
-	home   *outputHome
+	home   *data.OutputHome
 	// landing is this execution's landing; runBusy: another landing of the
 	// run is not done yet (a move whose directory left behind is still to
 	// be removed), so no move is ordered now.
@@ -61,7 +62,7 @@ type landingView struct {
 // planMove is a move the pass orders for a continuation.
 type planMove struct {
 	to       string
-	home     outputHome
+	home     data.OutputHome
 	estimate moveEstimate
 }
 
@@ -97,7 +98,7 @@ func loadCandidateOutputs(ctx context.Context, tx *sql.Tx, m *planModel, candida
 	}
 	outputs := map[string]*candidateOutput{}
 	var runs []string
-	err := eachRow(ctx, tx, `SELECT e.id,`+executionRunID+`,COALESCE(o.reason,'') FROM execution_requests e`+executionRunJoins+` WHERE e.id=ANY($1::text[])`, []any{ids}, func(rows *sql.Rows) error {
+	err := eachRow(ctx, tx, `SELECT e.id,`+data.ExecutionRunID+`,COALESCE(o.reason,'') FROM execution_requests e`+data.ExecutionRunJoins+` WHERE e.id=ANY($1::text[])`, []any{ids}, func(rows *sql.Rows) error {
 		o := &candidateOutput{}
 		var id string
 		if err := rows.Scan(&id, &o.runID, &o.reason); err != nil {
@@ -110,14 +111,14 @@ func loadCandidateOutputs(ctx context.Context, tx *sql.Tx, m *planModel, candida
 	if err != nil {
 		return err
 	}
-	homes := map[string]*outputHome{}
+	homes := map[string]*data.OutputHome{}
 	err = eachRow(ctx, tx, `SELECT DISTINCT ON (o.run_id) o.run_id,o.store_id,o.executor_id,x.node_id,o.root,o.path,COALESCE(o.bytes,0)
 		FROM run_outputs o JOIN executors x ON x.id=o.executor_id WHERE o.run_id=ANY($1::text[]) AND o.state='active' ORDER BY o.run_id,o.updated_at DESC`, []any{runs}, func(rows *sql.Rows) error {
-		h := &outputHome{}
-		if err := rows.Scan(&h.runID, &h.storeID, &h.executorID, &h.nodeID, &h.root, &h.path, &h.bytes); err != nil {
+		h := &data.OutputHome{}
+		if err := rows.Scan(&h.RunID, &h.StoreID, &h.ExecutorID, &h.NodeID, &h.Root, &h.Path, &h.Bytes); err != nil {
 			return err
 		}
-		homes[h.runID] = h
+		homes[h.RunID] = h
 		return nil
 	})
 	if err != nil {
@@ -134,7 +135,7 @@ func loadCandidateOutputs(ctx context.Context, tx *sql.Tx, m *planModel, candida
 		}
 		l.created, _ = time.Parse(time.RFC3339Nano, created)
 		landings[execution] = l
-		if l.state != landingDone && l.state != landingFailed {
+		if l.state != data.LandingDone && l.state != data.LandingFailed {
 			busy[run] = execution
 		}
 		return nil
@@ -144,7 +145,7 @@ func loadCandidateOutputs(ctx context.Context, tx *sql.Tx, m *planModel, candida
 	}
 	var declared []machine.Store
 	if len(homes) > 0 {
-		if declared, err = declaredStores(ctx, tx); err != nil {
+		if declared, err = data.DeclaredStores(ctx, tx); err != nil {
 			return err
 		}
 	}
@@ -164,7 +165,7 @@ func loadCandidateOutputs(ctx context.Context, tx *sql.Tx, m *planModel, candida
 		if o == nil {
 			continue
 		}
-		if h := homes[o.runID]; h != nil && outputOwnership(declared, h.nodeID, h.storeID, h.root, h.path, h.runID) == "" {
+		if h := homes[o.runID]; h != nil && data.OutputOwnership(declared, h.NodeID, h.StoreID, h.Root, h.Path, h.RunID) == "" {
 			o.home = h
 		}
 		o.landing = landings[c.execution.ID]
@@ -223,15 +224,15 @@ func (p *planner) planOutput(c *planCandidate, ranks []planRank, options [][]pla
 	}
 	if l := o.landing; l != nil {
 		switch l.state {
-		case landingWaiting, landingPacking, landingBringing:
+		case data.LandingWaiting, data.LandingPacking, data.LandingBringing:
 			from := l.node
 			if o.home != nil {
-				from = o.home.nodeID
+				from = o.home.NodeID
 			}
 			p.holdForLanding(c, ranks, l, from)
 			return planPlacement{wait: planWait{reason: "output_moving", node: l.node, message: landingMessage(o, l)}}, true
-		case landingFailed:
-			if l.reason == landingCheckpoint {
+		case data.LandingFailed:
+			if l.reason == data.LandingCheckpoint {
 				return planPlacement{wait: planWait{reason: "output_unavailable", node: l.node,
 					message: "the output of run " + l.fromRun + ", which holds its checkpoint, was not brought to " + l.node + ": " + l.problem}}, true
 			}
@@ -242,31 +243,31 @@ func (p *planner) planOutput(c *planCandidate, ranks []planRank, options [][]pla
 		return planPlacement{}, false
 	}
 	// (a gang's members each go where their own output is: no move)
-	if _, live := p.m.executor(h.executorID); live && c.gangID == "" && o.reason == "continuation" && o.landing == nil && !o.runBusy {
+	if _, live := p.m.executor(h.ExecutorID); live && c.gangID == "" && o.reason == "continuation" && o.landing == nil && !o.runBusy {
 		if est, ok := p.chooseNode(c, ranks, options, *h); ok {
 			move := &planMove{to: est.To, home: *h, estimate: est}
-			p.holdForLanding(c, ranks, &landingView{node: est.To, bytes: h.bytes, created: p.m.stamp, fromRun: h.runID}, h.nodeID)
+			p.holdForLanding(c, ranks, &landingView{node: est.To, bytes: h.Bytes, created: p.m.stamp, fromRun: h.RunID}, h.NodeID)
 			return planPlacement{move: move, wait: planWait{reason: "output_moving", node: est.To,
-				message: fmt.Sprintf("its run's output directory (%s) is to be brought from %s to %s, where it is expected to end sooner", formatBytes(h.bytes), h.nodeID, est.To)}}, true
+				message: fmt.Sprintf("its run's output directory (%s) is to be brought from %s to %s, where it is expected to end sooner", formatBytes(h.Bytes), h.NodeID, est.To)}}, true
 		}
 	}
 	// on its node, by the executor that made it when that one may run it
 	// (it serves the store the directory is on)
 	var here []planExecutor
 	for _, e := range options[0] {
-		if e.nodeID == h.nodeID {
+		if e.nodeID == h.NodeID {
 			here = append(here, e)
 		}
 	}
 	for _, e := range here {
-		if e.id == h.executorID {
+		if e.id == h.ExecutorID {
 			here = []planExecutor{e}
 			break
 		}
 	}
 	if len(here) == 0 {
-		return planPlacement{wait: planWait{reason: "output_elsewhere", node: h.nodeID,
-			message: "its run's output directory (its checkpoint) is on " + h.nodeID + ", where no live executor matches its executor labels"}}, true
+		return planPlacement{wait: planWait{reason: "output_elsewhere", node: h.NodeID,
+			message: "its run's output directory (its checkpoint) is on " + h.NodeID + ", where no live executor matches its executor labels"}}, true
 	}
 	options[0] = here
 	return planPlacement{}, false
@@ -275,11 +276,11 @@ func (p *planner) planOutput(c *planCandidate, ranks []planRank, options [][]pla
 // landingMessage says what a candidate waits for while its landing is made.
 func landingMessage(o *candidateOutput, l *landingView) string {
 	switch {
-	case l.state == landingWaiting:
+	case l.state == data.LandingWaiting:
 		return "the output of run " + l.fromRun + ", which holds its checkpoint, is to be brought to " + l.node + " once packed"
-	case l.reason == landingCheckpoint:
+	case l.reason == data.LandingCheckpoint:
 		return fmt.Sprintf("the output of run %s, which holds its checkpoint (%s), is being brought to %s", l.fromRun, formatBytes(l.bytes), l.node)
-	case l.state == landingPacking:
+	case l.state == data.LandingPacking:
 		return fmt.Sprintf("its run's output directory (%s) is being packed to be brought to %s, where it is expected to end sooner", formatBytes(l.bytes), l.node)
 	}
 	return fmt.Sprintf("its run's output directory (%s) is being brought to %s, where it is expected to end sooner", formatBytes(l.bytes), l.node)
@@ -318,12 +319,12 @@ func (p *planner) expectedStart(c *planCandidate, ranks []planRank, e planExecut
 
 // chooseNode estimates when the candidate would end on each node it may go
 // to (see above) and returns the node to move to, if one is enough sooner.
-func (p *planner) chooseNode(c *planCandidate, ranks []planRank, options [][]planExecutor, h outputHome) (moveEstimate, bool) {
-	est := moveEstimate{RunID: h.runID, Bytes: h.bytes, From: h.nodeID, RemainingSeconds: c.endsIn.Seconds()}
-	homeSpeed := p.m.speed(h.nodeID, ranks[0].demand)
+func (p *planner) chooseNode(c *planCandidate, ranks []planRank, options [][]planExecutor, h data.OutputHome) (moveEstimate, bool) {
+	est := moveEstimate{RunID: h.RunID, Bytes: h.Bytes, From: h.NodeID, RemainingSeconds: c.endsIn.Seconds()}
+	homeSpeed := p.m.speed(h.NodeID, ranks[0].demand)
 	seen := map[string]bool{}
 	for _, e := range options[0] {
-		if seen[e.nodeID] || e.nodeID != h.nodeID && !p.m.landable[e.nodeID] {
+		if seen[e.nodeID] || e.nodeID != h.NodeID && !p.m.landable[e.nodeID] {
 			continue
 		}
 		seen[e.nodeID] = true
@@ -333,8 +334,8 @@ func (p *planner) chooseNode(c *planCandidate, ranks []planRank, options [][]pla
 		}
 		n := nodeEstimate{Node: e.nodeID}
 		var transfer time.Duration
-		if e.nodeID != h.nodeID {
-			transfer = p.m.transferTime(h.bytes, h.nodeID, e.nodeID)
+		if e.nodeID != h.NodeID {
+			transfer = p.m.transferTime(h.Bytes, h.NodeID, e.nodeID)
 		}
 		n.TransferSeconds = transfer.Seconds()
 		if known {
@@ -346,7 +347,7 @@ func (p *planner) chooseNode(c *planCandidate, ranks []planRank, options [][]pla
 		}
 		est.Nodes = append(est.Nodes, n)
 	}
-	to, ok := bestMove(est.Nodes, h.nodeID, p.m.stamp)
+	to, ok := bestMove(est.Nodes, h.NodeID, p.m.stamp)
 	est.To = to
 	return est, ok
 }

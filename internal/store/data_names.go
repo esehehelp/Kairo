@@ -1,0 +1,86 @@
+package store
+
+import "kairo/internal/store/data"
+
+// The data lifecycle's names (store/data), as callers outside the store
+// (the API, the CLI, the agent) use them.
+
+type (
+	AdoptedCopy       = data.AdoptedCopy
+	AttemptScratch    = data.AttemptScratch
+	AttemptStream     = data.AttemptStream
+	CopyMade          = data.CopyMade
+	CopyOrder         = data.CopyOrder
+	CopySource        = data.CopySource
+	DamagedCopy       = data.DamagedCopy
+	DataObject        = data.DataObject
+	DataObjectFilter  = data.DataObjectFilter
+	DataPolicy        = data.DataPolicy
+	DeletionOrder     = data.DeletionOrder
+	DropRequest       = data.DropRequest
+	DroppedObject     = data.DroppedObject
+	DurableInventory  = data.DurableInventory
+	DurableListing    = data.DurableListing
+	EvictionOrder     = data.EvictionOrder
+	EvictionSettled   = data.EvictionSettled
+	FetchMade         = data.FetchMade
+	FetchOrder        = data.FetchOrder
+	FetchRequest      = data.FetchRequest
+	FetchedObject     = data.FetchedObject
+	ImportRequest     = data.ImportRequest
+	ImportedObject    = data.ImportedObject
+	InPlaceSource     = data.InPlaceSource
+	KeptScratch       = data.KeptScratch
+	LaunchInput       = data.LaunchInput
+	LaunchStream      = data.LaunchStream
+	ObjectDeletion    = data.ObjectDeletion
+	ObjectDescription = data.ObjectDescription
+	PackMade          = data.PackMade
+	PackOrder         = data.PackOrder
+	PackRead          = data.PackRead
+	PlacementStatus   = data.PlacementStatus
+	RawSource         = data.RawSource
+	RecordsCount      = data.RecordsCount
+	ReleaseRequest    = data.ReleaseRequest
+	ReleasedSource    = data.ReleasedSource
+	RunOutput         = data.RunOutput
+	ScratchSettled    = data.ScratchSettled
+	ScratchSettlement = data.ScratchSettlement
+	ScrubOrder        = data.ScrubOrder
+	ScrubResult       = data.ScrubResult
+	StoreChange       = data.StoreChange
+	StoreObservation  = data.StoreObservation
+	StoreStatus       = data.StoreStatus
+	TrimDone          = data.TrimDone
+	TrimOrder         = data.TrimOrder
+)
+
+const (
+	DescriptionFormat = data.DescriptionFormat
+	EvictCache        = data.EvictCache
+	EvictPlacement    = data.EvictPlacement
+	EvictRaw          = data.EvictRaw
+	EvictTemporal     = data.EvictTemporal
+	ObjectImport      = data.ObjectImport
+	ObjectOutput      = data.ObjectOutput
+	ObjectOutputMove  = data.ObjectOutputMove
+	ObjectRunSnapshot = data.ObjectRunSnapshot
+	ObjectScratch     = data.ObjectScratch
+	ScratchDelete     = data.ScratchDelete
+	ScratchDeleting   = data.ScratchDeleting
+	ScratchKeep       = data.ScratchKeep
+	ScratchLeave      = data.ScratchLeave
+	SourceDeleted     = data.SourceDeleted
+	SourceDeleting    = data.SourceDeleting
+	SourceKept        = data.SourceKept
+)
+
+var (
+	ErrNotAbandonable      = data.ErrNotAbandonable
+	ErrRawChanged          = data.ErrRawChanged
+	ErrRawEvicting         = data.ErrRawEvicting
+	ErrReleaseRefused      = data.ErrReleaseRefused
+	ErrStreamPositions     = data.ErrStreamPositions
+	ErrStreamReportRefused = data.ErrStreamReportRefused
+	RunOfSnapshot          = data.RunOfSnapshot
+)

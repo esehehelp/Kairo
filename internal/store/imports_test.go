@@ -9,6 +9,7 @@ import (
 
 	"kairo/internal/datainput"
 	"kairo/internal/machine"
+	"kairo/internal/store/data"
 )
 
 // importFixture: node "node" with the test's executor ("executor") and a
@@ -52,7 +53,7 @@ cwd = "/work"
 func TestAnImportNamesDirectoriesOutsideEveryStore(t *testing.T) {
 	store := importFixture(t)
 	ctx := context.Background()
-	refused := map[string]ImportRequest{
+	refused := map[string]data.ImportRequest{
 		"unknown project":   {Project: "nope", Node: "node", Paths: []string{"D:/data/a"}},
 		"no store":          {Project: "imp", Node: "other", Paths: []string{"D:/data/a"}},
 		"inside a store":    {Project: "imp", Node: "node", Paths: []string{"D:/kairo/outputs/x"}},
@@ -67,11 +68,11 @@ func TestAnImportNamesDirectoriesOutsideEveryStore(t *testing.T) {
 		"name with newline": {Project: "imp", Node: "node", Paths: []string{"D:/data/a"}, Name: "a\nb"},
 	}
 	for why, req := range refused {
-		if _, err := store.ImportData(ctx, req); !errors.Is(err, ErrImportRefused) {
+		if _, err := store.ImportData(ctx, req); !errors.Is(err, data.ErrImportRefused) {
 			t.Fatalf("%s: %v", why, err)
 		}
 	}
-	objects, err := store.ImportData(ctx, ImportRequest{Project: "imp", Node: "node", Paths: []string{"D:/data/a", "D:/data/b"}, Name: "set", DeleteSource: true})
+	objects, err := store.ImportData(ctx, data.ImportRequest{Project: "imp", Node: "node", Paths: []string{"D:/data/a", "D:/data/b"}, Name: "set", DeleteSource: true})
 	if err != nil || len(objects) != 2 {
 		t.Fatalf("import: %+v %v", objects, err)
 	}
@@ -81,11 +82,11 @@ func TestAnImportNamesDirectoriesOutsideEveryStore(t *testing.T) {
 		}
 	}
 	// F: is not deleted, so it may be imported (kept where it is)
-	if _, err := store.ImportData(ctx, ImportRequest{Project: "imp", Node: "node", Paths: []string{"F:/data"}}); err != nil {
+	if _, err := store.ImportData(ctx, data.ImportRequest{Project: "imp", Node: "node", Paths: []string{"F:/data"}}); err != nil {
 		t.Fatal(err)
 	}
 	for _, p := range []string{"D:/data/a/sub", "d:/DATA/b", "D:/data"} {
-		if _, err := store.ImportData(ctx, ImportRequest{Project: "imp", Node: "node", Paths: []string{p}}); !errors.Is(err, ErrImportRefused) || !strings.Contains(err.Error(), "being imported") {
+		if _, err := store.ImportData(ctx, data.ImportRequest{Project: "imp", Node: "node", Paths: []string{p}}); !errors.Is(err, data.ErrImportRefused) || !strings.Contains(err.Error(), "being imported") {
 			t.Fatalf("%s overlaps an import: %v", p, err)
 		}
 	}
@@ -95,7 +96,7 @@ func TestAnImportNamesDirectoriesOutsideEveryStore(t *testing.T) {
 		t.Fatalf("pack orders: %+v %v", orders, err)
 	}
 	for _, o := range orders {
-		if o.Kind != ObjectImport || o.SourceID != o.ObjectID || o.Root != "D:/kairo" || o.StoreID != "d-scratch" || o.Bytes != nil {
+		if o.Kind != data.ObjectImport || o.SourceID != o.ObjectID || o.Root != "D:/kairo" || o.StoreID != "d-scratch" || o.Bytes != nil {
 			t.Fatalf("pack order %+v", o)
 		}
 	}
@@ -110,7 +111,7 @@ func TestAnImportNamesDirectoriesOutsideEveryStore(t *testing.T) {
 	if orders, err = store.PacksToMake(ctx, "win-exec"); err != nil || len(orders) != 2 {
 		t.Fatalf("an import inside a store declared since is not packed: %+v %v", orders, err)
 	}
-	listed, err := store.DataObjects(ctx, DataObjectFilter{Project: "imp", Kind: ObjectImport})
+	listed, err := store.DataObjects(ctx, data.DataObjectFilter{Project: "imp", Kind: data.ObjectImport})
 	if err != nil || len(listed) != 3 || listed[0].Name == nil || *listed[0].Name != "data" || listed[0].DeleteSource {
 		t.Fatalf("listed: %+v %v", listed, err)
 	}
@@ -122,17 +123,17 @@ func TestAnImportNamesDirectoriesOutsideEveryStore(t *testing.T) {
 func TestAnImportedDirectoryIsDeletedOnlyWhenAskedFor(t *testing.T) {
 	store := importFixture(t)
 	ctx := context.Background()
-	deleted, err := store.ImportData(ctx, ImportRequest{Project: "imp", Node: "node", Paths: []string{"D:/data/a"}, DeleteSource: true})
+	deleted, err := store.ImportData(ctx, data.ImportRequest{Project: "imp", Node: "node", Paths: []string{"D:/data/a"}, DeleteSource: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	kept, err := store.ImportData(ctx, ImportRequest{Project: "imp", Node: "node", Paths: []string{"D:/data/b"}})
+	kept, err := store.ImportData(ctx, data.ImportRequest{Project: "imp", Node: "node", Paths: []string{"D:/data/b"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	sha := strings.Repeat("ab", 32)
-	for _, o := range []ImportedObject{deleted[0], kept[0]} {
-		if err := store.RecordPack(ctx, PackMade{ObjectID: o.ObjectID, ExecutorID: "win-exec", PackPath: "D:/kairo/packs/" + o.ObjectID + ".tar.zst",
+	for _, o := range []data.ImportedObject{deleted[0], kept[0]} {
+		if err := store.RecordPack(ctx, data.PackMade{ObjectID: o.ObjectID, ExecutorID: "win-exec", PackPath: "D:/kairo/packs/" + o.ObjectID + ".tar.zst",
 			ManifestPath: "D:/kairo/packs/" + o.ObjectID + ".tar.zst.files.tsv", PackBytes: 100, ContentBytes: 900, Files: 3, PackSHA256: sha, ManifestSHA256: sha}); err != nil {
 			t.Fatal(err)
 		}
@@ -146,7 +147,7 @@ func TestAnImportedDirectoryIsDeletedOnlyWhenAskedFor(t *testing.T) {
 	}
 	for _, c := range copies {
 		path := "E:/kairo/objects/" + c.Month + "/" + c.ObjectID + ".tar.zst"
-		if err := store.RecordCopy(ctx, CopyMade{ObjectID: c.ObjectID, StoreID: "e-durable", ExecutorID: "win-exec", Path: path, ManifestPath: path + ".files.tsv",
+		if err := store.RecordCopy(ctx, data.CopyMade{ObjectID: c.ObjectID, StoreID: "e-durable", ExecutorID: "win-exec", Path: path, ManifestPath: path + ".files.tsv",
 			Bytes: c.PackBytes, SHA256: c.PackSHA256, ManifestSHA256: c.ManifestSHA256}); err != nil {
 			t.Fatal(err)
 		}
@@ -155,27 +156,27 @@ func TestAnImportedDirectoryIsDeletedOnlyWhenAskedFor(t *testing.T) {
 	if err != nil || len(orders) != 2 {
 		t.Fatalf("deletions %+v %v", orders, err)
 	}
-	byID := map[string]DeletionOrder{}
+	byID := map[string]data.DeletionOrder{}
 	for _, o := range orders {
 		byID[o.ObjectID] = o
 	}
-	if o := byID[deleted[0].ObjectID]; o.Kind != ObjectImport || o.Path != "D:/data/a" || !o.DeleteSource {
+	if o := byID[deleted[0].ObjectID]; o.Kind != data.ObjectImport || o.Path != "D:/data/a" || !o.DeleteSource {
 		t.Fatalf("deletion order %+v", o)
 	}
 	if o := byID[kept[0].ObjectID]; o.DeleteSource {
 		t.Fatalf("an import without delete_source is not deleted: %+v", o)
 	}
 	settle := func(objectID, state, reason string) error {
-		return store.SettleDeletion(ctx, ObjectDeletion{ObjectID: objectID, ExecutorID: "win-exec", State: state, Reason: reason})
+		return store.SettleDeletion(ctx, data.ObjectDeletion{ObjectID: objectID, ExecutorID: "win-exec", State: state, Reason: reason})
 	}
-	if err := settle(kept[0].ObjectID, SourceDeleting, ""); !errors.Is(err, ErrStaleEpoch) {
+	if err := settle(kept[0].ObjectID, data.SourceDeleting, ""); !errors.Is(err, ErrStaleEpoch) {
 		t.Fatalf("an import without delete_source is never claimed for deletion: %v", err)
 	}
-	if err := settle(kept[0].ObjectID, SourceKept, "imported without delete_source"); err != nil {
+	if err := settle(kept[0].ObjectID, data.SourceKept, "imported without delete_source"); err != nil {
 		t.Fatal(err)
 	}
 	// a store declared over the directory while its deletion is claimed is refused
-	if err := settle(deleted[0].ObjectID, SourceDeleting, ""); err != nil {
+	if err := settle(deleted[0].ObjectID, data.SourceDeleting, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.ApplyMachines(ctx, storesSpec(
@@ -185,7 +186,7 @@ func TestAnImportedDirectoryIsDeletedOnlyWhenAskedFor(t *testing.T) {
 	), false); !errors.Is(err, ErrMachineConflict) || !strings.Contains(err.Error(), deleted[0].ObjectID) {
 		t.Fatalf("declaration over a directory being deleted: %v", err)
 	}
-	if err := settle(deleted[0].ObjectID, SourceDeleted, ""); err != nil {
+	if err := settle(deleted[0].ObjectID, data.SourceDeleted, ""); err != nil {
 		t.Fatal(err)
 	}
 	var requested int64
@@ -195,24 +196,24 @@ func TestAnImportedDirectoryIsDeletedOnlyWhenAskedFor(t *testing.T) {
 	if orders, err := store.DeletionsToMake(ctx, "win-exec"); err != nil || len(orders) != 0 {
 		t.Fatalf("settled: %+v %v", orders, err)
 	}
-	listed, err := store.DataObjects(ctx, DataObjectFilter{Project: "imp"})
+	listed, err := store.DataObjects(ctx, data.DataObjectFilter{Project: "imp"})
 	if err != nil || len(listed) != 2 {
 		t.Fatalf("listed %+v %v", listed, err)
 	}
 	for _, o := range listed {
-		want := map[string]string{deleted[0].ObjectID: SourceDeleted, kept[0].ObjectID: SourceKept}[o.ID]
+		want := map[string]string{deleted[0].ObjectID: data.SourceDeleted, kept[0].ObjectID: data.SourceKept}[o.ID]
 		if o.SourceState != want || o.Copies != 1 || o.CopyPath == nil {
 			t.Fatalf("object %+v", o)
 		}
 	}
 	// once settled, the directory may be imported again
-	again, err := store.ImportData(ctx, ImportRequest{Project: "imp", Node: "node", Paths: []string{"D:/data/a"}})
+	again, err := store.ImportData(ctx, data.ImportRequest{Project: "imp", Node: "node", Paths: []string{"D:/data/a"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	// imported again with delete_source while not settled: the same import
 	// now deletes it once copied
-	upgraded, err := store.ImportData(ctx, ImportRequest{Project: "imp", Node: "node", Paths: []string{"D:/data/a"}, DeleteSource: true})
+	upgraded, err := store.ImportData(ctx, data.ImportRequest{Project: "imp", Node: "node", Paths: []string{"D:/data/a"}, DeleteSource: true})
 	if err != nil || len(upgraded) != 1 || upgraded[0].ObjectID != again[0].ObjectID {
 		t.Fatalf("upgrade: %+v %v (was %+v)", upgraded, err, again)
 	}
@@ -220,7 +221,7 @@ func TestAnImportedDirectoryIsDeletedOnlyWhenAskedFor(t *testing.T) {
 	if err := store.db.QueryRowContext(ctx, `SELECT delete_source FROM data_objects WHERE id=$1`, again[0].ObjectID).Scan(&deleteSource); err != nil || !deleteSource {
 		t.Fatalf("delete_source %v %v", deleteSource, err)
 	}
-	if _, err := store.ImportData(ctx, ImportRequest{Project: "imp", Node: "node", Paths: []string{"D:/data/a/sub"}, DeleteSource: true}); err == nil {
+	if _, err := store.ImportData(ctx, data.ImportRequest{Project: "imp", Node: "node", Paths: []string{"D:/data/a/sub"}, DeleteSource: true}); err == nil {
 		t.Fatal("a directory inside one being imported is imported")
 	}
 }
@@ -236,7 +237,7 @@ func TestAnImportIsPackedOnTheStoreOfItsFilesystem(t *testing.T) {
 		machine.Store{ID: "e-durable", Class: machine.StoreDurable, Node: "node", Executor: "win-exec", Root: "E:/kairo", Filesystem: "D:"},
 		machine.Store{ID: "f-models", Class: machine.StoreVolatile, Node: "node", Executor: "win-exec", Root: "F:/kairo-store", Filesystem: "F:"},
 	)
-	objects, err := store.ImportData(ctx, ImportRequest{Project: "imp", Node: "node", Paths: []string{"F:/Strata-data", "D:/data/x", "G:/elsewhere"}})
+	objects, err := store.ImportData(ctx, data.ImportRequest{Project: "imp", Node: "node", Paths: []string{"F:/Strata-data", "D:/data/x", "G:/elsewhere"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +246,7 @@ func TestAnImportIsPackedOnTheStoreOfItsFilesystem(t *testing.T) {
 			t.Fatalf("%s packed on %s, want %s", objects[i].Path, objects[i].StoreID, want)
 		}
 	}
-	if _, err := store.ImportData(ctx, ImportRequest{Project: "imp", Node: "node", Paths: []string{"F:/models"}, DeleteSource: true}); err != nil {
+	if _, err := store.ImportData(ctx, data.ImportRequest{Project: "imp", Node: "node", Paths: []string{"F:/models"}, DeleteSource: true}); err != nil {
 		t.Fatalf("an F: directory may be deleted once copied, packed on F:: %v", err)
 	}
 }
@@ -297,11 +298,11 @@ func TestAnExecutionNamesTheStoreItsDirectoriesGoOn(t *testing.T) {
 func TestADurableStoresIntakeCanBeImported(t *testing.T) {
 	store := importFixture(t)
 	ctx := context.Background()
-	if _, err := store.ImportData(ctx, ImportRequest{Project: "imp", Node: "node", Paths: []string{"E:/kairo/intake/example-app/results"}}); err != nil {
+	if _, err := store.ImportData(ctx, data.ImportRequest{Project: "imp", Node: "node", Paths: []string{"E:/kairo/intake/example-app/results"}}); err != nil {
 		t.Fatalf("intake refused: %v", err)
 	}
 	for _, p := range []string{"E:/kairo/intake", "E:/kairo/objects/202611", "E:/kairo/elsewhere", "D:/kairo/intake/x"} {
-		if _, err := store.ImportData(ctx, ImportRequest{Project: "imp", Node: "node", Paths: []string{p}}); !errors.Is(err, ErrImportRefused) {
+		if _, err := store.ImportData(ctx, data.ImportRequest{Project: "imp", Node: "node", Paths: []string{p}}); !errors.Is(err, data.ErrImportRefused) {
 			t.Fatalf("%s: %v, want refused", p, err)
 		}
 	}
@@ -313,7 +314,7 @@ func TestADurableStoresIntakeCanBeImported(t *testing.T) {
 func TestAnImportedSourceFoundGoneIsNoLongerReadInPlace(t *testing.T) {
 	store := importFixture(t)
 	ctx := context.Background()
-	imported, err := store.ImportData(ctx, ImportRequest{Project: "imp", Node: "node", Paths: []string{"D:/data/gone"}})
+	imported, err := store.ImportData(ctx, data.ImportRequest{Project: "imp", Node: "node", Paths: []string{"D:/data/gone"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -351,7 +352,7 @@ func TestAnImportedSourceFoundGoneIsNoLongerReadInPlace(t *testing.T) {
 func TestAnImportOfOneFileIsNotReadInPlace(t *testing.T) {
 	store := importFixture(t)
 	ctx := context.Background()
-	imported, err := store.ImportData(ctx, ImportRequest{Project: "imp", Node: "node", Paths: []string{"D:/ckpt/step_10.pt", "D:/ckpt/step_20.pt"}})
+	imported, err := store.ImportData(ctx, data.ImportRequest{Project: "imp", Node: "node", Paths: []string{"D:/ckpt/step_10.pt", "D:/ckpt/step_20.pt"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -361,7 +362,7 @@ func TestAnImportOfOneFileIsNotReadInPlace(t *testing.T) {
 		id   string
 		file bool
 	}{{packed, true}, {older, false}} {
-		if err := store.RecordPack(ctx, PackMade{ObjectID: o.id, ExecutorID: "win-exec", PackPath: "D:/kairo/packs/" + o.id + ".tar.zst",
+		if err := store.RecordPack(ctx, data.PackMade{ObjectID: o.id, ExecutorID: "win-exec", PackPath: "D:/kairo/packs/" + o.id + ".tar.zst",
 			ManifestPath: "D:/kairo/packs/" + o.id + ".tar.zst.files.tsv", PackBytes: 100, ContentBytes: 900, Files: 1, PackSHA256: sha, ManifestSHA256: sha, File: o.file}); err != nil {
 			t.Fatal(err)
 		}
@@ -373,7 +374,7 @@ func TestAnImportOfOneFileIsNotReadInPlace(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer tx.Rollback()
-		declared, err := declaredStores(ctx, tx)
+		declared, err := data.DeclaredStores(ctx, tx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -381,11 +382,11 @@ func TestAnImportOfOneFileIsNotReadInPlace(t *testing.T) {
 		if err := tx.QueryRowContext(ctx, `SELECT project_scope_id FROM data_objects WHERE id=$1`, objectID).Scan(&project); err != nil {
 			t.Fatal(err)
 		}
-		src, err := inputSourceTx(ctx, tx, declared, project, datainput.Input{Name: "init", Object: objectID})
+		src, err := data.InputSourceTx(ctx, tx, declared, project, datainput.Input{Name: "init", Object: objectID})
 		if err != nil {
 			t.Fatal(err)
 		}
-		return src.on("node")
+		return src.On("node")
 	}
 	checked := func(objectID string) bool {
 		t.Helper()

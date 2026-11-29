@@ -106,15 +106,17 @@ Kairo が持つのは協調の事実です。どの仕事がどの資源を持�
 | レイヤー | 担当内容 | パッケージ | 関連セクション |
 |---|---|---|---|
 | `orchestration` | ProjectSpec、Task（イミュータブル）、ポリシーによる判断、再実行（rerun） | `orchestration`, `store`（`orchestration`, `task_control`, `task_views`） | [クイックスタートと基本操作](#クイックスタートと基本操作), [CLI からの Task 監視とログ確認](#cli-からの-task-監視とログ確認) |
-| `coordination` | Execution（ワンショット）、Attempt、Lease、Command、スコープゲート（Scope gate）、隔離（quarantine）、強制停止 | `store`（`execution`, `scheduler`, `worker`, `scopes`, `quarantine`, `forcestop`）, `execution` | [コーディネーションモデル](#コーディネーションモデル) |
+| `coordination` | Execution（ワンショット）、Attempt、Lease、Command、スコープゲート（Scope gate）、隔離（quarantine）、強制停止 | `store`（`execution`, `scheduler`, `worker`, `scopes`, `quarantine`, `forcestop`）, `store/selectors`（Executor セレクタの照合）, `execution` | [コーディネーションモデル](#コーディネーションモデル) |
 | `planning` | 環境全体に対する 1 回のパスでの処理: 配置、バックフィル、プリエンプション、実行時間の推定、アドミッション計上 | `store`（`planner`, `preemption`, `estimate`） | [アドミッション制御とプランニング](#アドミッション制御とプランニング), [実行時間の推定](#実行時間の推定) |
 | `execution` | Executor のバックエンドを通じた起動（ランタイムのコンテナ内: `executor/backend.go`、`executor/oci.go`）、shim と引き継ぎ（adoption）、コンファインメント（Confinement）、強制停止、静止（quiescence）、使用量計測、観測 | `executor`, `processidentity`, `provider`, `agentclient` | [エージェント再起動と引き継ぎ](#エージェント再起動と引き継ぎ), [コンテナ実行](#コンテナ実行), [強制停止](#強制停止) |
-| `data` | ストア（store）、`scratch`・`output`・`cache` ディレクトリ、データオブジェクト・pack・コピー・レプリカ、インポート・Run スナップショット・チェックポイント・時系列データ、フェッチ・エビクション・リードバック（read-back）・インベントリ | `store`（`packs`, `copies`, `replicas`, `deletions`, `imports`, `inputs`, `placements`, `evictions`, `temporal`, `regenerate`, `transfer`, `runsnapshots`, `checkpoints`, `inventory_durable`, `scrub`, `shed`, `control_snapshot`）, `executor`（ストアワーカー `storeworker.go`: `datastore`, `pack`, `transfer`, `fetch`, `retire`, `evict`, `inventory`, `storefs`）, `machine`, `datainput` | [データストア](#データストア), [自己バックアップ](#自己バックアップ) |
+| `data` | ストア（store）、`scratch`・`output`・`cache` ディレクトリ、データオブジェクト・pack・コピー・レプリカ、インポート・Run スナップショット・チェックポイント・時系列データ、フェッチ・エビクション・リードバック（read-back）・インベントリ | `store/data`（`packs`, `copies`, `replicas`, `deletions`, `imports`, `inputs`, `placements`, `evictions`, `caches`, `temporal`, `regenerate`, `transfer`, `runsnapshots`, `checkpoints`, `inventory_durable`, `scrub`, `shed`, `lifecycle`）, `store`（`outputhome`、`data_plan`: プランナーとオーケストレーションが data に問い合わせる部分、`control_snapshot`）, `executor`（ストアワーカー `storeworker.go`: `datastore`, `pack`, `transfer`, `fetch`, `retire`, `evict`, `inventory`, `storefs`）, `machine`, `datainput` | [データストア](#データストア), [自己バックアップ](#自己バックアップ) |
 | `loader` | ストリーム: raw データの取得と照合、決まった順番（混合・シャッフル・rank への分割）、stage、ソケットでの受け渡し、位置 | `loader` | [Loader（ストリーム）](#loaderストリーム) |
 | `provenance` | コードスナップショット、ダイジェスト指定のコンテナイメージ | `sourcesnap`, `imageref`, `store/provenance` | [コードスナップショット](#コードスナップショット), [コンテナ実行](#コンテナ実行) |
 | `hardware` | マシン宣言、デバイス設定、動作点ポリシー、ベンチマーク、電力と消費電力量 | `machine`, `devicecontrol`, `hwpolicy`, `hwbench`, `bench`, `cpupower`, `store`（`device`, `device_policy`, `device_samples`, `hardware_bench`, `hardware_history`, `hosts`） | [マシン宣言](#マシン宣言), [ハードウェア設定](#ハードウェア設定), [ハードウェアベンチマーク](#ハードウェアベンチマーク), [電力と消費電力量](#電力と消費電力量) |
 | `access` | HTTP API とエージェント操作、トークン、TLS、プライベートファイル | `api`, `agentops`, `tlsutil`, `secfile`, `store`（`tokens`） | [認証と TLS](#認証と-tls), [HTTP API](#http-api) |
-| `support` | 決定ロック（decision lock）配下のストアトランザクションとイベントログ、設定、環境変数ルール、ID、時刻、外部コマンド、ビルドスタンプ、テスト | `store/dbtx`, `config`, `envspec`, `id`, `instant`, `extcmd`, `buildinfo`, `conformance`, `pgtest` | [データベース](#データベース), [検証とテスト](#検証とテスト) |
+| `support` | 決定ロック（decision lock）配下のストアトランザクションとイベントログ、ストアの各部が共有するセンチネルエラー・エポック照合・ホスト宣言の読み出し、設定、環境変数ルール、ID、時刻、外部コマンド、ビルドスタンプ、テスト | `store/dbtx`, `config`, `envspec`, `id`, `instant`, `extcmd`, `buildinfo`, `conformance`, `pgtest` | [データベース](#データベース), [検証とテスト](#検証とテスト) |
+
+`store` パッケージは、ドメインごとのパッケージを組み合わせてできています。いちばん下の `store/dbtx` がトランザクションと各部の共有部品を持ち、その上に `store/provenance`（コードスナップショットとイメージ）、`store/selectors`（Executor セレクタ）、`store/data`（データのライフサイクル）が載ります。`store.Store` は `data.Store` を埋め込んでいるので、API や CLI からは 1 つの Store として見えます。`store/data` は `store` を import せず、プランナーやオーケストレーションへの呼び出しは `data.Orchestration`（プロジェクトスコープの作成と Task の再実行）だけを通ります。
 
 ### Execution のライフサイクル
 
@@ -1411,7 +1413,7 @@ Run が終了すると、output ディレクトリはパッキングされ、dur
 
 #### Run の output の持ち込み
 
-Run の Execution が、その Run の output ディレクトリのないノードで動く前に、ディレクトリをそのノードへ持ち込みます（`output_landings`、`internal/store/outputlandings.go`）。
+Run の Execution が、その Run の output ディレクトリのないノードで動く前に、ディレクトリをそのノードへ持ち込みます（`output_landings`、`internal/store/data/outputlandings.go`）。
 
 - **移動（move）**: サスペンド後の継続を別ノードで動かすとき（[Run の output ディレクトリと配置](#run-の-output-ディレクトリと配置)）。
   1. ディレクトリのある Executor が、ディレクトリ全体を種類 `output-move` のオブジェクトとして pack します（temporal として扱い、durable store へはコピーしません）。
@@ -1802,7 +1804,7 @@ claim 済みの scratch はエージェント再起動後も削除対象とし�
 
 #### データライフサイクル
 
-ここまで述べた各レコードは、以下の状態遷移表（`internal/store/lifecycle.go`）に定義された遷移のみを行います。状態変更を行う箇所は必ずこのステートマシンを事前にチェックするため、表に存在しない遷移はエラーメッセージとともに失敗します。表中の `-` はレコードが存在しない状態を表し、`-` からの遷移はレコードの作成、`-` への遷移はレコードの削除を意味します。
+ここまで述べた各レコードは、以下の状態遷移表（`internal/store/data/lifecycle.go`）に定義された遷移のみを行います。状態変更を行う箇所は必ずこのステートマシンを事前にチェックするため、表に存在しない遷移はエラーメッセージとともに失敗します。表中の `-` はレコードが存在しない状態を表し、`-` からの遷移はレコードの作成、`-` への遷移はレコードの削除を意味します。
 
 | レコード | 遷移前（`from`） | 遷移後（`to`） |
 |---|---|---|

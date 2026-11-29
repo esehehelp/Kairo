@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"kairo/internal/machine"
+	"kairo/internal/store/data"
 )
 
 // An import is packed on the volatile store on its directory's filesystem
@@ -26,7 +27,7 @@ func TestAnImportIsPackedWhereThereIsRoom(t *testing.T) {
 	report := func(id, root string, free int64) {
 		t.Helper()
 		total := int64(1 << 40)
-		if err := store.RecordStoreObservation(ctx, StoreObservation{StoreID: id, ExecutorID: "win-exec", Root: root, Usable: true, FreeBytes: &free, TotalBytes: &total}); err != nil {
+		if err := store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: id, ExecutorID: "win-exec", Root: root, Usable: true, FreeBytes: &free, TotalBytes: &total}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -41,7 +42,7 @@ func TestAnImportIsPackedWhereThereIsRoom(t *testing.T) {
 		return id
 	}
 	for _, dir := range []string{"F:/ja2en-imports/pre-speedup", "C:/work/pre-speedup"} {
-		imported, err := store.ImportData(ctx, ImportRequest{Project: "imp", Node: "node", Paths: []string{dir}, Name: "x"})
+		imported, err := store.ImportData(ctx, data.ImportRequest{Project: "imp", Node: "node", Paths: []string{dir}, Name: "x"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -54,7 +55,7 @@ func TestAnImportIsPackedWhereThereIsRoom(t *testing.T) {
 	}
 
 	// one put on the full store before: moved, once it has waited
-	imported, err := store.ImportData(ctx, ImportRequest{Project: "imp", Node: "node", Paths: []string{"C:/work/stuck"}, Name: "stuck"})
+	imported, err := store.ImportData(ctx, data.ImportRequest{Project: "imp", Node: "node", Paths: []string{"C:/work/stuck"}, Name: "stuck"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +69,7 @@ func TestAnImportIsPackedWhereThereIsRoom(t *testing.T) {
 	if got := storeOf(stuck); got != "c-full" {
 		t.Fatalf("an import just made moved to %s", got)
 	}
-	old := time.Now().UTC().Add(-2 * importMoveAfter).Format(time.RFC3339Nano)
+	old := time.Now().UTC().Add(-2 * data.ImportMoveAfter).Format(time.RFC3339Nano)
 	if _, err := store.testExec(`UPDATE data_objects SET created_at=$1 WHERE id=$2`, old, stuck); err != nil {
 		t.Fatal(err)
 	}

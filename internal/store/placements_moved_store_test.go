@@ -8,6 +8,7 @@ import (
 
 	"kairo/internal/datainput"
 	"kairo/internal/machine"
+	"kairo/internal/store/data"
 )
 
 // A durable copy is read through whoever serves its store now: after the
@@ -43,13 +44,13 @@ func TestACopyIsReadThroughItsStoresServerNow(t *testing.T) {
 	if _, err := store.ApplyMachines(ctx, stores(machine.Store{ID: "z-durable", Class: machine.StoreDurable, Node: "node", Executor: "win-exec", Root: "/srv/durable", Filesystem: "D:"}), false); err != nil {
 		t.Fatal(err)
 	}
-	imported, err := store.ImportData(ctx, ImportRequest{Project: "imp", Node: "node", Paths: []string{"D:/data/sumire"}, Name: "sumire", DeleteSource: true})
+	imported, err := store.ImportData(ctx, data.ImportRequest{Project: "imp", Node: "node", Paths: []string{"D:/data/sumire"}, Name: "sumire", DeleteSource: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	objectID := imported[0].ObjectID
 	sha := strings.Repeat("ab", 32)
-	if err := store.RecordPack(ctx, PackMade{ObjectID: objectID, ExecutorID: "win-exec", PackPath: "D:/kairo/packs/" + objectID + ".tar.zst",
+	if err := store.RecordPack(ctx, data.PackMade{ObjectID: objectID, ExecutorID: "win-exec", PackPath: "D:/kairo/packs/" + objectID + ".tar.zst",
 		ManifestPath: "D:/kairo/packs/" + objectID + ".tar.zst.files.tsv", PackBytes: 100, ContentBytes: 900, Files: 3, PackSHA256: sha, ManifestSHA256: sha}); err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +60,7 @@ func TestACopyIsReadThroughItsStoresServerNow(t *testing.T) {
 	}
 	c := copies[0]
 	copyPath := "/srv/durable/objects/" + c.Month + "/" + objectID + ".tar.zst"
-	if err := store.RecordCopy(ctx, CopyMade{ObjectID: objectID, StoreID: "z-durable", ExecutorID: "win-exec", Path: copyPath, ManifestPath: copyPath + ".files.tsv",
+	if err := store.RecordCopy(ctx, data.CopyMade{ObjectID: objectID, StoreID: "z-durable", ExecutorID: "win-exec", Path: copyPath, ManifestPath: copyPath + ".files.tsv",
 		Bytes: c.PackBytes, SHA256: c.PackSHA256, ManifestSHA256: c.ManifestSHA256}); err != nil {
 		t.Fatal(err)
 	}

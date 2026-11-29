@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"kairo/internal/machine"
+	"kairo/internal/store/data"
 )
 
 // A project's cache on a volatile store is reported with its bytes and
@@ -37,7 +38,7 @@ func TestAProjectsCacheGoesWhenUnusedOrShortOfRoom(t *testing.T) {
 	report := func(free int64, caches map[string]int64) {
 		t.Helper()
 		total := int64(10000)
-		if err := store.RecordStoreObservation(ctx, StoreObservation{StoreID: "d-vol", ExecutorID: "vol-exec", Root: "D:/kairo", Usable: true,
+		if err := store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: "d-vol", ExecutorID: "vol-exec", Root: "D:/kairo", Usable: true,
 			TotalBytes: &total, FreeBytes: &free, Caches: caches, CachesScanned: true}); err != nil {
 			t.Fatal(err)
 		}
@@ -85,7 +86,7 @@ func TestAProjectsCacheGoesWhenUnusedOrShortOfRoom(t *testing.T) {
 	}
 	settle := func(project string, evicted bool) {
 		t.Helper()
-		s := EvictionSettled{ObjectID: scope[project], Kind: EvictCache, StoreID: "d-vol", ExecutorID: "vol-exec", Evicted: evicted}
+		s := data.EvictionSettled{ObjectID: scope[project], Kind: data.EvictCache, StoreID: "d-vol", ExecutorID: "vol-exec", Evicted: evicted}
 		if !evicted {
 			s.Reason = "not evicted: an attempt still runs in it"
 		}

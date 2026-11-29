@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"kairo/internal/store/selectors"
 )
 
 // publishGangPart has member r publish its part of round for command:
@@ -59,7 +61,7 @@ func gangContinuationMembers(t *testing.T, store *Store, task TaskStatus) map[in
 		if err := rows.Scan(&rank, &ref, &selector); err != nil {
 			t.Fatal(err)
 		}
-		out[rank] = [2]string{ref, selectorNode(selector)}
+		out[rank] = [2]string{ref, selectors.Node(selector)}
 	}
 	return out
 }

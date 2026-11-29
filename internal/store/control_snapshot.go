@@ -9,6 +9,7 @@ import (
 
 	"kairo/internal/imageref"
 	"kairo/internal/orchestration"
+	"kairo/internal/store/data"
 )
 
 // Kairo keeps itself (README: Kairo keeps itself): every control snapshot
@@ -63,12 +64,12 @@ func (s *Store) declareControlTask(ctx context.Context, name string) (string, er
 		tx.Rollback()
 		return "", err
 	}
-	declared, err := declaredStores(ctx, tx)
+	declared, err := data.DeclaredStores(ctx, tx)
 	if err != nil {
 		tx.Rollback()
 		return "", err
 	}
-	targets, err := copyTargetsTx(ctx, tx, declared)
+	targets, err := data.CopyTargetsTx(ctx, tx, declared)
 	if err != nil || len(targets) == 0 {
 		tx.Rollback()
 		return "", err

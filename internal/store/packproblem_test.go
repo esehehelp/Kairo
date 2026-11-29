@@ -8,6 +8,7 @@ import (
 
 	"kairo/internal/datainput"
 	"kairo/internal/machine"
+	"kairo/internal/store/data"
 )
 
 // Why an object is not packed yet, as the executor to pack it says, shows in
@@ -34,7 +35,7 @@ func TestWhyAnObjectIsNotPackedShows(t *testing.T) {
 	if _, err := store.ApplyMachines(ctx, spec, false); err != nil {
 		t.Fatal(err)
 	}
-	imported, err := store.ImportData(ctx, ImportRequest{Project: "imp", Node: "node", Paths: []string{"D:/data/small"}, Name: "small"})
+	imported, err := store.ImportData(ctx, data.ImportRequest{Project: "imp", Node: "node", Paths: []string{"D:/data/small"}, Name: "small"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,13 +49,13 @@ func TestWhyAnObjectIsNotPackedShows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	declared, err := declaredStores(ctx, store.db)
+	declared, err := data.DeclaredStores(ctx, store.db)
 	if err != nil {
 		t.Fatal(err)
 	}
 	wait := func() string {
 		t.Helper()
-		why, err := inputsWaitTx(ctx, store.db, declared, execution.ProjectScopeID, string(reader.ExecutorSelector), `[{"name":"data","data":"small"}]`)
+		why, err := data.InputsWaitTx(ctx, store.db, declared, execution.ProjectScopeID, string(reader.ExecutorSelector), `[{"name":"data","data":"small"}]`)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -62,7 +63,7 @@ func TestWhyAnObjectIsNotPackedShows(t *testing.T) {
 	}
 	listed := func() *string {
 		t.Helper()
-		objects, err := store.DataObjects(ctx, DataObjectFilter{Project: "imp", Kind: ObjectImport})
+		objects, err := store.DataObjects(ctx, data.DataObjectFilter{Project: "imp", Kind: data.ObjectImport})
 		if err != nil || len(objects) != 1 {
 			t.Fatalf("listed %+v %v", objects, err)
 		}
@@ -88,7 +89,7 @@ func TestWhyAnObjectIsNotPackedShows(t *testing.T) {
 		t.Fatalf("wait: %q", why)
 	}
 	sha := strings.Repeat("ab", 32)
-	if err := store.RecordPack(ctx, PackMade{ObjectID: objectID, ExecutorID: "win-exec", PackPath: "D:/kairo/packs/" + objectID + ".tar.zst",
+	if err := store.RecordPack(ctx, data.PackMade{ObjectID: objectID, ExecutorID: "win-exec", PackPath: "D:/kairo/packs/" + objectID + ".tar.zst",
 		ManifestPath: "D:/kairo/packs/" + objectID + ".tar.zst.files.tsv", PackBytes: 100, ContentBytes: 300, Files: 3, PackSHA256: sha, ManifestSHA256: sha}); err != nil {
 		t.Fatal(err)
 	}

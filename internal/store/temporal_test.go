@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"kairo/internal/machine"
+	"kairo/internal/store/data"
 )
 
 // A regenerable task's run output is temporal data: its executor is told to
@@ -61,7 +62,7 @@ labels = { environment = "windows" }
 		t.Fatal(err)
 	}
 	build := authorizeNext(t, store)
-	out := RunOutput{AttemptID: build.Attempt.ID, LeaseID: build.Lease.ID, Epoch: build.Lease.CoordinationEpoch, RunID: build.RunID,
+	out := data.RunOutput{AttemptID: build.Attempt.ID, LeaseID: build.Lease.ID, Epoch: build.Lease.CoordinationEpoch, RunID: build.RunID,
 		StoreID: "w-scratch", ExecutorID: "executor", Root: "/var/kairo", Path: "/var/kairo/outputs/" + build.RunID}
 	if err := store.RecordRunOutput(ctx, out); err != nil {
 		t.Fatal(err)
@@ -88,17 +89,21 @@ labels = { environment = "windows" }
 	list := "path\tbytes\tsha256\tmtime_ns\nshard-0.bin\t4\t" + strings.Repeat("ab", 32) + "\t1\n"
 	sum := sha256.Sum256([]byte(list))
 	listPath := "/var/kairo/packs/" + objectID + ".tar.zst.files.tsv"
-	identity := PackMade{ObjectID: objectID, ExecutorID: "executor", ManifestPath: listPath, ContentBytes: 4, Files: 1,
+	identity := data.PackMade{ObjectID: objectID, ExecutorID: "executor", ManifestPath: listPath, ContentBytes: 4, Files: 1,
 		ManifestSHA256: hex.EncodeToString(sum[:]), Identity: true, Manifest: list}
-	for why, bad := range map[string]PackMade{
-		"a pack": func() PackMade {
+	for why, bad := range map[string]data.PackMade{
+		"a pack": func() data.PackMade {
 			m := identity
 			m.PackPath, m.PackBytes = "/var/kairo/packs/"+objectID+".tar.zst", 10
 			return m
 		}(),
-		"another list":   func() PackMade { m := identity; m.Manifest += "x\t1\t" + strings.Repeat("cd", 32) + "\t1\n"; return m }(),
-		"not identity":   func() PackMade { m := identity; m.Identity = false; return m }(),
-		"misplaced list": func() PackMade { m := identity; m.ManifestPath = "/var/kairo/elsewhere.tsv"; return m }(),
+		"another list": func() data.PackMade {
+			m := identity
+			m.Manifest += "x\t1\t" + strings.Repeat("cd", 32) + "\t1\n"
+			return m
+		}(),
+		"not identity":   func() data.PackMade { m := identity; m.Identity = false; return m }(),
+		"misplaced list": func() data.PackMade { m := identity; m.ManifestPath = "/var/kairo/elsewhere.tsv"; return m }(),
 	} {
 		if err := store.RecordPack(ctx, bad); err == nil {
 			t.Fatalf("%s recorded", why)
@@ -113,8 +118,8 @@ labels = { environment = "windows" }
 	if copies, err := store.CopiesToMake(ctx, "win-exec"); err != nil || len(copies) != 0 {
 		t.Fatalf("temporal data copied to a durable store: %+v %v", copies, err)
 	}
-	listed, err := store.DataObjects(ctx, DataObjectFilter{Project: "sumire"})
-	if err != nil || len(listed) != 1 || listed[0].Lifecycle != LifecycleTemporal || listed[0].State != "packed" {
+	listed, err := store.DataObjects(ctx, data.DataObjectFilter{Project: "sumire"})
+	if err != nil || len(listed) != 1 || listed[0].Lifecycle != data.LifecycleTemporal || listed[0].State != "packed" {
 		t.Fatalf("listed %+v %v", listed, err)
 	}
 	var manifest string
@@ -122,13 +127,13 @@ labels = { environment = "windows" }
 		t.Fatalf("identity kept: %q %v", manifest, err)
 	}
 	// imports named as made by a task: a regenerable one only, never deleted
-	if _, err := store.ImportData(ctx, ImportRequest{Project: "sumire", Node: "node", Paths: []string{"D:/datasets/v8"}, RegenerableBy: "notes"}); !errors.Is(err, ErrImportRefused) {
+	if _, err := store.ImportData(ctx, data.ImportRequest{Project: "sumire", Node: "node", Paths: []string{"D:/datasets/v8"}, RegenerableBy: "notes"}); !errors.Is(err, data.ErrImportRefused) {
 		t.Fatalf("made by a task not regenerable: %v", err)
 	}
-	if _, err := store.ImportData(ctx, ImportRequest{Project: "sumire", Node: "node", Paths: []string{"D:/datasets/v8"}, RegenerableBy: "build", DeleteSource: true}); !errors.Is(err, ErrImportRefused) {
+	if _, err := store.ImportData(ctx, data.ImportRequest{Project: "sumire", Node: "node", Paths: []string{"D:/datasets/v8"}, RegenerableBy: "build", DeleteSource: true}); !errors.Is(err, data.ErrImportRefused) {
 		t.Fatalf("temporal and deleted: %v", err)
 	}
-	imported, err := store.ImportData(ctx, ImportRequest{Project: "sumire", Node: "node", Paths: []string{"D:/datasets/v8"}, Name: "v8", RegenerableBy: "build"})
+	imported, err := store.ImportData(ctx, data.ImportRequest{Project: "sumire", Node: "node", Paths: []string{"D:/datasets/v8"}, Name: "v8", RegenerableBy: "build"})
 	if err != nil {
 		t.Fatal(err)
 	}

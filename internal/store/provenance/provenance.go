@@ -221,7 +221,7 @@ func SourceKnown(ctx context.Context, q dbtx.Queryer, id string) (bool, error) {
 
 // TaskImage is the image a task is bound to, pinned by digest ("" for
 // none). Only an executor with a container runtime takes an execution in an
-// image, and such an executor takes nothing else (store.selectorMatches).
+// image, and such an executor takes nothing else (store/selectors).
 func TaskImage(ctx context.Context, q dbtx.Queryer, taskScopeID string) (string, error) {
 	var ref sql.NullString
 	err := q.QueryRowContext(ctx, `SELECT image_ref FROM orchestration_tasks WHERE task_scope_id=$1`, taskScopeID).Scan(&ref)

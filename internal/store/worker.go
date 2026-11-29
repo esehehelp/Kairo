@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"kairo/internal/id"
+	"kairo/internal/store/data"
+	"kairo/internal/store/dbtx"
 )
 
 // workerState says what a worker of an attempt may do: live, its attempt
@@ -305,7 +307,7 @@ func (s *Store) AckCommand(ctx context.Context, attemptID, leaseID string, epoch
 	if phase == "checkpointed" {
 		// a checkpoint of an execution reading streams says where each of
 		// their ranks stood, or it is no checkpoint to go on from
-		if err := checkStreamPositionsTx(ctx, tx, executionID, payload); err != nil {
+		if err := data.CheckStreamPositionsTx(ctx, tx, executionID, payload); err != nil {
 			return err
 		}
 	}
@@ -439,9 +441,7 @@ func (s *Store) EnqueueSuspend(ctx context.Context, attemptID, origin, reason st
 }
 
 func executionProjectIDTx(ctx context.Context, tx *sql.Tx, executionID string) (string, error) {
-	var projectID string
-	err := tx.QueryRowContext(ctx, `SELECT project_scope_id FROM execution_requests WHERE id=$1`, executionID).Scan(&projectID)
-	return projectID, err
+	return dbtx.ExecutionProject(ctx, tx, executionID)
 }
 
 // RecordTerminal stores raw process termination and deliberately does not
@@ -772,7 +772,7 @@ func (s *Store) UndeclareExecutors(ctx context.Context, nodeID string, declared 
 			return nil, err
 		}
 	}
-	if _, err = handOverRetiredDataTx(ctx, tx, nodeID); err != nil {
+	if _, err = data.HandOverRetiredDataTx(ctx, tx, nodeID); err != nil {
 		return nil, err
 	}
 	return gone, tx.Commit()

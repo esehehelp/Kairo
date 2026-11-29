@@ -34,6 +34,7 @@ import (
 	"kairo/internal/imageref"
 	"kairo/internal/machine"
 	"kairo/internal/orchestration"
+	"kairo/internal/store/data"
 )
 
 // Bench tasks run in this project and queue, at BenchPriority, in these
@@ -466,18 +467,6 @@ func (s *Store) createNetBenchTx(ctx context.Context, tx *sql.Tx, plan BenchPlan
 	return plan, tx.Commit()
 }
 
-// nodePackAddrTx is the transfer endpoint a node's agent serves (an enabled
-// executor's pack_addr), "" for none.
-func nodePackAddrTx(ctx context.Context, q queryer, nodeID string) (string, error) {
-	var addr string
-	err := q.QueryRowContext(ctx, `SELECT COALESCE((attributes_json::jsonb)->>'pack_addr','') FROM executors WHERE node_id=$1 AND enabled
-		AND COALESCE((attributes_json::jsonb)->>'pack_addr','')<>'' ORDER BY id LIMIT 1`, nodeID).Scan(&addr)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	return addr, err
-}
-
 // NetBench is a network bench a node's agent measures: its run, the
 // transfer endpoint it measures (the other node's pack_addr) and the token
 // that endpoint takes.
@@ -504,7 +493,7 @@ func (s *Store) NetBenches(ctx context.Context, nodeID string) ([]NetBench, erro
 	}
 	out := []NetBench{}
 	for _, p := range runs {
-		addr, err := nodePackAddrTx(ctx, s.db, p.server)
+		addr, err := data.NodePackAddrTx(ctx, s.db, p.server)
 		if err != nil {
 			return nil, err
 		}
@@ -523,7 +512,7 @@ func (s *Store) NetBenchStatus(ctx context.Context, nodeID, runID string) (Bench
 		return BenchStatus{}, err
 	}
 	status := BenchStatus{Run: run, Rank: rank, OtherWork: []string{}}
-	if status.Peer, err = nodePackAddrTx(ctx, s.db, run.NodeID); err != nil {
+	if status.Peer, err = data.NodePackAddrTx(ctx, s.db, run.NodeID); err != nil {
 		return status, err
 	}
 	err = s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq)+1,0) FROM bench_points WHERE run_id=$1`, run.ID).Scan(&status.NextSeq)
@@ -818,7 +807,7 @@ func planBenchRunTx(ctx context.Context, tx *sql.Tx, req BenchRequest) (BenchRun
 			if nodeID == peer {
 				return false, nil
 			}
-			addr, err := nodePackAddrTx(ctx, tx, nodeID)
+			addr, err := data.NodePackAddrTx(ctx, tx, nodeID)
 			return addr != "", err
 		})
 		if err != nil {

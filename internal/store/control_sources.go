@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"kairo/internal/store/data"
 )
 
 // Kairo keeps its code snapshots once (README: Kairo keeps itself). A code
@@ -193,7 +195,7 @@ func controlKept(created map[string]time.Time, now time.Time) map[string]bool {
 // once every code snapshot an hourly snapshot from before (one that held the
 // code: no dump recorded for it) may hold is kept by a sources run: until
 // then it may be the only place one is. The objects dropped.
-func (s *Store) ThinControlSnapshots(ctx context.Context, now time.Time) ([]DroppedObject, error) {
+func (s *Store) ThinControlSnapshots(ctx context.Context, now time.Time) ([]data.DroppedObject, error) {
 	var lastWithCode sql.NullString
 	if err := s.db.QueryRowContext(ctx, `SELECT MAX(d.created_at) FROM data_objects d JOIN coordination_scopes p ON p.id=d.project_scope_id
 		JOIN execution_requests e ON e.id=d.source_id JOIN coordination_scopes t ON t.id=e.task_scope_id
@@ -251,5 +253,5 @@ func (s *Store) ThinControlSnapshots(ctx context.Context, now time.Time) ([]Drop
 		return nil, nil
 	}
 	sort.Strings(drop)
-	return s.DropData(ctx, DropRequest{Project: ControlProject, Objects: drop, Reason: "control snapshot thinned (README: Kairo keeps itself)", Confirm: true}, "kairo")
+	return s.DropData(ctx, data.DropRequest{Project: ControlProject, Objects: drop, Reason: "control snapshot thinned (README: Kairo keeps itself)", Confirm: true}, "kairo")
 }

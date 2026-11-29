@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"kairo/internal/machine"
+	"kairo/internal/store/data"
 )
 
 // storeOf is the store id of a node's stores, as an agent is told them.
@@ -109,14 +110,14 @@ func TestAStoreIsMovedAndItsRecordsFollow(t *testing.T) {
 	}
 
 	// not moved yet: the records stay
-	if err = store.RecordStoreObservation(ctx, StoreObservation{StoreID: "e-durable", ExecutorID: "win-exec", Root: "E:/_kairo-durable", Problem: "being moved"}); err != nil {
+	if err = store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: "e-durable", ExecutorID: "win-exec", Root: "E:/_kairo-durable", Problem: "being moved"}); err != nil {
 		t.Fatal(err)
 	}
 	if root, _ := recordedRoot(t, store, `SELECT root,path FROM object_copies WHERE object_id='obj_1'`); root != "E:/kairo" {
 		t.Fatalf("a copy followed a store not moved yet: %s", root)
 	}
 	// moved: they follow
-	if err = store.RecordStoreObservation(ctx, StoreObservation{StoreID: "e-durable", ExecutorID: "win-exec", Root: "E:/_kairo-durable", Usable: true, MovedFrom: "E:/kairo"}); err != nil {
+	if err = store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: "e-durable", ExecutorID: "win-exec", Root: "E:/_kairo-durable", Usable: true, MovedFrom: "E:/kairo"}); err != nil {
 		t.Fatal(err)
 	}
 	if root, path := recordedRoot(t, store, `SELECT root,path FROM object_copies WHERE object_id='obj_1'`); root != "E:/_kairo-durable" || path != "E:/_kairo-durable/objects/202611/obj_1.tar.zst" {
@@ -177,7 +178,7 @@ func TestAStoreIsMovedAndItsRecordsFollow(t *testing.T) {
 	if s := storeOf(t, store, "d-scratch"); s.MoveWait != "" {
 		t.Fatalf("nothing uses it any more: %+v", s)
 	}
-	if err = store.RecordStoreObservation(ctx, StoreObservation{StoreID: "d-scratch", ExecutorID: "win-exec", Root: "D:/_kairo-volatile", Usable: true, MovedFrom: "D:/kairo"}); err != nil {
+	if err = store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: "d-scratch", ExecutorID: "win-exec", Root: "D:/_kairo-volatile", Usable: true, MovedFrom: "D:/kairo"}); err != nil {
 		t.Fatal(err)
 	}
 	var root, source, pack string

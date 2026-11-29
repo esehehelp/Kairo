@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"kairo/internal/datainput"
+	"kairo/internal/store/data"
 )
 
 // A volatile store whose free space is below its floor (a tenth of its total
@@ -39,13 +40,13 @@ regenerable = true
 	}
 	ids := map[string]string{}
 	for _, name := range []string{"t1", "t2", "t3"} {
-		imported, err := store.ImportData(ctx, ImportRequest{Project: "imp", Node: "node", Paths: []string{"D:/data/" + name}, Name: name, RegenerableBy: "build"})
+		imported, err := store.ImportData(ctx, data.ImportRequest{Project: "imp", Node: "node", Paths: []string{"D:/data/" + name}, Name: name, RegenerableBy: "build"})
 		if err != nil {
 			t.Fatal(err)
 		}
 		ids[name] = imported[0].ObjectID
 	}
-	imported, err := store.ImportData(ctx, ImportRequest{Project: "imp", Node: "node", Paths: []string{"D:/data/dur"}, Name: "dur"})
+	imported, err := store.ImportData(ctx, data.ImportRequest{Project: "imp", Node: "node", Paths: []string{"D:/data/dur"}, Name: "dur"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +59,7 @@ regenerable = true
 	for _, o := range orders {
 		list := "path\tbytes\tsha256\tmtime_ns\nf\t1\t" + strings.Repeat("ab", 32) + "\t1\n"
 		sum := sha256.Sum256([]byte(list))
-		made := PackMade{ObjectID: o.ObjectID, ExecutorID: "win-exec", ManifestPath: "D:/kairo/packs/" + o.ObjectID + ".tar.zst.files.tsv", Files: 1, ManifestSHA256: hex.EncodeToString(sum[:])}
+		made := data.PackMade{ObjectID: o.ObjectID, ExecutorID: "win-exec", ManifestPath: "D:/kairo/packs/" + o.ObjectID + ".tar.zst.files.tsv", Files: 1, ManifestSHA256: hex.EncodeToString(sum[:])}
 		if o.Identity {
 			for name, id := range ids {
 				if id == o.ObjectID {
@@ -114,7 +115,7 @@ regenerable = true
 	observe := func(free int64) {
 		t.Helper()
 		total := int64(10000)
-		if err := store.RecordStoreObservation(ctx, StoreObservation{StoreID: "d-scratch", ExecutorID: "win-exec", Root: "D:/kairo", Usable: true, TotalBytes: &total, FreeBytes: &free}); err != nil {
+		if err := store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: "d-scratch", ExecutorID: "win-exec", Root: "D:/kairo", Usable: true, TotalBytes: &total, FreeBytes: &free}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -163,7 +164,7 @@ regenerable = true
 	if got := strings.Join(evictions(), ","); got != want {
 		t.Fatalf("asked again: %s, want %s (nothing more while they are claimed)", got, want)
 	}
-	declared, err := declaredStores(ctx, store.db)
+	declared, err := data.DeclaredStores(ctx, store.db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,34 +173,34 @@ regenerable = true
 		t.Fatal(err)
 	}
 	for _, name := range []string{"t3", "dur"} {
-		src, err := inputSourceTx(ctx, store.db, declared, projectID, datainput.Input{Name: "x", Data: name})
+		src, err := data.InputSourceTx(ctx, store.db, declared, projectID, datainput.Input{Name: "x", Data: name})
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, p := range src.places {
-			if p.storeID == "d-scratch" || name == "t3" {
-				t.Fatalf("%s read where it is being evicted: %+v", name, src.places)
+		for _, p := range src.Places {
+			if p.StoreID == "d-scratch" || name == "t3" {
+				t.Fatalf("%s read where it is being evicted: %+v", name, src.Places)
 			}
 		}
 	}
-	if err := store.SettleEviction(ctx, EvictionSettled{ObjectID: ids["t3"], Kind: EvictTemporal, StoreID: "d-scratch", ExecutorID: "executor", Evicted: true}); err == nil {
+	if err := store.SettleEviction(ctx, data.EvictionSettled{ObjectID: ids["t3"], Kind: data.EvictTemporal, StoreID: "d-scratch", ExecutorID: "executor", Evicted: true}); err == nil {
 		t.Fatal("settled by an executor not its own")
 	}
 	settle := func(name, kind string) {
 		t.Helper()
-		if err := store.SettleEviction(ctx, EvictionSettled{ObjectID: ids[name], Kind: kind, StoreID: "d-scratch", ExecutorID: "win-exec", Evicted: true}); err != nil {
+		if err := store.SettleEviction(ctx, data.EvictionSettled{ObjectID: ids[name], Kind: kind, StoreID: "d-scratch", ExecutorID: "win-exec", Evicted: true}); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := store.testExec(`UPDATE coordination_events SET created_at='2000-01-01T00:00:00.1Z' WHERE event_type='evicted' AND aggregate_id=$1`, ids[name]); err != nil {
 			t.Fatal(err)
 		}
 	}
-	settle("t3", EvictTemporal)
+	settle("t3", data.EvictTemporal)
 	if got := strings.Join(evictions(), ","); got != "placement:dur" {
 		t.Fatalf("after the temporal eviction settled: %s", got)
 	}
-	settle("dur", EvictPlacement)
-	settle("t3", EvictTemporal)
+	settle("dur", data.EvictPlacement)
+	settle("t3", data.EvictTemporal)
 	if got := evictions(); len(got) != 0 {
 		t.Fatalf("evicted again on the same report: %v", got)
 	}
@@ -221,7 +222,7 @@ regenerable = true
 	if got := strings.Join(evictions(), ","); got != "temporal:t1" {
 		t.Fatalf("evictions %s", got)
 	}
-	if err := store.SettleEviction(ctx, EvictionSettled{ObjectID: ids["t1"], Kind: EvictTemporal, StoreID: "d-scratch", ExecutorID: "win-exec", Reason: "not evicted: changed"}); err != nil {
+	if err := store.SettleEviction(ctx, data.EvictionSettled{ObjectID: ids["t1"], Kind: data.EvictTemporal, StoreID: "d-scratch", ExecutorID: "win-exec", Reason: "not evicted: changed"}); err != nil {
 		t.Fatal(err)
 	}
 	var reason string
@@ -237,7 +238,7 @@ regenerable = true
 	if got := strings.Join(evictions(), ","); got != "temporal:t1" {
 		t.Fatalf("an hour on: %s", got)
 	}
-	if err := store.SettleEviction(ctx, EvictionSettled{ObjectID: "obj_x", Kind: "other", StoreID: "d-scratch", ExecutorID: "win-exec"}); err == nil {
+	if err := store.SettleEviction(ctx, data.EvictionSettled{ObjectID: "obj_x", Kind: "other", StoreID: "d-scratch", ExecutorID: "win-exec"}); err == nil {
 		t.Fatal("an eviction of no kind settled")
 	}
 }

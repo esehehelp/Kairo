@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"kairo/internal/machine"
+	"kairo/internal/store/data"
 )
 
 // history puts a sample of a disk's free bytes in its history, ago before
@@ -35,25 +36,25 @@ func TestAFilesystemsGrowthIsTheLargestFallOfItsFreeSpace(t *testing.T) {
 	}{{90 * time.Minute, 2000}, {50 * time.Minute, 900}, {40 * time.Minute, 950}, {30 * time.Minute, 700}, {20 * time.Minute, 800}, {10 * time.Minute, 750}} {
 		history(t, store, disk, s.ago, s.free)
 	}
-	growths, err := diskGrowthsTx(ctx, store.db, time.Now())
+	growths, err := data.DiskGrowthsTx(ctx, store.db, time.Now())
 	if err != nil || growths[disk] != 250 {
 		t.Fatalf("growths %v %v, want %s 250 (950 to 700)", growths, err, disk)
 	}
 	d := machine.Store{ID: "d", Class: machine.StoreVolatile, Node: "node", Root: "D:/kairo", Filesystem: "D:"}
-	if g, err := storeGrowthTx(ctx, store.db, d, time.Now()); err != nil || g != 250 {
+	if g, err := data.StoreGrowthTx(ctx, store.db, d, time.Now()); err != nil || g != 250 {
 		t.Fatalf("store growth %d %v", g, err)
 	}
 	// a fetch or a pack leaves its reserve and the growth free
-	if leave, err := leaveFreeTx(ctx, store.db, d, time.Now()); err != nil || leave != minFetchHeadroom+250 {
+	if leave, err := data.LeaveFreeTx(ctx, store.db, d, time.Now()); err != nil || leave != data.MinFetchHeadroom+250 {
 		t.Fatalf("leave free %d %v", leave, err)
 	}
 	d.ReserveFreeBytes = 4 << 30
-	if leave, err := leaveFreeTx(ctx, store.db, d, time.Now()); err != nil || leave != 4<<30+250 {
+	if leave, err := data.LeaveFreeTx(ctx, store.db, d, time.Now()); err != nil || leave != 4<<30+250 {
 		t.Fatalf("leave free with a reserve %d %v", leave, err)
 	}
 	// a store on a filesystem without history, or not known, has none
 	d.Filesystem = "Q:"
-	if g, err := storeGrowthTx(ctx, store.db, d, time.Now()); err != nil || g != 0 {
+	if g, err := data.StoreGrowthTx(ctx, store.db, d, time.Now()); err != nil || g != 0 {
 		t.Fatalf("unknown filesystem's growth %d %v", g, err)
 	}
 }

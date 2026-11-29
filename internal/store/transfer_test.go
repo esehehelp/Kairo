@@ -10,6 +10,7 @@ import (
 
 	"kairo/internal/datainput"
 	"kairo/internal/machine"
+	"kairo/internal/store/data"
 )
 
 // Temporal data read on a node it is not on, still present where it was
@@ -58,7 +59,7 @@ labels = { environment = "windows" }
 `)); err != nil {
 		t.Fatal(err)
 	}
-	imported, err := store.ImportData(ctx, ImportRequest{Project: "imp", Node: "node", Paths: []string{"D:/data/shards"}, Name: "shards", RegenerableBy: "build"})
+	imported, err := store.ImportData(ctx, data.ImportRequest{Project: "imp", Node: "node", Paths: []string{"D:/data/shards"}, Name: "shards", RegenerableBy: "build"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +67,7 @@ labels = { environment = "windows" }
 	list := "path\tbytes\tsha256\tmtime_ns\nshard-0.bin\t4\t" + strings.Repeat("ab", 32) + "\t1\n"
 	sum := sha256.Sum256([]byte(list))
 	listSHA := hex.EncodeToString(sum[:])
-	if err = store.RecordPack(ctx, PackMade{ObjectID: object, ExecutorID: "win-exec", ManifestPath: "D:/kairo/packs/" + object + ".tar.zst.files.tsv",
+	if err = store.RecordPack(ctx, data.PackMade{ObjectID: object, ExecutorID: "win-exec", ManifestPath: "D:/kairo/packs/" + object + ".tar.zst.files.tsv",
 		ContentBytes: 4, Files: 1, ManifestSHA256: listSHA, Identity: true, Manifest: list}); err != nil {
 		t.Fatal(err)
 	}
@@ -79,13 +80,13 @@ labels = { environment = "windows" }
 	if err != nil {
 		t.Fatal(err)
 	}
-	declared, err := declaredStores(ctx, store.db)
+	declared, err := data.DeclaredStores(ctx, store.db)
 	if err != nil {
 		t.Fatal(err)
 	}
 	wait := func() string {
 		t.Helper()
-		why, err := inputsWaitTx(ctx, store.db, declared, execution.ProjectScopeID, string(reader.ExecutorSelector), `[{"name":"data","data":"shards"}]`)
+		why, err := data.InputsWaitTx(ctx, store.db, declared, execution.ProjectScopeID, string(reader.ExecutorSelector), `[{"name":"data","data":"shards"}]`)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -113,7 +114,7 @@ labels = { environment = "windows" }
 	observe := func(free int64) {
 		t.Helper()
 		total := int64(1000)
-		if err := store.RecordStoreObservation(ctx, StoreObservation{StoreID: "d-scratch", ExecutorID: "win-exec", Root: "D:/kairo", Usable: true, TotalBytes: &total, FreeBytes: &free}); err != nil {
+		if err := store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: "d-scratch", ExecutorID: "win-exec", Root: "D:/kairo", Usable: true, TotalBytes: &total, FreeBytes: &free}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -123,7 +124,7 @@ labels = { environment = "windows" }
 	}
 	observe(900)
 	packSHA := strings.Repeat("cd", 32)
-	made := PackMade{ObjectID: object, ExecutorID: "win-exec", PackPath: "D:/kairo/packs/" + object + ".tar.zst", ManifestPath: "D:/kairo/packs/" + object + ".tar.zst.files.tsv",
+	made := data.PackMade{ObjectID: object, ExecutorID: "win-exec", PackPath: "D:/kairo/packs/" + object + ".tar.zst", ManifestPath: "D:/kairo/packs/" + object + ".tar.zst.files.tsv",
 		PackBytes: 3, ContentBytes: 4, Files: 1, PackSHA256: packSHA, ManifestSHA256: strings.Repeat("ef", 32), Transfer: true}
 	if err = store.RecordPack(ctx, made); err == nil || !strings.Contains(err.Error(), "changed since it was identified") {
 		t.Fatalf("a pack listing other files: %v", err)
@@ -147,7 +148,7 @@ labels = { environment = "windows" }
 	if read, err := store.AuthorizePackRead(ctx, "node", object, fetches[0].Source.Token); err != nil || read.StoreID != "d-scratch" {
 		t.Fatalf("pack read %+v %v", read, err)
 	}
-	if err = store.RecordFetch(ctx, FetchMade{ObjectID: object, StoreID: "n2-scratch", ExecutorID: "exec2", Path: "/srv/kairo-store/inputs/" + object, Bytes: 4}); err != nil {
+	if err = store.RecordFetch(ctx, data.FetchMade{ObjectID: object, StoreID: "n2-scratch", ExecutorID: "exec2", Path: "/srv/kairo-store/inputs/" + object, Bytes: 4}); err != nil {
 		t.Fatal(err)
 	}
 	if why := wait(); why != "" {
@@ -159,7 +160,7 @@ labels = { environment = "windows" }
 	if err != nil || len(orders) != 1 || !orders[0].Drop {
 		t.Fatalf("orders %+v %v", orders, err)
 	}
-	if err = store.RecordPack(ctx, PackMade{ObjectID: object, ExecutorID: "win-exec", Dropped: true}); err != nil {
+	if err = store.RecordPack(ctx, data.PackMade{ObjectID: object, ExecutorID: "win-exec", Dropped: true}); err != nil {
 		t.Fatal(err)
 	}
 	var transfer, path *string

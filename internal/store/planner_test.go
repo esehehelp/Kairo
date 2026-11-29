@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"kairo/internal/machine"
+	"kairo/internal/store/data"
 )
 
 // planCluster is a test installation: nodes with an executor each (labels
@@ -491,7 +492,7 @@ func TestPlannerPlacesNothingWhereEveryVolatileStoreIsMoving(t *testing.T) {
 		t.Fatalf("job waits for %+v", w)
 	}
 	// its executor reports the move done
-	if err := c.store.RecordStoreObservation(c.ctx, StoreObservation{StoreID: "a-vol", ExecutorID: "exec-a", Root: "/big/kairo/store", Usable: true, MovedFrom: "/srv/kairo-store"}); err != nil {
+	if err := c.store.RecordStoreObservation(c.ctx, data.StoreObservation{StoreID: "a-vol", ExecutorID: "exec-a", Root: "/big/kairo/store", Usable: true, MovedFrom: "/srv/kairo-store"}); err != nil {
 		t.Fatal(err)
 	}
 	if r := c.reserve("exec-a"); r == nil {

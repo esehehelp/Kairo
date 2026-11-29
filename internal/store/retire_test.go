@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"kairo/internal/machine"
+	"kairo/internal/store/data"
 )
 
 // retireFixture: a direct execution's run whose output directory on
@@ -47,14 +48,14 @@ func retireFixture(t *testing.T) (*Store, *Launch, string) {
 	orders := packOrders(t, store)
 	out := orders["output:"+launch.RunID]
 	sha := strings.Repeat("ab", 32)
-	if err := store.RecordPack(ctx, PackMade{ObjectID: out.ObjectID, ExecutorID: "executor", PackPath: "D:/kairo/packs/" + out.ObjectID + ".tar.zst",
+	if err := store.RecordPack(ctx, data.PackMade{ObjectID: out.ObjectID, ExecutorID: "executor", PackPath: "D:/kairo/packs/" + out.ObjectID + ".tar.zst",
 		ManifestPath: "D:/kairo/packs/" + out.ObjectID + ".tar.zst.files.tsv", PackBytes: 100, ContentBytes: 900, Files: 3, PackSHA256: sha, ManifestSHA256: sha}); err != nil {
 		t.Fatal(err)
 	}
 	return store, launch, out.ObjectID
 }
 
-func verifyCopy(t *testing.T, store *Store, objectID string) CopyOrder {
+func verifyCopy(t *testing.T, store *Store, objectID string) data.CopyOrder {
 	t.Helper()
 	ctx := context.Background()
 	copies, err := store.CopiesToMake(ctx, "durable-exec")
@@ -63,7 +64,7 @@ func verifyCopy(t *testing.T, store *Store, objectID string) CopyOrder {
 	}
 	c := copies[0]
 	path := "E:/kairo/objects/" + c.Month + "/" + objectID + ".tar.zst"
-	if err := store.RecordCopy(ctx, CopyMade{ObjectID: objectID, StoreID: "e-durable", ExecutorID: "durable-exec", Path: path, ManifestPath: path + ".files.tsv",
+	if err := store.RecordCopy(ctx, data.CopyMade{ObjectID: objectID, StoreID: "e-durable", ExecutorID: "durable-exec", Path: path, ManifestPath: path + ".files.tsv",
 		Bytes: c.PackBytes, SHA256: c.PackSHA256, ManifestSHA256: c.ManifestSHA256}); err != nil {
 		t.Fatal(err)
 	}
@@ -81,26 +82,26 @@ func TestASourceIsDeletedOnlyOnceItsCopyIsVerified(t *testing.T) {
 		t.Fatalf("ordered before a verified copy: %+v %v", orders, err)
 	}
 	settle := func(state, reason string) error {
-		return store.SettleDeletion(ctx, ObjectDeletion{ObjectID: objectID, ExecutorID: "executor", State: state, Reason: reason})
+		return store.SettleDeletion(ctx, data.ObjectDeletion{ObjectID: objectID, ExecutorID: "executor", State: state, Reason: reason})
 	}
-	if err := settle(SourceDeleting, ""); !errors.Is(err, ErrStaleEpoch) {
+	if err := settle(data.SourceDeleting, ""); !errors.Is(err, ErrStaleEpoch) {
 		t.Fatalf("claimed before a verified copy: %v", err)
 	}
 	verifyCopy(t, store, objectID)
 	orders, err := store.DeletionsToMake(ctx, "executor")
-	if err != nil || len(orders) != 1 || orders[0].ObjectID != objectID || orders[0].Kind != ObjectOutput || orders[0].SourceID != launch.RunID || orders[0].Root != "D:/kairo" {
+	if err != nil || len(orders) != 1 || orders[0].ObjectID != objectID || orders[0].Kind != data.ObjectOutput || orders[0].SourceID != launch.RunID || orders[0].Root != "D:/kairo" {
 		t.Fatalf("orders %+v %v", orders, err)
 	}
-	if err := settle(SourceDeleted, ""); err == nil {
+	if err := settle(data.SourceDeleted, ""); err == nil {
 		t.Fatal("deleted without a claim")
 	}
-	if err := store.SettleDeletion(ctx, ObjectDeletion{ObjectID: objectID, ExecutorID: "another", State: SourceDeleting}); err == nil {
+	if err := store.SettleDeletion(ctx, data.ObjectDeletion{ObjectID: objectID, ExecutorID: "another", State: data.SourceDeleting}); err == nil {
 		t.Fatal("claimed by another executor")
 	}
-	if err := settle(SourceDeleting, ""); err != nil {
+	if err := settle(data.SourceDeleting, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := settle(SourceDeleting, ""); err != nil {
+	if err := settle(data.SourceDeleting, ""); err != nil {
 		t.Fatalf("claimed again: %v", err)
 	}
 	// while it is being deleted, a declaration under which the directory is
@@ -115,7 +116,7 @@ func TestASourceIsDeletedOnlyOnceItsCopyIsVerified(t *testing.T) {
 	if orders, err := store.DeletionsToMake(ctx, "executor"); err != nil || len(orders) != 1 {
 		t.Fatalf("a claimed deletion is ordered again: %+v %v", orders, err)
 	}
-	if err := settle(SourceDeleted, ""); err != nil {
+	if err := settle(data.SourceDeleted, ""); err != nil {
 		t.Fatal(err)
 	}
 	var outputState string
@@ -147,13 +148,13 @@ func TestADeletionRefusedForSafetyKeepsTheSource(t *testing.T) {
 	store, _, objectID := retireFixture(t)
 	ctx := context.Background()
 	verifyCopy(t, store, objectID)
-	for _, state := range []string{SourceDeleting, SourceKept} {
-		if err := store.SettleDeletion(ctx, ObjectDeletion{ObjectID: objectID, ExecutorID: "executor", State: state, Reason: "not deleted: a link"}); err != nil {
+	for _, state := range []string{data.SourceDeleting, data.SourceKept} {
+		if err := store.SettleDeletion(ctx, data.ObjectDeletion{ObjectID: objectID, ExecutorID: "executor", State: state, Reason: "not deleted: a link"}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	var state, reason string
-	if err := store.db.QueryRow(`SELECT source_state,source_reason FROM data_objects WHERE id=$1`, objectID).Scan(&state, &reason); err != nil || state != SourceKept || reason != "not deleted: a link" {
+	if err := store.db.QueryRow(`SELECT source_state,source_reason FROM data_objects WHERE id=$1`, objectID).Scan(&state, &reason); err != nil || state != data.SourceKept || reason != "not deleted: a link" {
 		t.Fatalf("source %s (%s) %v", state, reason, err)
 	}
 	if orders, err := store.DeletionsToMake(ctx, "executor"); err != nil || len(orders) != 0 {
@@ -172,7 +173,7 @@ func TestCopiesAreReadBackWithinTheDailyBudget(t *testing.T) {
 	store, _, objectID := retireFixture(t)
 	ctx := context.Background()
 	order := verifyCopy(t, store, objectID)
-	store.SetDataPolicy(DataPolicy{ScrubInterval: time.Hour, ScrubBytesPerDay: 150})
+	store.SetDataPolicy(data.DataPolicy{ScrubInterval: time.Hour, ScrubBytesPerDay: 150})
 	if scrubs, err := store.ScrubsToMake(ctx, "durable-exec"); err != nil || len(scrubs) != 0 {
 		t.Fatalf("read back before its interval: %+v %v", scrubs, err)
 	}
@@ -188,19 +189,19 @@ func TestCopiesAreReadBackWithinTheDailyBudget(t *testing.T) {
 	if err != nil || len(scrubs) != 1 || scrubs[0].ObjectID != objectID || scrubs[0].Month != order.Month || scrubs[0].PackSHA256 != order.PackSHA256 {
 		t.Fatalf("within 150 bytes a day (100 each): %+v %v", scrubs, err)
 	}
-	ok := ScrubResult{ObjectID: objectID, StoreID: "e-durable", ExecutorID: "durable-exec", Bytes: order.PackBytes, SHA256: order.PackSHA256, ManifestSHA256: order.ManifestSHA256}
+	ok := data.ScrubResult{ObjectID: objectID, StoreID: "e-durable", ExecutorID: "durable-exec", Bytes: order.PackBytes, SHA256: order.PackSHA256, ManifestSHA256: order.ManifestSHA256}
 	if err := store.RecordScrub(ctx, ok); err != nil {
 		t.Fatal(err)
 	}
 	if scrubs, err := store.ScrubsToMake(ctx, "durable-exec"); err != nil || len(scrubs) != 0 {
 		t.Fatalf("over the day's budget: %+v %v", scrubs, err)
 	}
-	store.SetDataPolicy(DataPolicy{ScrubInterval: time.Hour, ScrubBytesPerDay: 1000})
+	store.SetDataPolicy(data.DataPolicy{ScrubInterval: time.Hour, ScrubBytesPerDay: 1000})
 	scrubs, err = store.ScrubsToMake(ctx, "durable-exec")
 	if err != nil || len(scrubs) != 1 || scrubs[0].ObjectID != "obj_two" {
 		t.Fatalf("the next one: %+v %v", scrubs, err)
 	}
-	bad := ScrubResult{ObjectID: "obj_two", StoreID: "e-durable", ExecutorID: "durable-exec", Bytes: 100, SHA256: strings.Repeat("00", 32), ManifestSHA256: order.ManifestSHA256}
+	bad := data.ScrubResult{ObjectID: "obj_two", StoreID: "e-durable", ExecutorID: "durable-exec", Bytes: 100, SHA256: strings.Repeat("00", 32), ManifestSHA256: order.ManifestSHA256}
 	if err := store.RecordScrub(ctx, bad); err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +214,7 @@ func TestCopiesAreReadBackWithinTheDailyBudget(t *testing.T) {
 			t.Fatalf("damaged: %+v", s.Damaged)
 		}
 	}
-	if err := store.RecordScrub(ctx, ScrubResult{ObjectID: "obj_two", StoreID: "e-durable", ExecutorID: "nobody"}); err == nil {
+	if err := store.RecordScrub(ctx, data.ScrubResult{ObjectID: "obj_two", StoreID: "e-durable", ExecutorID: "nobody"}); err == nil {
 		t.Fatal("a read back recorded by an unknown executor")
 	}
 }
@@ -238,8 +239,8 @@ func TestDeletionsAreTrimmedByTheHostsController(t *testing.T) {
 	if trims, err := store.TrimsToMake(ctx, "host-a-host"); err != nil || len(trims) != 0 {
 		t.Fatalf("a trim with nothing deleted: %+v %v", trims, err)
 	}
-	for _, state := range []string{SourceDeleting, SourceDeleted} {
-		if err := store.SettleDeletion(ctx, ObjectDeletion{ObjectID: objectID, ExecutorID: "executor", State: state}); err != nil {
+	for _, state := range []string{data.SourceDeleting, data.SourceDeleted} {
+		if err := store.SettleDeletion(ctx, data.ObjectDeletion{ObjectID: objectID, ExecutorID: "executor", State: state}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -247,13 +248,13 @@ func TestDeletionsAreTrimmedByTheHostsController(t *testing.T) {
 		t.Fatalf("another controller asked to trim: %+v %v", trims, err)
 	}
 	trims, err := store.TrimsToMake(ctx, "host-a-host")
-	if err != nil || len(trims) != 1 || trims[0] != (TrimOrder{NodeID: "node", VMID: 101, RequestedBytes: 1000}) {
+	if err != nil || len(trims) != 1 || trims[0] != (data.TrimOrder{NodeID: "node", VMID: 101, RequestedBytes: 1000}) {
 		t.Fatalf("trims %+v %v", trims, err)
 	}
-	if err := store.RecordTrim(ctx, "another-host", TrimDone{NodeID: "node"}); err == nil {
+	if err := store.RecordTrim(ctx, "another-host", data.TrimDone{NodeID: "node"}); err == nil {
 		t.Fatal("a trim recorded by another host's controller")
 	}
-	if err := store.RecordTrim(ctx, "host-a-host", TrimDone{NodeID: "node", Output: "/: 9.3 GiB trimmed"}); err != nil {
+	if err := store.RecordTrim(ctx, "host-a-host", data.TrimDone{NodeID: "node", Output: "/: 9.3 GiB trimmed"}); err != nil {
 		t.Fatal(err)
 	}
 	if trims, err := store.TrimsToMake(ctx, "host-a-host"); err != nil || len(trims) != 0 {

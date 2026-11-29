@@ -10,6 +10,7 @@ import (
 
 	"kairo/internal/id"
 	"kairo/internal/orchestration"
+	"kairo/internal/store/data"
 )
 
 // Gang-wide checkpoints (issue #47, phase 4). A gang's members are separate
@@ -86,7 +87,7 @@ func gangGenerationTx(ctx context.Context, tx *sql.Tx, leaderID string) (*gangGe
 	g.size = len(g.members)
 	for i := range g.members {
 		m := &g.members[i]
-		if m.runID, err = runIDTx(ctx, tx, m.executionID); err != nil {
+		if m.runID, err = data.RunIDTx(ctx, tx, m.executionID); err != nil {
 			return nil, err
 		}
 		if m.attemptID == "" {
@@ -231,7 +232,7 @@ func gangContinuationTx(ctx context.Context, tx *sql.Tx, task orchestrationTaskR
 // planGangContinuation plans the gang's next generation from round: each
 // member from its own part, on the node of its run's output directory.
 func planGangContinuation(ctx context.Context, tx *sql.Tx, task orchestrationTaskRow, current currentTaskExecution, g *gangGeneration, round *gangRound, reason, origin string) error {
-	declared, err := declaredStores(ctx, tx)
+	declared, err := data.DeclaredStores(ctx, tx)
 	if err != nil {
 		return err
 	}
@@ -239,10 +240,10 @@ func planGangContinuation(ctx context.Context, tx *sql.Tx, task orchestrationTas
 	for _, m := range g.members {
 		p := round.parts[m.rank]
 		node := m.node
-		if home, ok, err := runOutputHomeTx(ctx, tx, declared, m.runID); err != nil {
+		if home, ok, err := data.RunOutputHomeTx(ctx, tx, declared, m.runID); err != nil {
 			return err
 		} else if ok {
-			node = home.nodeID
+			node = home.NodeID
 		}
 		members = append(members, map[string]any{"rank": m.rank, "continuation_ref": p.ref, "command_id": p.commandID, "node": node})
 	}

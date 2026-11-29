@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"kairo/internal/id"
+	"kairo/internal/store/dbtx"
 )
 
 func validJSON(value json.RawMessage) string {
@@ -479,19 +480,7 @@ func (s *Store) ListClaims(ctx context.Context) ([]ExternalClaim, error) {
 }
 
 func validateEpochTx(ctx context.Context, tx *sql.Tx, attemptID, leaseID string, epoch int64) error {
-	var attemptEpoch, leaseEpoch int64
-	var actualLease string
-	err := tx.QueryRowContext(ctx, `SELECT a.coordination_epoch,l.id,l.coordination_epoch FROM attempts a JOIN leases l ON l.attempt_id=a.id WHERE a.id=$1`, attemptID).Scan(&attemptEpoch, &actualLease, &leaseEpoch)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrNotFound
-	}
-	if err != nil {
-		return err
-	}
-	if attemptEpoch != epoch || leaseEpoch != epoch || actualLease != leaseID {
-		return fmt.Errorf("%w: attempt/lease epoch does not match", ErrStaleEpoch)
-	}
-	return nil
+	return dbtx.ValidateEpoch(ctx, tx, attemptID, leaseID, epoch)
 }
 
 // ReconcileResource releases stale coordination only after provider

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"kairo/internal/machine"
+	"kairo/internal/store/data"
 )
 
 // authorizeScratchTest submits an execution of its own task and takes it to
@@ -34,8 +35,8 @@ func authorizeScratchTest(t *testing.T, store *Store, name string) *Launch {
 	return launch
 }
 
-func scratchOf(launch *Launch, storeID string) AttemptScratch {
-	return AttemptScratch{AttemptID: launch.Attempt.ID, LeaseID: launch.Lease.ID, Epoch: launch.Lease.CoordinationEpoch, StoreID: storeID, ExecutorID: "executor",
+func scratchOf(launch *Launch, storeID string) data.AttemptScratch {
+	return data.AttemptScratch{AttemptID: launch.Attempt.ID, LeaseID: launch.Lease.ID, Epoch: launch.Lease.CoordinationEpoch, StoreID: storeID, ExecutorID: "executor",
 		Root: "D:/kairo", Path: "D:/kairo/scratch/" + launch.Attempt.ID}
 }
 
@@ -64,7 +65,7 @@ func scratchState(t *testing.T, store *Store, attemptID string) (state string, b
 
 // settleExpect checks what the executor is told to settle now: the actions
 // and reasons by attempt (a reason ending in "..." is a prefix).
-func settleExpect(t *testing.T, store *Store, want map[string]ScratchSettlement) {
+func settleExpect(t *testing.T, store *Store, want map[string]data.ScratchSettlement) {
 	t.Helper()
 	got, err := store.ScratchToSettle(context.Background(), "executor")
 	if err != nil {
@@ -102,7 +103,7 @@ func TestRecordAttemptScratchChecksTheLaunch(t *testing.T) {
 	launch := authorizeScratchTest(t, store, "checks")
 	scratch := scratchOf(launch, "d-scratch")
 
-	refused := func(what string, change func(*AttemptScratch), want string) {
+	refused := func(what string, change func(*data.AttemptScratch), want string) {
 		t.Helper()
 		bad := scratch
 		change(&bad)
@@ -110,17 +111,17 @@ func TestRecordAttemptScratchChecksTheLaunch(t *testing.T) {
 			t.Fatalf("%s: %v, want %q", what, err, want)
 		}
 	}
-	refused("on a durable store", func(s *AttemptScratch) {
+	refused("on a durable store", func(s *data.AttemptScratch) {
 		s.StoreID, s.Root, s.Path = "d-durable", "D:/durable", "D:/durable/scratch/"+s.AttemptID
 	}, "no longer volatile")
-	refused("on another executor's store", func(s *AttemptScratch) {
+	refused("on another executor's store", func(s *data.AttemptScratch) {
 		s.StoreID, s.Root, s.Path = "w-scratch", "/var/tmp/kairo", "/var/tmp/kairo/scratch/"+s.AttemptID
 	}, "in executor wsl's namespace")
-	refused("at another root", func(s *AttemptScratch) { s.Root, s.Path = "D:/other", "D:/other/scratch/"+s.AttemptID }, "has moved from D:/other to D:/kairo")
-	refused("inside the scratch", func(s *AttemptScratch) { s.Path += "/inner" }, "is not the attempt's scratch directory")
-	refused("out of the root", func(s *AttemptScratch) { s.Path = "D:/kairo/scratch/../../durable" }, "is not the attempt's scratch directory")
-	refused("another attempt's", func(s *AttemptScratch) { s.Path = "D:/kairo/scratch/att_other" }, "is not the attempt's scratch directory")
-	refused("by an executor the attempt is not of", func(s *AttemptScratch) { s.ExecutorID = "another" }, "is not executor another's")
+	refused("at another root", func(s *data.AttemptScratch) { s.Root, s.Path = "D:/other", "D:/other/scratch/"+s.AttemptID }, "has moved from D:/other to D:/kairo")
+	refused("inside the scratch", func(s *data.AttemptScratch) { s.Path += "/inner" }, "is not the attempt's scratch directory")
+	refused("out of the root", func(s *data.AttemptScratch) { s.Path = "D:/kairo/scratch/../../durable" }, "is not the attempt's scratch directory")
+	refused("another attempt's", func(s *data.AttemptScratch) { s.Path = "D:/kairo/scratch/att_other" }, "is not the attempt's scratch directory")
+	refused("by an executor the attempt is not of", func(s *data.AttemptScratch) { s.ExecutorID = "another" }, "is not executor another's")
 	undeclared := scratch
 	undeclared.StoreID = "nowhere"
 	if err := store.RecordAttemptScratch(ctx, undeclared); !errors.Is(err, ErrNotFound) {
@@ -131,10 +132,10 @@ func TestRecordAttemptScratchChecksTheLaunch(t *testing.T) {
 	if err := store.RecordAttemptScratch(ctx, stale); !errors.Is(err, ErrStaleEpoch) {
 		t.Fatalf("a stale epoch: %v", err)
 	}
-	refused("at a drive-relative path", func(s *AttemptScratch) { s.Path = "D:kairo/scratch/" + s.AttemptID }, "is not the attempt's scratch directory")
+	refused("at a drive-relative path", func(s *data.AttemptScratch) { s.Path = "D:kairo/scratch/" + s.AttemptID }, "is not the attempt's scratch directory")
 	// the root is spelled as declared (another spelling is taken as another
 	// root); the path may be spelled otherwise
-	refused("at the root spelled otherwise", func(s *AttemptScratch) { s.Root = `d:\KAIRO\` }, `has moved from d:\KAIRO\ to D:/kairo`)
+	refused("at the root spelled otherwise", func(s *data.AttemptScratch) { s.Root = `d:\KAIRO\` }, `has moved from d:\KAIRO\ to D:/kairo`)
 	spelled := scratch
 	spelled.Path = `D:\kairo\scratch\` + scratch.AttemptID
 	if err := store.RecordAttemptScratch(ctx, spelled); err != nil {
@@ -174,10 +175,10 @@ func TestScratchIsSettledByTheAttemptsOutcome(t *testing.T) {
 	ctx := context.Background()
 	kept := func(attemptID, reason string) {
 		t.Helper()
-		if err := store.SettleScratch(ctx, ScratchSettled{AttemptID: attemptID, State: ScratchDeleting}); !errors.Is(err, ErrScratchKept) {
+		if err := store.SettleScratch(ctx, data.ScratchSettled{AttemptID: attemptID, State: data.ScratchDeleting}); !errors.Is(err, data.ErrScratchKept) {
 			t.Fatalf("a kept scratch was claimed for deletion: %v", err)
 		}
-		if err := store.SettleScratch(ctx, ScratchSettled{AttemptID: attemptID, State: "kept"}); err != nil {
+		if err := store.SettleScratch(ctx, data.ScratchSettled{AttemptID: attemptID, State: "kept"}); err != nil {
 			t.Fatal(err)
 		}
 		if state, _, got := scratchState(t, store, attemptID); state != "kept" || got == nil || *got != reason {
@@ -197,12 +198,12 @@ func TestScratchIsSettledByTheAttemptsOutcome(t *testing.T) {
 	if err := store.FinalizeQuiescence(ctx, ok.Attempt.ID, ok.Lease.ID, ok.Lease.CoordinationEpoch); err != nil {
 		t.Fatal(err)
 	}
-	settleExpect(t, store, map[string]ScratchSettlement{ok.Attempt.ID: {Action: ScratchDelete, Reason: "exit 0"}})
-	if err := store.SettleScratch(ctx, ScratchSettled{AttemptID: ok.Attempt.ID, State: "deleted"}); err == nil {
+	settleExpect(t, store, map[string]data.ScratchSettlement{ok.Attempt.ID: {Action: data.ScratchDelete, Reason: "exit 0"}})
+	if err := store.SettleScratch(ctx, data.ScratchSettled{AttemptID: ok.Attempt.ID, State: "deleted"}); err == nil {
 		t.Fatal("a scratch recorded deleted before it was claimed")
 	}
 	settleDeleted(t, store, ok.Attempt.ID)
-	if err := store.SettleScratch(ctx, ScratchSettled{AttemptID: ok.Attempt.ID, State: "deleted"}); err != nil {
+	if err := store.SettleScratch(ctx, data.ScratchSettled{AttemptID: ok.Attempt.ID, State: "deleted"}); err != nil {
 		t.Fatalf("settled again: %v", err)
 	}
 	if state, _, reason := scratchState(t, store, ok.Attempt.ID); state != "deleted" || reason == nil || *reason != "exit 0" {
@@ -213,15 +214,15 @@ func TestScratchIsSettledByTheAttemptsOutcome(t *testing.T) {
 	// exit 1: kept, with its size
 	failed := startWithScratch(t, store, "failed")
 	finishLaunch(t, store, failed, 1)
-	settleExpect(t, store, map[string]ScratchSettlement{failed.Attempt.ID: {Action: ScratchKeep, Reason: "exit 1"}})
+	settleExpect(t, store, map[string]data.ScratchSettlement{failed.Attempt.ID: {Action: data.ScratchKeep, Reason: "exit 1"}})
 	size := int64(4096)
-	if err := store.SettleScratch(ctx, ScratchSettled{AttemptID: failed.Attempt.ID, State: "kept", Bytes: &size}); err != nil {
+	if err := store.SettleScratch(ctx, data.ScratchSettled{AttemptID: failed.Attempt.ID, State: "kept", Bytes: &size}); err != nil {
 		t.Fatal(err)
 	}
 	if state, bytes, reason := scratchState(t, store, failed.Attempt.ID); state != "kept" || bytes == nil || *bytes != 4096 || reason == nil || *reason != "exit 1" {
 		t.Fatalf("failed: %s %v %v", state, bytes, reason)
 	}
-	if err := store.SettleScratch(ctx, ScratchSettled{AttemptID: failed.Attempt.ID, State: "deleted"}); err == nil {
+	if err := store.SettleScratch(ctx, data.ScratchSettled{AttemptID: failed.Attempt.ID, State: "deleted"}); err == nil {
 		t.Fatal("a kept scratch was settled again")
 	}
 
@@ -234,7 +235,7 @@ func TestScratchIsSettledByTheAttemptsOutcome(t *testing.T) {
 	if err := store.FinalizeQuiescence(ctx, signalled.Attempt.ID, signalled.Lease.ID, signalled.Lease.CoordinationEpoch); err != nil {
 		t.Fatal(err)
 	}
-	settleExpect(t, store, map[string]ScratchSettlement{signalled.Attempt.ID: {Action: ScratchKeep, Reason: "signal SIGKILL"}})
+	settleExpect(t, store, map[string]data.ScratchSettlement{signalled.Attempt.ID: {Action: data.ScratchKeep, Reason: "signal SIGKILL"}})
 	kept(signalled.Attempt.ID, "signal SIGKILL")
 
 	// a launch given up before it ran (its reservation released): kept too
@@ -246,7 +247,7 @@ func TestScratchIsSettledByTheAttemptsOutcome(t *testing.T) {
 	if err := store.ReleaseReservation(ctx, aborted.Lease.ID, aborted.Lease.CoordinationEpoch, "launch failed before activation"); err != nil {
 		t.Fatal(err)
 	}
-	settleExpect(t, store, map[string]ScratchSettlement{aborted.Attempt.ID: {Action: ScratchKeep, Reason: "no exit (the launch did not run)"}})
+	settleExpect(t, store, map[string]data.ScratchSettlement{aborted.Attempt.ID: {Action: data.ScratchKeep, Reason: "no exit (the launch did not run)"}})
 	kept(aborted.Attempt.ID, "no exit (the launch did not run)")
 
 	// suspended by a pause, with its checkpoint published: deleted, whatever
@@ -271,13 +272,13 @@ func TestScratchIsSettledByTheAttemptsOutcome(t *testing.T) {
 		t.Fatal(err)
 	}
 	finishLaunch(t, store, suspended, 143)
-	settleExpect(t, store, map[string]ScratchSettlement{suspended.Attempt.ID: {Action: ScratchDelete, Reason: "suspended with a published checkpoint"}})
+	settleExpect(t, store, map[string]data.ScratchSettlement{suspended.Attempt.ID: {Action: data.ScratchDelete, Reason: "suspended with a published checkpoint"}})
 	settleDeleted(t, store, suspended.Attempt.ID)
 
 	// an active scratch's bytes are counted as active, a kept one's as kept
 	active := startWithScratch(t, store, "active")
 	total, free := int64(100_000), int64(50_000)
-	if err := store.RecordStoreObservation(ctx, StoreObservation{StoreID: "d-scratch", ExecutorID: "executor", Root: "D:/kairo", Usable: true, TotalBytes: &total, FreeBytes: &free,
+	if err := store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: "d-scratch", ExecutorID: "executor", Root: "D:/kairo", Usable: true, TotalBytes: &total, FreeBytes: &free,
 		Scratch: map[string]int64{active.Attempt.ID: 300, failed.Attempt.ID: 5000}}); err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +294,7 @@ func TestScratchIsSettledByTheAttemptsOutcome(t *testing.T) {
 	if n, err := store.MarkExecutorUnknown(ctx, "executor"); err != nil || n != 1 {
 		t.Fatalf("lost: %d %v", n, err)
 	}
-	settleExpect(t, store, map[string]ScratchSettlement{lost.Attempt.ID: {Action: ScratchKeep, Reason: "attempt lost"}})
+	settleExpect(t, store, map[string]data.ScratchSettlement{lost.Attempt.ID: {Action: data.ScratchKeep, Reason: "attempt lost"}})
 	refreshSchedulerGPU(t, store)
 	if err := store.ReconcileResource(ctx, "gpu-0", true); err != nil {
 		t.Fatal(err)
@@ -301,11 +302,11 @@ func TestScratchIsSettledByTheAttemptsOutcome(t *testing.T) {
 	if state, _ := attemptStateOf(t, store, lost.Attempt.ID); state != "quiesced" {
 		t.Fatalf("reconciled attempt is %s", state)
 	}
-	settleExpect(t, store, map[string]ScratchSettlement{lost.Attempt.ID: {Action: ScratchKeep, Reason: "attempt lost"}})
-	if err := store.SettleScratch(ctx, ScratchSettled{AttemptID: lost.Attempt.ID, State: ScratchDeleting}); !errors.Is(err, ErrScratchKept) {
+	settleExpect(t, store, map[string]data.ScratchSettlement{lost.Attempt.ID: {Action: data.ScratchKeep, Reason: "attempt lost"}})
+	if err := store.SettleScratch(ctx, data.ScratchSettled{AttemptID: lost.Attempt.ID, State: data.ScratchDeleting}); !errors.Is(err, data.ErrScratchKept) {
 		t.Fatalf("a lost attempt's scratch deleted: %v", err)
 	}
-	if err := store.SettleScratch(ctx, ScratchSettled{AttemptID: lost.Attempt.ID, State: "kept", Reason: "kept: lost"}); err != nil {
+	if err := store.SettleScratch(ctx, data.ScratchSettled{AttemptID: lost.Attempt.ID, State: "kept", Reason: "kept: lost"}); err != nil {
 		t.Fatal(err)
 	}
 	settleExpect(t, store, nil)
@@ -356,7 +357,7 @@ func TestScratchIsLeftAloneWhenTheDeclarationChanged(t *testing.T) {
 	ctx := context.Background()
 	ok := startWithScratch(t, store, "ok")
 	finishLaunch(t, store, ok, 0)
-	settleExpect(t, store, map[string]ScratchSettlement{ok.Attempt.ID: {Action: ScratchDelete, Reason: "exit 0"}})
+	settleExpect(t, store, map[string]data.ScratchSettlement{ok.Attempt.ID: {Action: data.ScratchDelete, Reason: "exit 0"}})
 
 	moved := volatile
 	moved.Root = "D:/moved"
@@ -371,14 +372,14 @@ func TestScratchIsLeftAloneWhenTheDeclarationChanged(t *testing.T) {
 		{[]machine.Store{{ID: "d-other", Class: machine.StoreDurable, Node: "node", Root: "D:/kairo", Filesystem: "D:"}}, "store d-scratch is no longer declared"},
 	} {
 		declareTestStore(t, store, c.stores...)
-		settleExpect(t, store, map[string]ScratchSettlement{ok.Attempt.ID: {Action: ScratchLeave, Reason: "exit 0; not touched: " + c.why}})
-		if err := store.SettleScratch(ctx, ScratchSettled{AttemptID: ok.Attempt.ID, State: ScratchDeleting}); !errors.Is(err, ErrScratchKept) {
+		settleExpect(t, store, map[string]data.ScratchSettlement{ok.Attempt.ID: {Action: data.ScratchLeave, Reason: "exit 0; not touched: " + c.why}})
+		if err := store.SettleScratch(ctx, data.ScratchSettled{AttemptID: ok.Attempt.ID, State: data.ScratchDeleting}); !errors.Is(err, data.ErrScratchKept) {
 			t.Fatalf("claimed for deletion although %s: %v", c.why, err)
 		}
 	}
 	// declared as it was, it is deleted after all
 	declareTestStore(t, store, volatile)
-	settleExpect(t, store, map[string]ScratchSettlement{ok.Attempt.ID: {Action: ScratchDelete, Reason: "exit 0"}})
+	settleExpect(t, store, map[string]data.ScratchSettlement{ok.Attempt.ID: {Action: data.ScratchDelete, Reason: "exit 0"}})
 	settleDeleted(t, store, ok.Attempt.ID)
 }
 
@@ -387,8 +388,8 @@ func TestScratchIsLeftAloneWhenTheDeclarationChanged(t *testing.T) {
 func settleDeleted(t *testing.T, store *Store, attemptID string) {
 	t.Helper()
 	ctx := context.Background()
-	for _, state := range []string{ScratchDeleting, ScratchDeleting, "deleted"} {
-		if err := store.SettleScratch(ctx, ScratchSettled{AttemptID: attemptID, State: state}); err != nil {
+	for _, state := range []string{data.ScratchDeleting, data.ScratchDeleting, "deleted"} {
+		if err := store.SettleScratch(ctx, data.ScratchSettled{AttemptID: attemptID, State: state}); err != nil {
 			t.Fatalf("settle %s %s: %v", attemptID, state, err)
 		}
 	}
@@ -408,10 +409,10 @@ func TestADeclarationCannotChangeUnderADeletion(t *testing.T) {
 	ctx := context.Background()
 	ok := startWithScratch(t, store, "ok")
 	finishLaunch(t, store, ok, 0)
-	if err := store.SettleScratch(ctx, ScratchSettled{AttemptID: ok.Attempt.ID, State: ScratchDeleting}); err != nil {
+	if err := store.SettleScratch(ctx, data.ScratchSettled{AttemptID: ok.Attempt.ID, State: data.ScratchDeleting}); err != nil {
 		t.Fatal(err)
 	}
-	if state, _, _ := scratchState(t, store, ok.Attempt.ID); state != ScratchDeleting {
+	if state, _, _ := scratchState(t, store, ok.Attempt.ID); state != data.ScratchDeleting {
 		t.Fatalf("claimed: %s", state)
 	}
 	moved, durable := volatile, volatile
@@ -426,8 +427,8 @@ func TestADeclarationCannotChangeUnderADeletion(t *testing.T) {
 		}
 	}
 	declareTestStore(t, store, volatile, machine.Store{ID: "d-durable", Class: machine.StoreDurable, Node: "node", Root: "D:/durable", Filesystem: "D:"})
-	settleExpect(t, store, map[string]ScratchSettlement{ok.Attempt.ID: {Action: ScratchDelete, Reason: "exit 0"}})
-	if err := store.SettleScratch(ctx, ScratchSettled{AttemptID: ok.Attempt.ID, State: "deleted"}); err != nil {
+	settleExpect(t, store, map[string]data.ScratchSettlement{ok.Attempt.ID: {Action: data.ScratchDelete, Reason: "exit 0"}})
+	if err := store.SettleScratch(ctx, data.ScratchSettled{AttemptID: ok.Attempt.ID, State: "deleted"}); err != nil {
 		t.Fatal(err)
 	}
 	declareTestStore(t, store, durable)
@@ -436,10 +437,10 @@ func TestADeclarationCannotChangeUnderADeletion(t *testing.T) {
 	declareTestStore(t, store, volatile)
 	refused := startWithScratch(t, store, "refused")
 	finishLaunch(t, store, refused, 0)
-	if err := store.SettleScratch(ctx, ScratchSettled{AttemptID: refused.Attempt.ID, State: ScratchDeleting}); err != nil {
+	if err := store.SettleScratch(ctx, data.ScratchSettled{AttemptID: refused.Attempt.ID, State: data.ScratchDeleting}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.SettleScratch(ctx, ScratchSettled{AttemptID: refused.Attempt.ID, State: "kept", Reason: "exit 0; not deleted: a link"}); err != nil {
+	if err := store.SettleScratch(ctx, data.ScratchSettled{AttemptID: refused.Attempt.ID, State: "kept", Reason: "exit 0; not deleted: a link"}); err != nil {
 		t.Fatal(err)
 	}
 	if state, _, reason := scratchState(t, store, refused.Attempt.ID); state != "kept" || reason == nil || *reason != "exit 0; not deleted: a link" {

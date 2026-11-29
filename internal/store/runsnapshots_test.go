@@ -8,6 +8,7 @@ import (
 
 	"kairo/internal/id"
 	"kairo/internal/machine"
+	"kairo/internal/store/data"
 )
 
 // A running run's output directory is snapshotted every interval and after
@@ -29,15 +30,15 @@ func TestARunningRunsOutputIsSnapshotted(t *testing.T) {
 	if err := store.ActivateLaunch(ctx, launch.Attempt.ID, launch.Lease.ID, launch.Lease.CoordinationEpoch, launch.AuthorizationToken, 100, "launcher:100"); err != nil {
 		t.Fatal(err)
 	}
-	snapshots := func() []PackOrder {
+	snapshots := func() []data.PackOrder {
 		t.Helper()
 		orders, err := store.PacksToMake(ctx, "executor")
 		if err != nil {
 			t.Fatal(err)
 		}
-		var out []PackOrder
+		var out []data.PackOrder
 		for _, o := range orders {
-			if o.Kind == ObjectRunSnapshot {
+			if o.Kind == data.ObjectRunSnapshot {
 				out = append(out, o)
 			}
 		}
@@ -46,7 +47,7 @@ func TestARunningRunsOutputIsSnapshotted(t *testing.T) {
 	if got := snapshots(); len(got) != 0 {
 		t.Fatalf("snapshots with the policy off: %+v", got)
 	}
-	store.SetDataPolicy(DataPolicy{RunSnapshotInterval: time.Hour})
+	store.SetDataPolicy(data.DataPolicy{RunSnapshotInterval: time.Hour})
 	if got := snapshots(); len(got) != 0 {
 		t.Fatalf("a run just started was snapshotted: %+v", got)
 	}
@@ -63,9 +64,9 @@ func TestARunningRunsOutputIsSnapshotted(t *testing.T) {
 		t.Fatalf("a second snapshot while one is packing: %+v", again)
 	}
 	sha := strings.Repeat("ab", 32)
-	recordPack := func(o PackOrder) {
+	recordPack := func(o data.PackOrder) {
 		t.Helper()
-		if err := store.RecordPack(ctx, PackMade{ObjectID: o.ObjectID, ExecutorID: "executor", PackPath: "D:/kairo/packs/" + o.ObjectID + ".tar.zst",
+		if err := store.RecordPack(ctx, data.PackMade{ObjectID: o.ObjectID, ExecutorID: "executor", PackPath: "D:/kairo/packs/" + o.ObjectID + ".tar.zst",
 			ManifestPath: "D:/kairo/packs/" + o.ObjectID + ".tar.zst.files.tsv", PackBytes: 100, ContentBytes: 50, Files: 1, PackSHA256: sha, ManifestSHA256: sha}); err != nil {
 			t.Fatal(err)
 		}
@@ -90,7 +91,7 @@ func TestARunningRunsOutputIsSnapshotted(t *testing.T) {
 	if len(got) != 1 || got[0].SourceID != launch.RunID+"~2" || got[0].Since != since {
 		t.Fatalf("after a checkpoint %+v", got)
 	}
-	if RunOfSnapshot(got[0].SourceID) != launch.RunID {
+	if data.RunOfSnapshot(got[0].SourceID) != launch.RunID {
 		t.Fatalf("run of %s", got[0].SourceID)
 	}
 	second := got[0]
@@ -102,7 +103,7 @@ func TestARunningRunsOutputIsSnapshotted(t *testing.T) {
 		t.Fatalf("snapshotted again for a checkpoint already covered: %+v", got)
 	}
 	// its directory is the run's: never claimed for deletion
-	if err := store.SettleDeletion(ctx, ObjectDeletion{ObjectID: first.ObjectID, ExecutorID: "executor", State: SourceDeleting}); err == nil {
+	if err := store.SettleDeletion(ctx, data.ObjectDeletion{ObjectID: first.ObjectID, ExecutorID: "executor", State: data.SourceDeleting}); err == nil {
 		t.Fatal("a run snapshot's directory was claimed for deletion")
 	}
 }

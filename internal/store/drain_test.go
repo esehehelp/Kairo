@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"kairo/internal/machine"
+	"kairo/internal/store/data"
 )
 
 // Without replicas, an object keeps one durable copy. A drained store takes
@@ -56,7 +57,7 @@ func TestADrainedStoreHandsItsCopiesOverAndEmpties(t *testing.T) {
 	verified("obj_stale", "a-old", "C:/_kairo-durable")
 	monthAgo := time.Now().UTC().Add(-30 * 24 * time.Hour).Format(time.RFC3339Nano)
 	verifiedAt("obj_stale", "e-durable", "E:/kairo", monthAgo)
-	orders := func() (copies, shed []CopyOrder) {
+	orders := func() (copies, shed []data.CopyOrder) {
 		t.Helper()
 		out, err := store.CopiesToMake(ctx, "durable-exec")
 		if err != nil {
@@ -80,7 +81,7 @@ func TestADrainedStoreHandsItsCopiesOverAndEmpties(t *testing.T) {
 	stores[0].Drain = true
 	declareTestStore(t, store, stores...)
 	free, total := int64(1)<<40, int64(1)<<41
-	if err := store.RecordStoreObservation(ctx, StoreObservation{StoreID: "a-old", ExecutorID: "durable-exec", Root: "C:/_kairo-durable", Usable: true, FreeBytes: &free, TotalBytes: &total}); err != nil {
+	if err := store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: "a-old", ExecutorID: "durable-exec", Root: "C:/_kairo-durable", Usable: true, FreeBytes: &free, TotalBytes: &total}); err != nil {
 		t.Fatal(err)
 	}
 	// a new object goes past the drained store (the first by id)
@@ -101,7 +102,7 @@ func TestADrainedStoreHandsItsCopiesOverAndEmpties(t *testing.T) {
 	// obj_old is not shed before its copy elsewhere is verified, nor
 	// obj_stale before its other copy is read back
 	for _, id := range []string{"obj_old", "obj_stale"} {
-		if err := store.ClaimShed(ctx, "durable-exec", id, "a-old"); !errors.Is(err, ErrShedRefused) {
+		if err := store.ClaimShed(ctx, "durable-exec", id, "a-old"); !errors.Is(err, data.ErrShedRefused) {
 			t.Fatalf("claim of %s: %v", id, err)
 		}
 	}
@@ -130,7 +131,7 @@ func TestADrainedStoreHandsItsCopiesOverAndEmpties(t *testing.T) {
 	if s := status(); s != "draining" {
 		t.Fatalf("a-old with obj_old still on it is %s", s)
 	}
-	if err := store.RecordCopy(ctx, CopyMade{ObjectID: "obj_old", StoreID: "e-durable", ExecutorID: "durable-exec", Path: "E:/kairo/objects/202611/obj_old.tar.zst",
+	if err := store.RecordCopy(ctx, data.CopyMade{ObjectID: "obj_old", StoreID: "e-durable", ExecutorID: "durable-exec", Path: "E:/kairo/objects/202611/obj_old.tar.zst",
 		ManifestPath: "E:/kairo/objects/202611/obj_old.tar.zst.files.tsv", Bytes: 100, SHA256: sha, ManifestSHA256: sha}); err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +159,7 @@ func TestADrainedStoreHandsItsCopiesOverAndEmpties(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var shedOld []CopyOrder
+	var shedOld []data.CopyOrder
 	for _, o := range out {
 		if o.Shed {
 			shedOld = append(shedOld, o)

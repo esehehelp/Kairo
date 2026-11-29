@@ -8,12 +8,13 @@ import (
 	"testing"
 
 	"kairo/internal/machine"
+	"kairo/internal/store/data"
 )
 
-// copiesOnly are orders but the describe-only ones (descriptions.go) and
-// the shed ones (shed.go).
-func copiesOnly(orders []CopyOrder) []CopyOrder {
-	var out []CopyOrder
+// copiesOnly are orders but the describe-only ones (data/descriptions.go) and
+// the shed ones (data/shed.go).
+func copiesOnly(orders []data.CopyOrder) []data.CopyOrder {
+	var out []data.CopyOrder
 	for _, o := range orders {
 		if !o.DescribeOnly && !o.Shed {
 			out = append(out, o)
@@ -80,7 +81,7 @@ func TestCopiesGoToTheDurableStoreLocallyOrWithAToken(t *testing.T) {
 	if err != nil || len(orders) != 2 {
 		t.Fatalf("orders %+v %v", orders, err)
 	}
-	byObject := map[string]CopyOrder{}
+	byObject := map[string]data.CopyOrder{}
 	for _, o := range orders {
 		byObject[o.ObjectID] = o
 	}
@@ -128,9 +129,9 @@ func TestCopiesGoToTheDurableStoreLocallyOrWithAToken(t *testing.T) {
 		t.Fatalf("an expired token reads: %v", err)
 	}
 
-	made := CopyMade{ObjectID: "obj_local", StoreID: "e-durable", ExecutorID: "durable-exec", Path: "E:/kairo/objects/202611/obj_local.tar.zst",
+	made := data.CopyMade{ObjectID: "obj_local", StoreID: "e-durable", ExecutorID: "durable-exec", Path: "E:/kairo/objects/202611/obj_local.tar.zst",
 		ManifestPath: "E:/kairo/objects/202611/obj_local.tar.zst.files.tsv", Bytes: 100, SHA256: shaLocal, ManifestSHA256: shaLocal}
-	refused := func(what string, change func(*CopyMade), want error, text string) {
+	refused := func(what string, change func(*data.CopyMade), want error, text string) {
 		t.Helper()
 		bad := made
 		change(&bad)
@@ -139,13 +140,13 @@ func TestCopiesGoToTheDurableStoreLocallyOrWithAToken(t *testing.T) {
 			t.Fatalf("%s: %v, want %q", what, err, text)
 		}
 	}
-	refused("by another executor", func(m *CopyMade) { m.ExecutorID = "remote-exec" }, nil, "is executor durable-exec's")
-	refused("in another month", func(m *CopyMade) { m.Path = "E:/kairo/objects/202610/obj_local.tar.zst" }, nil, "is not <root>/objects/202611")
-	refused("outside the objects", func(m *CopyMade) { m.Path = "E:/kairo/obj_local.tar.zst" }, nil, "is not <root>/objects")
-	refused("its list elsewhere", func(m *CopyMade) { m.ManifestPath = "E:/kairo/objects/202611/list.tsv" }, nil, "is not beside its copy")
-	refused("short", func(m *CopyMade) { m.Bytes = 99 }, ErrCopyMismatch, "copied as 99 bytes")
-	refused("another sha256", func(m *CopyMade) { m.SHA256 = shaRemote }, ErrCopyMismatch, "sha256")
-	refused("another list", func(m *CopyMade) { m.ManifestSHA256 = shaRemote }, ErrCopyMismatch, "list")
+	refused("by another executor", func(m *data.CopyMade) { m.ExecutorID = "remote-exec" }, nil, "is executor durable-exec's")
+	refused("in another month", func(m *data.CopyMade) { m.Path = "E:/kairo/objects/202610/obj_local.tar.zst" }, nil, "is not <root>/objects/202611")
+	refused("outside the objects", func(m *data.CopyMade) { m.Path = "E:/kairo/obj_local.tar.zst" }, nil, "is not <root>/objects")
+	refused("its list elsewhere", func(m *data.CopyMade) { m.ManifestPath = "E:/kairo/objects/202611/list.tsv" }, nil, "is not beside its copy")
+	refused("short", func(m *data.CopyMade) { m.Bytes = 99 }, data.ErrCopyMismatch, "copied as 99 bytes")
+	refused("another sha256", func(m *data.CopyMade) { m.SHA256 = shaRemote }, data.ErrCopyMismatch, "sha256")
+	refused("another list", func(m *data.CopyMade) { m.ManifestSHA256 = shaRemote }, data.ErrCopyMismatch, "list")
 	if err := store.RecordCopy(ctx, made); err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +168,7 @@ func TestCopiesGoToTheDurableStoreLocallyOrWithAToken(t *testing.T) {
 	)
 	insertPacked(t, store, "obj_new", "remote-exec", "r-pool", "/srv/kairo", shaLocal)
 	orders, err = store.CopiesToMake(ctx, "remote-exec")
-	var newOrders []CopyOrder
+	var newOrders []data.CopyOrder
 	for _, o := range copiesOnly(orders) {
 		if o.ObjectID == "obj_new" {
 			newOrders = append(newOrders, o)
@@ -199,7 +200,7 @@ func TestCopiesGoToTheFirstDurableStoreWithRoom(t *testing.T) {
 	insertPacked(t, store, "obj_b", "executor", "d-scratch", "D:/kairo", sha)
 	// room for one pack of 100 bytes on c-durable: 1150 free, 1000 kept
 	free, total := int64(1150), int64(10000)
-	if err := store.RecordStoreObservation(ctx, StoreObservation{StoreID: "c-durable", ExecutorID: "durable-exec", Root: "C:/_kairo-durable", Usable: true, FreeBytes: &free, TotalBytes: &total}); err != nil {
+	if err := store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: "c-durable", ExecutorID: "durable-exec", Root: "C:/_kairo-durable", Usable: true, FreeBytes: &free, TotalBytes: &total}); err != nil {
 		t.Fatal(err)
 	}
 	orders, err := store.CopiesToMake(ctx, "durable-exec")
@@ -240,13 +241,13 @@ func TestDurableCopiesAreDescribed(t *testing.T) {
 	}
 	for _, o := range orders {
 		d := o.Description
-		if o.DescribeOnly || d == nil || d.Format != DescriptionFormat || d.ObjectID != o.ObjectID || d.Kind != "output" || d.PackBytes != 100 ||
+		if o.DescribeOnly || d == nil || d.Format != data.DescriptionFormat || d.ObjectID != o.ObjectID || d.Kind != "output" || d.PackBytes != 100 ||
 			d.PackSHA256 != sha || d.Node != "node" || d.PackedOn != "d-scratch" || d.SourcePath != "D:/kairo" {
 			t.Fatalf("order %s describes %+v", o.ObjectID, d)
 		}
 	}
-	made := func(id string, described bool) CopyMade {
-		return CopyMade{ObjectID: id, StoreID: "e-durable", ExecutorID: "durable-exec", Path: "E:/kairo/objects/202611/" + id + ".tar.zst",
+	made := func(id string, described bool) data.CopyMade {
+		return data.CopyMade{ObjectID: id, StoreID: "e-durable", ExecutorID: "durable-exec", Path: "E:/kairo/objects/202611/" + id + ".tar.zst",
 			ManifestPath: "E:/kairo/objects/202611/" + id + ".tar.zst.files.tsv", Bytes: 100, SHA256: sha, ManifestSHA256: sha, Described: described}
 	}
 	if err = store.RecordCopy(ctx, made("obj_a", true)); err != nil {
@@ -275,7 +276,7 @@ func TestDurableCopiesAreDescribed(t *testing.T) {
 // object nowhere durable yet; a store without room for it takes none.
 func TestADurableObjectIsReplicatedToEveryDurableStore(t *testing.T) {
 	store := openCoordinationStore(t)
-	store.SetDataPolicy(DataPolicy{Replicas: true})
+	store.SetDataPolicy(data.DataPolicy{Replicas: true})
 	setupSchedulerInventory(t, store)
 	addTestDisk(t, store, "node", "D:")
 	ctx := context.Background()
@@ -293,7 +294,7 @@ func TestADurableObjectIsReplicatedToEveryDurableStore(t *testing.T) {
 	if err != nil || len(orders) != 1 || orders[0].StoreID != "c-durable" || orders[0].Source.Month != "" {
 		t.Fatalf("first copy %+v %v", orders, err)
 	}
-	if err = store.RecordCopy(ctx, CopyMade{ObjectID: "obj_a", StoreID: "c-durable", ExecutorID: "durable-exec", Path: "C:/_kairo-durable/objects/202611/obj_a.tar.zst",
+	if err = store.RecordCopy(ctx, data.CopyMade{ObjectID: "obj_a", StoreID: "c-durable", ExecutorID: "durable-exec", Path: "C:/_kairo-durable/objects/202611/obj_a.tar.zst",
 		ManifestPath: "C:/_kairo-durable/objects/202611/obj_a.tar.zst.files.tsv", Bytes: 100, SHA256: sha, ManifestSHA256: sha}); err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +318,7 @@ func TestADurableObjectIsReplicatedToEveryDurableStore(t *testing.T) {
 // agent that made it, with a token only that agent's node can use.
 func TestAReplicaIsReadFromADurableCopyOnAnotherNode(t *testing.T) {
 	store := openCoordinationStore(t)
-	store.SetDataPolicy(DataPolicy{Replicas: true})
+	store.SetDataPolicy(data.DataPolicy{Replicas: true})
 	setupSchedulerInventory(t, store)
 	addTestDisk(t, store, "node", "D:")
 	ctx := context.Background()
@@ -346,7 +347,7 @@ func TestAReplicaIsReadFromADurableCopyOnAnotherNode(t *testing.T) {
 	if orders, err = store.CopiesToMake(ctx, "remote-exec"); err != nil || len(copiesOnly(orders)) != 0 {
 		t.Fatalf("a replica before any verified copy: %+v %v", orders, err)
 	}
-	if err = store.RecordCopy(ctx, CopyMade{ObjectID: "obj_x", StoreID: "e-durable", ExecutorID: "durable-exec", Path: "E:/kairo/objects/202611/obj_x.tar.zst",
+	if err = store.RecordCopy(ctx, data.CopyMade{ObjectID: "obj_x", StoreID: "e-durable", ExecutorID: "durable-exec", Path: "E:/kairo/objects/202611/obj_x.tar.zst",
 		ManifestPath: "E:/kairo/objects/202611/obj_x.tar.zst.files.tsv", Bytes: 100, SHA256: sha, ManifestSHA256: sha}); err != nil {
 		t.Fatal(err)
 	}

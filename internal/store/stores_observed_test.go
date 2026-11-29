@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"kairo/internal/machine"
+	"kairo/internal/store/data"
 )
 
 func declareTestStore(t *testing.T, store *Store, stores ...machine.Store) {
@@ -31,15 +32,15 @@ func TestStoreStatusFromObservations(t *testing.T) {
 	if err != nil || len(status) != 2 || status[0].ID != "d-durable" || status[0].State != "unknown" || status[1].State != "unknown" || status[0].TotalBytes != nil || status[0].ReserveFreeBytes != 5 {
 		t.Fatalf("before any report: %+v %v", status, err)
 	}
-	if err = store.RecordStoreObservation(ctx, StoreObservation{StoreID: "elsewhere", ExecutorID: "executor", Usable: true}); !errors.Is(err, ErrNotFound) {
+	if err = store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: "elsewhere", ExecutorID: "executor", Usable: true}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("an undeclared store: %v", err)
 	}
 	total, free := int64(1000), int64(400)
-	if err = store.RecordStoreObservation(ctx, StoreObservation{StoreID: "d-scratch", ExecutorID: "executor", Root: "D:/kairo", Usable: true, TotalBytes: &total, FreeBytes: &free,
+	if err = store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: "d-scratch", ExecutorID: "executor", Root: "D:/kairo", Usable: true, TotalBytes: &total, FreeBytes: &free,
 		Scratch: map[string]int64{"att_unrecorded": 50}}); err != nil {
 		t.Fatal(err)
 	}
-	if err = store.RecordStoreObservation(ctx, StoreObservation{StoreID: "d-durable", ExecutorID: "executor", Root: "D:/durable", Usable: false, Problem: "root D:/durable is not on filesystem D:"}); err != nil {
+	if err = store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: "d-durable", ExecutorID: "executor", Root: "D:/durable", Usable: false, Problem: "root D:/durable is not on filesystem D:"}); err != nil {
 		t.Fatal(err)
 	}
 	status, err = store.ListStoreStatus(ctx)
@@ -85,14 +86,14 @@ func TestScratchMissingFromTheReport(t *testing.T) {
 	failed := startWithScratch(t, store, "failed")
 	finishLaunch(t, store, failed, 1)
 	size := int64(900)
-	if err := store.SettleScratch(ctx, ScratchSettled{AttemptID: failed.Attempt.ID, State: "kept", Bytes: &size}); err != nil {
+	if err := store.SettleScratch(ctx, data.ScratchSettled{AttemptID: failed.Attempt.ID, State: "kept", Bytes: &size}); err != nil {
 		t.Fatal(err)
 	}
 	running := startWithScratch(t, store, "running")
 	report := func(scanned bool, seconds float64, scratch map[string]int64) {
 		t.Helper()
 		total, free := int64(10_000), int64(5_000)
-		if err := store.RecordStoreObservation(ctx, StoreObservation{StoreID: "d-scratch", ExecutorID: "executor", Root: "D:/kairo", Usable: true, TotalBytes: &total, FreeBytes: &free,
+		if err := store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: "d-scratch", ExecutorID: "executor", Root: "D:/kairo", Usable: true, TotalBytes: &total, FreeBytes: &free,
 			Scratch: scratch, ScratchScanned: scanned, ScanSeconds: seconds}); err != nil {
 			t.Fatal(err)
 		}
@@ -143,7 +144,7 @@ func TestScratchMissingFromTheReport(t *testing.T) {
 	report(true, 1, map[string]int64{failed.Attempt.ID: -1})
 	expect(running.Attempt.ID, "missing", 0)
 	finishLaunch(t, store, running, 0)
-	settleExpect(t, store, map[string]ScratchSettlement{running.Attempt.ID: {Action: ScratchDelete, Reason: "exit 0"}})
+	settleExpect(t, store, map[string]data.ScratchSettlement{running.Attempt.ID: {Action: data.ScratchDelete, Reason: "exit 0"}})
 	settleDeleted(t, store, running.Attempt.ID)
 	if state, _, _ := scratchState(t, store, running.Attempt.ID); state != "deleted" {
 		t.Fatalf("settled missing scratch: %s", state)
@@ -166,7 +167,7 @@ func TestScratchMissingFromTheReport(t *testing.T) {
 	report(true, 1, map[string]int64{})
 	expect(failed.Attempt.ID, "kept", 50)
 	// a report of a root the store is not declared at is refused
-	if err := store.RecordStoreObservation(ctx, StoreObservation{StoreID: "d-scratch", ExecutorID: "executor", Root: "D:/old", Usable: true, ScratchScanned: true}); !errors.Is(err, ErrStaleEpoch) {
+	if err := store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: "d-scratch", ExecutorID: "executor", Root: "D:/old", Usable: true, ScratchScanned: true}); !errors.Is(err, ErrStaleEpoch) {
 		t.Fatalf("a report of another root: %v", err)
 	}
 }
@@ -184,7 +185,7 @@ func TestStoreReportsDoNotWaitForDecisions(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer holder.Rollback()
-	obs := StoreObservation{StoreID: "d-scratch", ExecutorID: "executor", Root: "D:/kairo", Usable: true}
+	obs := data.StoreObservation{StoreID: "d-scratch", ExecutorID: "executor", Root: "D:/kairo", Usable: true}
 	done := make(chan error, 1)
 	go func() { done <- store.RecordStoreObservation(ctx, obs) }()
 	select {

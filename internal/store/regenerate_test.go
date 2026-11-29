@@ -10,6 +10,8 @@ import (
 
 	"kairo/internal/datainput"
 	"kairo/internal/machine"
+	"kairo/internal/store/data"
+	"kairo/internal/store/selectors"
 )
 
 // An execution waiting on a node for temporal data that is not there has it
@@ -56,7 +58,7 @@ labels = { environment = "wsl2" }
 		}
 		build := authorizeNext(t, store)
 		path := "/var/kairo/outputs/" + build.RunID
-		if err := store.RecordRunOutput(ctx, RunOutput{AttemptID: build.Attempt.ID, LeaseID: build.Lease.ID, Epoch: build.Lease.CoordinationEpoch, RunID: build.RunID,
+		if err := store.RecordRunOutput(ctx, data.RunOutput{AttemptID: build.Attempt.ID, LeaseID: build.Lease.ID, Epoch: build.Lease.CoordinationEpoch, RunID: build.RunID,
 			StoreID: "w-scratch", ExecutorID: "executor", Root: "/var/kairo", Path: path}); err != nil {
 			t.Fatal(err)
 		}
@@ -79,7 +81,7 @@ labels = { environment = "wsl2" }
 			t.Fatalf("orders %+v %v", orders, err)
 		}
 		sum := sha256.Sum256([]byte(list))
-		if err := store.RecordPack(ctx, PackMade{ObjectID: orders[0].ObjectID, ExecutorID: "executor", ManifestPath: "/var/kairo/packs/" + orders[0].ObjectID + ".tar.zst.files.tsv",
+		if err := store.RecordPack(ctx, data.PackMade{ObjectID: orders[0].ObjectID, ExecutorID: "executor", ManifestPath: "/var/kairo/packs/" + orders[0].ObjectID + ".tar.zst.files.tsv",
 			ContentBytes: 4, Files: 1, ManifestSHA256: hex.EncodeToString(sum[:]), Identity: true, Manifest: list}); err != nil {
 			t.Fatal(err)
 		}
@@ -99,7 +101,7 @@ labels = { environment = "wsl2" }
 		t.Fatal(err)
 	}
 	evict(first, firstRun)
-	declared, err := declaredStores(ctx, store.db)
+	declared, err := data.DeclaredStores(ctx, store.db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +119,7 @@ labels = { environment = "wsl2" }
 		return execution
 	}
 	reader := submitReader("reader", datainput.Input{Name: "data", Object: first})
-	if node := selectorNode(string(reader.ExecutorSelector)); node != "node" {
+	if node := selectors.Node(string(reader.ExecutorSelector)); node != "node" {
 		t.Fatalf("reader planned onto %q", node)
 	}
 	inputs := func(in datainput.Input) string {
@@ -126,7 +128,7 @@ labels = { environment = "wsl2" }
 	}
 	wait := func(in datainput.Input) string {
 		t.Helper()
-		why, err := inputsWaitTx(ctx, store.db, declared, reader.ProjectScopeID, string(reader.ExecutorSelector), inputs(in))
+		why, err := data.InputsWaitTx(ctx, store.db, declared, reader.ProjectScopeID, string(reader.ExecutorSelector), inputs(in))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -151,7 +153,7 @@ labels = { environment = "wsl2" }
 		t.Fatalf("wait: %q", why)
 	}
 	var selector string
-	if err := store.db.QueryRowContext(ctx, `SELECT e.executor_selector_json FROM execution_requests e JOIN orchestration_task_executions o ON o.execution_id=e.id WHERE o.execution_ordinal=1`).Scan(&selector); err != nil || selectorNode(selector) != "node" {
+	if err := store.db.QueryRowContext(ctx, `SELECT e.executor_selector_json FROM execution_requests e JOIN orchestration_task_executions o ON o.execution_id=e.id WHERE o.execution_ordinal=1`).Scan(&selector); err != nil || selectors.Node(selector) != "node" {
 		t.Fatalf("rerun %s %v", selector, err)
 	}
 	// made again with the same files (another mtime): read in its place
@@ -160,12 +162,12 @@ labels = { environment = "wsl2" }
 		if why := wait(in); why != "" {
 			t.Fatalf("%+v made again, still waiting: %q", in, why)
 		}
-		src, err := inputSourceTx(ctx, store.db, declared, reader.ProjectScopeID, in)
-		if err != nil || len(src.places) != 1 || src.places[0].path != "/var/kairo/outputs/"+secondRun || src.places[0].object != second {
-			t.Fatalf("%+v read at %+v %v", in, src.places, err)
+		src, err := data.InputSourceTx(ctx, store.db, declared, reader.ProjectScopeID, in)
+		if err != nil || len(src.Places) != 1 || src.Places[0].Path != "/var/kairo/outputs/"+secondRun || src.Places[0].Object != second {
+			t.Fatalf("%+v read at %+v %v", in, src.Places, err)
 		}
 	}
-	if why, err := pinnedSourceTx(ctx, store.db, second); err != nil || !strings.Contains(why, "reads it") {
+	if why, err := data.PinnedSourceTx(ctx, store.db, second); err != nil || !strings.Contains(why, "reads it") {
 		t.Fatalf("what stands for an object read is not pinned: %q %v", why, err)
 	}
 	// evicted again, made again differing: a problem, not rerun again
@@ -200,7 +202,7 @@ func TestFileListsCompareWithoutMtimes(t *testing.T) {
 		head + "a\t1\tx\t1\n":                         "1 files missing, 0 added, 0 changed (b)",
 		head + "a\t1\tz\t1\nb\t2\ty\t1\nc\t0\tw\t1\n": "0 files missing, 1 added, 1 changed (a)",
 	} {
-		if got := compareFileLists(a, list); got != want {
+		if got := data.CompareFileLists(a, list); got != want {
 			t.Fatalf("%q: %q, want %q", list, got, want)
 		}
 	}
@@ -239,7 +241,7 @@ labels = { environment = "wsl2" }
 		t.Fatal(err)
 	}
 	build := authorizeNext(t, store)
-	if err := store.RecordRunOutput(ctx, RunOutput{AttemptID: build.Attempt.ID, LeaseID: build.Lease.ID, Epoch: build.Lease.CoordinationEpoch, RunID: build.RunID,
+	if err := store.RecordRunOutput(ctx, data.RunOutput{AttemptID: build.Attempt.ID, LeaseID: build.Lease.ID, Epoch: build.Lease.CoordinationEpoch, RunID: build.RunID,
 		StoreID: "w-scratch", ExecutorID: "executor", Root: "/var/kairo", Path: "/var/kairo/outputs/" + build.RunID}); err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +266,7 @@ labels = { environment = "wsl2" }
 	list := "path\tbytes\tsha256\tmtime_ns\nshard-0.bin\t4\t" + strings.Repeat("ab", 32) + "\t1\n"
 	sum := sha256.Sum256([]byte(list))
 	object := orders[0].ObjectID
-	if err = store.RecordPack(ctx, PackMade{ObjectID: object, ExecutorID: "executor", ManifestPath: "/var/kairo/packs/" + object + ".tar.zst.files.tsv",
+	if err = store.RecordPack(ctx, data.PackMade{ObjectID: object, ExecutorID: "executor", ManifestPath: "/var/kairo/packs/" + object + ".tar.zst.files.tsv",
 		ContentBytes: 4, Files: 1, ManifestSHA256: hex.EncodeToString(sum[:]), Identity: true, Manifest: list}); err != nil {
 		t.Fatal(err)
 	}
@@ -278,7 +280,7 @@ labels = { environment = "wsl2" }
 	if _, err = store.testExec(`UPDATE executors SET attributes_json='{}' WHERE id='executor'`); err != nil {
 		t.Fatal(err)
 	}
-	declared, err := declaredStores(ctx, store.db)
+	declared, err := data.DeclaredStores(ctx, store.db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,7 +294,7 @@ labels = { environment = "wsl2" }
 		t.Fatal(err)
 	}
 	body, _ := json.Marshal([]datainput.Input{in})
-	why, err := inputsWaitTx(ctx, store.db, declared, execution.ProjectScopeID, string(execution.ExecutorSelector), string(body))
+	why, err := data.InputsWaitTx(ctx, store.db, declared, execution.ProjectScopeID, string(execution.ExecutorSelector), string(body))
 	if err != nil || !strings.Contains(why, "cannot make again on node") {
 		t.Fatalf("wait: %q %v", why, err)
 	}

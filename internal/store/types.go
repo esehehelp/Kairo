@@ -100,7 +100,7 @@ type ExecutionSpec struct {
 	StartBy   string `json:"start_by,omitempty"`
 	FinishBy  string `json:"finish_by,omitempty"`
 	// Inputs are what the execution reads, handed to its attempts by path
-	// (inputs.go). Left out of the digest when empty.
+	// (data/inputs.go). Left out of the digest when empty.
 	Inputs []datainput.Input `json:"inputs,omitempty"`
 	// Confine: its attempts may write only where Kairo hands them (the data
 	// policy may confine every execution). Left out of the digest when false.
@@ -110,7 +110,7 @@ type ExecutionSpec struct {
 	// of the digest when empty.
 	Store string `json:"store,omitempty"`
 	// Regenerable: its run's output can be made again by rerunning its task
-	// (temporal.go). Left out of the digest when false.
+	// (data/temporal.go). Left out of the digest when false.
 	Regenerable bool `json:"regenerable,omitempty"`
 	// SourceSnapshot: the code snapshot (sources.go) the execution runs in,
 	// cwd relative to it.
@@ -122,7 +122,7 @@ type ExecutionSpec struct {
 	// the digest when empty.
 	Image string `json:"image,omitempty"`
 	// Streams are the streams its attempts read, as its task declared them
-	// (streams.go, issue #43). Left out of the digest when empty.
+	// (data/streams.go, issue #43). Left out of the digest when empty.
 	Streams []orchestration.StreamDecl `json:"streams,omitempty"`
 	// InputCheckpointCommand: the command whose published checkpoint a
 	// continuation goes on from (its streams start where that checkpoint's

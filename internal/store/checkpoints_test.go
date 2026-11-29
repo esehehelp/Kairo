@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"kairo/internal/machine"
+	"kairo/internal/store/data"
 )
 
 // A running checkpointable attempt that has gone long without a checkpoint is
@@ -97,7 +98,7 @@ func TestRunningWorkIsAskedForCheckpointsAndWhatItPublishesIsKept(t *testing.T) 
 	if none, err := store.ProtectCheckpoint(ctx, attempt, "checkpoint://step-200"); err != nil || none != "" {
 		t.Fatalf("a reference that is no path: %q %v", none, err)
 	}
-	objects, err := store.DataObjects(ctx, DataObjectFilter{Project: "orchestrated", Kind: ObjectImport})
+	objects, err := store.DataObjects(ctx, data.DataObjectFilter{Project: "orchestrated", Kind: data.ObjectImport})
 	if err != nil || len(objects) != 1 {
 		t.Fatalf("objects %+v %v", objects, err)
 	}
@@ -106,13 +107,13 @@ func TestRunningWorkIsAskedForCheckpointsAndWhatItPublishesIsKept(t *testing.T) 
 		t.Fatalf("checkpoint object %+v", o)
 	}
 
-	if err = store.AbandonPack(ctx, "executor", objectID, "no such file"); !errors.Is(err, ErrNotAbandonable) {
+	if err = store.AbandonPack(ctx, "executor", objectID, "no such file"); !errors.Is(err, data.ErrNotAbandonable) {
 		t.Fatalf("abandoned by an executor not packing it: %v", err)
 	}
 	if err = store.AbandonPack(ctx, "win-exec", objectID, "no such file"); err != nil {
 		t.Fatal(err)
 	}
-	objects, _ = store.DataObjects(ctx, DataObjectFilter{Project: "orchestrated", Kind: ObjectImport})
+	objects, _ = store.DataObjects(ctx, data.DataObjectFilter{Project: "orchestrated", Kind: data.ObjectImport})
 	if objects[0].State != "abandoned" || objects[0].SourceState != "kept" {
 		t.Fatalf("abandoned object %+v", objects[0])
 	}
@@ -137,14 +138,14 @@ func TestRunningWorkIsAskedForCheckpointsAndWhatItPublishesIsKept(t *testing.T) 
 
 func TestCheckpointNamesAndPaths(t *testing.T) {
 	for ref, want := range map[string]bool{`D:\ckpt\a.pt`: true, "d:/ckpt": true, "/srv/ckpt/a.pt": true, "//host/share": false, "checkpoint://x": false, "a.pt": false, "C:": false} {
-		if nodePath(ref) != want {
+		if data.NodePath(ref) != want {
 			t.Fatalf("nodePath(%q) = %v", ref, !want)
 		}
 	}
-	if got := checkpointName("train", `D:\ckpt\run\step_1.pt`); got != "checkpoints/train/step_1.pt" {
+	if got := data.CheckpointName("train", `D:\ckpt\run\step_1.pt`); got != "checkpoints/train/step_1.pt" {
 		t.Fatal(got)
 	}
-	if got := checkpointName("train", "/srv/ckpt/run/"); got != "checkpoints/train/run" {
+	if got := data.CheckpointName("train", "/srv/ckpt/run/"); got != "checkpoints/train/run" {
 		t.Fatal(got)
 	}
 }
@@ -160,17 +161,17 @@ func TestAnOutputGoneBeforeItWasPackedIsAbandoned(t *testing.T) {
 	if _, err := store.testExec(`UPDATE data_objects SET state='packing',pack_path=NULL WHERE id='obj_out'`); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.CancelImport(ctx, "obj_out", "alice"); !errors.Is(err, ErrNotAbandonable) {
+	if err := store.CancelImport(ctx, "obj_out", "alice"); !errors.Is(err, data.ErrNotAbandonable) {
 		t.Fatalf("an operator cancelled an output: %v", err)
 	}
-	if err := store.AbandonPack(ctx, "other", "obj_out", "gone"); !errors.Is(err, ErrNotAbandonable) {
+	if err := store.AbandonPack(ctx, "other", "obj_out", "gone"); !errors.Is(err, data.ErrNotAbandonable) {
 		t.Fatalf("another executor abandoned it: %v", err)
 	}
 	if err := store.AbandonPack(ctx, "executor", "obj_out", "the directory to pack is gone"); err != nil {
 		t.Fatal(err)
 	}
 	var state, source string
-	if err := store.db.QueryRowContext(ctx, `SELECT state,source_state FROM data_objects WHERE id='obj_out'`).Scan(&state, &source); err != nil || state != "abandoned" || source != SourceDeleted {
+	if err := store.db.QueryRowContext(ctx, `SELECT state,source_state FROM data_objects WHERE id='obj_out'`).Scan(&state, &source); err != nil || state != "abandoned" || source != data.SourceDeleted {
 		t.Fatalf("abandoned: %s %s %v", state, source, err)
 	}
 	if n := eventCount(t, store, "pack_abandoned"); n != 1 {

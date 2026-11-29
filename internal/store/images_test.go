@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"kairo/internal/orchestration"
+	"kairo/internal/store/selectors"
 )
 
 const testImagePin = "docker.io/library/python@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b"
@@ -25,8 +26,8 @@ func TestSelectorMatchesContainers(t *testing.T) {
 		{`{"labels":{"environment":"linux"},"container":true}`, host, false},
 		{`{"labels":{},"container":true,"node":"other"}`, ctr, false},
 	} {
-		if got := selectorMatches(c.selector, "node", c.executor); got != c.want {
-			t.Errorf("selectorMatches(%s, %s) = %v", c.selector, c.executor, got)
+		if got := selectors.Matches(c.selector, "node", c.executor); got != c.want {
+			t.Errorf("selectors.Matches(%s, %s) = %v", c.selector, c.executor, got)
 		}
 	}
 }

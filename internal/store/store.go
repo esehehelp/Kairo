@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 
+	"kairo/internal/store/data"
 	"kairo/internal/store/dbtx"
 )
 
@@ -30,7 +31,7 @@ var (
 	ErrIdempotencyConflict   = errors.New("idempotency key was already used for different content")
 	ErrGateClosed            = errors.New("coordination admission gate is closed")
 	ErrExecutionStarted      = errors.New("execution has already started")
-	ErrStaleEpoch            = errors.New("stale coordination epoch")
+	ErrStaleEpoch            = dbtx.ErrStaleEpoch
 	ErrOrchestrationConflict = errors.New("logical task was already declared with different immutable content")
 	// ErrNoSchema: OpenExisting found no Kairo schema in the database.
 	ErrNoSchema = errors.New("the database holds no Kairo schema")
@@ -52,7 +53,14 @@ var LockStatement = dbtx.LockStatement
 // lock, so more connections only serve more concurrent reads.
 const maxConns = 16
 
+// dataStore is the data lifecycle's part of the store (store/data), embedded
+// in Store by this name.
+type dataStore = data.Store
+
+// Store is Kairo's record and its decisions. The data lifecycle is
+// store/data's (its methods are the Store's); the rest is this package's.
 type Store struct {
+	*dataStore
 	// db is the pool. Its connections are read-only by default
 	// (default_transaction_read_only): read through it directly or with
 	// beginRead; write through beginWrite or exec, except as documented
@@ -68,8 +76,6 @@ type Store struct {
 	// perf is what hardware benches measured, for the planner's estimate of
 	// where a continuation ends soonest (nodeperf.go).
 	perf perfCache
-	// data is the data policy (scrub.go).
-	data DataPolicy
 	// thermal is when a disk is hot (thermal.go).
 	thermal ThermalPolicy
 }
@@ -105,8 +111,9 @@ func open(dsn string, create bool, tracer pgx.QueryTracer) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Store{db: db, policy: SchedulingPolicy{DiskMinFreeBytes: DefaultDiskMinFreeBytes},
-		data: DataPolicy{ScrubInterval: DefaultScrubInterval, ScrubBytesPerDay: DefaultScrubBytesPerDay}}, nil
+	s := &Store{db: db, policy: SchedulingPolicy{DiskMinFreeBytes: DefaultDiskMinFreeBytes}}
+	s.dataStore = data.New(db, dataCallbacks{})
+	return s, nil
 }
 
 // Migrations returns the schema's numbered steps in order (the import tool
@@ -246,23 +253,10 @@ func checkDatabase(ctx context.Context, tx *sql.Tx) error {
 // so decisions never overlap.
 func (s *Store) beginWrite(ctx context.Context) (*sql.Tx, error) { return beginWriteDB(ctx, s.db) }
 
-// beginUnlockedWrite is only for RecordStoreObservation and the single
-// statement that refreshes api_tokens.last_used_at, which no decision uses.
-// Copy room, shedding, fetch room and evictions read committed store
-// observations without locking them. Writers that lock a machine_stores row
-// must do so before touching its attempt_scratch, run_outputs or
-// store_observations rows. Reports change shared rows with single statements
-// whose conditions PostgreSQL rechecks under the row lock.
+// beginUnlockedWrite begins a writing transaction without the decision
+// lock (dbtx.BeginUnlockedWrite says for what).
 func (s *Store) beginUnlockedWrite(ctx context.Context) (*sql.Tx, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	if _, err = tx.ExecContext(ctx, "SET TRANSACTION READ WRITE"); err != nil {
-		tx.Rollback()
-		return nil, err
-	}
-	return tx, nil
+	return dbtx.BeginUnlockedWrite(ctx, s.db)
 }
 
 // beginWriteDB is beginWrite on a pool (Open migrates through it).
@@ -270,22 +264,11 @@ func beginWriteDB(ctx context.Context, db *sql.DB) (*sql.Tx, error) { return dbt
 
 // beginRead begins a read-only transaction whose statements all see one
 // snapshot; it takes no lock.
-func (s *Store) beginRead(ctx context.Context) (*sql.Tx, error) {
-	return s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
-}
+func (s *Store) beginRead(ctx context.Context) (*sql.Tx, error) { return dbtx.BeginRead(ctx, s.db) }
 
 // exec runs one writing statement in its own transaction (beginWrite).
 func (s *Store) exec(ctx context.Context, query string, args ...any) (sql.Result, error) {
-	tx, err := s.beginWrite(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	result, err := tx.ExecContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	return result, tx.Commit()
+	return dbtx.Exec(ctx, s.db, query, args...)
 }
 
 func (s *Store) Close() error { return s.db.Close() }

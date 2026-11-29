@@ -2,10 +2,7 @@ package store
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +10,9 @@ import (
 	"time"
 
 	"kairo/internal/id"
+	"kairo/internal/store/data"
+	"kairo/internal/store/dbtx"
+	"kairo/internal/store/selectors"
 )
 
 // Reservation is a tentative, pre-launch allocation for exactly one immutable
@@ -53,13 +53,13 @@ type Launch struct {
 	ScratchTmpdir bool `json:"scratch_tmpdir,omitempty"`
 	// Ports are what its container publishes on the node's loopback.
 	Ports []Port `json:"ports,omitempty"`
-	// RunID is the run the execution belongs to (outputs.go): its output
+	// RunID is the run the execution belongs to (data/outputs.go): its output
 	// directory is <root>/outputs/<run id>. Empty from a daemon older than
 	// output directories.
 	RunID string `json:"run_id,omitempty"`
 	// Inputs are the execution's inputs as this attempt reads them
-	// (inputs.go): a path each, or why it cannot be had here.
-	Inputs []LaunchInput `json:"inputs,omitempty"`
+	// (data/inputs.go): a path each, or why it cannot be had here.
+	Inputs []data.LaunchInput `json:"inputs,omitempty"`
 	// Confine: the attempt may write only to its scratch, its run's output
 	// directory and its project's cache directory: the execution asked for
 	// it, or the data policy confines every launch now (DataPolicy).
@@ -79,8 +79,8 @@ type Launch struct {
 	// (images.go).
 	Image string `json:"image,omitempty"`
 	// Streams: the streams the attempt reads, each made by a loader in its
-	// container (streams.go).
-	Streams []LaunchStream `json:"streams,omitempty"`
+	// container (data/streams.go).
+	Streams []data.LaunchStream `json:"streams,omitempty"`
 	// BenchDisk: of a storage bench's attempt, the filesystem it measures
 	// (a node path, as its filesystem provider names it): the executor
 	// hands the container a directory there (hardware_bench.go).
@@ -168,12 +168,12 @@ func (s *Store) ReserveNext(ctx context.Context, executorID string) (*Reservatio
 			// its run's output directory goes to where it is to run first
 			// (outputhome.go)
 			mv := placement.move
-			ordered, err := orderOutputMoveTx(ctx, tx, c.execution.ID, c.execution.ProjectScopeID, mv.home, mv.to, mv.estimate)
+			ordered, err := data.OrderOutputMoveTx(ctx, tx, c.execution.ID, c.execution.ProjectScopeID, mv.home, mv.to, mv.estimate)
 			if err != nil {
 				return false, err
 			}
 			if !ordered {
-				placement.wait = planWait{reason: "output_elsewhere", node: mv.home.nodeID, message: "its run's output directory is on " + mv.home.nodeID + "; " + mv.to + " has no volatile store to bring it to"}
+				placement.wait = planWait{reason: "output_elsewhere", node: mv.home.NodeID, message: "its run's output directory is on " + mv.home.NodeID + "; " + mv.to + " has no volatile store to bring it to"}
 			}
 			waits[c.execution.ID] = placement.wait
 		case len(placement.slots) == 0:
@@ -328,39 +328,8 @@ func writeReservationTx(ctx context.Context, tx *sql.Tx, executorID string, cand
 }
 
 // ContainerRuntimeAttribute is the executor attribute naming the container
-// runtime it runs attempts in ("incus"); an executor without it runs them
-// on its host.
-const ContainerRuntimeAttribute = "runtime"
-
-// selectorMatches reports whether an executor of node nodeID with the
-// attributes executorJSON matches an executor selector: its labels, when it
-// names one its node, and whether it runs containers (the selector's
-// "container", set for an execution in an image: such an execution runs
-// only on an executor with a container runtime, and nothing else does).
-func selectorMatches(selectorJSON, nodeID, executorJSON string) bool {
-	var selector struct {
-		Labels    map[string]string `json:"labels"`
-		Node      string            `json:"node"`
-		Container bool              `json:"container"`
-	}
-	var attributes map[string]any
-	if json.Unmarshal([]byte(selectorJSON), &selector) != nil || json.Unmarshal([]byte(executorJSON), &attributes) != nil {
-		return false
-	}
-	if selector.Node != "" && selector.Node != nodeID {
-		return false
-	}
-	runtime, _ := attributes[ContainerRuntimeAttribute].(string)
-	if selector.Container != (runtime != "") {
-		return false
-	}
-	for key, want := range selector.Labels {
-		if fmt.Sprint(attributes[key]) != want {
-			return false
-		}
-	}
-	return true
-}
+// runtime it runs attempts in (store/selectors).
+const ContainerRuntimeAttribute = selectors.ContainerRuntimeAttribute
 
 func loadResourceRequestsTx(ctx context.Context, tx *sql.Tx, executionID string) ([]requestRow, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT id,request_type,kind,quantity,filesystem,constraints_json,policy_json FROM resource_requests WHERE execution_id=$1 ORDER BY request_type DESC,id`, executionID)
@@ -718,14 +687,14 @@ func (s *Store) AuthorizeLaunch(ctx context.Context, reservation *Reservation) (
 		if err != nil {
 			return nil, err
 		}
-		if launch.RunID, err = runIDTx(ctx, tx, executionID); err != nil {
+		if launch.RunID, err = data.RunIDTx(ctx, tx, executionID); err != nil {
 			return nil, err
 		}
-		if launch.Inputs, err = resolveInputsTx(ctx, tx, executionID, projectID, executorID, inputsJSON); err != nil {
+		if launch.Inputs, err = data.ResolveInputsTx(ctx, tx, executionID, projectID, executorID, inputsJSON); err != nil {
 			return nil, err
 		}
-		launch.Env, launch.ScratchTmpdir, launch.Confine = env, scratchTmpdir, confine || s.confinesAll(time.Now())
-		if launch.Store, err = launchStoreTx(ctx, tx, storeID, launch.RunID, executorID); err != nil {
+		launch.Env, launch.ScratchTmpdir, launch.Confine = env, scratchTmpdir, confine || s.ConfinesAll(time.Now())
+		if launch.Store, err = data.LaunchStoreTx(ctx, tx, storeID, launch.RunID, executorID); err != nil {
 			return nil, err
 		}
 		if launch.Source, err = launchSourceTx(ctx, tx, executionID); err != nil {
@@ -740,7 +709,7 @@ func (s *Store) AuthorizeLaunch(ctx context.Context, reservation *Reservation) (
 		if launch.Ports, err = launchPortsTx(ctx, tx, executionID); err != nil {
 			return nil, err
 		}
-		if launch.Streams, err = launchStreamsTx(ctx, tx, executionID); err != nil {
+		if launch.Streams, err = data.LaunchStreamsTx(ctx, tx, executionID); err != nil {
 			return nil, err
 		}
 		if launch.BenchDisk, err = launchBenchDiskTx(ctx, tx, executionID); err != nil {
@@ -757,7 +726,7 @@ func (s *Store) AuthorizeLaunch(ctx context.Context, reservation *Reservation) (
 	// Its store is being moved (admitted just before the move was declared):
 	// not launched now; the executor releases the reservation and the
 	// execution waits again (store_moving).
-	if moving, err := storeBeingMovedTx(ctx, tx, storeID.String); err != nil {
+	if moving, err := data.StoreBeingMovedTx(ctx, tx, storeID.String); err != nil {
 		return nil, err
 	} else if moving != "" {
 		return nil, fmt.Errorf("%w: %s", ErrGateClosed, moving)
@@ -799,15 +768,15 @@ func (s *Store) AuthorizeLaunch(ctx context.Context, reservation *Reservation) (
 	if err = appendCoordinationEventTx(ctx, tx, "launch_authorized", &projectID, "attempt", attemptID, &leaseEpoch, map[string]string{"execution_id": executionID, "lease_id": reservation.Lease.ID, "authorization_id": authorizationID}); err != nil {
 		return nil, err
 	}
-	runID, err := runIDTx(ctx, tx, executionID)
+	runID, err := data.RunIDTx(ctx, tx, executionID)
 	if err != nil {
 		return nil, err
 	}
-	launchStore, err := launchStoreTx(ctx, tx, storeID, runID, executorID)
+	launchStore, err := data.LaunchStoreTx(ctx, tx, storeID, runID, executorID)
 	if err != nil {
 		return nil, err
 	}
-	inputs, err := resolveInputsTx(ctx, tx, executionID, projectID, executorID, inputsJSON)
+	inputs, err := data.ResolveInputsTx(ctx, tx, executionID, projectID, executorID, inputsJSON)
 	if err != nil {
 		return nil, err
 	}
@@ -827,7 +796,7 @@ func (s *Store) AuthorizeLaunch(ctx context.Context, reservation *Reservation) (
 	if err != nil {
 		return nil, err
 	}
-	streams, err := launchStreamsTx(ctx, tx, executionID)
+	streams, err := data.LaunchStreamsTx(ctx, tx, executionID)
 	if err != nil {
 		return nil, err
 	}
@@ -857,7 +826,7 @@ func (s *Store) AuthorizeLaunch(ctx context.Context, reservation *Reservation) (
 		ScratchTmpdir:        scratchTmpdir,
 		RunID:                runID,
 		Inputs:               inputs,
-		Confine:              confine || s.confinesAll(time.Now()),
+		Confine:              confine || s.ConfinesAll(time.Now()),
 		Store:                launchStore,
 		Source:               source,
 		StreamSource:         streamSource,
@@ -1020,19 +989,9 @@ func (s *Store) ActivateLaunch(ctx context.Context, attemptID, leaseID string, e
 
 // newSecret returns prefix followed by 32 random bytes (base64url), and the
 // hash under which it is stored.
-func newSecret(prefix string) (string, string, error) {
-	value := make([]byte, 32)
-	if _, err := rand.Read(value); err != nil {
-		return "", "", err
-	}
-	token := prefix + base64.RawURLEncoding.EncodeToString(value)
-	return token, hashToken(token), nil
-}
+func newSecret(prefix string) (string, string, error) { return dbtx.NewSecret(prefix) }
 
-func hashToken(token string) string {
-	sum := sha256.Sum256([]byte(token))
-	return fmt.Sprintf("%x", sum[:])
-}
+func hashToken(token string) string { return dbtx.HashToken(token) }
 
 func sortResources(resources []ResourceInstance) {
 	sort.Slice(resources, func(i, j int) bool { return resources[i].ID < resources[j].ID })

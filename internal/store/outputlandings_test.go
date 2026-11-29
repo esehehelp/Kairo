@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"kairo/internal/machine"
+	"kairo/internal/store/data"
 )
 
 // landingFixture is two nodes running the project moves' work: node (its
@@ -199,7 +200,7 @@ func TestAContinuationMovesWithItsRunsOutputToWhereItEndsSooner(t *testing.T) {
 		t.Fatal("train not placed on node")
 	}
 	runID := first.RunID
-	if err := store.RecordRunOutput(ctx, RunOutput{AttemptID: first.Attempt.ID, LeaseID: first.Lease.ID, Epoch: first.Lease.CoordinationEpoch, RunID: runID,
+	if err := store.RecordRunOutput(ctx, data.RunOutput{AttemptID: first.Attempt.ID, LeaseID: first.Lease.ID, Epoch: first.Lease.CoordinationEpoch, RunID: runID,
 		StoreID: "a-scratch", ExecutorID: "executor", Root: "D:/kairo", Path: "D:/kairo/outputs/" + runID}); err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +230,7 @@ func TestAContinuationMovesWithItsRunsOutputToWhereItEndsSooner(t *testing.T) {
 		t.Fatalf("wait %s %s", reason, detail)
 	}
 	state, node, storeID, objectID := landingState(t, store, continuation)
-	if state != landingPacking || node != "node2" || storeID != "b-scratch" || objectID == "" {
+	if state != data.LandingPacking || node != "node2" || storeID != "b-scratch" || objectID == "" {
 		t.Fatalf("landing %s %s %s %s", state, node, storeID, objectID)
 	}
 	var estimate string
@@ -250,9 +251,9 @@ func TestAContinuationMovesWithItsRunsOutputToWhereItEndsSooner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var move *PackOrder
+	var move *data.PackOrder
 	for i := range orders {
-		if orders[i].Kind == ObjectOutputMove {
+		if orders[i].Kind == data.ObjectOutputMove {
 			move = &orders[i]
 		}
 	}
@@ -260,7 +261,7 @@ func TestAContinuationMovesWithItsRunsOutputToWhereItEndsSooner(t *testing.T) {
 		t.Fatalf("pack orders %+v", orders)
 	}
 	packSHA, listSHA := strings.Repeat("ab", 32), strings.Repeat("cd", 32)
-	if err = store.RecordPack(ctx, PackMade{ObjectID: objectID, ExecutorID: "executor", PackPath: "D:/kairo/packs/" + objectID + ".tar.zst", ManifestPath: "D:/kairo/packs/" + objectID + ".tar.zst.files.tsv",
+	if err = store.RecordPack(ctx, data.PackMade{ObjectID: objectID, ExecutorID: "executor", PackPath: "D:/kairo/packs/" + objectID + ".tar.zst", ManifestPath: "D:/kairo/packs/" + objectID + ".tar.zst.files.tsv",
 		PackBytes: 10, ContentBytes: 20, Files: 2, PackSHA256: packSHA, ManifestSHA256: listSHA}); err != nil {
 		t.Fatal(err)
 	}
@@ -282,10 +283,10 @@ func TestAContinuationMovesWithItsRunsOutputToWhereItEndsSooner(t *testing.T) {
 	if _, err := store.AuthorizePackRead(ctx, "node", objectID, "wrong"); err == nil {
 		t.Fatal("a wrong token read the pack")
 	}
-	if err = store.RecordFetch(ctx, FetchMade{ObjectID: objectID, StoreID: "b-scratch", ExecutorID: "exec2", Path: "/srv/kairo-store/inputs/" + objectID, Bytes: 20, RunID: runID}); err == nil {
+	if err = store.RecordFetch(ctx, data.FetchMade{ObjectID: objectID, StoreID: "b-scratch", ExecutorID: "exec2", Path: "/srv/kairo-store/inputs/" + objectID, Bytes: 20, RunID: runID}); err == nil {
 		t.Fatal("a run's directory recorded outside <root>/outputs")
 	}
-	if err = store.RecordFetch(ctx, FetchMade{ObjectID: objectID, StoreID: "b-scratch", ExecutorID: "exec2", Path: "/srv/kairo-store/outputs/" + runID, Bytes: 20, RunID: runID}); err != nil {
+	if err = store.RecordFetch(ctx, data.FetchMade{ObjectID: objectID, StoreID: "b-scratch", ExecutorID: "exec2", Path: "/srv/kairo-store/outputs/" + runID, Bytes: 20, RunID: runID}); err != nil {
 		t.Fatal(err)
 	}
 	if state, attempt := runOutputRow(t, store, runID, "b-scratch"); state != "active" || attempt != nil {
@@ -294,7 +295,7 @@ func TestAContinuationMovesWithItsRunsOutputToWhereItEndsSooner(t *testing.T) {
 	if state, _ := runOutputRow(t, store, runID, "a-scratch"); state != "moved" {
 		t.Fatalf("left behind: %s", state)
 	}
-	if state, _, _, _ := landingState(t, store, continuation); state != landingPlaced {
+	if state, _, _, _ := landingState(t, store, continuation); state != data.LandingPlaced {
 		t.Fatalf("landing %s", state)
 	}
 
@@ -307,7 +308,7 @@ func TestAContinuationMovesWithItsRunsOutputToWhereItEndsSooner(t *testing.T) {
 	if next == nil || next.Execution.ID != continuation || next.RunID != runID || next.Store != "b-scratch" {
 		t.Fatalf("continuation launch %+v", next)
 	}
-	if err = store.RecordRunOutput(ctx, RunOutput{AttemptID: next.Attempt.ID, LeaseID: next.Lease.ID, Epoch: next.Lease.CoordinationEpoch, RunID: runID,
+	if err = store.RecordRunOutput(ctx, data.RunOutput{AttemptID: next.Attempt.ID, LeaseID: next.Lease.ID, Epoch: next.Lease.CoordinationEpoch, RunID: runID,
 		StoreID: "b-scratch", ExecutorID: "exec2", Root: "/srv/kairo-store", Path: "/srv/kairo-store/outputs/" + runID}); err != nil {
 		t.Fatal(err)
 	}
@@ -332,13 +333,13 @@ func TestAContinuationMovesWithItsRunsOutputToWhereItEndsSooner(t *testing.T) {
 	if move == nil || !move.Drop || !move.DropSource || move.SourceID != runID {
 		t.Fatalf("drop orders %+v", orders)
 	}
-	if err = store.RecordPack(ctx, PackMade{ObjectID: objectID, ExecutorID: "executor", Dropped: true, SourceRemoved: true}); err != nil {
+	if err = store.RecordPack(ctx, data.PackMade{ObjectID: objectID, ExecutorID: "executor", Dropped: true, SourceRemoved: true}); err != nil {
 		t.Fatal(err)
 	}
 	if state, _ := runOutputRow(t, store, runID, "a-scratch"); state != "moved" {
 		t.Fatalf("left behind after its removal: %s", state)
 	}
-	if state, _, _, _ := landingState(t, store, continuation); state != landingDone {
+	if state, _, _, _ := landingState(t, store, continuation); state != data.LandingDone {
 		t.Fatalf("landing %s", state)
 	}
 }
@@ -349,7 +350,7 @@ func TestAContinuationStaysWhereItsRunsOutputIsWhenItFits(t *testing.T) {
 	ctx := context.Background()
 	first := reserveOn(t, store, "executor")
 	runID := first.RunID
-	if err := store.RecordRunOutput(ctx, RunOutput{AttemptID: first.Attempt.ID, LeaseID: first.Lease.ID, Epoch: first.Lease.CoordinationEpoch, RunID: runID,
+	if err := store.RecordRunOutput(ctx, data.RunOutput{AttemptID: first.Attempt.ID, LeaseID: first.Lease.ID, Epoch: first.Lease.CoordinationEpoch, RunID: runID,
 		StoreID: "a-scratch", ExecutorID: "executor", Root: "D:/kairo", Path: "D:/kairo/outputs/" + runID}); err != nil {
 		t.Fatal(err)
 	}
@@ -380,7 +381,7 @@ func TestARerunFromACheckpointStartsWithTheOutputHoldingIt(t *testing.T) {
 	first := reserveOn(t, store, "executor")
 	runID := first.RunID
 	epoch := first.Lease.CoordinationEpoch
-	if err := store.RecordRunOutput(ctx, RunOutput{AttemptID: first.Attempt.ID, LeaseID: first.Lease.ID, Epoch: epoch, RunID: runID,
+	if err := store.RecordRunOutput(ctx, data.RunOutput{AttemptID: first.Attempt.ID, LeaseID: first.Lease.ID, Epoch: epoch, RunID: runID,
 		StoreID: "a-scratch", ExecutorID: "executor", Root: "D:/kairo", Path: "D:/kairo/outputs/" + runID}); err != nil {
 		t.Fatal(err)
 	}
@@ -410,14 +411,14 @@ func TestARerunFromACheckpointStartsWithTheOutputHoldingIt(t *testing.T) {
 	}
 	var output string
 	for _, o := range orders {
-		if o.Kind == ObjectOutput && o.SourceID == runID {
+		if o.Kind == data.ObjectOutput && o.SourceID == runID {
 			output = o.ObjectID
 		}
 	}
 	if output == "" {
 		t.Fatalf("orders %+v", orders)
 	}
-	if err = store.RecordPack(ctx, PackMade{ObjectID: output, ExecutorID: "executor", PackPath: "D:/kairo/packs/" + output + ".tar.zst", ManifestPath: "D:/kairo/packs/" + output + ".tar.zst.files.tsv",
+	if err = store.RecordPack(ctx, data.PackMade{ObjectID: output, ExecutorID: "executor", PackPath: "D:/kairo/packs/" + output + ".tar.zst", ManifestPath: "D:/kairo/packs/" + output + ".tar.zst.files.tsv",
 		PackBytes: 10, ContentBytes: 20, Files: 2, PackSHA256: strings.Repeat("ab", 32), ManifestSHA256: strings.Repeat("cd", 32)}); err != nil {
 		t.Fatal(err)
 	}
@@ -458,7 +459,7 @@ func TestARerunFromACheckpointStartsWithTheOutputHoldingIt(t *testing.T) {
 	if !shown || !from {
 		t.Fatalf("task show: checkpoint shown %v, rerun from it %v: %+v", shown, from, detail.Executions)
 	}
-	if state, node, storeID, objectID := landingState(t, store, rerun); state != landingBringing || node != "node" || storeID != "a-scratch" || objectID != output {
+	if state, node, storeID, objectID := landingState(t, store, rerun); state != data.LandingBringing || node != "node" || storeID != "a-scratch" || objectID != output {
 		t.Fatalf("landing %s %s %s %s", state, node, storeID, objectID)
 	}
 	if got := reserveOn(t, store, "executor"); got != nil {
@@ -471,10 +472,10 @@ func TestARerunFromACheckpointStartsWithTheOutputHoldingIt(t *testing.T) {
 	if err != nil || len(fetches) != 1 || fetches[0].RunID != rerun || !fetches[0].Source.Local || fetches[0].Source.StoreID != "a-scratch" {
 		t.Fatalf("fetches %+v %v", fetches, err)
 	}
-	if err = store.RecordFetch(ctx, FetchMade{ObjectID: output, StoreID: "a-scratch", ExecutorID: "executor", Path: "D:/kairo/outputs/" + rerun, Bytes: 20, RunID: rerun}); err != nil {
+	if err = store.RecordFetch(ctx, data.FetchMade{ObjectID: output, StoreID: "a-scratch", ExecutorID: "executor", Path: "D:/kairo/outputs/" + rerun, Bytes: 20, RunID: rerun}); err != nil {
 		t.Fatal(err)
 	}
-	if state, _, _, _ := landingState(t, store, rerun); state != landingDone {
+	if state, _, _, _ := landingState(t, store, rerun); state != data.LandingDone {
 		t.Fatalf("landing %s", state)
 	}
 	observeGPU(t, store, "gpu-0")

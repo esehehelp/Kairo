@@ -10,6 +10,8 @@ import (
 
 	"kairo/internal/datainput"
 	"kairo/internal/machine"
+	"kairo/internal/store/data"
+	"kairo/internal/store/selectors"
 )
 
 // An input not on the node an execution is planned onto is brought there:
@@ -39,13 +41,13 @@ func TestAnInputIsBroughtToTheNodeItIsReadOn(t *testing.T) {
 	if _, err := store.ApplyMachines(ctx, spec, false); err != nil {
 		t.Fatal(err)
 	}
-	imported, err := store.ImportData(ctx, ImportRequest{Project: "imp", Node: "node", Paths: []string{"D:/data/sumire"}, Name: "sumire", DeleteSource: true})
+	imported, err := store.ImportData(ctx, data.ImportRequest{Project: "imp", Node: "node", Paths: []string{"D:/data/sumire"}, Name: "sumire", DeleteSource: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	objectID := imported[0].ObjectID
 	sha := strings.Repeat("ab", 32)
-	if err := store.RecordPack(ctx, PackMade{ObjectID: objectID, ExecutorID: "win-exec", PackPath: "D:/kairo/packs/" + objectID + ".tar.zst",
+	if err := store.RecordPack(ctx, data.PackMade{ObjectID: objectID, ExecutorID: "win-exec", PackPath: "D:/kairo/packs/" + objectID + ".tar.zst",
 		ManifestPath: "D:/kairo/packs/" + objectID + ".tar.zst.files.tsv", PackBytes: 100, ContentBytes: 900, Files: 3, PackSHA256: sha, ManifestSHA256: sha}); err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +57,7 @@ func TestAnInputIsBroughtToTheNodeItIsReadOn(t *testing.T) {
 	}
 	c := copies[0]
 	copyPath := "E:/kairo/objects/" + c.Month + "/" + objectID + ".tar.zst"
-	if err := store.RecordCopy(ctx, CopyMade{ObjectID: objectID, StoreID: "e-durable", ExecutorID: "win-exec", Path: copyPath, ManifestPath: copyPath + ".files.tsv",
+	if err := store.RecordCopy(ctx, data.CopyMade{ObjectID: objectID, StoreID: "e-durable", ExecutorID: "win-exec", Path: copyPath, ManifestPath: copyPath + ".files.tsv",
 		Bytes: c.PackBytes, SHA256: c.PackSHA256, ManifestSHA256: c.ManifestSHA256}); err != nil {
 		t.Fatal(err)
 	}
@@ -69,14 +71,14 @@ func TestAnInputIsBroughtToTheNodeItIsReadOn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	declared, err := declaredStores(ctx, store.db)
+	declared, err := data.DeclaredStores(ctx, store.db)
 	if err != nil {
 		t.Fatal(err)
 	}
 	inputs := `[{"name":"data","data":"sumire"}]`
 	wait := func() string {
 		t.Helper()
-		why, err := inputsWaitTx(ctx, store.db, declared, execution.ProjectScopeID, string(reader.ExecutorSelector), inputs)
+		why, err := data.InputsWaitTx(ctx, store.db, declared, execution.ProjectScopeID, string(reader.ExecutorSelector), inputs)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -106,7 +108,7 @@ func TestAnInputIsBroughtToTheNodeItIsReadOn(t *testing.T) {
 	if _, err := store.AuthorizePackRead(ctx, "node2", objectID, f.Source.Token); err == nil {
 		t.Fatal("another node's agent hands the copy over")
 	}
-	placement := func(node, state, path string) PlacementStatus {
+	placement := func(node, state, path string) data.PlacementStatus {
 		t.Helper()
 		got, err := store.DataPlacement(ctx, objectID, node)
 		if err != nil || got.State != state || got.Path != path {
@@ -119,10 +121,10 @@ func TestAnInputIsBroughtToTheNodeItIsReadOn(t *testing.T) {
 	if _, err := store.DataPlacement(ctx, "obj_missing", "node2"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown object: %v", err)
 	}
-	if err := store.RecordFetch(ctx, FetchMade{ObjectID: objectID, StoreID: "n2-scratch", ExecutorID: "exec2", Path: "/srv/kairo-store/elsewhere", Bytes: 900}); err == nil {
+	if err := store.RecordFetch(ctx, data.FetchMade{ObjectID: objectID, StoreID: "n2-scratch", ExecutorID: "exec2", Path: "/srv/kairo-store/elsewhere", Bytes: 900}); err == nil {
 		t.Fatal("recorded somewhere else than <root>/inputs/<object id>")
 	}
-	if err := store.RecordFetch(ctx, FetchMade{ObjectID: objectID, StoreID: "n2-scratch", ExecutorID: "exec2", Path: "/srv/kairo-store/inputs/" + objectID, Bytes: 900}); err != nil {
+	if err := store.RecordFetch(ctx, data.FetchMade{ObjectID: objectID, StoreID: "n2-scratch", ExecutorID: "exec2", Path: "/srv/kairo-store/inputs/" + objectID, Bytes: 900}); err != nil {
 		t.Fatal(err)
 	}
 	placement("node2", "ready", "/srv/kairo-store/inputs/"+objectID)
@@ -181,13 +183,13 @@ func TestAnInputPinsOnlyANodeTheLabelsMatch(t *testing.T) {
 	if _, err := store.ApplyMachines(ctx, spec, false); err != nil {
 		t.Fatal(err)
 	}
-	imported, err := store.ImportData(ctx, ImportRequest{Project: "imp", Node: "node", Paths: []string{"D:/data/sumire"}, Name: "sumire", DeleteSource: true})
+	imported, err := store.ImportData(ctx, data.ImportRequest{Project: "imp", Node: "node", Paths: []string{"D:/data/sumire"}, Name: "sumire", DeleteSource: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	objectID := imported[0].ObjectID
 	sha := strings.Repeat("ab", 32)
-	if err := store.RecordPack(ctx, PackMade{ObjectID: objectID, ExecutorID: "win-exec", PackPath: "D:/kairo/packs/" + objectID + ".tar.zst",
+	if err := store.RecordPack(ctx, data.PackMade{ObjectID: objectID, ExecutorID: "win-exec", PackPath: "D:/kairo/packs/" + objectID + ".tar.zst",
 		ManifestPath: "D:/kairo/packs/" + objectID + ".tar.zst.files.tsv", PackBytes: 100, ContentBytes: 900, Files: 3, PackSHA256: sha, ManifestSHA256: sha}); err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +208,7 @@ func TestAnInputPinsOnlyANodeTheLabelsMatch(t *testing.T) {
 		if err := store.db.QueryRowContext(ctx, `SELECT executor_selector_json FROM execution_requests WHERE id=$1`, execution.ID).Scan(&selector); err != nil {
 			t.Fatal(err)
 		}
-		return selectorNode(selector)
+		return selectors.Node(selector)
 	}
 	if node := pinned("on-windows", `{"environment":"windows"}`); node != "node" {
 		t.Fatalf("labels the inputs' node matches: pinned to %q", node)

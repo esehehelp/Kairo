@@ -11,6 +11,7 @@ import (
 	"kairo/internal/loader"
 	"kairo/internal/machine"
 	"kairo/internal/orchestration"
+	"kairo/internal/store/data"
 )
 
 // A task reading a stream is launched with it: its loader's spec (the
@@ -71,14 +72,14 @@ func TestATaskIsLaunchedWithItsStreams(t *testing.T) {
 	said := loader.Status{World: 2, Ranks: []loader.RankStatus{{Rank: 0, Position: loader.Position{Record: 7}, Taker: true, Taken: 70}, {Rank: 1}}}
 	for _, taken := range []int64{70, 90} {
 		said.Ranks[0].Taken = taken
-		if err := store.RecordAttemptStreams(ctx, launch.Attempt.ID, []AttemptStream{{Stream: "mix-1", Status: said}}); err != nil {
+		if err := store.RecordAttemptStreams(ctx, launch.Attempt.ID, []data.AttemptStream{{Stream: "mix-1", Status: said}}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := store.RecordAttemptStreams(ctx, launch.Attempt.ID, []AttemptStream{{Stream: "other", Status: said}}); !errors.Is(err, ErrStreamReportRefused) {
+	if err := store.RecordAttemptStreams(ctx, launch.Attempt.ID, []data.AttemptStream{{Stream: "other", Status: said}}); !errors.Is(err, data.ErrStreamReportRefused) {
 		t.Fatalf("a stream it does not read: %v", err)
 	}
-	if err := store.RecordAttemptStreams(ctx, "att_none", []AttemptStream{{Stream: "mix-1", Status: said}}); !errors.Is(err, ErrNotFound) {
+	if err := store.RecordAttemptStreams(ctx, "att_none", []data.AttemptStream{{Stream: "mix-1", Status: said}}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("no such attempt: %v", err)
 	}
 	detail, err := store.GetTaskDetail(ctx, "streamed", "train")
@@ -118,26 +119,26 @@ func TestATaskIsLaunchedWithItsStreams(t *testing.T) {
 	}
 	changed := f
 	changed.SHA256 = strings.Repeat("e", 64)
-	if err := store.RawPlaced(ctx, "ctr", "", "", changed); !errors.Is(err, ErrRawChanged) {
+	if err := store.RawPlaced(ctx, "ctr", "", "", changed); !errors.Is(err, data.ErrRawChanged) {
 		t.Fatalf("another identity of the URL: %v", err)
 	}
-	count := RecordsCount{URL: url, SHA256: f.SHA256, Format: "jsonl.zst", Field: "text", Records: 42}
+	count := data.RecordsCount{URL: url, SHA256: f.SHA256, Format: "jsonl.zst", Field: "text", Records: 42}
 	if err := store.RawRecords(ctx, "ctr", count); err != nil {
 		t.Fatal(err)
 	}
 	wrong := count
 	wrong.Records = 41
-	if err := store.RawRecords(ctx, "ctr", wrong); !errors.Is(err, ErrRawChanged) {
+	if err := store.RawRecords(ctx, "ctr", wrong); !errors.Is(err, data.ErrRawChanged) {
 		t.Fatalf("another record count: %v", err)
 	}
 	asText := count
 	asText.Format, asText.Field = "text", ""
-	if err := store.RawRecords(ctx, "ctr", asText); !errors.Is(err, ErrStreamReportRefused) {
+	if err := store.RawRecords(ctx, "ctr", asText); !errors.Is(err, data.ErrStreamReportRefused) {
 		t.Fatalf("a count as no source reads it: %v", err)
 	}
 	other := f
 	other.URL = "https://example.org/elsewhere"
-	if err := store.RawPlaced(ctx, "ctr", "", "", other); !errors.Is(err, ErrStreamReportRefused) {
+	if err := store.RawPlaced(ctx, "ctr", "", "", other); !errors.Is(err, data.ErrStreamReportRefused) {
 		t.Fatalf("a file of no stream leased there: %v", err)
 	}
 	// the node's raw cache serves every executor of the node (it reports as
@@ -152,7 +153,7 @@ func TestATaskIsLaunchedWithItsStreams(t *testing.T) {
 	if err := store.UpsertExecutor(ctx, Executor{ID: "far-ctr", NodeID: "far", Kind: "incus", Attributes: json.RawMessage(`{"runtime":"incus"}`), Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := store.RawIdentity(ctx, "far-ctr", url); !errors.Is(err, ErrStreamReportRefused) {
+	if _, _, err := store.RawIdentity(ctx, "far-ctr", url); !errors.Is(err, data.ErrStreamReportRefused) {
 		t.Fatalf("asked by an executor of a node leasing nothing reading it: %v", err)
 	}
 	// another node keeping the file is a source, with a token its agent
@@ -187,10 +188,10 @@ func TestATaskIsLaunchedWithItsStreams(t *testing.T) {
 	if _, err := store.testExec(`DELETE FROM raw_placements WHERE store_id='far-v'`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.RawSources(ctx, "far-ctr", url); !errors.Is(err, ErrStreamReportRefused) {
+	if _, err := store.RawSources(ctx, "far-ctr", url); !errors.Is(err, data.ErrStreamReportRefused) {
 		t.Fatalf("sources for a node leasing nothing reading it: %v", err)
 	}
-	streams, err := launchStreamsTx(ctx, store.db, launch.Execution.ID)
+	streams, err := data.LaunchStreamsTx(ctx, store.db, launch.Execution.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +203,7 @@ func TestATaskIsLaunchedWithItsStreams(t *testing.T) {
 
 	// a checkpoint says where every rank of every stream stood, or it is
 	// refused; a continuation starts where its checkpoint (its command) says
-	decls, err := executionStreamsTx(ctx, store.db, launch.Execution.ID)
+	decls, err := data.ExecutionStreamsTx(ctx, store.db, launch.Execution.ID)
 	if err != nil || len(decls) != 1 {
 		t.Fatalf("decls %+v %v", decls, err)
 	}
@@ -220,12 +221,12 @@ func TestATaskIsLaunchedWithItsStreams(t *testing.T) {
 		`{"continuation_ref":"ckpt-1","streams":{"mix-1":{"world":1,"order":1,"positions":[{"rank":0,"record":5}]}}}`,
 		`{"continuation_ref":"ckpt-1","streams":{"mix-1":{"order":1,"positions":[{"rank":0,"record":5,"sub":0}]}}}`,
 	} {
-		if err := checkStreamPositionsTx(ctx, store.db, launch.Execution.ID, []byte(bad)); !errors.Is(err, ErrStreamPositions) {
+		if err := data.CheckStreamPositionsTx(ctx, store.db, launch.Execution.ID, []byte(bad)); !errors.Is(err, data.ErrStreamPositions) {
 			t.Fatalf("%s: %v", bad, err)
 		}
 	}
 	good := `{"continuation_ref":"ckpt-1","streams":{"mix-1":{"world":2,"order":1,"positions":[{"rank":1,"record":4,"sub":0},{"rank":0,"record":5,"sub":1}]}}}`
-	if err := checkStreamPositionsTx(ctx, store.db, launch.Execution.ID, []byte(good)); err != nil {
+	if err := data.CheckStreamPositionsTx(ctx, store.db, launch.Execution.ID, []byte(good)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.testExec(`INSERT INTO commands(id,execution_id,attempt_id,lease_id,coordination_epoch,kind,origin,reason,state,payload_json,created_at,updated_at)
@@ -242,13 +243,13 @@ func TestATaskIsLaunchedWithItsStreams(t *testing.T) {
 	if _, err := store.testExec(`UPDATE execution_requests SET input_continuation_ref='ckpt-1' WHERE id=$1`, launch.Execution.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := launchStreamsTx(ctx, store.db, launch.Execution.ID); !errors.Is(err, ErrStreamPositions) {
+	if _, err := data.LaunchStreamsTx(ctx, store.db, launch.Execution.ID); !errors.Is(err, data.ErrStreamPositions) {
 		t.Fatalf("a continuation without its checkpoint's command: %v", err)
 	}
 	if _, err := store.testExec(`UPDATE execution_requests SET input_checkpoint_command_id='cmd_1' WHERE id=$1`, launch.Execution.ID); err != nil {
 		t.Fatal(err)
 	}
-	streams, err = launchStreamsTx(ctx, store.db, launch.Execution.ID)
+	streams, err = data.LaunchStreamsTx(ctx, store.db, launch.Execution.ID)
 	if err != nil || len(streams[0].Positions) != 2 || streams[0].World != 2 {
 		t.Fatalf("continuation streams %+v %v", streams, err)
 	}
@@ -268,26 +269,26 @@ func TestATaskIsLaunchedWithItsStreams(t *testing.T) {
 	if err := store.RawPlaced(ctx, "ctr", "", "", f); err != nil {
 		t.Fatalf("identity only: %v", err)
 	}
-	if err := store.RawPlaced(ctx, "ctr", "vol", "D:/kairo-vol", changed); !errors.Is(err, ErrRawChanged) {
+	if err := store.RawPlaced(ctx, "ctr", "vol", "D:/kairo-vol", changed); !errors.Is(err, data.ErrRawChanged) {
 		t.Fatalf("another identity placed: %v", err)
 	}
-	if err := store.RawPlaced(ctx, "ctr", "vol", "D:/kairo-vol", other); !errors.Is(err, ErrStreamReportRefused) {
+	if err := store.RawPlaced(ctx, "ctr", "vol", "D:/kairo-vol", other); !errors.Is(err, data.ErrStreamReportRefused) {
 		t.Fatalf("a file of no leased stream placed: %v", err)
 	}
-	if err := store.RawPlaced(ctx, "ctr", "none", "D:/x", f); !errors.Is(err, ErrStreamReportRefused) {
+	if err := store.RawPlaced(ctx, "ctr", "none", "D:/x", f); !errors.Is(err, data.ErrStreamReportRefused) {
 		t.Fatalf("placed on a store not served: %v", err)
 	}
 	totalBytes, freeBytes := int64(100<<30), int64(1<<20)
-	if err := store.RecordStoreObservation(ctx, StoreObservation{StoreID: "vol", ExecutorID: "ctr", Root: "D:/kairo-vol", Usable: true, FreeBytes: &freeBytes, TotalBytes: &totalBytes}); err != nil {
+	if err := store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: "vol", ExecutorID: "ctr", Root: "D:/kairo-vol", Usable: true, FreeBytes: &freeBytes, TotalBytes: &totalBytes}); err != nil {
 		t.Fatal(err)
 	}
 	evictions, err := store.EvictionsToMake(ctx, "ctr")
-	if err != nil || len(evictions) != 1 || evictions[0].Kind != EvictRaw || evictions[0].ObjectID != f.SHA256 {
+	if err != nil || len(evictions) != 1 || evictions[0].Kind != data.EvictRaw || evictions[0].ObjectID != f.SHA256 {
 		t.Fatalf("evictions %+v %v", evictions, err)
 	}
 	// kept (an attempt still reads it): not ordered again for a while, so
 	// that the next round goes on to others (issue #48)
-	if err := store.SettleEviction(ctx, EvictionSettled{ObjectID: f.SHA256, Kind: EvictRaw, StoreID: "vol", ExecutorID: "ctr", Reason: "not evicted: raw file is held by 1 attempts"}); err != nil {
+	if err := store.SettleEviction(ctx, data.EvictionSettled{ObjectID: f.SHA256, Kind: data.EvictRaw, StoreID: "vol", ExecutorID: "ctr", Reason: "not evicted: raw file is held by 1 attempts"}); err != nil {
 		t.Fatal(err)
 	}
 	if evictions, err = store.EvictionsToMake(ctx, "ctr"); err != nil || len(evictions) != 0 {
@@ -299,7 +300,7 @@ func TestATaskIsLaunchedWithItsStreams(t *testing.T) {
 	if evictions, err = store.EvictionsToMake(ctx, "ctr"); err != nil || len(evictions) != 1 {
 		t.Fatalf("a raw file kept long ago: %+v %v", evictions, err)
 	}
-	if err := store.SettleEviction(ctx, EvictionSettled{ObjectID: f.SHA256, Kind: EvictRaw, StoreID: "vol", ExecutorID: "ctr", Evicted: true}); err != nil {
+	if err := store.SettleEviction(ctx, data.EvictionSettled{ObjectID: f.SHA256, Kind: data.EvictRaw, StoreID: "vol", ExecutorID: "ctr", Evicted: true}); err != nil {
 		t.Fatal(err)
 	}
 	var left int
@@ -315,7 +316,7 @@ func TestATaskIsLaunchedWithItsStreams(t *testing.T) {
 	if err := store.RawPlaced(ctx, "ctr", "vol", "D:/kairo-vol", f); err != nil {
 		t.Fatalf("placed where a store being moved is: %v", err)
 	}
-	if err := store.RawPlaced(ctx, "ctr", "vol", "C:/elsewhere", f); !errors.Is(err, ErrStreamReportRefused) {
+	if err := store.RawPlaced(ctx, "ctr", "vol", "C:/elsewhere", f); !errors.Is(err, data.ErrStreamReportRefused) {
 		t.Fatalf("placed at neither root: %v", err)
 	}
 }

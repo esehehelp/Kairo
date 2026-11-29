@@ -57,6 +57,9 @@ import (
 
 	"kairo/internal/instant"
 	"kairo/internal/machine"
+	"kairo/internal/store/data"
+	"kairo/internal/store/dbtx"
+	"kairo/internal/store/selectors"
 )
 
 // notBeforeHold is how long before its not_before an execution starts to hold
@@ -93,7 +96,7 @@ const (
 )
 
 // liveLeaseStates are the lease states that hold their resources.
-const liveLeaseStates = `('reserved','prepared','active','releasing','stale','revocation_requested')`
+const liveLeaseStates = dbtx.LiveLeaseStates
 
 type planExecutor struct {
 	id, nodeID, attributes, nodeAttributes string
@@ -122,7 +125,7 @@ type planCapacity struct {
 	// is placed does not take the node under it and is not suspended at
 	// once for its owner
 	floor int64
-	// growth: of a disk, the room what runs on it writes into (growth.go):
+	// growth: of a disk, the room what runs on it writes into (data/growth.go):
 	// a disk reservation is admitted only above it
 	growth int64
 }
@@ -184,11 +187,11 @@ type planCandidate struct {
 	// links: what the gang says its members' links must be (nil: any)
 	links     *gangLinks
 	submitted time.Time
-	// inputsWait: why it is not admitted yet for its inputs (inputs.go);
+	// inputsWait: why it is not admitted yet for its inputs (data/inputs.go);
 	// empty when it has none, or each is where it is planned.
 	inputsWait string
 	// storeWait: why it is not admitted yet for the store it names (its
-	// store is being moved: stores_moved.go).
+	// store is being moved: data/stores_moved.go).
 	storeWait string
 	// endsIn is how long it is expected to run once admitted (0: no
 	// estimate, it may use nothing held for others).
@@ -341,11 +344,11 @@ func loadPlanModel(ctx context.Context, tx *sql.Tx, policy SchedulingPolicy, cal
 }
 
 // findMovingStores notes each node whose volatile stores are all being moved
-// (stores_moved.go): an attempt there gets no scratch nor output directory
+// (data/stores_moved.go): an attempt there gets no scratch nor output directory
 // until a move is done, so nothing is placed there meanwhile (store_moving).
 // pve1's CI checks failed at launch while its one store moved (2026-11-29).
 func (m *planModel) findMovingStores(ctx context.Context, tx *sql.Tx) error {
-	declared, err := declaredStores(ctx, tx)
+	declared, err := data.DeclaredStores(ctx, tx)
 	if err != nil {
 		return err
 	}
@@ -456,7 +459,7 @@ func (m *planModel) loadExecutors(ctx context.Context, tx *sql.Tx, callerID stri
 }
 
 func (m *planModel) loadResources(ctx context.Context, tx *sql.Tx) error {
-	growths, err := diskGrowthsTx(ctx, tx, m.stamp)
+	growths, err := data.DiskGrowthsTx(ctx, tx, m.stamp)
 	if err != nil {
 		return err
 	}
@@ -726,7 +729,7 @@ func (m *planModel) executor(executorID string) (planExecutor, bool) {
 // node and matches the selector (executors of one node share its resources),
 // else the one the pass chose.
 func (m *planModel) onNode(slot planSlot, caller planExecutor, selector string) planExecutor {
-	if caller.id != "" && caller.nodeID == slot.executor.nodeID && selectorMatches(selector, caller.nodeID, caller.attributes) {
+	if caller.id != "" && caller.nodeID == slot.executor.nodeID && selectors.Matches(selector, caller.nodeID, caller.attributes) {
 		return caller
 	}
 	return slot.executor
@@ -1234,7 +1237,7 @@ func (p *planner) slotsFor(selector string, gang bool) []planExecutor {
 	var slots []planExecutor
 	seen := map[string]bool{}
 	for _, e := range p.m.executors {
-		if seen[e.nodeID] || !selectorMatches(selector, e.nodeID, e.attributes) {
+		if seen[e.nodeID] || !selectors.Matches(selector, e.nodeID, e.attributes) {
 			continue
 		}
 		if gang && !p.m.routing[e.nodeID] {
@@ -1635,13 +1638,7 @@ func (p *planner) startAt(ranks []planRank, target []planSlot, ov planOverlay) (
 
 // formatAbout is a rough duration: minutes under an hour, else hours and
 // minutes.
-func formatAbout(d time.Duration) string {
-	minutes := int(d.Round(time.Minute) / time.Minute)
-	if minutes < 60 {
-		return fmt.Sprintf("%d min", max(1, minutes))
-	}
-	return fmt.Sprintf("%dh%02dm", minutes/60, minutes%60)
-}
+func formatAbout(d time.Duration) string { return dbtx.FormatAbout(d) }
 
 func rankPrefix(c *planCandidate, r planRank) string {
 	if c.gangID == "" {

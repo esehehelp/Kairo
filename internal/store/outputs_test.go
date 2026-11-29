@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"kairo/internal/machine"
+	"kairo/internal/store/data"
 )
 
 // authorizeNext reserves the next execution on "executor" and authorizes its
@@ -97,7 +98,7 @@ count = 1
 
 	ended := func(runID string, want bool) {
 		t.Helper()
-		if got, err := runEndedTx(ctx, store.db, runID); err != nil || got != want {
+		if got, err := data.RunEndedTx(ctx, store.db, runID); err != nil || got != want {
 			t.Fatalf("run %s ended: %v %v, want %v", runID, got, err, want)
 		}
 	}
@@ -141,7 +142,7 @@ count = 1
 	if err != nil {
 		t.Fatal(err)
 	}
-	if run, err := runIDTx(ctx, store.db, direct.ID); err != nil || run != direct.ID {
+	if run, err := data.RunIDTx(ctx, store.db, direct.ID); err != nil || run != direct.ID {
 		t.Fatalf("a direct execution's run: %q %v", run, err)
 	}
 	ganged := schedulerExecutionSpec("ganged")
@@ -154,10 +155,10 @@ count = 1
 	if err = store.db.QueryRow(`SELECT gm.execution_id FROM gang_members gm JOIN execution_gangs g ON g.id=gm.gang_id WHERE g.leader_execution_id=$1 AND gm.rank=1`, leader.ID).Scan(&member); err != nil {
 		t.Fatal(err)
 	}
-	if run, err := runIDTx(ctx, store.db, leader.ID); err != nil || run != leader.ID {
+	if run, err := data.RunIDTx(ctx, store.db, leader.ID); err != nil || run != leader.ID {
 		t.Fatalf("a gang leader's run: %q %v", run, err)
 	}
-	if run, err := runIDTx(ctx, store.db, member); err != nil || run != leader.ID+"-rank1" || !machine.ScratchIDValid(run) {
+	if run, err := data.RunIDTx(ctx, store.db, member); err != nil || run != leader.ID+"-rank1" || !machine.ScratchIDValid(run) {
 		t.Fatalf("rank 1's run: %q %v", run, err)
 	}
 
@@ -197,18 +198,18 @@ count = 1
 		}
 	}
 	for _, tc := range []struct {
-		filter DataObjectFilter
+		filter data.DataObjectFilter
 		want   string
 	}{
-		{DataObjectFilter{Project: "runs", Task: "train"}, "obj_rerun,obj_first"},
-		{DataObjectFilter{Project: "runs", Task: "train", Limit: 1}, "obj_rerun"},
-		{DataObjectFilter{Project: "runs", Task: "train", Execution: continued.Execution.ID}, "obj_first"},
-		{DataObjectFilter{Project: "runs", Task: "train", Kind: "run-snapshot"}, ""},
-		{DataObjectFilter{Project: "elsewhere", Task: "train"}, ""},
-		{DataObjectFilter{Task: "missing", Execution: continued.Execution.ID}, ""},
-		{DataObjectFilter{Execution: direct.ID}, "obj_direct"},
-		{DataObjectFilter{Execution: leader.ID}, "obj_rank"},
-		{DataObjectFilter{Execution: member}, "obj_rank"},
+		{data.DataObjectFilter{Project: "runs", Task: "train"}, "obj_rerun,obj_first"},
+		{data.DataObjectFilter{Project: "runs", Task: "train", Limit: 1}, "obj_rerun"},
+		{data.DataObjectFilter{Project: "runs", Task: "train", Execution: continued.Execution.ID}, "obj_first"},
+		{data.DataObjectFilter{Project: "runs", Task: "train", Kind: "run-snapshot"}, ""},
+		{data.DataObjectFilter{Project: "elsewhere", Task: "train"}, ""},
+		{data.DataObjectFilter{Task: "missing", Execution: continued.Execution.ID}, ""},
+		{data.DataObjectFilter{Execution: direct.ID}, "obj_direct"},
+		{data.DataObjectFilter{Execution: leader.ID}, "obj_rank"},
+		{data.DataObjectFilter{Execution: member}, "obj_rank"},
 	} {
 		objects, err := store.DataObjects(ctx, tc.filter)
 		var ids []string
@@ -221,8 +222,8 @@ count = 1
 	}
 }
 
-func outputOf(launch *Launch, storeID string) RunOutput {
-	return RunOutput{AttemptID: launch.Attempt.ID, LeaseID: launch.Lease.ID, Epoch: launch.Lease.CoordinationEpoch, RunID: launch.RunID,
+func outputOf(launch *Launch, storeID string) data.RunOutput {
+	return data.RunOutput{AttemptID: launch.Attempt.ID, LeaseID: launch.Lease.ID, Epoch: launch.Lease.CoordinationEpoch, RunID: launch.RunID,
 		StoreID: storeID, ExecutorID: "executor", Root: "D:/kairo", Path: "D:/kairo/outputs/" + launch.RunID}
 }
 
@@ -256,7 +257,7 @@ func TestRecordRunOutputChecksTheLaunchAndReportsMeasureIt(t *testing.T) {
 		t.Fatalf("run %q", launch.RunID)
 	}
 	out := outputOf(launch, "d-scratch")
-	refused := func(what string, change func(*RunOutput), want string) {
+	refused := func(what string, change func(*data.RunOutput), want string) {
 		t.Helper()
 		bad := out
 		change(&bad)
@@ -264,17 +265,17 @@ func TestRecordRunOutputChecksTheLaunchAndReportsMeasureIt(t *testing.T) {
 			t.Fatalf("%s: %v, want %q", what, err, want)
 		}
 	}
-	refused("of another run", func(o *RunOutput) { o.RunID, o.Path = "exe_other", "D:/kairo/outputs/exe_other" }, "runs in run "+launch.RunID)
-	refused("on a durable store", func(o *RunOutput) {
+	refused("of another run", func(o *data.RunOutput) { o.RunID, o.Path = "exe_other", "D:/kairo/outputs/exe_other" }, "runs in run "+launch.RunID)
+	refused("on a durable store", func(o *data.RunOutput) {
 		o.StoreID, o.Root, o.Path = "d-durable", "D:/durable", "D:/durable/outputs/"+o.RunID
 	}, "no longer volatile")
-	refused("on another executor's store", func(o *RunOutput) {
+	refused("on another executor's store", func(o *data.RunOutput) {
 		o.StoreID, o.Root, o.Path = "w-scratch", "/var/tmp/kairo", "/var/tmp/kairo/outputs/"+o.RunID
 	}, "in executor wsl's namespace")
-	refused("at another root", func(o *RunOutput) { o.Root, o.Path = "D:/other", "D:/other/outputs/"+o.RunID }, "has moved from D:/other to D:/kairo")
-	refused("inside the directory", func(o *RunOutput) { o.Path += "/inner" }, "is not the run's output directory")
-	refused("in the scratch", func(o *RunOutput) { o.Path = "D:/kairo/scratch/" + o.RunID }, "is not the run's output directory")
-	refused("by an executor the attempt is not of", func(o *RunOutput) { o.ExecutorID = "another" }, "is not executor another's")
+	refused("at another root", func(o *data.RunOutput) { o.Root, o.Path = "D:/other", "D:/other/outputs/"+o.RunID }, "has moved from D:/other to D:/kairo")
+	refused("inside the directory", func(o *data.RunOutput) { o.Path += "/inner" }, "is not the run's output directory")
+	refused("in the scratch", func(o *data.RunOutput) { o.Path = "D:/kairo/scratch/" + o.RunID }, "is not the run's output directory")
+	refused("by an executor the attempt is not of", func(o *data.RunOutput) { o.ExecutorID = "another" }, "is not executor another's")
 	stale := out
 	stale.Epoch++
 	if err := store.RecordRunOutput(ctx, stale); !errors.Is(err, ErrStaleEpoch) {
@@ -300,7 +301,7 @@ func TestRecordRunOutputChecksTheLaunchAndReportsMeasureIt(t *testing.T) {
 	total, free := 100*gib, 40*gib
 	report := func(outputs map[string]int64, scanned bool) {
 		t.Helper()
-		obs := StoreObservation{StoreID: "d-scratch", ExecutorID: "executor", Root: "D:/kairo", Usable: true, TotalBytes: &total, FreeBytes: &free,
+		obs := data.StoreObservation{StoreID: "d-scratch", ExecutorID: "executor", Root: "D:/kairo", Usable: true, TotalBytes: &total, FreeBytes: &free,
 			Scratch: map[string]int64{}, ScratchScanned: true, Outputs: outputs, OutputsScanned: scanned}
 		if err := store.RecordStoreObservation(ctx, obs); err != nil {
 			t.Fatal(err)
@@ -310,7 +311,7 @@ func TestRecordRunOutputChecksTheLaunchAndReportsMeasureIt(t *testing.T) {
 	if state, _, bytes := outputState(t, store, out.RunID, "d-scratch"); state != "active" || bytes == nil || *bytes != 5*gib {
 		t.Fatalf("after a report: %s %v", state, bytes)
 	}
-	status := func() StoreStatus {
+	status := func() data.StoreStatus {
 		t.Helper()
 		stores, err := store.ListStoreStatus(ctx)
 		if err != nil {
@@ -322,7 +323,7 @@ func TestRecordRunOutputChecksTheLaunchAndReportsMeasureIt(t *testing.T) {
 			}
 		}
 		t.Fatal("d-scratch not listed")
-		return StoreStatus{}
+		return data.StoreStatus{}
 	}
 	if s := status(); s.OutputBytes != 6*gib || s.Outputs != 1 || s.ExternalBytes == nil || *s.ExternalBytes != 54*gib {
 		t.Fatalf("status: outputs %d (%d), external %v", s.OutputBytes, s.Outputs, s.ExternalBytes)

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"kairo/internal/machine"
+	"kairo/internal/store/data"
 )
 
 // A durable store's listing is compared with the records: a copy the records
@@ -33,15 +34,15 @@ func TestADurableStoresDirectoryIsAdoptedAndChecked(t *testing.T) {
 		if _, err := store.CopiesToMake(ctx, "durable-exec"); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.RecordCopy(ctx, CopyMade{ObjectID: id, StoreID: "e-durable", ExecutorID: "durable-exec", Path: "E:/kairo/objects/202611/" + id + ".tar.zst",
+		if err := store.RecordCopy(ctx, data.CopyMade{ObjectID: id, StoreID: "e-durable", ExecutorID: "durable-exec", Path: "E:/kairo/objects/202611/" + id + ".tar.zst",
 			ManifestPath: "E:/kairo/objects/202611/" + id + ".tar.zst.files.tsv", Bytes: 100, SHA256: sha, ManifestSHA256: sha}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	listedAt := time.Now().UTC().Add(time.Second).Format(time.RFC3339Nano)
-	listing := DurableListing{ExecutorID: "durable-exec", StoreID: "e-durable", Root: "E:/kairo", ListedAt: listedAt,
+	listing := data.DurableListing{ExecutorID: "durable-exec", StoreID: "e-durable", Root: "E:/kairo", ListedAt: listedAt,
 		Copies: map[string]string{"obj_a": "202611", "obj_k": "202611", "obj_lost": "202611"}}
-	if _, err := store.InventoryDurable(ctx, DurableListing{ExecutorID: "executor", StoreID: "e-durable", Root: "E:/kairo", ListedAt: listedAt, Copies: listing.Copies}); err == nil {
+	if _, err := store.InventoryDurable(ctx, data.DurableListing{ExecutorID: "executor", StoreID: "e-durable", Root: "E:/kairo", ListedAt: listedAt, Copies: listing.Copies}); err == nil {
 		t.Fatal("a listing by an executor not serving the store was taken")
 	}
 	inv, err := store.InventoryDurable(ctx, listing)
@@ -49,21 +50,21 @@ func TestADurableStoresDirectoryIsAdoptedAndChecked(t *testing.T) {
 		t.Fatalf("inventory %+v %v", inv, err)
 	}
 	project, name, files, content := "lost-project", "datasets/x", int64(3), int64(300)
-	described := ObjectDescription{Format: DescriptionFormat, ObjectID: "obj_lost", Kind: ObjectImport, Lifecycle: LifecycleDurable, Project: &project, Name: &name,
+	described := data.ObjectDescription{Format: data.DescriptionFormat, ObjectID: "obj_lost", Kind: data.ObjectImport, Lifecycle: data.LifecycleDurable, Project: &project, Name: &name,
 		SourceID: "obj_lost", SourcePath: "D:/data/x", Node: "node", PackedOn: "d-scratch", Files: &files, ContentBytes: &content,
 		PackBytes: 120, PackSHA256: sha, ManifestSHA256: sha, CreatedAt: "2026-11-15T10:00:00Z"}
 	bad := described
-	bad.Lifecycle = LifecycleTemporal
-	if _, err = store.AdoptCopies(ctx, "durable-exec", "e-durable", "E:/kairo", []AdoptedCopy{{Month: "202611", Description: bad}}); err == nil {
+	bad.Lifecycle = data.LifecycleTemporal
+	if _, err = store.AdoptCopies(ctx, "durable-exec", "e-durable", "E:/kairo", []data.AdoptedCopy{{Month: "202611", Description: bad}}); err == nil {
 		t.Fatal("a temporal object was adopted from a durable store")
 	}
-	if n, err := store.AdoptCopies(ctx, "durable-exec", "e-durable", "E:/kairo", []AdoptedCopy{{Month: "202611", Description: described}}); err != nil || n != 1 {
+	if n, err := store.AdoptCopies(ctx, "durable-exec", "e-durable", "E:/kairo", []data.AdoptedCopy{{Month: "202611", Description: described}}); err != nil || n != 1 {
 		t.Fatalf("adopted %d %v", n, err)
 	}
-	if n, err := store.AdoptCopies(ctx, "durable-exec", "e-durable", "E:/kairo", []AdoptedCopy{{Month: "202611", Description: described}}); err != nil || n != 0 {
+	if n, err := store.AdoptCopies(ctx, "durable-exec", "e-durable", "E:/kairo", []data.AdoptedCopy{{Month: "202611", Description: described}}); err != nil || n != 0 {
 		t.Fatalf("adopted again %d %v", n, err)
 	}
-	objects, err := store.DataObjects(ctx, DataObjectFilter{Project: "lost-project"})
+	objects, err := store.DataObjects(ctx, data.DataObjectFilter{Project: "lost-project"})
 	if err != nil || len(objects) != 1 {
 		t.Fatalf("adopted objects %+v %v", objects, err)
 	}
@@ -74,7 +75,7 @@ func TestADurableStoresDirectoryIsAdoptedAndChecked(t *testing.T) {
 	// a copy that is not the object recorded
 	other := described
 	other.ObjectID, other.SourceID, other.PackSHA256 = "obj_a", "obj_a", strings.Repeat("ff", 32)
-	if _, err = store.AdoptCopies(ctx, "durable-exec", "e-durable", "E:/kairo", []AdoptedCopy{{Month: "202611", Description: other}}); err == nil {
+	if _, err = store.AdoptCopies(ctx, "durable-exec", "e-durable", "E:/kairo", []data.AdoptedCopy{{Month: "202611", Description: other}}); err == nil {
 		t.Fatal("a copy differing from the recorded object was adopted")
 	}
 

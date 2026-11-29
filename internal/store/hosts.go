@@ -9,6 +9,7 @@ import (
 	"sort"
 
 	"kairo/internal/machine"
+	"kairo/internal/store/dbtx"
 )
 
 // declaredSpec is the machine declaration as stored: the GPUs of every node
@@ -35,23 +36,8 @@ func declaredSpec(ctx context.Context, q queryer) (machine.Spec, error) {
 	if err = rows.Err(); err != nil {
 		return spec, err
 	}
-	rows, err = q.QueryContext(ctx, `SELECT declaration_json FROM machine_hosts ORDER BY id`)
-	if err != nil {
-		return spec, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var body string
-		if err = rows.Scan(&body); err != nil {
-			return spec, err
-		}
-		var host machine.Host
-		if err = json.Unmarshal([]byte(body), &host); err != nil {
-			return spec, fmt.Errorf("stored host declaration: %w", err)
-		}
-		spec.Hosts = append(spec.Hosts, host)
-	}
-	return spec, rows.Err()
+	spec.Hosts, err = dbtx.DeclaredHosts(ctx, q)
+	return spec, err
 }
 
 // hostChangesTx compares spec's hosts with the stored ones.

@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"kairo/internal/store/data"
 	"kairo/internal/store/dbtx"
 )
 
@@ -334,7 +335,7 @@ type AttemptDetail struct {
 	// Checkpoints are the checkpoints it published, oldest first.
 	Checkpoints []CheckpointView `json:"checkpoints,omitempty"`
 	// Streams are what the loaders of its streams said last.
-	Streams []AttemptStream `json:"streams,omitempty"`
+	Streams []data.AttemptStream `json:"streams,omitempty"`
 }
 
 type TaskGangRank struct {
@@ -420,7 +421,7 @@ func (s *Store) GetTaskDetail(ctx context.Context, project, name string) (TaskDe
 	if err != nil {
 		return TaskDetail{}, err
 	}
-	streams, err := s.taskAttemptStreams(ctx, task.scopeID)
+	streams, err := s.TaskAttemptStreams(ctx, task.scopeID)
 	if err != nil {
 		return TaskDetail{}, err
 	}
@@ -512,8 +513,8 @@ func (s *Store) taskOutputs(ctx context.Context, taskScopeID string) (map[string
 		FROM orchestration_task_executions o
 		LEFT JOIN execution_gangs g ON g.leader_execution_id=o.execution_id
 		LEFT JOIN gang_members gm ON gm.gang_id=g.id
-		JOIN execution_requests e ON e.id=COALESCE(gm.execution_id,o.execution_id)`+taskRunStartJoin+`
-		JOIN data_objects d ON d.kind='output' AND d.source_id=`+executionRunID+`
+		JOIN execution_requests e ON e.id=COALESCE(gm.execution_id,o.execution_id)`+data.TaskRunStartJoin+`
+		JOIN data_objects d ON d.kind='output' AND d.source_id=`+data.ExecutionRunID+`
 		WHERE o.task_scope_id=$1 ORDER BY o.execution_id,COALESCE(gm.rank,0),d.created_at,d.id`, []any{taskScopeID}, func(rows *sql.Rows) error {
 		var executionID string
 		var output TaskOutput
