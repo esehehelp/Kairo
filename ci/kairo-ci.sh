@@ -35,9 +35,16 @@ mkdir -p "$tree"
 tar -xf "$tar" -C "$tree"
 paths=$(git ls-tree --name-only "$sha" | sed 's/.*/"&"/' | paste -sd, -)
 
-manifest=$work/kairo-ci-$sha.toml
-sed -e "s/@SHA@/$sha/g" -e "s|@CI_LINUX_NODE@|$CI_LINUX_NODE|g" -e "s|@CI_LINUX_SITE@|$CI_LINUX_SITE|g" -e "s|@TREE@|tree/$sha|g" -e "s|@PATHS@|$paths|g" ci/tasks.toml.in > "$manifest"
-kairo project apply "$manifest"
+# The project is declared from one place (README: the files a project is declared from): $work/spec's
+# kairo_project.toml (what comes before the first [[tasks]] of the template: this commit's tree as its source) and
+# kairo_task.toml (this commit's checks; earlier commits' stay declared in the daemon).
+spec=$work/spec
+mkdir -p "$spec"
+generated=$work/kairo-ci-$sha.toml
+sed -e "s/@SHA@/$sha/g" -e "s|@CI_LINUX_NODE@|$CI_LINUX_NODE|g" -e "s|@CI_LINUX_SITE@|$CI_LINUX_SITE|g" -e "s|@TREE@|../tree/$sha|g" -e "s|@PATHS@|$paths|g" ci/tasks.toml.in > "$generated"
+awk -v project="$spec/kairo_project.toml" -v tasks="$spec/kairo_task.toml" 'BEGIN { out = project } /^\[\[tasks\]\]/ { out = tasks } { print > out }' "$generated"
+rm -f "$generated"
+kairo project apply "$spec"
 rm -rf "$tree"
 if [ -z "$wait" ]; then
   echo "declared; follow with: kairo task list kairo-ci | grep $sha"

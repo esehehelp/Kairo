@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -27,6 +28,12 @@ func (s *Server) applyProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	// a project is declared from files Kairo remembers (issue #51): an apply
+	// says which it read
+	if len(validated.Manifest.SpecFiles) == 0 {
+		writeError(w, errors.New("this apply names no spec file it was read from (apply with a kairo CLI that sends them)"))
+		return
+	}
 	applied, err := s.Store.ApplyProject(r.Context(), validated)
 	if err != nil {
 		writeError(w, err)
@@ -42,7 +49,36 @@ func (s *Server) applyProject(w http.ResponseWriter, r *http.Request) {
 		"idempotent":  applied.Idempotent,
 		"created":     applied.Created,
 		"unchanged":   applied.Unchanged,
+		// written the same, the defaults changed since: kept as declared
+		"kept_as_declared": applied.KeptDeclared,
 	})
+}
+
+// projectSpecFiles are the files a project is declared from (kairo project
+// files).
+func (s *Server) projectSpecFiles(w http.ResponseWriter, r *http.Request) {
+	files, err := s.Store.ProjectSpecFiles(r.Context(), r.PathValue("project"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"files": files})
+}
+
+// changeProjectSpecFiles adds, drops or moves files a project is declared
+// from (kairo project files --add, --drop, --move; kairo project split).
+func (s *Server) changeProjectSpecFiles(w http.ResponseWriter, r *http.Request) {
+	var change store.SpecFilesChange
+	if err := decodeUpTo(r, &change, 1<<20); err != nil {
+		writeError(w, err)
+		return
+	}
+	files, err := s.Store.ChangeProjectSpecFiles(r.Context(), r.PathValue("project"), change)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"files": files})
 }
 
 // getProject is a project's status. Optional filters, all of which must

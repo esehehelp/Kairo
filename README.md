@@ -185,6 +185,26 @@ go run ./cmd/kairo hardware show
 
 ### ProjectSpec・タスクポリシー・デフォルト値・環境変数
 
+#### project を宣言するファイル（`kairo_project.toml` と `kairo_task.toml`）
+
+project は、Kairo が覚えている場所のファイルからだけ宣言します（issue #51、#52）。タスクがいくつものファイルに散ると、どれが本物か分からなくなるためです。
+
+- **2 つのファイル**: project のルートに、決まった名前で置きます。
+  - `kairo_project.toml`: project と、仕事を動かす環境です（`schema_version`、`[project]`、`[sources.*]`、`[images.*]`、`[raws.*]`、`[streams.*]`、`[defaults]`）。タスクは書きません。project に 1 つだけです。
+  - `kairo_task.toml`: `[[tasks]]` だけです。終わったタスクは `kairo project prune --write` で取り除き、空になってもかまいません。
+- **ほかのリポジトリのタスク**: 1 つの project が複数のリポジトリにまたがるとき（neo-ime と neo-ime-dict など）、`kairo_task.toml` はリポジトリごとに置けます。`kairo_project.toml` の横にない `kairo_task.toml` は、先頭に `project = "NAME"` を書きます。その project の `kairo_project.toml` は、デーモンが覚えている場所（同じホスト）から読みます。ソースのルートなどの相対パスは、`kairo_project.toml` の場所から解決します。
+- **適用**: `kairo project apply [DIR]`（既定はカレントディレクトリ）で、DIR の 2 つのファイルを組み合わせて 1 つの宣言として適用します。どちらかのファイルを直接指定してもかまいません。
+- **場所の記録**: apply は、読んだファイルのホストと絶対パスをデーモンに送ります。デーモンは project ごとにそれを覚えていて、覚えていない場所のファイルからの apply を拒否します（`spec_file_refused`、HTTP 409）。拒否のメッセージには、覚えている場所が出ます。Windows のドライブ上のパスは、大文字・小文字と `\` `/` の違いを区別しません。
+  - project の最初の apply が、そのときのファイルを覚えます。
+  - 場所を変えるのは明示の操作です: `kairo project files PROJECT [--add FILE]... [--drop FILE]... [--move OLD=NEW]...`（引数なしで一覧）。ファイルの役割（project・task・1 ファイル）は名前で決まり、`kairo_project.toml` は project に 1 つまでです。
+  - `kairo project merge` では、統合元の場所も統合先のものになります（統合先に `kairo_project.toml` があれば、統合元のものは引き継ぎません）。
+- **1 つのファイルからの移行**: これまでの、project とタスクを 1 つに書いたファイル（`kairo.toml` など）も、分けるまでは使えます（そのファイル以外からの apply は同じく拒否します）。`kairo project split FILE [--write]` で分けます。
+  - 最初の `[[tasks]]` より前を `kairo_project.toml` に、まだ動きうるタスク（prune が残すもの）を `kairo_task.toml` に、どちらもそのまま書き写します。
+  - 書いた 2 つのファイルが元のファイルと同じ宣言になること（残すタスクのダイジェスト、ソース・イメージ・raw・stream）を確かめてから書きます。
+  - 書いたあと、project を宣言するファイルを 2 つに移し、元のファイルを消します（終わったタスクの宣言はデーモンに残り、ファイルはリポジトリの履歴に残ります）。分けたあとは、元の形式のファイルからの apply を拒否します。
+  - `kairo_project.toml` がほかのリポジトリにある project では、`kairo_task.toml`（`project = "NAME"` 付き）だけを書きます。元のファイルのソースなどが `kairo_project.toml` と違えば、先にそちらへ移すよう求めます。
+  - `--write` なしでは、何を書くかを表示するだけです。
+
 #### ProjectSpec の適用と外部依存
 
 `project apply` は宣言を一度保存する操作であり、その後のリコンサイル（reconcile）はデーモンが行います。正規化後に同一となる宣言を再適用する操作はべき等です。
@@ -193,6 +213,8 @@ go run ./cmd/kairo hardware show
 - **失敗の切り分け**: リコンサイルは Task ごとに計画し、計画済みの Execution を 1 件ずつ投入します。DB が一時的に応答しないなど、1 件で起きた失敗はその件だけを巻き戻してログに出し、次の周回で再試行します。ほかの Task の計画・投入と、データ側の処理（入力のフェッチ、出力の移送、再生成）は止まりません。
 
 宣言済みの Task はイミュータブルです。後から完全な ProjectSpec を適用して新しい Task を追加することはできますが、既存の Task を変更することはできません。また、宣言から既存 Task を省略してもキャンセルはされません。
+
+`[defaults]` だけが変わった場合、すでに宣言した Task は、宣言したときの展開のまま保ちます（issue #52）。デーモンは Task ごとに、`[defaults]` を当てる前の書かれたとおりの中身のダイジェストも覚えています。書かれた中身が同じで展開が変わった Task は変更なしとして扱い、apply はそれを「宣言したときの中身を保つ」Task として表示します。新しい `[defaults]` は、そのあと宣言する Task から効きます。書かれた中身そのものが変わった Task は、これまでどおり拒否します。書かれた中身のダイジェストを持たない、それ以前に宣言した Task は、変わらない中身で apply されたときにそれを覚えます。
 
 Task の `depends_on`（およびそれに伴う `task = "T"` 入力）には、そのファイル内では宣言していないものの、別ファイルによって同じプロジェクト内に既に宣言されている Task を指定できます（たとえば、新しい実験の実行結果と以前の実行結果を比較する評価用 Task など）。デーモンは適用時にこの依存先を解決し、プロジェクトに該当する Task が存在しなければ適用を拒否します。解決された依存先は、そのファイル自身の Task と同様に依存対象として扱われます。`kairo project validate` はこうした外部依存の Task 名を一覧表示します（`--json` 指定時は `external_dependencies` フィールドに出力）。以前に宣言された Task はそれより前に宣言された Task にしか依存できないため、外部依存によって循環（サイクル）が生じることはありません。
 
@@ -271,7 +293,7 @@ Task の `depends_on`（およびそれに伴う `task = "T"` 入力）には、
 - `--from-checkpoint latest|COMMAND_ID`（チェックポイント対応 Task が対象）: 最初からではなく、その Task が公開したチェックポイント（`latest`、または `checkpointed` 応答済みの suspend / checkpoint コマンドの `COMMAND_ID`、`GET /api/commands/{id}` で確認可能）から再開します。新しい Execution は、チェックポイント付き中断の再開時と同様に、そのチェックポイント参照（`KAIRO_CONTINUATION_REF`）の継続（continuation）として作成されます。再実行は新しい Run なので、チェックポイントを公開した Run の output（チェックポイントは `/kairo/output` の中にあります）が pack されたあと、その中身をこの Run の output ディレクトリとして持ち込んでから起動します（[Run の output の持ち込み](#run-の-output-の持ち込み)）。配置はチェックポイントを公開した Attempt のノードへ計画され、CLI には使用されるチェックポイントが出力されます。チェックポイントを一度も公開していない Task や、該当 Task のチェックポイントではないコマンドを指定した場合は拒否されます。
 - `--source current|SNAPSHOT`（ソース上で実行する Task が対象）: 宣言時に紐づけられたスナップショットとは別の、同じソースのスナップショット上で実行します。`current` を指定すると、そのソースに対して最新の `project apply` が送信したスナップショットを使用します（コードを修正して同じファイルを再適用しても既存 Task の宣言自体は変わらないため、このオプションで修正を反映させます）。あるいはスナップショット ID を直接指定することもできます。新しい Execution には実行に使用したスナップショットが記録される一方、Task 自体は元のスナップショットに紐づいたまま維持されるため、後続 Task や入力参照は引き続き同じ Task 名を指定できます。デーモンが保持していないスナップショットや別ソースのスナップショットは拒否されます。stream を読む Task を `--from-checkpoint` と一緒に指定すると、本体はこのスナップショットで動きますが、stream の stage はチェックポイントを作ったときのスナップショットで動きます（[起動、識別、位置](#起動識別位置)）。
 
-`kairo project prune [--write] FILE` は、まだ実行可能な Task とそれらが必要とする依存先 Task を報告します（`--write` を指定すると、残す各 Task のダイジェストを維持したまま `FILE` を書き換えます）。
+`kairo project prune [--write] [DIR|FILE]` は、まだ実行可能な Task とそれらが必要とする依存先 Task を報告します（`--write` を指定すると、残す各 Task のダイジェストを維持したまま、DIR の `kairo_task.toml`、または 1 つのファイルで書いた `FILE` を書き換えます）。`kairo_task.toml` は、Task が 1 つも残らなくてもかまいません。
 
 #### project の統合（`kairo project merge`）
 

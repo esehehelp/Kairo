@@ -61,6 +61,17 @@ type Manifest struct {
 	// project apply resolves them; not written in the file, not part of the
 	// digest).
 	ImagePins map[string]string `toml:"-" json:"image_pins,omitempty"`
+	// SpecFiles are the files an apply read the declaration from (its
+	// kairo_project.toml and kairo_task.toml, or one spec file), each with
+	// the host it read them on: the daemon refuses a project applied from a
+	// place it does not remember (issue #51). Not written in the file, not
+	// part of the digest.
+	SpecFiles []SpecFile `toml:"-" json:"spec_files,omitempty"`
+	// DeclaredDigests are each task's digest as written, before [defaults]
+	// was merged into it: a task already declared keeps the expansion it was
+	// declared with when only the defaults changed since (issue #52). Not
+	// written in the file, not part of the digest.
+	DeclaredDigests map[string]string `toml:"-" json:"declared_digests,omitempty"`
 }
 
 // Image is [images.NAME]: an OCI image reference (a tag, resolved to its
@@ -283,7 +294,7 @@ func Parse(source []byte) (Validated, error) {
 // validating it: what an apply adds to it (a Hugging Face raw's listing)
 // goes in before Normalize.
 func Decode(source []byte) (Manifest, error) {
-	expanded, err := expandDefaults(source)
+	expanded, declared, err := expandDefaults(source)
 	if err != nil {
 		return Manifest{}, err
 	}
@@ -295,6 +306,7 @@ func Decode(source []byte) (Manifest, error) {
 	if undecoded := metadata.Undecoded(); len(undecoded) != 0 {
 		return Manifest{}, fmt.Errorf("unknown project declaration field %q", undecoded[0].String())
 	}
+	manifest.DeclaredDigests = declared
 	return manifest, nil
 }
 
@@ -306,9 +318,8 @@ func Normalize(manifest Manifest) (Validated, error) {
 	if manifest.Project.Name == "" {
 		return Validated{}, errors.New("project.name is required")
 	}
-	if len(manifest.Tasks) == 0 {
-		return Validated{}, errors.New("at least one task is required")
-	}
+	// no task is a declaration too: a kairo_task.toml whose tasks have all
+	// finished and been pruned (issue #52)
 
 	for name, src := range manifest.Sources {
 		if !sourceName.MatchString(name) {
@@ -476,10 +487,10 @@ func Normalize(manifest Manifest) (Validated, error) {
 	// The snapshots and image pins an apply sends are not the declaration:
 	// the same file applied again with other code, or once a tag names
 	// another image, has the same digest.
-	snapshots, pins, rawFiles := manifest.Snapshots, manifest.ImagePins, manifest.RawFiles
-	manifest.Snapshots, manifest.ImagePins, manifest.RawFiles = nil, nil, nil
+	snapshots, pins, rawFiles, files, declared := manifest.Snapshots, manifest.ImagePins, manifest.RawFiles, manifest.SpecFiles, manifest.DeclaredDigests
+	manifest.Snapshots, manifest.ImagePins, manifest.RawFiles, manifest.SpecFiles, manifest.DeclaredDigests = nil, nil, nil, nil, nil
 	normalized, err := json.Marshal(manifest)
-	manifest.Snapshots, manifest.ImagePins, manifest.RawFiles = snapshots, pins, rawFiles
+	manifest.Snapshots, manifest.ImagePins, manifest.RawFiles, manifest.SpecFiles, manifest.DeclaredDigests = snapshots, pins, rawFiles, files, declared
 	if err != nil {
 		return Validated{}, err
 	}
@@ -493,26 +504,36 @@ var defaultableTaskFields = map[string]bool{"queue": true, "policy": true, "exec
 // add an executor label), arrays and scalars are replaced whole. With
 // [defaults] present, a Task that omits depends_on gets an empty list, the
 // same digest as writing `depends_on = []`. Without [defaults] the source is
-// returned unchanged.
-func expandDefaults(source []byte) (string, error) {
+// returned unchanged. declared is each Task's digest as written, before the
+// merge (Manifest.DeclaredDigests).
+func expandDefaults(source []byte) (expanded string, declared map[string]string, err error) {
 	var raw map[string]any
 	if _, err := toml.Decode(string(source), &raw); err != nil {
-		return "", fmt.Errorf("parse TOML: %w", err)
+		return "", nil, fmt.Errorf("parse TOML: %w", err)
+	}
+	tasks, _ := raw["tasks"].([]map[string]any)
+	declared = make(map[string]string, len(tasks))
+	for _, task := range tasks {
+		name, _ := task["name"].(string)
+		body, err := json.Marshal(task)
+		if err != nil {
+			return "", nil, fmt.Errorf("task %q: %w", name, err)
+		}
+		declared[strings.TrimSpace(name)] = digest(body)
 	}
 	value, ok := raw["defaults"]
 	if !ok {
-		return string(source), nil
+		return string(source), declared, nil
 	}
 	defaults, ok := value.(map[string]any)
 	if !ok {
-		return "", errors.New("defaults must be a table")
+		return "", nil, errors.New("defaults must be a table")
 	}
 	for key := range defaults {
 		if !defaultableTaskFields[key] {
-			return "", fmt.Errorf("defaults.%s is not allowed (only queue, policy and execution)", key)
+			return "", nil, fmt.Errorf("defaults.%s is not allowed (only queue, policy and execution)", key)
 		}
 	}
-	tasks, _ := raw["tasks"].([]map[string]any)
 	for i, task := range tasks {
 		merged := mergeTables(defaults, task)
 		if _, ok := merged["depends_on"]; !ok {
@@ -523,9 +544,9 @@ func expandDefaults(source []byte) (string, error) {
 	delete(raw, "defaults")
 	var out strings.Builder
 	if err := toml.NewEncoder(&out).Encode(raw); err != nil {
-		return "", fmt.Errorf("expand defaults: %w", err)
+		return "", nil, fmt.Errorf("expand defaults: %w", err)
 	}
-	return out.String(), nil
+	return out.String(), declared, nil
 }
 
 // mergeTables returns a new table with over's keys on top of base's; nested

@@ -292,6 +292,17 @@ func (s *Store) MergeProject(ctx context.Context, req MergeRequest) (MergeResult
 	if _, err = tx.ExecContext(ctx, `UPDATE source_snapshots SET project=$1 WHERE project=$2`, req.Into, req.From); err != nil {
 		return out, err
 	}
+	// the files FROM was declared from declare INTO now (specfiles.go): its
+	// tasks are INTO's; a kairo_project.toml of FROM's goes when INTO has one
+	if _, err = moved(`INSERT INTO project_spec_files(project_scope_id,role,host,path,path_key,registered_at)
+		SELECT $1,f.role,f.host,f.path,f.path_key,f.registered_at FROM project_spec_files f WHERE f.project_scope_id=$2
+		AND NOT (f.role='project' AND EXISTS(SELECT 1 FROM project_spec_files i WHERE i.project_scope_id=$1 AND i.role='project'))
+		ON CONFLICT DO NOTHING`); err != nil {
+		return out, err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM project_spec_files WHERE project_scope_id=$1`, from); err != nil {
+		return out, err
+	}
 	if err = appendCoordinationEventTx(ctx, tx, "project_merged", &into, "project", into, nil, map[string]any{
 		"from": req.From, "from_scope_id": from, "tasks": out.Tasks, "executions": out.Executions, "objects": out.Objects,
 		"queues": out.Queues, "renamed": out.Renamed, "actor": req.Actor}); err != nil {

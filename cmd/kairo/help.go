@@ -128,11 +128,13 @@ func init() {
 	topCommands = []*topCommand{
 		{name: "project", summary: "declare (apply), inspect (status) and watch projects", group: &commandGroup{
 			subs: []command{
-				{"validate", "FILE [--json]", "check a ProjectSpec file locally", projectValidate},
-				{"apply", "FILE [--json]", "declare a ProjectSpec's tasks (additive; declared tasks are immutable)", projectApply},
+				{"validate", "[DIR|FILE] [--json]", "check a project's declaration locally (DIR: its kairo_project.toml and kairo_task.toml)", projectValidate},
+				{"apply", "[DIR|FILE] [--json]", "declare a project's tasks from the files it is declared from (default: this directory's kairo_project.toml and kairo_task.toml; additive; declared tasks are immutable)", projectApply},
 				{"status", "PROJECT [--task T]... [--match PREFIX] [--state S,..] [--live] [--since D]", "project status as JSON", projectStatusCommand},
 				{"watch", "PROJECT [--match PREFIX] [--interval D] [--exit-when-idle]", "stream state and progress changes, one line each", projectWatch},
-				{"prune", "FILE [--write]", "keep only the tasks of FILE that can still run", projectPrune},
+				{"prune", "[DIR|FILE] [--write]", "keep only the tasks of the kairo_task.toml (or spec FILE) that can still run", projectPrune},
+				{"files", "PROJECT [--add FILE]... [--drop FILE]... [--move OLD=NEW]...", "the files the project is declared from (an apply from any other is refused)", projectFiles},
+				{"split", "FILE [--write]", "split a spec file into kairo_project.toml and kairo_task.toml, and declare the project from them", projectSplit},
 				{"pause", "PROJECT [--force [--grace D] [--reason R]] [--no-wait]", "pause every task of the project", scope("project", "pause")},
 				{"resume", "PROJECT", "resume the project", scope("project", "resume")},
 				{"merge", "FROM INTO [--rename OLD=NEW]... [--dry-run]", "move everything of project FROM into project INTO, ids unchanged (nothing of FROM may run or wait)", projectMerge},

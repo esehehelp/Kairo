@@ -404,6 +404,7 @@ func projectBody(argv ...any) map[string]any {
 		"project":        map[string]any{"name": "example-app"},
 		"images":         map[string]any{"py": map[string]any{"ref": "python:3.12"}},
 		"image_pins":     map[string]any{"py": testImage},
+		"spec_files":     []any{map[string]any{"role": "spec", "host": "operator-pc", "path": "D:/work/kairo.toml"}},
 		"tasks": []any{map[string]any{
 			"name": "train", "queue": "training", "depends_on": []any{}, "policy": "RunToCompletion@v1",
 			"execution": map[string]any{

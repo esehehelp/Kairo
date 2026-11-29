@@ -55,7 +55,7 @@ argv = ["echo", "new"]
 func TestPruneKeepsLiveTasksTheirDependenciesAndDigests(t *testing.T) {
 	// bench runs (its succeeded dependency export stays), new was never applied, old is done
 	states := map[string]string{"old": "succeeded", "export": "succeeded", "bench": "running"}
-	got, err := pruneSpec([]byte(pruneSpecSource), states)
+	got, err := pruneSpec([]byte(pruneSpecSource), orchestration.Parse, states)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func TestPruneKeepsLiveTasksTheirDependenciesAndDigests(t *testing.T) {
 
 func TestPruneWithNothingLiveKeepsNothing(t *testing.T) {
 	states := map[string]string{"old": "succeeded", "export": "succeeded", "bench": "failed", "new": "cancelled"}
-	got, err := pruneSpec([]byte(pruneSpecSource), states)
+	got, err := pruneSpec([]byte(pruneSpecSource), orchestration.Parse, states)
 	if err != nil {
 		t.Fatal(err)
 	}

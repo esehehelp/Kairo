@@ -22,7 +22,7 @@ func TestCommandGroupsAreDispatched(t *testing.T) {
 func TestProjectUsageListsEverySubcommand(t *testing.T) {
 	for _, args := range [][]string{{"project"}, {"project", "nonsense"}} {
 		err := run(args)
-		if err == nil || !strings.Contains(err.Error(), "validate|apply|status|watch|prune|pause|resume") {
+		if err == nil || !strings.Contains(err.Error(), "validate|apply|status|watch|prune|files|split|pause|resume") {
 			t.Fatalf("%v: %v", args, err)
 		}
 	}

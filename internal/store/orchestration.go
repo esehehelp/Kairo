@@ -111,11 +111,15 @@ type orchestrationTaskRow struct {
 }
 
 // ApplyResult is what applying a ProjectSpec did: Created names the tasks it
-// declared, Unchanged counts those already declared with the same content.
+// declared, Unchanged counts those already declared with the same content,
+// of which KeptDeclared names those written the same but expanded otherwise
+// now (the defaults changed since): they keep the expansion they were
+// declared with.
 type ApplyResult struct {
-	Idempotent bool
-	Created    []string
-	Unchanged  int
+	Idempotent   bool
+	Created      []string
+	Unchanged    int
+	KeptDeclared []string
 }
 
 func (s *Store) ApplyProject(ctx context.Context, spec orchestration.Validated) (ApplyResult, error) {
@@ -138,6 +142,13 @@ func applyProjectTx(ctx context.Context, tx *sql.Tx, spec orchestration.Validate
 	if err != nil {
 		return ApplyResult{}, err
 	}
+	// from the files the project is declared from (specfiles.go; an apply
+	// within the daemon names none)
+	if len(spec.Manifest.SpecFiles) > 0 {
+		if err := checkSpecFilesTx(ctx, tx, projectScope.ID, spec.Manifest.Project.Name, spec.Manifest.SpecFiles); err != nil {
+			return ApplyResult{}, err
+		}
+	}
 	result, err := tx.ExecContext(ctx, `INSERT INTO project_declarations(project_scope_id,spec_digest,spec_json,applied_at) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`, projectScope.ID, spec.Digest, string(spec.Normalized), now())
 	if err != nil {
 		return ApplyResult{}, err
@@ -146,7 +157,7 @@ func applyProjectTx(ctx context.Context, tx *sql.Tx, spec orchestration.Validate
 	if err != nil {
 		return ApplyResult{}, err
 	}
-	applied := ApplyResult{Created: []string{}}
+	applied := ApplyResult{Created: []string{}, KeptDeclared: []string{}}
 	var conflicts []string
 	// the snapshot each source was applied with last (kairo task rerun
 	// --source current runs in it), whatever the tasks bound to it
@@ -166,6 +177,45 @@ func applyProjectTx(ctx context.Context, tx *sql.Tx, spec orchestration.Validate
 
 	taskScopes := make(map[string]string, len(spec.Manifest.Tasks))
 	for _, task := range spec.Manifest.Tasks {
+		declared := spec.Manifest.DeclaredDigests[task.Name]
+		var existingDigest, existingScopeID string
+		var existingDeclared sql.NullString
+		err = tx.QueryRowContext(ctx, `SELECT spec_digest,task_scope_id,declared_digest FROM orchestration_tasks WHERE project_scope_id=$1 AND name=$2`, projectScope.ID, task.Name).
+			Scan(&existingDigest, &existingScopeID, &existingDeclared)
+		if err == nil {
+			taskScopes[task.Name] = existingScopeID
+			if existingDigest == spec.TaskDigests[task.Name] {
+				scopes, err := ensureScopePathTx(ctx, tx, ScopePath{Project: spec.Manifest.Project.Name, Queue: task.Queue, Task: task.Name})
+				if err != nil {
+					return ApplyResult{}, err
+				}
+				if existingScopeID != scopes.Task.ID {
+					conflicts = append(conflicts, spec.Manifest.Project.Name+"/"+task.Name)
+					continue
+				}
+				applied.Unchanged++
+				// written as it is now: what a later change of the defaults
+				// is told apart from (issue #52)
+				if !existingDeclared.Valid && declared != "" {
+					if _, err := tx.ExecContext(ctx, `UPDATE orchestration_tasks SET declared_digest=$1 WHERE task_scope_id=$2`, declared, existingScopeID); err != nil {
+						return ApplyResult{}, err
+					}
+				}
+				continue
+			}
+			// written the same, expanded otherwise: the defaults changed
+			// since; the task stays the one declared (issue #52)
+			if existingDeclared.Valid && declared != "" && existingDeclared.String == declared {
+				applied.Unchanged++
+				applied.KeptDeclared = append(applied.KeptDeclared, task.Name)
+				continue
+			}
+			conflicts = append(conflicts, spec.Manifest.Project.Name+"/"+task.Name)
+			continue
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return ApplyResult{}, err
+		}
 		scopes, err := ensureScopePathTx(ctx, tx, ScopePath{Project: spec.Manifest.Project.Name, Queue: task.Queue, Task: task.Name})
 		if err != nil {
 			return ApplyResult{}, err
@@ -177,19 +227,6 @@ func applyProjectTx(ctx context.Context, tx *sql.Tx, spec orchestration.Validate
 		}
 		executionBody, err := json.Marshal(task.Execution)
 		if err != nil {
-			return ApplyResult{}, err
-		}
-		var existingDigest, existingScopeID string
-		err = tx.QueryRowContext(ctx, `SELECT spec_digest,task_scope_id FROM orchestration_tasks WHERE project_scope_id=$1 AND name=$2`, projectScope.ID, task.Name).Scan(&existingDigest, &existingScopeID)
-		if err == nil {
-			if existingDigest != spec.TaskDigests[task.Name] || existingScopeID != scopes.Task.ID {
-				conflicts = append(conflicts, spec.Manifest.Project.Name+"/"+task.Name)
-			} else {
-				applied.Unchanged++
-			}
-			continue
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
 			return ApplyResult{}, err
 		}
 		// bound to the snapshot this apply made of its source, for good
@@ -218,7 +255,7 @@ func applyProjectTx(ctx context.Context, tx *sql.Tx, spec orchestration.Validate
 			image = pin
 		}
 		stamp := now()
-		if _, err = tx.ExecContext(ctx, `INSERT INTO orchestration_tasks(task_scope_id,project_scope_id,name,queue_name,policy_id,policy_version,spec_digest,spec_json,execution_template_json,state,created_at,updated_at,source_snapshot_id,image_ref) VALUES($1,$2,$3,$4,$5,1,$6,$7,$8,'pending',$9,$10,$11,$12)`, scopes.Task.ID, projectScope.ID, task.Name, task.Queue, "RunToCompletion", spec.TaskDigests[task.Name], string(taskBody), string(executionBody), stamp, stamp, snapshot, image); err != nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO orchestration_tasks(task_scope_id,project_scope_id,name,queue_name,policy_id,policy_version,spec_digest,spec_json,execution_template_json,state,created_at,updated_at,source_snapshot_id,image_ref,declared_digest) VALUES($1,$2,$3,$4,$5,1,$6,$7,$8,'pending',$9,$10,$11,$12,$13)`, scopes.Task.ID, projectScope.ID, task.Name, task.Queue, "RunToCompletion", spec.TaskDigests[task.Name], string(taskBody), string(executionBody), stamp, stamp, snapshot, image, nullable(declared)); err != nil {
 			return ApplyResult{}, err
 		}
 		applied.Created = append(applied.Created, task.Name)

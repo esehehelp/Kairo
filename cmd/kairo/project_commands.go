@@ -14,15 +14,26 @@ import (
 // projectValidate: kairo project validate FILE [--json].
 func projectValidate(args []string) error {
 	fs := newFlags("project validate")
+	api := apiFlag(fs)
 	asJSON := fs.Bool("json", false, "print the normalized tasks as JSON")
 	positional, err := parseFlags(fs, args)
 	if err != nil {
 		return err
 	}
-	if len(positional) != 1 {
-		return usageError("project validate requires a project TOML file")
+	if len(positional) > 1 {
+		return usageError("project validate takes one DIR or FILE (default: the current directory)")
 	}
-	validated, err := readProjectSpec(positional[0])
+	arg := ""
+	if len(positional) == 1 {
+		arg = positional[0]
+	}
+	// the daemon only for a kairo_task.toml of another repository (where its
+	// project's kairo_project.toml is)
+	in, err := loadSpec(arg, func() (*apiClient, error) { return newAPIClient(*api) })
+	if err != nil {
+		return err
+	}
+	validated, err := readProjectSpec(in)
 	if err != nil {
 		return err
 	}
@@ -52,12 +63,8 @@ func projectValidate(args []string) error {
 	return err
 }
 
-func readProjectSpec(path string) (orchestration.Validated, error) {
-	source, err := os.ReadFile(path)
-	if err != nil {
-		return orchestration.Validated{}, err
-	}
-	manifest, err := orchestration.Decode(source)
+func readProjectSpec(in specInput) (orchestration.Validated, error) {
+	manifest, err := orchestration.Decode(in.source)
 	if err != nil {
 		return orchestration.Validated{}, err
 	}
@@ -93,19 +100,29 @@ func projectApply(args []string) error {
 	if err != nil {
 		return err
 	}
-	if len(positional) != 1 {
-		return usageError("project apply requires a project TOML file")
+	if len(positional) > 1 {
+		return usageError("project apply takes one DIR or FILE (default: the current directory)")
 	}
-	validated, err := readProjectSpec(positional[0])
-	if err != nil {
-		return err
+	arg := ""
+	if len(positional) == 1 {
+		arg = positional[0]
 	}
 	client, err := newAPIClient(*api)
 	if err != nil {
 		return err
 	}
+	in, err := loadSpec(arg, func() (*apiClient, error) { return client, nil })
+	if err != nil {
+		return err
+	}
+	validated, err := readProjectSpec(in)
+	if err != nil {
+		return err
+	}
+	// the files it is declared from, which the daemon checks (issue #51)
+	validated.Manifest.SpecFiles = in.files
 	// the code each task runs in, as it is now (source_commands.go)
-	if err := snapshotSources(client, positional[0], &validated.Manifest); err != nil {
+	if err := snapshotSources(client, in.specPath, &validated.Manifest); err != nil {
 		return err
 	}
 	// the image each task runs in, by the digest its reference names now
@@ -115,7 +132,7 @@ func projectApply(args []string) error {
 	}
 	payload, err := client.call(http.MethodPost, "/api/projects", validated.Manifest)
 	if err != nil {
-		if ae := (*apiError)(nil); errors.As(err, &ae) && ae.Status == http.StatusConflict {
+		if ae := (*apiError)(nil); errors.As(err, &ae) && ae.Status == http.StatusConflict && ae.Code == "orchestration_conflict" {
 			return fmt.Errorf("%w\nhint: %s", err, immutableHint)
 		}
 		return err
@@ -130,6 +147,7 @@ func projectApply(args []string) error {
 		Idempotent bool            `json:"idempotent"`
 		Created    *[]string       `json:"created"`
 		Unchanged  int             `json:"unchanged"`
+		Kept       []string        `json:"kept_as_declared"`
 	}
 	if err := json.Unmarshal(payload, &applied); err != nil {
 		return fmt.Errorf("decode apply response: %w", err)
@@ -154,6 +172,9 @@ func projectApply(args []string) error {
 		for _, task := range *applied.Created {
 			fmt.Printf("  + %s\n", task)
 		}
+	}
+	if len(applied.Kept) > 0 {
+		fmt.Printf("%d task(s) written the same as declared but expanded otherwise now (the defaults changed since) keep what they were declared with: %s\n", len(applied.Kept), strings.Join(applied.Kept, ", "))
 	}
 	return nil
 }
