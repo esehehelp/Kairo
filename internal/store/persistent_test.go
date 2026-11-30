@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -245,5 +246,20 @@ func TestApplyKeepsATaskDeclaredWithAPriority(t *testing.T) {
 	var stale int
 	if err = store.db.QueryRow(`SELECT COUNT(*) FROM orchestration_tasks WHERE spec_digest='old' OR spec_json LIKE '%priority%'`).Scan(&stale); err != nil || stale != 0 {
 		t.Fatalf("%d tasks keep the old record (%v)", stale, err)
+	}
+}
+
+// An agent older than 335ad62 sends a reservation's execution back with its
+// priority to have its launch authorized: the strict decoding of the agent
+// API takes it.
+func TestAnOlderAgentsReservationStillDecodes(t *testing.T) {
+	dec := json.NewDecoder(strings.NewReader(`{"execution":{"id":"exe_1","priority":-300,"checkpointable":true}}`))
+	dec.DisallowUnknownFields()
+	var r Reservation
+	if err := dec.Decode(&r); err != nil || r.Execution.ID != "exe_1" {
+		t.Fatalf("decode: %+v %v", r, err)
+	}
+	if body, _ := json.Marshal(ExecutionRequest{ID: "exe_1"}); strings.Contains(string(body), "priority") {
+		t.Fatalf("priority sent: %s", body)
 	}
 }

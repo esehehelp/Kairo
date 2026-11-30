@@ -196,17 +196,21 @@ type GangLaunch struct {
 }
 
 type ExecutionRequest struct {
-	ID                   string            `json:"id"`
-	ProjectScopeID       string            `json:"project_scope_id"`
-	QueueScopeID         *string           `json:"queue_scope_id,omitempty"`
-	TaskScopeID          *string           `json:"task_scope_id,omitempty"`
-	ClientRequestID      string            `json:"client_request_id"`
-	SpecDigest           string            `json:"spec_digest"`
-	State                string            `json:"state"`
-	Argv                 []string          `json:"argv"`
-	CWD                  string            `json:"cwd"`
-	ExecutorSelector     json.RawMessage   `json:"executor_selector"`
-	Persistent           bool              `json:"persistent,omitempty"`
+	ID               string          `json:"id"`
+	ProjectScopeID   string          `json:"project_scope_id"`
+	QueueScopeID     *string         `json:"queue_scope_id,omitempty"`
+	TaskScopeID      *string         `json:"task_scope_id,omitempty"`
+	ClientRequestID  string          `json:"client_request_id"`
+	SpecDigest       string          `json:"spec_digest"`
+	State            string          `json:"state"`
+	Argv             []string        `json:"argv"`
+	CWD              string          `json:"cwd"`
+	ExecutorSelector json.RawMessage `json:"executor_selector"`
+	Persistent       bool            `json:"persistent,omitempty"`
+	// Priority is no longer used (issue #57): never set, accepted from agents
+	// older than 335ad62, which send a reservation's execution back as they
+	// got it (with its priority) to have its launch authorized.
+	Priority             *int              `json:"priority,omitempty"`
 	Checkpointable       bool              `json:"checkpointable"`
 	Preemptible          bool              `json:"preemptible"`
 	InputContinuationRef *string           `json:"input_continuation_ref,omitempty"`
