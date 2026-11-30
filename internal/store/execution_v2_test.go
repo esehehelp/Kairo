@@ -54,7 +54,6 @@ func testExecutionSpec(requestID string) ExecutionSpec {
 		Argv:                 []string{"python", "train.py"},
 		CWD:                  "/work",
 		ExecutorSelector:     json.RawMessage(`{"environment":"wsl2"}`),
-		Priority:             10,
 		Checkpointable:       true,
 		Preemptible:          true,
 		InputContinuationRef: &continuation,

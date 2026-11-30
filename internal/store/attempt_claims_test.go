@@ -192,7 +192,7 @@ func TestADescendantOutlivingItsAttemptKeepsTheLease(t *testing.T) {
 func TestTheLeaseHoldersProcessSeenOnAnotherNodesRowIsNotAClaim(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSharedGPU(t, store)
-	launch := startShared(t, store, "on-a", "a", 10)
+	launch := startShared(t, store, "on-a", "a")
 	// b's provider sees a's processes on its row of the device
 	processPoll(t, store, "b-gpu", "b", "gpu-GPU-S", "GPU-S",
 		processClaim("gpu-GPU-S", "a:4321:start:1", ""),

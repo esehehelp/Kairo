@@ -30,19 +30,21 @@ cwd = "/srv/work"
 executor = { labels = { environment = "linux" } }
 `
 
-// The digests were computed before env existed: a spec without env must keep
-// them, or every applied project would conflict with its own declaration.
+// The digests were computed before env existed (and again once priority was
+// no longer read, issue #57: a task declared before is the same once read as
+// now, store.sameAsReadNow): a spec without env must keep them, or every
+// applied project would conflict with its own declaration.
 func TestSpecWithoutEnvKeepsItsDigests(t *testing.T) {
 	for _, c := range []struct {
 		source, spec string
 		tasks        map[string]string
 	}{
-		{validManifest(), "8ea36af8d36273cd6767b0c7945a21e2a7d7b20229b7629ea8e54a271374060f", map[string]string{
-			"prepare": "f6e3762d094af3352ddcfc328ee1a3ed44b8aa40a26bdd3e7956f1cfc0d0758c",
-			"train":   "794c8579601a0394b28e12aaf6c723cd3052cb72bad4a73f875d12d2b672b12f",
+		{validManifest(), "aae9eaf8b579983d3a4d59097306109b9d27f89464f6e8d3a77c53cadaf20fd8", map[string]string{
+			"prepare": "c89e62acf454c81bb3ae038799d69d1431ec39c70fbc06323a898b4547c3b6d7",
+			"train":   "8704b9d39dd956a684254b756c7139390baf406494017e3953ac53ce2d7724f1",
 		}},
-		{gangDigestManifest, "744ec6b2855b6948ba8f0af2884c5fb6d09743824eea47aeb47f6f42ab9784f1", map[string]string{
-			"ddp": "39142e7adf75450e94bd2de8e5253bf4d28509a1fc07112c3ae496c370dbfd26",
+		{gangDigestManifest, "8632b887fd927e5f8dd3216472c2a175a44f8ce9792a54c88fa1b6c8e7edabd4", map[string]string{
+			"ddp": "d02a7c2748b4255b8e6326edeb642c2b47e0728595c1f477155f4fc9b8713767",
 		}},
 	} {
 		parsed, err := Parse([]byte(c.source))

@@ -72,7 +72,7 @@ func TestRenderProfileMarksThePointForMaxSlowdownAndDrift(t *testing.T) {
 func TestRenderBenchPlan(t *testing.T) {
 	plan := store.BenchPlan{
 		Run: store.BenchRun{ID: "bnc_1", HostID: "host-a", DeviceID: "GPU-a", Class: "gpu", Kinds: []string{"gemm", "copy"}, NodeID: "host-a-train", ExecutionID: "exe_1"},
-		Execution: store.ExecutionSpec{Scope: store.ScopePath{Project: store.BenchProject, Queue: store.BenchQueue, Task: "bnc_1"}, Priority: store.BenchPriority, Checkpointable: true, Preemptible: true,
+		Execution: store.ExecutionSpec{Scope: store.ScopePath{Project: store.BenchProject, Queue: store.BenchQueue, Task: "bnc_1"}, Checkpointable: true, Preemptible: true,
 			Argv: []string{"/opt/kairo", "hardware", "bench-run", "--run", "bnc_1"}, CWD: "/opt",
 			Exclusive: []store.ExclusiveRequest{{Kind: "gpu", Count: 1, Device: "GPU-a"}}, Capacity: store.CapacityRequest{CPUMillis: 1000, RAMBytes: 2 << 30}},
 	}
@@ -82,7 +82,7 @@ func TestRenderBenchPlan(t *testing.T) {
 	}
 	for _, want := range []string{
 		"bench bnc_1 of host-a/GPU-a (gpu: gemm, copy) on host-a-train: execution exe_1",
-		"holds GPU GPU-a, 1 CPU, 2 GiB RAM, at priority -1000000 in kairo/hardware-bench (waits for every other execution; preemptible: suspended at its next point",
+		"holds GPU GPU-a, 1 CPU, 2 GiB RAM, in kairo/hardware-bench (waits for every other finite execution; suspended at its next point for finite work",
 		"argv /opt/kairo hardware bench-run --run bnc_1 (cwd /opt)",
 		"kairo hardware profile host-a GPU-a (its task: kairo task show kairo hardware-bench bnc_1)",
 	} {

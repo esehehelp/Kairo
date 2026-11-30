@@ -19,13 +19,14 @@ kind="gpu"
 count=2
 `
 
-// The digest was computed before env existed.
+// The digest was computed before env existed (and again once priority was no
+// longer read, issue #57).
 func TestExecutionWithoutEnvKeepsItsDigest(t *testing.T) {
 	parsed, err := Parse([]byte(envBase))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if parsed.Digest != "bdfed225e8e43113d1587f071940166abf70999c1d6b5b717f79ecbb7f3d3254" {
+	if parsed.Digest != "0f7fa2d78bae4b9f5e53c516e4100f00a166ece819ddd62f3cccf07dea307b30" {
 		t.Fatalf("digest changed: %s\n%s", parsed.Digest, parsed.Normalized)
 	}
 }

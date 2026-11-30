@@ -17,7 +17,7 @@ import (
 type Coordinator interface {
 	ApplyObservationBatch(ctx context.Context, providerID string, resources []store.ResourceInstance, observations []store.Observation, claims []store.ExternalClaim) error
 	ReserveNext(ctx context.Context, executorID string) (*store.Reservation, error)
-	EnsurePriorityPreemption(ctx context.Context, executorID string) ([]string, error)
+	EnsureRoom(ctx context.Context, executorID string) ([]string, error)
 	ValidateReservation(ctx context.Context, leaseID string, epoch int64) error
 	MarkLeasePrepared(ctx context.Context, leaseID string, epoch int64) error
 	AuthorizeLaunch(ctx context.Context, reservation *store.Reservation) (*store.Launch, error)

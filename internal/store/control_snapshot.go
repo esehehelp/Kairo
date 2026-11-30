@@ -26,11 +26,10 @@ import (
 
 const (
 	ControlProject = "kairo"
-	ControlQueue   = "control-snapshot"
-	// ControlPriority: before anything, so nothing holds it back. It reserves
-	// no CPU, RAM or GPU (the daemon dumps; the task only writes what it is
-	// sent), so it always fits and never makes room by suspending anything.
-	ControlPriority = 1_000_000
+	// ControlQueue: the task reserves no CPU, RAM or GPU (the daemon dumps;
+	// the task only writes what it is sent), so it always fits and never
+	// makes room for itself.
+	ControlQueue = "control-snapshot"
 	// ControlImage is what the task's container is made of: any image runs
 	// it (the binary is Kairo's, static); this one, pinned for good, is
 	// small and cached on the nodes already.
@@ -96,7 +95,7 @@ func (s *Store) declareControlTask(ctx context.Context, name string) (string, er
 	if err != nil {
 		return "", err
 	}
-	execution := orchestration.Execution{SchemaVersion: 2, Priority: ControlPriority, Image: "control",
+	execution := orchestration.Execution{SchemaVersion: 2, Image: "control",
 		Argv: []string{containerKairo, "control", "snapshot"}, CWD: "/", Executor: orchestration.ExecutorSelector{Labels: map[string]string{}, Node: node}}
 	declaration, err := orchestration.Normalize(orchestration.Manifest{SchemaVersion: orchestration.SchemaVersion, Project: orchestration.Project{Name: ControlProject},
 		Images:    map[string]orchestration.Image{"control": {Ref: ControlImage}},

@@ -16,7 +16,7 @@ func TestGangRanksNeverShareOnePhysicalGPU(t *testing.T) {
 	if err := store.UpsertExecutor(ctx, Executor{ID: "exec-a", NodeID: "a", Kind: "linux", Attributes: json.RawMessage(`{"site":"a","interconnect_addr":"10.0.0.1"}`), Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
-	spec := sharedSpec("gang-shared", "a", 10)
+	spec := sharedSpec("gang-shared", "a")
 	spec.Gang = &GangSpec{Size: 2, Ranks: []GangRank{{Rank: 1, ExecutorSelector: json.RawMessage(`{"labels":{"site":"b"}}`)}}}
 	if _, _, err := store.SubmitExecution(ctx, spec); err != nil {
 		t.Fatal(err)

@@ -179,12 +179,26 @@ func applyProjectTx(ctx context.Context, tx *sql.Tx, spec orchestration.Validate
 	taskScopes := make(map[string]string, len(spec.Manifest.Tasks))
 	for _, task := range spec.Manifest.Tasks {
 		declared := spec.Manifest.DeclaredDigests[task.Name]
-		var existingDigest, existingScopeID string
+		var existingDigest, existingScopeID, existingSpec string
 		var existingDeclared sql.NullString
-		err = tx.QueryRowContext(ctx, `SELECT spec_digest,task_scope_id,declared_digest FROM orchestration_tasks WHERE project_scope_id=$1 AND name=$2`, projectScope.ID, task.Name).
-			Scan(&existingDigest, &existingScopeID, &existingDeclared)
+		err = tx.QueryRowContext(ctx, `SELECT spec_digest,task_scope_id,declared_digest,spec_json FROM orchestration_tasks WHERE project_scope_id=$1 AND name=$2`, projectScope.ID, task.Name).
+			Scan(&existingDigest, &existingScopeID, &existingDeclared, &existingSpec)
 		if err == nil {
 			taskScopes[task.Name] = existingScopeID
+			// declared when Kairo still read a field it no longer does (a
+			// task's priority): the same task once read as now, recorded so
+			if existingDigest != spec.TaskDigests[task.Name] {
+				body, same, err := sameAsReadNow(existingSpec, spec.TaskDigests[task.Name])
+				if err != nil {
+					return ApplyResult{}, err
+				}
+				if same {
+					if _, err := tx.ExecContext(ctx, `UPDATE orchestration_tasks SET spec_digest=$1,spec_json=$2,declared_digest=COALESCE($3,declared_digest) WHERE task_scope_id=$4`, spec.TaskDigests[task.Name], string(body), nullable(declared), existingScopeID); err != nil {
+						return ApplyResult{}, err
+					}
+					existingDigest = spec.TaskDigests[task.Name]
+				}
+			}
 			if existingDigest == spec.TaskDigests[task.Name] {
 				scopes, err := ensureScopePathTx(ctx, tx, ScopePath{Project: spec.Manifest.Project.Name, Queue: task.Queue, Task: task.Name})
 				if err != nil {
@@ -256,7 +270,7 @@ func applyProjectTx(ctx context.Context, tx *sql.Tx, spec orchestration.Validate
 			image = pin
 		}
 		stamp := now()
-		if _, err = tx.ExecContext(ctx, `INSERT INTO orchestration_tasks(task_scope_id,project_scope_id,name,queue_name,policy_id,policy_version,spec_digest,spec_json,execution_template_json,state,created_at,updated_at,source_snapshot_id,image_ref,declared_digest) VALUES($1,$2,$3,$4,$5,1,$6,$7,$8,'pending',$9,$10,$11,$12,$13)`, scopes.Task.ID, projectScope.ID, task.Name, task.Queue, "RunToCompletion", spec.TaskDigests[task.Name], string(taskBody), string(executionBody), stamp, stamp, snapshot, image, nullable(declared)); err != nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO orchestration_tasks(task_scope_id,project_scope_id,name,queue_name,policy_id,policy_version,spec_digest,spec_json,execution_template_json,state,created_at,updated_at,source_snapshot_id,image_ref,declared_digest) VALUES($1,$2,$3,$4,$5,1,$6,$7,$8,'pending',$9,$10,$11,$12,$13)`, scopes.Task.ID, projectScope.ID, task.Name, task.Queue, policyID(task.Policy), spec.TaskDigests[task.Name], string(taskBody), string(executionBody), stamp, stamp, snapshot, image, nullable(declared)); err != nil {
 			return ApplyResult{}, err
 		}
 		applied.Created = append(applied.Created, task.Name)
@@ -270,14 +284,18 @@ func applyProjectTx(ctx context.Context, tx *sql.Tx, spec orchestration.Validate
 	// file declares (succeeded: satisfied; not: the dependant is blocked).
 	var unknown []string
 	for _, name := range spec.ExternalDependencies() {
-		var scopeID string
-		err := tx.QueryRowContext(ctx, `SELECT task_scope_id FROM orchestration_tasks WHERE project_scope_id=$1 AND name=$2`, projectScope.ID, name).Scan(&scopeID)
+		var scopeID, policy string
+		err := tx.QueryRowContext(ctx, `SELECT task_scope_id,policy_id FROM orchestration_tasks WHERE project_scope_id=$1 AND name=$2`, projectScope.ID, name).Scan(&scopeID, &policy)
 		if errors.Is(err, sql.ErrNoRows) {
 			unknown = append(unknown, name)
 			continue
 		}
 		if err != nil {
 			return ApplyResult{}, err
+		}
+		// a persistent task never succeeds: nothing can wait for it
+		if policy == policyPersistent {
+			return ApplyResult{}, fmt.Errorf("depends on %s, a persistent task (%s), which never succeeds", name, orchestration.PolicyPersistent)
 		}
 		taskScopes[name] = scopeID
 	}
@@ -303,6 +321,23 @@ func applyProjectTx(ctx context.Context, tx *sql.Tx, spec orchestration.Validate
 	}
 	applied.Idempotent = inserted == 0
 	return applied, nil
+}
+
+// sameAsReadNow reports whether a task stored as stored (its spec_json) is,
+// read as a declaration is read now (a field no longer read cleared), the
+// task of digest: its body then.
+func sameAsReadNow(stored, digest string) ([]byte, bool, error) {
+	var task orchestration.Task
+	if err := json.Unmarshal([]byte(stored), &task); err != nil {
+		return nil, false, nil
+	}
+	task.Execution.Priority = nil
+	body, err := json.Marshal(task)
+	if err != nil {
+		return nil, false, err
+	}
+	sum := sha256.Sum256(body)
+	return body, hex.EncodeToString(sum[:]) == digest, nil
 }
 
 // ReconcileProjectTasks plans the executions of project tasks and submits
@@ -389,7 +424,7 @@ func (s *Store) planProjectTasks(ctx context.Context) error {
 // planned when one is due. What is wrong with the task itself (its
 // declaration makes no execution Kairo runs) blocks it, with why.
 func planProjectTask(ctx context.Context, tx *sql.Tx, task orchestrationTaskRow) error {
-	if task.policyID != "RunToCompletion" || task.policyVersion != 1 {
+	if task.policyID != policyRunToCompletion && task.policyID != policyPersistent || task.policyVersion != 1 {
 		return updateTaskState(ctx, tx, task.taskScopeID, "blocked", map[string]any{"reason": fmt.Sprintf("unsupported journaled policy %s@v%d", task.policyID, task.policyVersion)})
 	}
 	ready, blocked, err := taskDependenciesReady(ctx, tx, task.taskScopeID)
@@ -460,6 +495,11 @@ func planProjectTask(ctx context.Context, tx *sql.Tx, task orchestrationTaskRow)
 			return err
 		}
 		return nil
+	}
+	// A persistent task runs again whenever its execution ended, however
+	// (persistent.go).
+	if task.policyID == policyPersistent {
+		return planPersistentTask(ctx, tx, task, current)
 	}
 	if current.AttemptID == nil {
 		if err := updateTaskState(ctx, tx, task.taskScopeID, "failed", map[string]any{"reason": "execution terminal before attempt", "execution_id": current.ExecutionID, "terminal_cause": current.TerminalCause}); err != nil {
@@ -667,6 +707,7 @@ func planTaskExecutionDecision(ctx context.Context, tx *sql.Tx, task orchestrati
 		return plannedOrchestrationDecision{}, unrunnableTask{"the task's stored execution cannot be read: " + err.Error()}
 	}
 	spec, err := taskExecutionSpec(ScopePath{Project: task.project, Queue: task.queue, Task: task.name}, template, orchestrationClientRequestID(decisionKey), continuation)
+	spec.Persistent = task.policyID == policyPersistent
 	if err != nil {
 		return plannedOrchestrationDecision{}, err
 	}
@@ -809,7 +850,6 @@ func taskExecutionSpec(scope ScopePath, template orchestration.Execution, client
 		Argv:                 template.Argv,
 		CWD:                  template.CWD,
 		ExecutorSelector:     executor,
-		Priority:             template.Priority,
 		Checkpointable:       template.Checkpointable,
 		Preemptible:          template.Preemptible,
 		InputContinuationRef: continuation,

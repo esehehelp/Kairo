@@ -410,7 +410,7 @@ func TestObserveOnlyDaemonGivesAgentsNothingToDo(t *testing.T) {
 	if reservation, err := c.ReserveNext(ctx, "remote-exec"); err != nil || reservation != nil {
 		t.Fatalf("observe-only reserve: %+v %v", reservation, err)
 	}
-	if commands, err := c.EnsurePriorityPreemption(ctx, "remote-exec"); err != nil || len(commands) != 0 {
+	if commands, err := c.EnsureRoom(ctx, "remote-exec"); err != nil || len(commands) != 0 {
 		t.Fatalf("observe-only preemption: %v %v", commands, err)
 	}
 	snap, _ := (&fakeGPU{node: "remote"}).Observe(ctx)

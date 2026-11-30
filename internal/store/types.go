@@ -58,8 +58,8 @@ type DiskRequest struct {
 
 type CapacityRequest struct {
 	CPUMillis int64 `json:"cpu_millis"`
-	// CPUMillisMin is the least of CPUMillis the execution keeps: executions
-	// of no higher priority may be admitted on the rest (planner.go).
+	// CPUMillisMin is the least of CPUMillis the execution keeps: finite
+	// executions may be admitted on the rest (planner.go).
 	CPUMillisMin int64         `json:"cpu_millis_min,omitempty"`
 	RAMBytes     int64         `json:"ram_bytes"`
 	Strength     string        `json:"strength"`
@@ -67,12 +67,14 @@ type CapacityRequest struct {
 }
 
 type ExecutionSpec struct {
-	ClientRequestID      string             `json:"client_request_id"`
-	Scope                ScopePath          `json:"scope"`
-	Argv                 []string           `json:"argv"`
-	CWD                  string             `json:"cwd"`
-	ExecutorSelector     json.RawMessage    `json:"executor_selector"`
-	Priority             int                `json:"priority"`
+	ClientRequestID  string          `json:"client_request_id"`
+	Scope            ScopePath       `json:"scope"`
+	Argv             []string        `json:"argv"`
+	CWD              string          `json:"cwd"`
+	ExecutorSelector json.RawMessage `json:"executor_selector"`
+	// Persistent: the execution of a persistent task (Persistent@v1): it
+	// yields, killed, what a finite execution needs (planner.go).
+	Persistent           bool               `json:"persistent,omitempty"`
 	Checkpointable       bool               `json:"checkpointable"`
 	Preemptible          bool               `json:"preemptible"`
 	InputContinuationRef *string            `json:"input_continuation_ref,omitempty"`
@@ -94,7 +96,7 @@ type ExecutionSpec struct {
 	Ports []Port `json:"ports,omitempty"`
 	// NotBefore: not admitted, and holding nothing, before this time (RFC
 	// 3339 with an offset); StartBy and FinishBy: when it should have started
-	// and ended, which order it within its priority (planner.go). Left out of
+	// and ended, which order it before finite work without one (planner.go). Left out of
 	// the digest when empty.
 	NotBefore string `json:"not_before,omitempty"`
 	StartBy   string `json:"start_by,omitempty"`
@@ -204,7 +206,7 @@ type ExecutionRequest struct {
 	Argv                 []string          `json:"argv"`
 	CWD                  string            `json:"cwd"`
 	ExecutorSelector     json.RawMessage   `json:"executor_selector"`
-	Priority             int               `json:"priority"`
+	Persistent           bool              `json:"persistent,omitempty"`
 	Checkpointable       bool              `json:"checkpointable"`
 	Preemptible          bool              `json:"preemptible"`
 	InputContinuationRef *string           `json:"input_continuation_ref,omitempty"`

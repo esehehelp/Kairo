@@ -24,7 +24,6 @@ argv = ["uv", "run", "project", "train", "--config", "configs/train/model-v1.tom
 image = "uv"
 source = "example-project"
 cwd = "."
-priority = 10
 checkpointable = true
 preemptible = true
 
@@ -58,7 +57,6 @@ argv = ["uv", "run", "project", "export", "--config", "configs/export/model-v1.t
 image = "uv"
 source = "example-project"
 cwd = "."
-priority = 10
 checkpointable = false
 preemptible = false
 
@@ -78,4 +76,35 @@ on_stale_observation = "wait"
 [tasks.execution.capacity]
 cpu_millis = 4000
 ram_bytes = 17179869184
+strength = "admitted"
+
+# A persistent task (Persistent@v1) does not end by itself: Kairo may kill
+# it at any time, for what a finite task needs, and starts it again once
+# there is room. It is never checkpointable, and nothing depends on it.
+[[tasks]]
+name = "serve"
+queue = "serve"
+depends_on = []
+policy = "Persistent@v1"
+
+[tasks.execution]
+schema_version = 2
+argv = ["uv", "run", "project", "serve", "--port", "8080"]
+image = "uv"
+source = "example-project"
+cwd = "."
+
+[[tasks.execution.ports]]
+container = 8080
+
+[tasks.execution.executor]
+labels = { site = "host-a" }
+
+[[tasks.execution.exclusive]]
+kind = "gpu"
+count = 1
+
+[tasks.execution.capacity]
+cpu_millis = 2000
+ram_bytes = 8589934592
 strength = "admitted"

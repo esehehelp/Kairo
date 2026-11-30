@@ -8,7 +8,7 @@ Kairo が持つのは協調の事実です。どの仕事がどの資源を持�
 
 **Kairo が決めること**
 
-- どの仕事を、どのノードの、どの資源で、いつ動かすか（Lease、アドミッション、バックフィル、プリエンプション。[アドミッション制御とプランニング](#アドミッション制御とプランニング)）
+- どの仕事を、どのノードの、どの資源で、いつ動かすか（Lease、アドミッション、バックフィル、永続タスクの kill。[アドミッション制御とプランニング](#アドミッション制御とプランニング)）。目的は、有限時間で終わる全タスクの完了時間の合計を最小にすることです。優先度はありません。資源が足りなければ待たせることはあっても、走っている有限タスクを、待っている仕事のために止めることはしません。
 - 資源を解放してよいか。条件は、その Attempt の全プロセスが消え、その後の観測で資源が未占有であることです。時間の経過だけでは解放しません。
 - データをどこに置き、いつ pack・コピー・エビクション・削除するか（[データストア](#データストア)）
 - デバイス設定（電力制限、クロック）と、熱による GPU の制限（[ハードウェア設定](#ハードウェア設定)）
@@ -19,7 +19,7 @@ Kairo が持つのは協調の事実です。どの仕事がどの資源を持�
 - 仕事が成功したか。終了コード 0 は「終わって資源を返した」以上の意味を持ちません。
 - やり直すか（`kairo task rerun`）、次に何を出すか
 - 止めるか（`kairo task pause`、`kairo task pause --force`）
-- priority の数値（project の事情を Kairo に伝える手段）
+- 仕事が有限か永続か（`policy`。永続タスクは、いつ kill しても、いつ起動し直してもよい仕事です。[永続タスク](#永続タスクpersistentv1)）
 - 何を durable に残すか（`kairo data drop` で手放す）
 
 **どちらもしないこと（対象外）**
@@ -107,7 +107,7 @@ Kairo が持つのは協調の事実です。どの仕事がどの資源を持�
 |---|---|---|---|
 | `orchestration` | ProjectSpec、Task（イミュータブル）、ポリシーによる判断、再実行（rerun） | `orchestration`, `store`（`orchestration`, `task_control`, `task_views`） | [クイックスタートと基本操作](#クイックスタートと基本操作), [CLI からの Task 監視とログ確認](#cli-からの-task-監視とログ確認) |
 | `coordination` | Execution（ワンショット）、Attempt、Lease、Command、スコープゲート（Scope gate）、隔離（quarantine）、強制停止 | `store`（`execution`, `scheduler`, `worker`, `scopes`, `quarantine`, `forcestop`）, `store/selectors`（Executor セレクタの照合）, `execution` | [コーディネーションモデル](#コーディネーションモデル) |
-| `planning` | 環境全体に対する 1 回のパスでの処理: 配置、バックフィル、プリエンプション、実行時間の推定、アドミッション計上 | `store`（`planner`, `preemption`, `estimate`） | [アドミッション制御とプランニング](#アドミッション制御とプランニング), [実行時間の推定](#実行時間の推定) |
+| `planning` | 環境全体に対する 1 回のパスでの処理: 配置、バックフィル、空きを作る処理（永続タスクの kill、ベンチの中断）、実行時間の推定、アドミッション計上 | `store`（`planner`, `room`, `estimate`, `persistent`） | [アドミッション制御とプランニング](#アドミッション制御とプランニング), [実行時間の推定](#実行時間の推定) |
 | `execution` | Executor のバックエンドを通じた起動（ランタイムのコンテナ内: `executor/backend.go`、`executor/oci.go`）、shim と引き継ぎ（adoption）、コンファインメント（Confinement）、強制停止、静止（quiescence）、使用量計測、観測 | `executor`, `processidentity`, `provider`, `agentclient` | [エージェント再起動と引き継ぎ](#エージェント再起動と引き継ぎ), [コンテナ実行](#コンテナ実行), [強制停止](#強制停止) |
 | `data` | ストア（store）、`scratch`・`output`・`cache` ディレクトリ、データオブジェクト・pack・コピー・レプリカ、インポート・Run スナップショット・チェックポイント・時系列データ、フェッチ・エビクション・リードバック（read-back）・インベントリ | `store/data`（`packs`, `copies`, `replicas`, `deletions`, `imports`, `inputs`, `placements`, `evictions`, `caches`, `temporal`, `regenerate`, `transfer`, `runsnapshots`, `checkpoints`, `inventory_durable`, `scrub`, `shed`, `lifecycle`）, `store`（`outputhome`、`data_plan`: プランナーとオーケストレーションが data に問い合わせる部分、`control_snapshot`）, `executor`（ストアワーカー `storeworker.go`: `datastore`, `pack`, `transfer`, `fetch`, `retire`, `evict`, `inventory`, `storefs`）, `machine`, `datainput` | [データストア](#データストア), [自己バックアップ](#自己バックアップ) |
 | `loader` | ストリーム: raw データの取得と照合、決まった順番（混合・シャッフル・rank への分割）、stage、ソケットでの受け渡し、位置 | `loader` | [Loader（ストリーム）](#loaderストリーム) |
@@ -223,6 +223,17 @@ Task の `depends_on`（およびそれに伴う `task = "T"` 入力）には、
 #### タスクポリシーと実行先指定・`[defaults]`
 
 初期ポリシーである `RunToCompletion@v1` は、すべての依存先 Task が成功するのを待って Task の初回 Execution を投入し、「終了コード 0」「Attempt の静止（quiescence）」「Lease の解放」のすべてが揃った時点で初めて Task を成功とみなします。チェックポイント付きの協調的中断（cooperative suspend）で不透明な継続（continuation）が返された場合は、次のイミュータブルな Execution を作成します。Attempt の識別情報が失われた場合は Task がブロック状態となります（後述の `continue_after_loss` が宣言されている場合を除く）。また、依存先 Task が成功しなかった場合、後続 Task はすべてブロック状態となります。
+
+#### 永続タスク（`Persistent@v1`）
+
+終わらない仕事（推論サーバーなど）は、`policy = "Persistent@v1"` で宣言します。Kairo が最小にするのは有限時間で終わるタスクの完了時間なので、永続タスクはその外にあり、有限タスクの邪魔をしません。永続タスクは、いつ kill しても、いつ起動し直してもよい仕事として扱います。
+
+- **譲る**: 有限の Execution が、永続の Execution の持つ GPU・RAM・ホストのポートを必要とし、ほかに置ける場所がなければ、Kairo はその永続の Execution を kill します（[配置・バックフィル・空きを作る処理](#配置バックフィル空きを作る処理)）。Executor がプロセスツリーを止めます（graceful stop の 10 秒後に残りを kill）。永続の Execution の CPU は、有限の Execution から見ると空いているものとして数えます。
+- **起動し直す**: Execution が終わったら、理由（空きを作るための kill、隔離、ロスト、自分での終了）にかかわらず、資源が解放されしだい Task は次の Execution を投入します（オーケストレーション理由 `persistent_restart`）。起動して 10 分以内に自分で終わることが続く場合は、30 秒から倍々に、最長 30 分まで間を空けます。Kairo が kill した分は数えません。
+- **止める**: `kairo task pause` は、走っている永続の Execution を kill します（suspend は待ちません）。次の Execution はゲートが開くまで待ちます。`kairo task pause --force` で止めた Task は `stopped` になり、起動し直しません（`kairo task rerun` で再開します）。
+- **持ち主の使用とメモリ不足**: 持ち主の使用（[所有者の使用](#所有者の使用owner-use)）とメモリ不足では、checkpoint できる仕事より先に永続の Execution を kill します。
+- **並び順**: 待っている永続の Execution は、すべての有限の Execution の後に、投入順で並びます。実行時間の推定は使わず、ほかの Execution のために確保された資源は使いません。
+- **宣言できないもの**: `checkpointable`・`preemptible`・`continue_after_loss`（suspend しないため）、`start_by`・`finish_by`・`regenerable`（終わらないため）、Gang。永続タスクに依存する Task も宣言できません（成功しないため）。
 
 宣言フォーマットの詳細は `examples/project-spec.toml` を参照してください。`[tasks.execution.executor]` には `labels` のほか `node` を指定でき、指定するとそのノード上の Executor のみが Task を引き受けます。また、`[[tasks.execution.exclusive]]` には `device`（UUID による単一 GPU 指定、`count = 1`）を指定できます（`kairo hardware bench` の Task と同様の仕組みです）。
 
@@ -389,16 +400,16 @@ Kairo が使うマシンには持ち主がいます（デスクトップの GPU 
   - **観測しないもの**: GPU と CPU の持ち主の使用は観測しません。譲るのは、手動（`kairo node owner-use`）で伝えたときだけです。
   - **RAM の下限は残します**: 仕事が RAM を使い切ると、マシンごと（その仕事も一緒に）落ちるからです。持ち主がキーボードの前にいても、いないときの下限を使います。
   - **残る claim**: Kairo の外のプロセスが GPU のメモリを持っていることを示す claim（`external_process`、`unattributed_activity`）は残ります。それらは持ち主への遠慮ではなく、置いた仕事がメモリ不足で落ちないためのものです。
-- **譲り方**: 持ち主の使用がある資源には、新しい仕事を置きません（待機理由 `owner_use`。CPU か RAM なら、そのノードに置きません）。今使われている（手動のもの、または 90 秒以内に観測されたもの）間は、その資源を持つ仕事のうち checkpoint できるもの（`checkpointable` かつ `preemptible`）にサスペンドを送ります（origin `owner_use`）。
+- **譲り方**: 持ち主の使用がある資源には、新しい仕事を置きません（待機理由 `owner_use`。CPU か RAM なら、そのノードに置きません）。今使われている（手動のもの、または 90 秒以内に観測されたもの）間は、その資源を持つ仕事のうち、永続の Execution を kill し（[永続タスク](#永続タスクpersistentv1)）、checkpoint できるもの（`checkpointable` かつ `preemptible`）にサスペンドを送ります（origin `owner_use`）。
   - GPU は、その GPU を持つ仕事すべて。
-  - 観測された CPU の使用は、CPU を最も多く持つ仕事から 1 つずつ（前のサスペンドが終わってから、使用がまだ続いていれば次）。手動の CPU と RAM は、それを持つ仕事すべて。
+  - 観測された CPU の使用は、1 つずつ（前の仕事が終わってから、使用がまだ続いていれば次）。永続の Execution が先で、その次が CPU を最も多く持つ仕事です。手動の CPU と RAM は、それを持つ仕事すべて。
   - 続き（continuation）は、ほかのノードへ移るか（[Run の output ディレクトリと配置](#run-の-output-ディレクトリと配置)）、その資源が空くのを待ちます。
   - checkpoint できない仕事は最後まで走ります（issue #44）。
 - **戻り方**: 観測された使用は、最後に観測されてから 10 分たつと終わります（ゲームのメニューやビルドの合間ですぐ戻らないため）。
 - **RAM の下限**: 持ち主のために、RAM の一部を空けておきます。下限は `ram_free_mib`（既定は 2 GiB とメモリの 5% の大きい方。持ち主がいるときは `ram_free_mib_present`）です。
   - provider は RAM の観測に、そのときの下限を添えます（evidence の `floor_bytes`）。
   - **新しい仕事**: アドミッションは、観測された空きからこの下限を引いた分だけを空きとして数えます。置けばノードが下限を割る仕事は `insufficient_ram` で待ちます（理由に「kept free on the node」と出ます）。予約の側（総量から予約を引いた分）には下限を引かないので、予約で埋まっているノードで置ける量は変わりません。
-  - **メモリ不足（memory pressure）**: それでも使える量が下限を割ることがあります（仕事が予約より大きく育つ、持ち主のアプリやカーネルの漏れが RAM を取る、など）。そのとき provider は、割り始めた時刻を観測に添えます（evidence の `under_floor_since`）。割った状態が 30 秒続くと、デーモンはそのノードの仕事のうち checkpoint できるものを、RAM を最も多く持つものから 1 つずつサスペンドします（origin `memory_pressure`）。次を止めるのは、前に止めた仕事が終わり、その後の観測でもまだ下限を割っているときだけです（返した RAM がまだ観測に表れていないうちに、止めすぎないため）。原因が何であれ、Kairo が返せるのは自分の仕事の分だけだからです。持ち主の使用の claim は付けず、10 分の保持もないので、空きが戻ればアドミッションの勘定どおりにまた置かれます。
+  - **メモリ不足（memory pressure）**: それでも使える量が下限を割ることがあります（仕事が予約より大きく育つ、持ち主のアプリやカーネルの漏れが RAM を取る、など）。そのとき provider は、割り始めた時刻を観測に添えます（evidence の `under_floor_since`）。割った状態が 30 秒続くと、デーモンはそのノードの仕事を 1 つずつ止めます。永続の Execution を先に kill し、その次に checkpoint できるものを RAM を最も多く持つものからサスペンドします（origin `memory_pressure`）。次を止めるのは、前に止めた仕事が終わり、その後の観測でもまだ下限を割っているときだけです（返した RAM がまだ観測に表れていないうちに、止めすぎないため）。原因が何であれ、Kairo が返せるのは自分の仕事の分だけだからです。持ち主の使用の claim は付けず、10 分の保持もないので、空きが戻ればアドミッションの勘定どおりにまた置かれます。
 
 ## CLI からの Task 監視とログ確認
 
@@ -742,7 +753,7 @@ Provider が GPU 上で観測したコンピュートプロセス（`nvidia-smi 
 
 この判定が成り立つのは、Attempt が `running` または `quiescing` 状態であり、かつ登録済みプロセスが生存している間だけです。登録済みプロセスより長く生き残った子孫プロセスは再び占有（claim）とみなされ、それが稼働している間は Lease も解放されません。
 
-Lease 保持者に紐づけられないプロセス（別 Attempt のプロセス、親プロセスがすでに終了しているプロセス、環境変数を読み取れないプロセスなど）は占有（claim）のまま残ります。占有が存在する GPU は、プリエンプションを行う Execution にも割り当てられません。
+Lease 保持者に紐づけられないプロセス（別 Attempt のプロセス、親プロセスがすでに終了しているプロセス、環境変数を読み取れないプロセスなど）は占有（claim）のまま残ります。占有が存在する GPU は、空きを作った後の Execution にも割り当てられません。
 
 ### エージェント再起動と引き継ぎ
 
@@ -770,20 +781,21 @@ Attempt のランチャーは shim です。これは Executor の `kairo` バ�
 
 待機中のどの Execution をどこで実行するかは、環境全体を対象とした単一のプランニングパスによって決定されます。このパスでは、スコープゲートが `open` なすべての待機中 Execution、直近 1 分以内にポーリングした（またはまだポーリングしていない）Executor を持つすべてのノード、およびすべての Lease と占有（claim）を考慮します。
 
-各 Executor からの予約（reserve）およびプリエンプションの呼び出しはすべて同じプランニングパスを実行します。選択を行うのは最初にポーリングした Executor ではなくこのプランニングパスであり、別ノードに配置決定された Execution はそのノードの Executor を待ちます（待機理由 `awaiting_executor`）。待機中の Execution がなく、かつクリアすべき待機理由も残っていない場合、ポーリングはプランニングパスを実行しません（ロックなしの読み取りで判定します）。ただし、ディスクウォーターマークのアラートを最新に保つため、10 秒に 1 回だけはパスを実行します。
+各 Executor からの予約（reserve）および空きを作る処理の呼び出しはすべて同じプランニングパスを実行します。選択を行うのは最初にポーリングした Executor ではなくこのプランニングパスであり、別ノードに配置決定された Execution はそのノードの Executor を待ちます（待機理由 `awaiting_executor`）。待機中の Execution がなく、かつクリアすべき待機理由も残っていない場合、ポーリングはプランニングパスを実行しません（ロックなしの読み取りで判定します）。ただし、ディスクウォーターマークのアラートを最新に保つため、10 秒に 1 回だけはパスを実行します。
 
 同一ノード上の複数 Executor はそのノードのリソースを共有するため、ラベル条件に一致する Executor であればどれでも、そのノードに配置された Execution を引き受けることができます。
 
-#### 優先順位と時刻制約
+#### 並び順と時刻制約
 
-- **優先順位（Order）**: `priority` が高いものを優先します。同じ `priority` 内では以下の順に優先されます。
-  1. `start_by` または `finish_by` を持つ Execution が先となり、最も早く開始する必要があるものを優先する（`start_by` と、「`finish_by` から推定実行時間を引いた時刻」のうち早い方）。
-  2. 環境全体の GPU・CPU・RAM それぞれに対するプロジェクトの占有率のうち、最大となっている割合が最も小さいプロジェクト。
-  3. 投入時刻（submission）が早いもの。
+- **並び順（Order）**: 優先度はありません。Kairo は、有限時間で終わる Execution の完了時間の合計が小さくなるように並べます（issue #57）。
+  1. 有限の Execution が先です。その後にハードウェアベンチマーク、最後に永続の Execution（[永続タスク](#永続タスクpersistentv1)、投入順）が並びます。
+  2. 有限の Execution の中では、`start_by` または `finish_by` を持つものが先となり、最も早く開始する必要があるものを優先します（`start_by` と、「`finish_by` から推定実行時間を引いた時刻」のうち早い方）。
+  3. その次は、「投入時刻 + 推定実行時間の残り」が早いものです（[実行時間の推定](#実行時間の推定)。推定がなければ 1 時間とみなします）。同時に投入された仕事は短いものから走り、これが完了時間の合計を最小にする順番です。また、後から投入された仕事の値は必ずその投入時刻より後になるので、長い仕事が後から来た仕事に抜かされ続けるのは、自分の実行時間ぶんまでです。
+  4. 投入時刻（submission）が早いもの。
 - **開始・完了時刻制約（`not_before` / `start_by` / `finish_by`）**: `[tasks.execution]`（または Execution マニフェスト）で指定する `not_before`、`start_by`、`finish_by` は、タイムゾーンオフセット付きの時刻です。TOML の date-time（例: `not_before = 2026-11-08T06:50:00+09:00`）または同じ形式の文字列で指定します。デーモンと CLI が異なるタイムゾーンにある可能性があるため、オフセットのない時刻は拒否されます。
   - `not_before` に達する前はアドミッションされず、リソースも予約しません（待機理由 `not_before`）。
-  - `not_before` の 2 時間前からは、バックフィルと同様に、その時点までに収まるノード（それまでに終了予定の Lease が解放された後に収まるノード）上で、`not_before`（またはそのノードで実行中のジョブの終了予定がそれより遅い場合はその時刻）以降の必要リソースを確保（hold）します。その時刻までは、それまでに終了する見込みのジョブだけがそのリソースを使用できます。したがって、より高い優先度のジョブが先に来たり、実行時間推定のないジョブがすでにそこで動いていたりしない限り、予定どおりに開始されます。この事前確保（hold）のためだけに他のジョブがサスペンドされることはありません。
-  - `start_by` と `finish_by` は、それぞれ開始すべき時刻と完了すべき時刻を表します。優先順位付け以外では表示のみに使われ、待機がこれらを過ぎている場合や（推定実行時間から）間に合わない見込みの場合はその旨が表示されます。12 時間以上過去になったもの（数日後の再実行など）は無視されます。いずれのためにも他ジョブがサスペンド・停止されることはなく、プリエンプションの判断はあくまで `priority` に委ねられます。
+  - `not_before` の 2 時間前からは、バックフィルと同様に、その時点までに収まるノード（それまでに終了予定の Lease が解放された後に収まるノード）上で、`not_before`（またはそのノードで実行中のジョブの終了予定がそれより遅い場合はその時刻）以降の必要リソースを確保（hold）します。その時刻までは、それまでに終了する見込みのジョブだけがそのリソースを使用できます。したがって、より先に並ぶジョブが来たり、実行時間推定のないジョブがすでにそこで動いていたりしない限り、予定どおりに開始されます。この事前確保（hold）のためだけに他のジョブが止められることはありません。
+  - `start_by` と `finish_by` は、それぞれ開始すべき時刻と完了すべき時刻を表します。優先順位付け以外では表示のみに使われ、待機がこれらを過ぎている場合や（推定実行時間から）間に合わない見込みの場合はその旨が表示されます。12 時間以上過去になったもの（数日後の再実行など）は無視されます。いずれのためにも他ジョブが止められることはありません。
   - 継続（continuation）は Task の `not_before` と `finish_by` を引き継ぎますが、`start_by` は引き継ぎません（すでに開始済みであるため）。`task show` ではこれら 3 つが `times:` の下に表示されます。
 
 #### 入力データ（`inputs`）
@@ -838,7 +850,7 @@ Attempt のランチャーは shim です。これは Executor の `kairo` バ�
 - **GPU**: Incus に渡す NVIDIA のデバイスは、そのユーザーが開けるよう `0666` にします。
 - 実行時に root を前提とするイメージ（実行中の `pip install` でイメージに書くなど）は動きません。
 
-#### 配置・バックフィル・プリエンプション
+#### 配置・バックフィル・空きを作る処理
 
 - **配置（Placement）**: Execution が収まるノードのうち、配置後に残る空き GPU 数が最も少ないノードを選びます（これにより CPU ジョブは GPU ノードを避け、GPU ジョブは可能な限り少数のノードへ集約されます）。同数の場合は空き CPU が最も多いノードを選びます。
 - **バックフィル（Backfill）**: 現時点でどのノードにも収まらない Execution は、障害となっている Lease 群が終了した際に実行される見込みのノード上で、すでに利用可能なリソースを「開始予定時刻」（必要な数の Lease が終了すると見込まれる時刻。[実行時間の推定](#実行時間の推定)参照）以降について確保（hold）します。
@@ -846,12 +858,13 @@ Attempt のランチャーは shim です。これは Executor の `kairo` バ�
   - 自身に実行時間の推定値がない Execution や、開始予定時刻を推定できない先行 Execution（妨げとなっている Lease に推定値がない場合）によって確保されているリソースについては、バックフィル実行されません。
   - 待機理由には開始予定時刻が表示されます。
   - 自然終了しない要因で阻まれている場合は確保（hold）を行いません。該当するのは、Kairo 以外が起動した GPU 上のプロセス、プロセスで説明できないアクティビティ、古い観測結果（`stale_observation`）、ノード容量の絶対的不足、ディスクウォーターマーク超過です。
-- **プリエンプション（Preemption）**: どのノードにも収まらない Execution（優先度は問わず）は、自身より低い優先度を持ち、`checkpointable` かつ `preemptible` であり、かつ自身の配置を妨げている GPU または RAM を保持している Execution を、必要最小限の数だけサスペンドできます。対象の選定順は次のとおりです。
-  1. すでにサスペンド処理中のもの
-  2. 優先度が最も低いもの
-  4. 開始時刻が最も新しいもの
+- **空きを作る処理（Room）**: 走っている有限の Execution は、待っている Execution のために止めません（checkpoint できるものも含めて）。どのノードにも収まらない有限の Execution が止められるのは、自身の配置を妨げている GPU・RAM・ホストのポートを保持している次のものだけで、必要最小限の数を選びます（`store/room.go`）。
+  - 永続の Execution（[永続タスク](#永続タスクpersistentv1)）: kill します。Executor は、隔離による終了と同じ手順でプロセスツリーを止めます（`yield_terminations`）。
+  - ハードウェアベンチマーク（[ベンチマーク実行](#ベンチマーク実行)）: 次の計測点でサスペンドさせます（origin `yield`）。ベンチマークどうしでは止めません。
 
-  CPU やディスクの不足は待機対象であり、他ジョブをサスペンドする理由にはなりません。また、候補すべてをサスペンドしてもなお空きが足りない場合（GPU は空くが他ジョブが保持する RAM が足りない場合など）は 1 つもサスペンドせず待機し、候補が保持しているリソースではなくサスペンドしてもなお不足するリソースを待機理由として示します（例: `insufficient_ram: host-a: 28.0 GiB ram needed, 24.0 GiB free even were infer/serve-r3 (priority -100) suspended, so none is suspended for it; and host-a: 1 GPU(s) needed, 0 usable; leased by infer/serve-r3 (priority -100)`）。
+  選定順は、すでに止める途中のもの、ベンチマーク（続きから再開できるため）、Gang でないもの、開始時刻が最も新しいもの、の順です。永続の Execution は何も止めません。
+
+  CPU やディスクの不足は待機対象であり、何かを止める理由にはなりません（永続の Execution の CPU は、有限の Execution からは空いているものとして数えます）。また、候補すべてを止めてもなお空きが足りない場合（GPU は空くが有限の仕事が保持する RAM が足りない場合など）は 1 つも止めずに待機し、候補が保持しているリソースではなく止めてもなお不足するリソースを待機理由として示します（例: `insufficient_ram: host-a: 28.0 GiB ram needed, 24.0 GiB free even without infer/serve-r3 (persistent), so none is stopped for it; and host-a: 1 GPU(s) needed, 0 usable; leased by infer/serve-r3 (persistent)`）。
 
 #### Run の output ディレクトリと配置
 
@@ -876,16 +889,16 @@ Run の output ディレクトリ（[`output` ディレクトリ](#output-ディ
     - これにより、過大に宣言されたメモリ（実際には 300 MiB しか使わないジョブに 8 GiB を宣言した場合など）で使われない分を抱え込み続けるのを防ぎつつ、実際に大きく使うジョブ（10.7 GiB 使った実績に対して 16 GiB を宣言した場合など）は引き続き全額計上されます。サンプリング間隔は 15 秒であり、1.5 倍 + 512 MiB の余裕（headroom）はこの間隔での増加に備えるためのものです。
   - **Disk**: 観測された空き容量から、その上の全予約を差し引いた値です。書き込みバイト数はディスク上に実際に残る容量を過大評価するため（書き換えられたチェックポイントが二重計上されるなど）、書き込み量によって予約額が減らされることはありません。ディスク要求は、自身の `min_free_after_bytes` とディスクウォーターマークの双方の空き容量を確保し、さらにその上に、そのファイルシステムの「書き込みの余裕」（下記）を残します。
 - **書き込みの余裕（growth）**: 走っている Attempt は、出力・チェックポイント・stream の順序状態・ログを、断りなくそのファイルシステムに書き込みます（issue #48、#54: fetch や別の Task がその分を取ると、次の書き込みが ENOSPC になります）。Kairo は、ファイルシステムの空き容量が直近 1 時間でいちばん大きく減った量（ある時点の空きから、その後の最小の空きまで。`resource_history` の 30 秒ごとのサンプルから求めます）を、そこで走っているものが 1 時間に書く量とみなして空けておきます。ディスク要求のアドミッション、volatile store への fetch・pack（下限は `reserve_free_bytes`（最低 1 GiB）にこの量を足したもの。デーモンが指示の `leave_free` で Executor に渡します）、volatile store のエビクションの目標（下記）の 3 か所で使います。待機理由 `insufficient_disk` のメッセージには、この量が「kept free for what runs there」として出ます。
-- **弾性 CPU（Elastic CPU）**: `[capacity]`（Task では `[tasks.execution.capacity]`）配下の `cpu_millis_min`（上限は `cpu_millis`）は、Execution が最低限維持する CPU 量です。予約 CPU の残余分は同等以上の優先度を持つ Execution に貸し出され、元のジョブを停止させずに横に並走させて処理速度を落とすだけで共存できます（例: `cpu_millis = 16000`、`cpu_millis_min = 4000` で宣言されたサーバは、同等以上の優先度の評価ジョブに対して 12 CPU 分を貸し出して並走を許容します）。より低い優先度の Execution には一切貸し出しません。
+- **弾性 CPU（Elastic CPU）**: `[capacity]`（Task では `[tasks.execution.capacity]`）配下の `cpu_millis_min`（上限は `cpu_millis`）は、Execution が最低限維持する CPU 量です。有限の Execution の予約 CPU の残余分は有限の Execution に貸し出され、元のジョブを停止させずに横に並走させて処理速度を落とすだけで共存できます（例: `cpu_millis = 16000`、`cpu_millis_min = 4000` で宣言されたジョブは、評価ジョブに対して 12 CPU 分を貸し出して並走を許容します）。永続の Execution には貸し出しません。永続の Execution の CPU は、有限の Execution にはすべて、永続の Execution には `cpu_millis_min` を超える分が貸し出されます。
 - **ディスクウォーターマーク（Disk watermark）**: デーモン設定の `[scheduler] disk_min_free_bytes`（デフォルトは 5 GiB、かつファイルシステム容量の最大 5%。`0` で無効化）を下回る登録済みファイルシステムを持つノードは、空き容量が確保されるまで新規アドミッションを一切受け付けません。該当するファイルシステムはそれぞれ `node_alerts` に記録され、イベント `disk_low_watermark` および `disk_watermark_cleared` で通知されます（同じ設定ファイルの `[data]` では durable コピーのリードバック方式を設定します。[データストア](#データストア)参照）。
 
 #### 待機理由とコード一覧
 
-待機中のすべての Execution について最新の待機理由が保持されます。`task show` では `waiting:` の下に詳細が表示され（例: `gpu_leased: host-a: 1 GPU(s) of >= 11.0 GiB needed, 0 usable; leased by infer/serve-r3 (priority -100)`）、`task list` ではそのコードが NOTE に付加されます（例: `execution waiting: insufficient_ram`）。
+待機中のすべての Execution について最新の待機理由が保持されます。`task show` では `waiting:` の下に詳細が表示され（例: `gpu_leased: host-a: 1 GPU(s) of >= 11.0 GiB needed, 0 usable; leased by infer/serve-r3 (persistent) (being killed)`）、`task list` ではそのコードが NOTE に付加されます（例: `execution waiting: insufficient_ram`）。
 
 待機理由コードは以下のとおりです。
 
-`no_executor` / `no_fabric` / `fabric_partitioned` / `fabric_unmeasured` / `fabric_links_short` / `not_before` / `inputs_not_ready` / `store_moving` / `port_in_use` / `output_moving` / `output_elsewhere` / `output_unavailable` / `owner_use` / `awaiting_executor` / `gpu_leased` / `held_for_higher_priority` / `gpu_memory_low` / `insufficient_gpu` / `insufficient_cpu` / `insufficient_ram` / `insufficient_disk` / `external_claim` / `unattributed_activity` / `stale_observation` / `disk_low_watermark` / `preempting`
+`no_executor` / `no_fabric` / `fabric_partitioned` / `fabric_unmeasured` / `fabric_links_short` / `not_before` / `inputs_not_ready` / `store_moving` / `port_in_use` / `output_moving` / `output_elsewhere` / `output_unavailable` / `owner_use` / `awaiting_executor` / `gpu_leased` / `held_for_earlier` / `gpu_memory_low` / `insufficient_gpu` / `insufficient_cpu` / `insufficient_ram` / `insufficient_disk` / `external_claim` / `unattributed_activity` / `stale_observation` / `disk_low_watermark`
 
 ### 実行時間の推定
 
@@ -947,7 +960,7 @@ Attempt の標準出力（stdout）と標準エラー出力（stderr）は、Exe
 
 ### 進捗の履歴
 
-Attempt がハートビートで報告する進捗（SDK の `ProgressEnvelope`: `unit`、`current`、`total`、`message`、`detail` など）は、最新のものが `attempts.progress_json` を上書きするだけでなく、`attempt_progress` テーブルにも時系列で残ります。実行が終わったあとでも、その Run がどのデバイスでいつどれだけの速さで進んだか（起動直後のコンパイル、オーナー使用中の減速、データ待ち、プリエンプト前後など）を読み返せるようにするためです。実行時間の推定やプランナーの学習データになります。
+Attempt がハートビートで報告する進捗（SDK の `ProgressEnvelope`: `unit`、`current`、`total`、`message`、`detail` など）は、最新のものが `attempts.progress_json` を上書きするだけでなく、`attempt_progress` テーブルにも時系列で残ります。実行が終わったあとでも、その Run がどのデバイスでいつどれだけの速さで進んだか（起動直後のコンパイル、オーナー使用中の減速、データ待ち、中断の前後など）を読み返せるようにするためです。実行時間の推定やプランナーの学習データになります。
 
 - **残す間隔**: Attempt ごとに、最初の報告、`current` が動いている間は 30 秒に 1 件、動いていない間は 5 分に 1 件、`unit` か `total` が変わったとき（段階の切り替わり）は間隔にかかわらず残します。空の報告は残しません。
 - **列**: `attempt_id`、`observed_at`（デーモンが受けた時刻）、`unit`、`current`、`total`、`message`（それぞれ型が合わなければ空）、`progress_json`（報告されたそのまま）。
@@ -1011,7 +1024,7 @@ GPU を別ノードへ移動するには、新しいノードにその GPU を�
 - 各ノードは自身専用の行（row）を登録します（最初のノードは Provider の ID、それ以外のノードは `<id>@<node>`）。
 - そのデバイスのいずれかの行に対する Lease は他の行を排他します。スケジューリング、アドミッションチェック、Lease 解放、`resource status` は、そのデバイスのすべての行の Lease および claim を合算して扱います。
 - Provider は他コンテナ内のプロセスを見ることができないため、あるノードの行が Lease されている間、他ノードが報告するプロセス不明のアクティビティ（`unattributed_activity`）の claim は Lease 保有者の処理とみなされ記録されません。一方、Lease 保有者自身の Provider は帰属不能なアクティビティを引き続き報告し、他ノード側で実際に観測できたプロセスについては Lease 保有者自身の処理でない限り `external_process` claim として維持されます（[コーディネーションモデル](#コーディネーションモデル) を参照）。
-- 優先度プリエンプションは、他ノードの行を通じてそのデバイスを保持している低優先度の victim にも適用されます。
+- 空きを作るための kill は、他ノードの行を通じてそのデバイスを保持している永続の Execution にも及びます。
 - あるノードの行にアクティブな Lease がある場合、`apply` はその GPU からそのノードを外す変更を拒否します。共有 GPU の変更における `from` / `to` には対象ノードがカンマ区切りで列挙されます。
 - コンテナはホストの RAM と CPU も共有しますが、Kairo はこれらをノード単位で管理するため、各コンテナのメモリ上限はホストの実メモリ内に収めてください。
 
@@ -1955,7 +1968,7 @@ GPU クロック、電力上限、プロセッサ設定の変更には、デー�
 
 `kairo node quarantine --reason ... <NODE_ID>`（または `--all`）を実行すると、`kairo node release <NODE_ID>`（または `--all`）で解除されるまで、対象ノード（または全ノード）上のすべてのジョブが停止されます。
 
-- 対象ノードの Executor は新たなリソース予約を行わず、優先度に基づくプリエンプションも発生させません。
+- 対象ノードの Executor は新たなリソース予約を行わず、空きを作るための kill や中断も発生させません。
 - 実行中のチェックポイント対応 Attempt には `suspend` Command（起点 `node_quarantine`）が送信され、後日チェックポイントから継続実行されます。
 - それ以外の実行中 Attempt は、ランチャーおよび子孫プロセスを含めて Executor によって強制終了され（Windows は `taskkill /T /F`、Linux は Attempt のプロセスグループへの `SIGTERM` の後に `SIGKILL`）、Task は失敗扱いではなく最初から再実行されます（オーケストレーション理由 `quarantine_restart`）。
 
@@ -2223,7 +2236,7 @@ Rust の停止シグナルの処理（feature `signals`、`install_stop_handlers
 
 ### プロジェクト管理の低レベルコントローラポリシー
 
-Execution API へ直接投入するプロジェクトでも、`ResumeAfterKairoPreemption` をオプトインで利用できます。ポリシースナップショットと正規化された投入内容（canonical submission）は、最初の API 呼び出しの前にプロジェクト側のコントローラジャーナルへ書き込まれます。投入内容には、ダイジェスト（`@sha256:` と 64 桁の 16 進数）で終わる `image` と、イメージの中の絶対パスの `cwd` が要ります。この 2 つがないもの、または形が違うものは、ジャーナルに書く前に拒否します。参照のそれ以外の部分はデーモンが確かめます。
+Execution API へ直接投入するプロジェクトでも、`ResumeAfterKairoPreemption` をオプトインで利用できます。ただし、Kairo は有限の仕事を待っている仕事のために止めなくなったため（issue #57）、このポリシーが発動する `priority_preemption` Command は今は作られません。ポリシースナップショットと正規化された投入内容（canonical submission）は、最初の API 呼び出しの前にプロジェクト側のコントローラジャーナルへ書き込まれます。投入内容には、ダイジェスト（`@sha256:` と 64 桁の 16 進数）で終わる `image` と、イメージの中の絶対パスの `cwd` が要ります。この 2 つがないもの、または形が違うものは、ジャーナルに書く前に拒否します。参照のそれ以外の部分はデーモンが確かめます。
 
 ```python
 from kairo_sdk import ControllerJournal, KairoControllerClient, ProjectController
@@ -2258,7 +2271,7 @@ controller.run_forever()
 1. 既存の LLM 事前学習（pretrain）を `observe_only`（観測専用モード）で検査しても、Lease が作成されないこと。
 2. 1 GPU ジョブが `run -> suspend -> checkpointed -> process exit -> quiesced -> lease release` の遷移を完了でき、その後、明示的に選択された Task ポリシーによって再開用の不変 Execution を投入できること。
 3. どの状態遷移のタイミングでデーモンまたはプロセスに障害が発生しても、GPU の重複所有や、応答済み継続（acknowledged continuation）の喪失が起きないこと。
-4. プロジェクトが選択した短時間・高優先度の Execution によって協調的プリエンプション（cooperative preemption）を発動できること。オーケストレーション対象のジョブを再開するかどうかはバージョン管理された Task ポリシーが決定し、Execution API を直接利用するユーザーにはプロジェクト管理コントローラの選択肢が残されていること。
+4. 協調的中断（cooperative suspend）の後、オーケストレーション対象のジョブを再開するかどうかはバージョン管理された Task ポリシーが決定し、Execution API を直接利用するユーザーにはプロジェクト管理コントローラの選択肢が残されていること。
 5. 同一 Command が再送されても、チェックポイントの公開処理が破損しないこと。
 6. 静的な Task DAG では、すべての依存先が成功した後にのみ対象ノード（Task）が投入され、リプレイを行っても 1 つのポリシー判定に対して重複した Execution が作成されないこと。
 7. 複数ノードの DDP（[Gang](#gang)）は、メンバーの Execution をまとめて（all-or-nothing で）確保し、すべてのメンバーが互いに届いてから起動し、1 つが失敗したら残りも止めること。
@@ -2271,7 +2284,7 @@ controller.run_forever()
 
 `kairo hardware bench HOST DEVICE [--kinds K,...] [--node NODE] [--dry-run]`（admin 権限）は、設定値のグリッド（grid）上の各設定において、デバイスがどの程度の性能を発揮し、どれだけの電力量（energy）を消費するかを計測します。`DEVICE` には、GPU の UUID、`cpu`、`disk:FILESYSTEM`（ホストに属するいずれかのノード上の filesystem Provider のパス）、または `net:NODE`（ホスト側のノードから `NODE` へのネットワーク）を指定します。
 
-ベンチマーク実行（bench run）は、Kairo 管理下のプロジェクト `kairo`、キュー `hardware-bench` に属する通常の Task として実行されます。Task 名は実行 ID にちなんだもの（`kairo task show kairo hardware-bench bnc_...`）となり、`project apply` で宣言した場合と同じ形式（`RunToCompletion@v1`、最初の Execution が即座に投入される）で宣言されます。優先度は `-1000000`、チェックポイント可能かつプリエンプション可能であるため、他のすべての Execution の完了を待ち、他の Execution をプリエンプトすることはありません。また、対象デバイスを単独で占有し、そのデバイスを必要とする別のジョブが到着すれば中断（suspend）されます（後述の「[中断と再開](#中断と再開)」を参照）。
+ベンチマーク実行（bench run）は、Kairo 管理下のプロジェクト `kairo`、キュー `hardware-bench` に属する通常の Task として実行されます。Task 名は実行 ID にちなんだもの（`kairo task show kairo hardware-bench bnc_...`）となり、`project apply` で宣言した場合と同じ形式（`RunToCompletion@v1`、最初の Execution が即座に投入される）で宣言されます。ほかのすべての有限の Execution の後に並び（その後ろは永続の Execution だけです）、有限の Execution を止めることはありません。チェックポイント可能かつ `preemptible` で、対象デバイスを単独で占有し、そのデバイスを必要とする有限のジョブが到着すれば中断（suspend、origin `yield`）されます（後述の「[中断と再開](#中断と再開)」を参照）。
 
 | デバイス | Lease | 種別（Kinds: 記載のあるものはスイープ対象、それ以外はデフォルト設定で計測） |
 |---|---|---|
@@ -2347,7 +2360,7 @@ Execution の argv は、コンテナの中の Kairo のバイナリで動くド
 
 ドライバは SDK の `safe_point` と同様に協調的ワーカーとして動作します。すべての種別・すべての計測点の開始前、ウォームアップ中の 15 秒ごと、および他のジョブを待機している間に、Attempt の Command をポーリングします（`GET /api/worker/commands`）。
 
-- **`suspend` の処理**: プリエンプション、`pause`、ノード隔離などによる `suspend` を受け取ると、`accepted` と `checkpointing` を応答し、プリミティブを停止して bench 設定をクリアします（いずれにせよ Lease 解放時にデバイスはデフォルト設定へ戻ります）。その後、継続 `{"run":"bnc_...","done":["pcie-h2d",...]}` とともに `checkpointed` を応答し（同一 Command が再送された場合も同じ応答を返します）、Attempt は終了コード `0` で終了します。その間に取り下げられた `suspend`（`404`）や、他の種別の Command はスキップされます。
+- **`suspend` の処理**: 有限のジョブのための中断（origin `yield`）、`pause`、ノード隔離などによる `suspend` を受け取ると、`accepted` と `checkpointing` を応答し、プリミティブを停止して bench 設定をクリアします（いずれにせよ Lease 解放時にデバイスはデフォルト設定へ戻ります）。その後、継続 `{"run":"bnc_...","done":["pcie-h2d",...]}` とともに `checkpointed` を応答し（同一 Command が再送された場合も同じ応答を返します）、Attempt は終了コード `0` で終了します。その間に取り下げられた `suspend`（`404`）や、他の種別の Command はスキップされます。
 - **継続 Execution による再開**: Task の継続 Execution（continuation execution）は同じ run を引き継ぎます（イベント `hardware_bench_continued`）。run は再び待機状態になり（`hardware profile` では完了済み種別とともに `suspended` と表示されます）、中断された種別の計測点は破棄されます。新しい Attempt は起動時に `hardware_bench_resumed` を発行し、完了済みの種別をスキップして残りの種別を計測します。中断された種別については最初から（ウォームアップとリファレンス計測も含めて）やり直し、自身の Lease の下で設定を要求します。中断と再開を経た run も、最終的には通常の run と同じように終了します。
 - **強制停止・`task rerun`**: 強制停止のグレースフルフェーズ（`SIGTERM`、`CTRL_BREAK`、Ctrl-C）を受信した場合、ドライバは 1 秒以内に終了します。その際、プリミティブを停止（プリミティブにもシグナルが届きます）して設定をクリアし、継続などの公開は一切行いません。結果として Task は `stopped`、run は `failed` になります。2 回目のシグナルを受信すると、実行中の停止処理自体がキャンセルされます。なお、ベンチマークの Task に対して `task rerun` を実行しても、`failed` になった run は復活しません（ドライバが run の終了済み状態を検知して失敗します）。やり直す場合は新しいベンチマークを実行してください。
 
@@ -2524,7 +2537,7 @@ CREATE DATABASE kairo OWNER kairo TEMPLATE template0 ENCODING 'UTF8' LOCALE 'C';
 - **デーモンの方がエージェントより古い場合**: デーモンはエージェントからのログ障害レポート（エージェント側でログに記録されます）、電力サンプルを含む観測データ（その結果、そのノードのリソースが `stale` になります）、および引き継ぎ対象の Attempt を持つエージェントの登録（デーモンが入れ替わるまでリトライし続けます）を拒否します。
 - **データベーススキーマ**: 古いデータベースを開いたデーモンは不足しているスキーママイグレーションを適用します（[データベース](#データベース)を参照）。古いバイナリは新しいスキーマを拒否するため、バックアップは必ず残しておいてください。
 
-ベンチマークのドライバは、コンテナにマウントされた Kairo のバイナリです。ベンチマークが Task になる前の古いドライバは Command をポーリングしないため中断（suspend）に応答せず、それをプリエンプトする処理や一時停止操作は以前と同様に完了まで待機します（強制停止による終了は引き続き可能です）が、ベンチマーク自体はそのまま正常に完了します。逆に古いデーモンは中断されない Execution としてベンチマークを投入しますが、新しいドライバでも従来どおり実行できます。
+ベンチマークのドライバは、コンテナにマウントされた Kairo のバイナリです。ベンチマークが Task になる前の古いドライバは Command をポーリングしないため中断（suspend）に応答せず、それを中断する処理や一時停止操作は以前と同様に完了まで待機します（強制停止による終了は引き続き可能です）が、ベンチマーク自体はそのまま正常に完了します。逆に古いデーモンは中断されない Execution としてベンチマークを投入しますが、新しいドライバでも従来どおり実行できます。
 
 ### 運用スクリプト
 
@@ -2553,7 +2566,7 @@ CREATE DATABASE kairo OWNER kairo TEMPLATE template0 ENCODING 'UTF8' LOCALE 'C';
 
 コントロールプレーンのデータも他のデータと本質的に変わらないため、Kairo 自身が同じ仕組みでこれを保全します。デーモン設定の `control_snapshot_minutes`（デフォルト `60`、負の値で無効）ごとに、デーモンはプロジェクト `kairo`、キュー `control-snapshot`、名前 `snapshot-<UTC slot>`（例: `snapshot-20261116T0100Z`）の Task を宣言します。
 
-この Task は `kairo control snapshot` をコンテナの中で実行します。コンテナ Executor のあるノードに属する最初の durable store を選び、そのノードのコンテナ Executor で、固定したイメージ（`python:3.12-slim` をダイジェストで固定。どのコンテナにもマウントされるエージェント自身のバイナリ `/kairo/bin/kairo` を動かすだけなので、イメージは何でもかまいません）から動かします。durable store が 1 つも宣言されていない間、または対象ノードにコンテナ Executor がない間は何も実行されません。優先度は他のあらゆるジョブより高く、CPU・RAM・GPU のいずれも予約しないため（ダンプ処理はデーモン側で行い、Task は受け取った内容を書き出すだけのため）、他ジョブに待たされることも、空きを作るために他ジョブを中断することもありません。
+この Task は `kairo control snapshot` をコンテナの中で実行します。コンテナ Executor のあるノードに属する最初の durable store を選び、そのノードのコンテナ Executor で、固定したイメージ（`python:3.12-slim` をダイジェストで固定。どのコンテナにもマウントされるエージェント自身のバイナリ `/kairo/bin/kairo` を動かすだけなので、イメージは何でもかまいません）から動かします。durable store が 1 つも宣言されていない間、または対象ノードにコンテナ Executor がない間は何も実行されません。CPU・RAM・GPU のいずれも予約しないため（ダンプ処理はデーモン側で行い、Task は受け取った内容を書き出すだけのため）、他ジョブに待たされることも、空きを作るために他ジョブを止めることもありません。
 
 Task は自身の Attempt トークンを用いてデーモンからスナップショットを取得し（`GET /api/worker/control-snapshot`。このキューの Attempt のみに許可）、Run の `output` ディレクトリに `kairo-control-<time>.tar` として書き出します。Run 終了時には通常の出力と同様に pack され、durable store へコピーされます（`[data] replicas = true` ならすべての durable store へ）。tar アーカイブの中身は次のとおりです。
 
@@ -2642,7 +2655,7 @@ CI_LINUX_SITE=host-b        # そのノードの site ラベル
 
 スケジューリングと運用上の操作は次のとおりです。
 
-- **優先度とメモリ予約**: すべてのチェックは優先度 `-500` で実行されるため、他のすべての作業の完了を待ち、何もプリエンプトしません。各チェックは CPU と RAM を予約し、入りきらない分は順番を待ちます。
+- **並び順とメモリ予約**: チェックは普通の有限の仕事として並び（[並び順と時刻制約](#並び順と時刻制約)）、何も止めません。各チェックは CPU と RAM を予約し、入りきらない分は順番を待ちます。
 - **待機・ログ確認・再実行**: `--wait` を付けると全チェックの完了を待機し（`kairo task wait --match`）、すべて成功した場合のみ終了コード `0` で終了します。失敗内容の確認には `kairo task logs kairo-ci ci <sha>-<check>` を、個別チェックの再実行には `kairo task rerun` を使用します（宣言済みの Task は不変であるため、1 つのコミットに対する宣言は 1 回のみです）。
 
 なお、実機の NVIDIA GPU、プロセス強制終了（process-kill）、および DDP 実行のテストは通常の単体テストではなくホスト固有の統合テストであり、コントローラによる実際のクロック・電力上限・プロセッサ設定の変更テストも同様です（コントローラの通常テストではフェイクのアクチュエータを使用します）。ベンチマークテストは極小のワークロード（`TempDir` 上の数 MiB のファイル、ループバック通信）のみを実行し、`kairo-bench-gpu` はビルド検証のみが行われます（GPU ベンチマークの実測はアイドル状態の GPU 上で実行する前提です）。ベンチマークドライバと動作点ポリシーはスクリプト化された JSON 行とフェイクのデーモン・コントローラを用いてテストされており、各種カーブ特性・定常状態・熱制限がフェイクの想定どおりに振る舞うかどうかは、実際のアイドル状態のハードウェア上でのみ確認できます。

@@ -16,7 +16,6 @@ func schedulerExecutionSpec(requestID string) ExecutionSpec {
 		Argv:             []string{"python", "train.py"},
 		CWD:              "/work",
 		ExecutorSelector: json.RawMessage(`{"labels":{"environment":"wsl2"}}`),
-		Priority:         10,
 		Checkpointable:   true,
 		Preemptible:      true,
 		Exclusive: []ExclusiveRequest{{

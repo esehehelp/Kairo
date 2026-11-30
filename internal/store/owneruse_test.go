@@ -68,7 +68,7 @@ func TestTheOwnersUseOfAGPUMakesItsWorkGiveWay(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 1, 8000, 32, 100)
 	c.node("b", 1, 8000, 32, 100)
-	held := c.submit(planSpec("held", "p", 1, 1, 1000, 1))
+	held := c.submit(planSpec("held", "p", 1, 1000, 1))
 	if got := c.start("exec-a"); got == nil || got.Execution.ID != held.ID {
 		t.Fatalf("started %+v", got)
 	}
@@ -84,7 +84,7 @@ func TestTheOwnersUseOfAGPUMakesItsWorkGiveWay(t *testing.T) {
 	}
 	// node b's GPU its owner uses too: nothing new goes there
 	c.ownerSeen("b", "gpu-GPU-b-0", true)
-	next := c.submit(planSpec("next", "p", 1, 1, 1000, 1))
+	next := c.submit(planSpec("next", "p", 1, 1000, 1))
 	if got := c.reserve("exec-b"); got != nil {
 		t.Fatalf("placed on a GPU its owner uses: %+v", got.Execution.ID)
 	}
@@ -166,11 +166,11 @@ func TestTheOwnersUseHoldsForAWhileAfterItWasLastSeen(t *testing.T) {
 func TestTheOwnersUseOfACPUMakesTheBiggestGiveWayFirst(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 0, 8000, 32, 100)
-	small := c.submit(planSpec("small", "p", 1, 0, 1000, 1))
+	small := c.submit(planSpec("small", "p", 0, 1000, 1))
 	if got := c.start("exec-a"); got == nil || got.Execution.ID != small.ID {
 		t.Fatalf("started %+v", got)
 	}
-	big := c.submit(planSpec("big", "p", 1, 0, 4000, 1))
+	big := c.submit(planSpec("big", "p", 0, 4000, 1))
 	if got := c.start("exec-a"); got == nil || got.Execution.ID != big.ID {
 		t.Fatalf("started %+v", got)
 	}
@@ -180,7 +180,7 @@ func TestTheOwnersUseOfACPUMakesTheBiggestGiveWayFirst(t *testing.T) {
 	if got := c.suspendsFor(); len(got) != 1 || got[0] != big.ID {
 		t.Fatalf("suspends %v, want %s alone", got, big.ID)
 	}
-	waiting := c.submit(planSpec("waiting", "p", 1, 0, 1000, 1))
+	waiting := c.submit(planSpec("waiting", "p", 0, 1000, 1))
 	if got := c.reserve("exec-a"); got != nil {
 		t.Fatalf("placed on a node whose CPU its owner uses: %s", got.Execution.ID)
 	}
@@ -194,5 +194,29 @@ func TestTheOwnersUseOfACPUMakesTheBiggestGiveWayFirst(t *testing.T) {
 	c.reconcileOwners()
 	if got := c.suspendsFor(); len(got) != 2 || got[1] != small.ID {
 		t.Fatalf("suspends %v after owner-use", got)
+	}
+}
+
+// A persistent execution gives way to its node's owner first, killed: the
+// cooperative work there is suspended only while the owner's use goes on
+// once it is gone.
+func TestTheOwnersUseKillsPersistentWorkFirst(t *testing.T) {
+	c := newPlanCluster(t)
+	c.node("a", 0, 8000, 32, 100)
+	big := c.submit(planSpec("big", "p", 0, 4000, 1))
+	if got := c.start("exec-a"); got == nil || got.Execution.ID != big.ID {
+		t.Fatalf("started %+v", got)
+	}
+	c.submit(persistent(planSpec("serve", "infer", 0, 1000, 1)))
+	serve := c.start("exec-a")
+	c.ownerSeen("a", "a-cpu", true)
+	c.reconcileOwners()
+	c.reconcileOwners()
+	if got := c.suspendsFor(); len(got) != 0 {
+		t.Fatalf("suspends %v before the persistent execution went", got)
+	}
+	var kills int
+	if err := c.store.db.QueryRow(`SELECT COUNT(*) FROM yield_terminations WHERE attempt_id=$1`, serve.Attempt.ID).Scan(&kills); err != nil || kills != 1 {
+		t.Fatalf("kills %d %v", kills, err)
 	}
 }

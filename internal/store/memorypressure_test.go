@@ -62,11 +62,11 @@ func (c *planCluster) suspendsOf(origin string) []string {
 func TestANodeShortOfRAMGetsItBackFromItsBiggestWorkFirst(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 0, 8000, 32, 100)
-	small := c.submit(planSpec("small", "p", 1, 0, 1000, 1))
+	small := c.submit(planSpec("small", "p", 0, 1000, 1))
 	if got := c.start("exec-a"); got == nil || got.Execution.ID != small.ID {
 		t.Fatalf("started %+v", got)
 	}
-	big := c.submit(planSpec("big", "p", 1, 0, 1000, 4))
+	big := c.submit(planSpec("big", "p", 0, 1000, 4))
 	if got := c.start("exec-a"); got == nil || got.Execution.ID != big.ID {
 		t.Fatalf("started %+v", got)
 	}

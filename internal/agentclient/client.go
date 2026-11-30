@@ -140,7 +140,7 @@ func (c *Client) ReserveNext(ctx context.Context, executorID string) (*store.Res
 	return out.Reservation, err
 }
 
-func (c *Client) EnsurePriorityPreemption(ctx context.Context, executorID string) ([]string, error) {
+func (c *Client) EnsureRoom(ctx context.Context, executorID string) ([]string, error) {
 	out, err := do(ctx, c, agentops.EnsurePreemption, agentops.ExecutorRequest{ExecutorID: executorID})
 	return out.Commands, err
 }

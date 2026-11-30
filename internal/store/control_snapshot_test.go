@@ -61,7 +61,6 @@ func TestControlSnapshotTaskOnceASlotOnTheFirstDurableStoresNode(t *testing.T) {
 	var execution struct {
 		Argv     []string `json:"argv"`
 		CWD      string   `json:"cwd"`
-		Priority int      `json:"priority"`
 		Capacity struct {
 			CPUMillis int64 `json:"cpu_millis"`
 			RAMBytes  int64 `json:"ram_bytes"`
@@ -75,7 +74,7 @@ func TestControlSnapshotTaskOnceASlotOnTheFirstDurableStoresNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	if queue != ControlQueue || len(execution.Argv) != 3 || execution.Argv[0] != "/kairo/bin/kairo" || execution.Argv[1] != "control" || execution.Argv[2] != "snapshot" ||
-		execution.CWD != "/" || execution.Priority != ControlPriority || execution.Capacity.CPUMillis != 0 || execution.Capacity.RAMBytes != 0 || execution.Executor.Node != "node" {
+		execution.CWD != "/" || execution.Capacity.CPUMillis != 0 || execution.Capacity.RAMBytes != 0 || execution.Executor.Node != "node" {
 		t.Fatalf("task %s in %s: %s", name, queue, template)
 	}
 	if next, err := store.ControlSnapshotTask(ctx, at.Add(time.Hour), time.Hour); err != nil || next != "snapshot-20261116T0200Z" {

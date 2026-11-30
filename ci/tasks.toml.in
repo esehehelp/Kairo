@@ -38,7 +38,6 @@ paths = [@PATHS@]
 
 [defaults.execution]
 schema_version = 2
-priority = -500
 checkpointable = false
 preemptible = false
 

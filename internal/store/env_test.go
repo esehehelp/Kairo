@@ -8,8 +8,9 @@ import (
 	"testing"
 )
 
-// The digests were computed before env existed: an execution without env must
-// keep its digest, or resubmitting it would be an idempotency conflict.
+// The digests were computed before env existed (and again once priority was
+// no longer read, issue #57): an execution without env must keep its digest,
+// or resubmitting it would be an idempotency conflict.
 func TestExecutionSpecWithoutEnvKeepsItsDigest(t *testing.T) {
 	_, _, plain, err := normalizeExecutionSpec(testExecutionSpec("pin"))
 	if err != nil {
@@ -21,7 +22,7 @@ func TestExecutionSpecWithoutEnvKeepsItsDigest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if plain != "5ba34f7519c722dff5f40c160567a9de6b3717cd942bf7419b93f4db664861f6" || gang != "ccb3e6ea80a44533e8a35314ffc7ddf3cd105264d8004f1bfb442074f9d3e659" {
+	if plain != "d317456c4dab9af0df759af75bb0a29e7e6b4bf95a2d7fd9d9e8633852e95b0a" || gang != "12a4722229103a169905ef178a033da9b18ba4df6b6631384656321c09f87831" {
 		t.Fatalf("digests changed: %s %s", plain, gang)
 	}
 	withEnv := testExecutionSpec("pin")

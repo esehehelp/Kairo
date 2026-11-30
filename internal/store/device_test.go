@@ -145,7 +145,7 @@ func TestDeviceSettingPrecedenceIsManualThenBenchThenPolicy(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupHost(t, store)
 	ctx := context.Background()
-	launch := startShared(t, store, "bench", "a", 10)
+	launch := startShared(t, store, "bench", "a")
 	lease := launch.Lease.ID
 	if got := polled(t, store, "GPU-S"); got.Generation != 0 || got.Owner != nil || !got.Settings.IsDefault() {
 		t.Fatalf("no setting yet: %+v", got)
@@ -191,7 +191,7 @@ func TestReleasingALeaseClearsItsSettings(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupHost(t, store)
 	ctx := context.Background()
-	if _, _, err := store.SubmitExecution(ctx, sharedSpec("bench", "a", 10)); err != nil {
+	if _, _, err := store.SubmitExecution(ctx, sharedSpec("bench", "a")); err != nil {
 		t.Fatal(err)
 	}
 	reservation, err := store.ReserveNext(ctx, "exec-a")
@@ -222,7 +222,7 @@ func TestReleasingALeaseClearsItsSettings(t *testing.T) {
 		t.Fatalf("setting of a released lease: %v", err)
 	}
 	// The ordinary release: the attempt exits and quiesces.
-	launch := startShared(t, store, "bench-run", "a", 10)
+	launch := startShared(t, store, "bench-run", "a")
 	if _, err = store.SetDeviceSetting(ctx, "h", "GPU-S", DeviceOwner{Kind: OwnerPolicy, Ref: launch.Lease.ID}, DeviceSettings{PowerLimitW: intp(250)}, "policy"); err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +243,7 @@ func TestAPollClearsTheSettingsOfAnyReleasedLease(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupHost(t, store)
 	ctx := context.Background()
-	launch := startShared(t, store, "bench", "a", 10)
+	launch := startShared(t, store, "bench", "a")
 	if _, err := store.SetDeviceSetting(ctx, "h", "GPU-S", DeviceOwner{Kind: OwnerBench, Ref: launch.Lease.ID}, DeviceSettings{PowerLimitW: intp(250)}, "bench"); err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +260,7 @@ func TestBenchAndPolicySettingsNeedALeaseOfTheDevice(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupHost(t, store)
 	ctx := context.Background()
-	launch := startShared(t, store, "bench", "a", 10)
+	launch := startShared(t, store, "bench", "a")
 	other := ExecutionSpec{ClientRequestID: "cpu-only", Scope: ScopePath{Project: "p", Queue: "q", Task: "t"}, Argv: []string{"run"}, CWD: "/", ExecutorSelector: json.RawMessage(`{"labels":{"site":"b"}}`)}
 	if _, _, err := store.SubmitExecution(ctx, other); err != nil {
 		t.Fatal(err)

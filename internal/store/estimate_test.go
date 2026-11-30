@@ -92,15 +92,15 @@ func (c *planCluster) setAttemptTimes(attemptID string, started, exited time.Tim
 func TestPlannerBackfillsWorkThatEndsBeforeAHeldExecutionStarts(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 2, 16000, 64, 500)
-	c.ran(planSpec("train-1", "p1", 0, 0, 1000, 1), 2*time.Hour)
-	c.ran(planSpec("eval-1", "p3", 0, 0, 1000, 1), 10*time.Minute)
-	c.ran(planSpec("long-1", "p3", 0, 0, 1000, 1), 5*time.Hour)
+	c.ran(planSpec("train-1", "p1", 0, 1000, 1), 2*time.Hour)
+	c.ran(planSpec("eval-1", "p3", 0, 1000, 1), 10*time.Minute)
+	c.ran(planSpec("long-1", "p3", 0, 1000, 1), 5*time.Hour)
 
-	c.submit(planSpec("train-2", "p1", 0, 1, 2000, 8))
+	c.submit(planSpec("train-2", "p1", 1, 2000, 8))
 	c.started(c.start("exec-a"), 30*time.Minute) // 1h30m left
-	big := c.submit(planSpec("big", "p2", 10, 2, 4000, 8))
-	long := c.submit(planSpec("long-2", "p3", 5, 1, 1000, 1))
-	fresh := c.submit(planSpec("fresh", "p4", 5, 1, 1000, 1))
+	big := c.submit(planSpec("big", "p2", 2, 4000, 8))
+	long := c.submit(planSpec("long-2", "p3", 1, 1000, 1))
+	fresh := c.submit(planSpec("fresh", "p4", 1, 1000, 1))
 	if r := c.reserve("exec-a"); r != nil {
 		t.Fatalf("reserved %s into big's hold", r.Execution.ClientRequestID)
 	}
@@ -108,11 +108,11 @@ func TestPlannerBackfillsWorkThatEndsBeforeAHeldExecutionStarts(t *testing.T) {
 		t.Fatalf("big waits for %+v", w)
 	}
 	for _, e := range []ExecutionRequest{long, fresh} {
-		if w := c.wait(e.ID); w.Reason != "held_for_higher_priority" {
+		if w := c.wait(e.ID); w.Reason != "held_for_earlier" {
 			t.Fatalf("%s waits for %+v", e.ClientRequestID, w)
 		}
 	}
-	eval := c.submit(planSpec("eval-2", "p3", 5, 1, 1000, 1))
+	eval := c.submit(planSpec("eval-2", "p3", 1, 1000, 1))
 	c.expectReserved("exec-a", eval)
 }
 
@@ -120,24 +120,24 @@ func TestPlannerBackfillsWorkThatEndsBeforeAHeldExecutionStarts(t *testing.T) {
 func TestPlannerExpectsAnOverrunningRunToTakeAsLongAgain(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 2, 16000, 64, 500)
-	c.ran(planSpec("train-1", "p1", 0, 0, 1000, 1), 10*time.Minute)
-	c.ran(planSpec("eval-1", "p3", 0, 0, 1000, 1), 30*time.Minute)
-	c.ran(planSpec("long-1", "p3", 0, 0, 1000, 1), 2*time.Hour)
+	c.ran(planSpec("train-1", "p1", 0, 1000, 1), 10*time.Minute)
+	c.ran(planSpec("eval-1", "p3", 0, 1000, 1), 30*time.Minute)
+	c.ran(planSpec("long-1", "p3", 0, 1000, 1), 2*time.Hour)
 
-	c.submit(planSpec("train-2", "p1", 0, 1, 2000, 8))
+	c.submit(planSpec("train-2", "p1", 1, 2000, 8))
 	c.started(c.start("exec-a"), time.Hour)
-	big := c.submit(planSpec("big", "p2", 10, 2, 4000, 8))
-	long := c.submit(planSpec("long-2", "p3", 5, 1, 1000, 1))
+	big := c.submit(planSpec("big", "p2", 2, 4000, 8))
+	long := c.submit(planSpec("long-2", "p3", 1, 1000, 1))
 	if r := c.reserve("exec-a"); r != nil {
 		t.Fatalf("reserved %s into big's hold", r.Execution.ClientRequestID)
 	}
 	if w := c.wait(big.ID); !strings.Contains(w.Message, "expected to start in about 1h00m") {
 		t.Fatalf("big waits for %+v", w)
 	}
-	if w := c.wait(long.ID); w.Reason != "held_for_higher_priority" {
+	if w := c.wait(long.ID); w.Reason != "held_for_earlier" {
 		t.Fatalf("long waits for %+v", w)
 	}
-	eval := c.submit(planSpec("eval-2", "p3", 5, 1, 1000, 1))
+	eval := c.submit(planSpec("eval-2", "p3", 1, 1000, 1))
 	c.expectReserved("exec-a", eval)
 }
 
@@ -171,9 +171,9 @@ func TestPlannerCountsRAMUpToWhatRunsLikeItTook(t *testing.T) {
 		c := newPlanCluster(t)
 		c.node("a", 1, 16000, 64, 500)
 		for i := 1; i <= history; i++ {
-			c.ranUsing(planSpec(fmt.Sprintf("compress-%d", i), "p1", 0, 0, 1000, 8), time.Minute, 300<<20)
+			c.ranUsing(planSpec(fmt.Sprintf("compress-%d", i), "p1", 0, 1000, 8), time.Minute, 300<<20)
 		}
-		c.submit(planSpec("compress-9", "p1", 0, gpus, 1000, 8))
+		c.submit(planSpec("compress-9", "p1", gpus, 1000, 8))
 		running := c.start("exec-a")
 		if sampled {
 			used := int64(100 << 20)
@@ -183,7 +183,7 @@ func TestPlannerCountsRAMUpToWhatRunsLikeItTook(t *testing.T) {
 		}
 		c.observe("a-ram", 64*gib, 10*gib)
 		// 10 GiB free: 9 GiB fits once compress-9 counts ~1 GiB, not 8
-		return c, c.submit(planSpec("other", "p2", 0, 0, 1000, 9))
+		return c, c.submit(planSpec("other", "p2", 0, 1000, 9))
 	}
 	t.Run("three runs like it", func(t *testing.T) {
 		c, other := run(t, 3, true, 0)

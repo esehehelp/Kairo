@@ -141,7 +141,7 @@ func TestAttemptEnergyIsPartialAcrossWhatIsNotSampled(t *testing.T) {
 func TestSharedGPUEnergyIsCountedOnce(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSharedGPU(t, store)
-	launch := startShared(t, store, "x", "a", 0)
+	launch := startShared(t, store, "x", "a")
 	base := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
 	at := func(seconds float64) time.Time { return base.Add(time.Duration(seconds * float64(time.Second))) }
 	setAttemptTimes(t, store, launch, at(0), time.Time{})

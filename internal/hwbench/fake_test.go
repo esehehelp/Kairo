@@ -90,7 +90,7 @@ func (d *fakeDaemon) Ack(_ context.Context, commandID, phase string, payload map
 func (d *fakeDaemon) suspendAt(n int) {
 	d.onCommands = func(polls int, d *fakeDaemon) {
 		if polls == n {
-			d.commands = append(d.commands, store.Command{ID: "cmd-1", Kind: "suspend", Origin: "priority_preemption", Reason: "test", State: "pending"})
+			d.commands = append(d.commands, store.Command{ID: "cmd-1", Kind: "suspend", Origin: "yield", Reason: "test", State: "pending"})
 		}
 	}
 }

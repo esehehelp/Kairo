@@ -98,7 +98,7 @@ func TestGPUBenchIsAnExclusiveLowestPriorityExecutionOfItsOwnRun(t *testing.T) {
 	}
 	want := []string{"gemm", "pcie-h2d", "pcie-d2h", "pcie-h2d-latency", "pcie-d2h-latency"}
 	e := plan.Execution
-	if !slices.Equal(plan.Run.Kinds, want) || plan.Run.NodeID != "a" || e.Priority != BenchPriority || e.Scope.Project != BenchProject || e.Scope.Queue != BenchQueue || e.Scope.Task != plan.Run.ID ||
+	if !slices.Equal(plan.Run.Kinds, want) || plan.Run.NodeID != "a" || e.Scope.Project != BenchProject || e.Scope.Queue != BenchQueue || e.Scope.Task != plan.Run.ID ||
 		len(e.Exclusive) != 1 || e.Exclusive[0].Device != "GPU-S" || !e.Preemptible || !e.Checkpointable || strings.Join(e.Argv, " ") != "/kairo/bin/kairo hardware bench-run --run "+plan.Run.ID ||
 		e.CWD != "/" || !strings.Contains(string(e.ExecutorSelector), `"node":"a"`) {
 		t.Fatalf("plan: %+v", plan)
@@ -119,7 +119,7 @@ func TestGPUBenchIsAnExclusiveLowestPriorityExecutionOfItsOwnRun(t *testing.T) {
 		len(project.Tasks[0].Executions) != 1 || project.Tasks[0].Executions[0].ExecutionID != plan.Run.ExecutionID || project.Tasks[0].Executions[0].Reason != "initial" {
 		t.Fatalf("bench task: %+v %v", project, err)
 	}
-	if execution, err := store.GetExecution(ctx, plan.Run.ExecutionID); err != nil || !execution.Checkpointable || !execution.Preemptible || execution.Priority != BenchPriority {
+	if execution, err := store.GetExecution(ctx, plan.Run.ExecutionID); err != nil || !execution.Checkpointable || !execution.Preemptible || execution.Persistent {
 		t.Fatalf("bench execution: %+v %v", execution, err)
 	}
 	// Reconciling the task plans nothing more.
@@ -390,7 +390,7 @@ func TestPolicyDevicesShowTheLeaseAndItsUsage(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupHost(t, store)
 	ctx := context.Background()
-	launch := startShared(t, store, "train", "a", 0)
+	launch := startShared(t, store, "train", "a")
 	// What the GPU was seen doing since the attempt began.
 	stamp := time.Now().UTC().Add(time.Second)
 	total, free, util, mem := int64(12<<30), int64(2<<30), 98.0, 41.0

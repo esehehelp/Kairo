@@ -116,7 +116,7 @@ func (s *Server) agentOps() []agentOp {
 			}),
 		handle(s, agentops.EnsurePreemption, byExecutor,
 			func(ctx context.Context, b agentops.ExecutorRequest) (agentops.CommandsAnswer, error) {
-				commands, err := s.Store.EnsurePriorityPreemption(ctx, b.ExecutorID)
+				commands, err := s.Store.EnsureRoom(ctx, b.ExecutorID)
 				return agentops.CommandsAnswer{Commands: commands}, err
 			}),
 		handle(s, agentops.Stores, byNode,

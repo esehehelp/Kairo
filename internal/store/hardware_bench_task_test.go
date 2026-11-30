@@ -113,9 +113,9 @@ func TestAGPUBenchIsPreemptedAndItsContinuationCarriesOnTheRun(t *testing.T) {
 	if err = store.AddBenchPoints(ctx, first.Attempt.ID, points[2:]); err != nil {
 		t.Fatal(err)
 	}
-	// Work of a higher priority needs the GPU: the bench is suspended. It
+	// Finite work needs the GPU: the bench is suspended. It
 	// runs in an image, as all work does (exec-a runs containers).
-	work := sharedSpec("train", "a", 0)
+	work := sharedSpec("train", "a")
 	work.Image = testImagePin
 	if _, _, err = store.SubmitExecution(ctx, work); err != nil {
 		t.Fatal(err)
@@ -123,7 +123,7 @@ func TestAGPUBenchIsPreemptedAndItsContinuationCarriesOnTheRun(t *testing.T) {
 	if reservation, err := store.ReserveNext(ctx, "exec-a"); err != nil || reservation != nil {
 		t.Fatalf("reserved the GPU the bench holds: %+v %v", reservation, err)
 	}
-	commands, err := store.EnsurePriorityPreemption(ctx, "exec-a")
+	commands, err := store.EnsureRoom(ctx, "exec-a")
 	if err != nil || len(commands) != 1 {
 		t.Fatalf("preemption commands=%v err=%v", commands, err)
 	}

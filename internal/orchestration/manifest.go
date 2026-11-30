@@ -23,6 +23,10 @@ import (
 const (
 	SchemaVersion         = 1
 	PolicyRunToCompletion = "RunToCompletion@v1"
+	// PolicyPersistent is a task that does not end by itself (a server): it
+	// may be killed at any time, for room a finite task needs, and is
+	// started again at any time (store/orchestration.go).
+	PolicyPersistent = "Persistent@v1"
 )
 
 var (
@@ -105,10 +109,14 @@ type Task struct {
 }
 
 type Execution struct {
-	SchemaVersion  int                `toml:"schema_version" json:"schema_version"`
-	Argv           []string           `toml:"argv" json:"argv"`
-	CWD            string             `toml:"cwd" json:"cwd"`
-	Priority       int                `toml:"priority" json:"priority"`
+	SchemaVersion int      `toml:"schema_version" json:"schema_version"`
+	Argv          []string `toml:"argv" json:"argv"`
+	CWD           string   `toml:"cwd" json:"cwd"`
+	// Priority is no longer used (Kairo orders waiting work itself, to
+	// shorten the finite tasks' completion times): read only to say so
+	// (Validated.Warnings); Normalize clears it, so it is in no digest (an
+	// older CLI still sends it).
+	Priority       *int               `toml:"priority" json:"priority,omitempty"`
 	Checkpointable bool               `toml:"checkpointable" json:"checkpointable"`
 	Preemptible    bool               `toml:"preemptible" json:"preemptible"`
 	Executor       ExecutorSelector   `toml:"executor" json:"executor"`
@@ -134,8 +142,8 @@ type Execution struct {
 	// NotBefore: the execution is not admitted, and reserves nothing, before
 	// this time; from notBeforeHold before it, what it needs is held for it
 	// where it is going (store/planner.go). StartBy and FinishBy are when it
-	// should have started and ended: within a priority, executions with one go
-	// first, the one that must start soonest first; a wait that misses one
+	// should have started and ended: finite executions with one go first, the
+	// one that must start soonest first; a wait that misses one
 	// says so. None makes Kairo stop anything. Offset date-times; absent from
 	// the JSON when unset, so existing task digests do not change.
 	NotBefore instant.Instant `toml:"not_before" json:"not_before,omitempty"`
@@ -242,8 +250,8 @@ type ExclusiveRequest struct {
 
 type CapacityRequest struct {
 	CPUMillis int64 `toml:"cpu_millis" json:"cpu_millis"`
-	// CPUMillisMin is the least of CPUMillis the execution keeps: executions
-	// of no higher priority may be admitted on the rest, slowing it down.
+	// CPUMillisMin is the least of CPUMillis the execution keeps: finite
+	// executions may be admitted on the rest, slowing it down.
 	CPUMillisMin int64         `toml:"cpu_millis_min" json:"cpu_millis_min,omitempty"`
 	RAMBytes     int64         `toml:"ram_bytes" json:"ram_bytes"`
 	Strength     string        `toml:"strength" json:"strength"`
@@ -261,6 +269,9 @@ type Validated struct {
 	Normalized  []byte
 	Digest      string
 	TaskDigests map[string]string
+	// Warnings: what the declaration says that Kairo no longer reads
+	// (a task's priority), for the CLI to show.
+	Warnings []string
 }
 
 // ExternalDependencies are the tasks the file's tasks depend on that it does
@@ -381,6 +392,7 @@ func Normalize(manifest Manifest) (Validated, error) {
 		manifest.ImagePins[name] = pinned.Pinned()
 	}
 	taskNames := map[string]struct{}{}
+	var warnings []string
 	for i := range manifest.Tasks {
 		task := &manifest.Tasks[i]
 		if task.Execution.Image != "" {
@@ -436,11 +448,20 @@ func Normalize(manifest Manifest) (Validated, error) {
 			return Validated{}, fmt.Errorf("duplicate task name %q", task.Name)
 		}
 		taskNames[task.Name] = struct{}{}
-		if task.Policy != PolicyRunToCompletion {
-			return Validated{}, fmt.Errorf("task %q has unsupported policy %q", task.Name, task.Policy)
+		if task.Policy != PolicyRunToCompletion && task.Policy != PolicyPersistent {
+			return Validated{}, fmt.Errorf("task %q has unsupported policy %q (%s or %s)", task.Name, task.Policy, PolicyRunToCompletion, PolicyPersistent)
 		}
 		if err := normalizeExecution(&task.Execution); err != nil {
 			return Validated{}, fmt.Errorf("task %q execution: %w", task.Name, err)
+		}
+		if task.Policy == PolicyPersistent {
+			if err := persistentExecution(task.Execution); err != nil {
+				return Validated{}, fmt.Errorf("task %q (%s): %w", task.Name, PolicyPersistent, err)
+			}
+		}
+		if task.Execution.Priority != nil {
+			warnings = append(warnings, fmt.Sprintf("task %q: priority is no longer used (Kairo orders waiting work itself); remove it", task.Name))
+			task.Execution.Priority = nil
 		}
 		seenDependencies := map[string]struct{}{}
 		for dependencyIndex := range task.DependsOn {
@@ -476,6 +497,18 @@ func Normalize(manifest Manifest) (Validated, error) {
 	if err := validateAcyclic(manifest.Tasks); err != nil {
 		return Validated{}, err
 	}
+	// a persistent task never succeeds: nothing can wait for it
+	persistent := map[string]bool{}
+	for _, task := range manifest.Tasks {
+		persistent[task.Name] = task.Policy == PolicyPersistent
+	}
+	for _, task := range manifest.Tasks {
+		for _, dependency := range task.DependsOn {
+			if persistent[dependency] {
+				return Validated{}, fmt.Errorf("task %q depends on %q, a persistent task (%s), which never succeeds", task.Name, dependency, PolicyPersistent)
+			}
+		}
+	}
 	if err := normalizeStreams(&manifest); err != nil {
 		return Validated{}, err
 	}
@@ -499,7 +532,27 @@ func Normalize(manifest Manifest) (Validated, error) {
 	if err != nil {
 		return Validated{}, err
 	}
-	return Validated{Manifest: manifest, Normalized: normalized, Digest: digest(normalized), TaskDigests: taskDigests}, nil
+	return Validated{Manifest: manifest, Normalized: normalized, Digest: digest(normalized), TaskDigests: taskDigests, Warnings: warnings}, nil
+}
+
+// persistentExecution refuses what a persistent task cannot be: it is
+// killed, never suspended (not checkpointable, so not preemptible nor going
+// on after a loss), it never ends (no start_by or finish_by to keep, no
+// output to make again), and it runs on one node (no gang).
+func persistentExecution(value Execution) error {
+	switch {
+	case value.Checkpointable || value.Preemptible:
+		return errors.New("a persistent task is killed and started again, never suspended: not checkpointable or preemptible")
+	case value.ContinueAfterLoss:
+		return errors.New("a persistent task is started again after a loss anyway: not continue_after_loss")
+	case value.StartBy != "" || value.FinishBy != "":
+		return errors.New("a persistent task does not end: no start_by or finish_by")
+	case value.Regenerable:
+		return errors.New("a persistent task does not end: its output cannot be regenerable")
+	case value.Gang != nil:
+		return errors.New("a persistent task runs on one node: not a gang")
+	}
+	return nil
 }
 
 var defaultableTaskFields = map[string]bool{"queue": true, "policy": true, "execution": true}

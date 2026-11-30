@@ -12,16 +12,17 @@ import (
 )
 
 type submitExecutionRequest struct {
-	ClientRequestID      string   `json:"client_request_id"`
-	Project              string   `json:"project"`
-	Queue                string   `json:"queue,omitempty"`
-	Task                 string   `json:"task,omitempty"`
-	Argv                 []string `json:"argv"`
-	CWD                  string   `json:"cwd"`
-	Priority             int      `json:"priority"`
-	Checkpointable       bool     `json:"checkpointable"`
-	Preemptible          bool     `json:"preemptible"`
-	InputContinuationRef *string  `json:"input_continuation_ref,omitempty"`
+	ClientRequestID string   `json:"client_request_id"`
+	Project         string   `json:"project"`
+	Queue           string   `json:"queue,omitempty"`
+	Task            string   `json:"task,omitempty"`
+	Argv            []string `json:"argv"`
+	CWD             string   `json:"cwd"`
+	// Priority is no longer used; accepted from older clients and ignored.
+	Priority             *int    `json:"priority,omitempty"`
+	Checkpointable       bool    `json:"checkpointable"`
+	Preemptible          bool    `json:"preemptible"`
+	InputContinuationRef *string `json:"input_continuation_ref,omitempty"`
 	Executor             struct {
 		Labels map[string]string `json:"labels"`
 	} `json:"executor"`
@@ -78,7 +79,7 @@ func (s *Server) submitExecution(w http.ResponseWriter, r *http.Request) {
 		ClientRequestID: body.ClientRequestID,
 		Scope:           store.ScopePath{Project: body.Project, Queue: body.Queue, Task: body.Task},
 		Argv:            body.Argv, CWD: body.CWD, ExecutorSelector: executor,
-		Priority: body.Priority, Checkpointable: body.Checkpointable, Preemptible: body.Preemptible,
+		Checkpointable: body.Checkpointable, Preemptible: body.Preemptible,
 		InputContinuationRef: body.InputContinuationRef, Exclusive: body.Exclusive, Capacity: body.Capacity,
 		Env: body.Env, ScratchTmpdir: body.ScratchTmpdir, Ports: body.Ports,
 		NotBefore: body.NotBefore, StartBy: body.StartBy, FinishBy: body.FinishBy,

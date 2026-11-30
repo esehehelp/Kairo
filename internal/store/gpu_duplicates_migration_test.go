@@ -12,7 +12,7 @@ func TestMigrationRefusesAGPUAlreadyHeldByTwoLiveLeases(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSharedGPU(t, store)
 	ctx := context.Background()
-	launch := startShared(t, store, "holder-on-a", "a", 0)
+	launch := startShared(t, store, "holder-on-a", "a")
 	var other string
 	if err := store.db.QueryRow(`SELECT id FROM resource_instances WHERE kind='gpu' AND stable_identity='GPU-S' AND node_id='b'`).Scan(&other); err != nil {
 		t.Fatal(err)

@@ -87,7 +87,7 @@ func TestQuarantinedNodeReservesNothingUntilReleased(t *testing.T) {
 	if r, err := store.ReserveNext(ctx, "executor"); err != nil || r != nil {
 		t.Fatalf("quarantined node reserved %+v %v", r, err)
 	}
-	if c, err := store.EnsurePriorityPreemption(ctx, "executor"); err != nil || len(c) != 0 {
+	if c, err := store.EnsureRoom(ctx, "executor"); err != nil || len(c) != 0 {
 		t.Fatalf("quarantined node preempted %v %v", c, err)
 	}
 	if err := store.ReleaseNodeQuarantine(ctx, "node", "tester"); err != nil {

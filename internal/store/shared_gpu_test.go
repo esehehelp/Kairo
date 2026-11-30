@@ -42,17 +42,22 @@ func pollShared(t *testing.T, store *Store, aClaim, bClaim bool) {
 	}
 }
 
-func sharedSpec(requestID, site string, priority int) ExecutionSpec {
+func sharedSpec(requestID, site string) ExecutionSpec {
 	spec := schedulerExecutionSpec(requestID)
 	spec.ExecutorSelector = json.RawMessage(`{"labels":{"site":"` + site + `"}}`)
-	spec.Priority = priority
 	return spec
 }
 
-func startShared(t *testing.T, store *Store, requestID, site string, priority int) *Launch {
+func startShared(t *testing.T, store *Store, requestID, site string) *Launch {
+	t.Helper()
+	return startSharedSpec(t, store, sharedSpec(requestID, site), site)
+}
+
+// startSharedSpec submits spec and runs it on site's executor.
+func startSharedSpec(t *testing.T, store *Store, spec ExecutionSpec, site string) *Launch {
 	t.Helper()
 	ctx := context.Background()
-	if _, _, err := store.SubmitExecution(ctx, sharedSpec(requestID, site, priority)); err != nil {
+	if _, _, err := store.SubmitExecution(ctx, spec); err != nil {
 		t.Fatal(err)
 	}
 	reservation, err := store.ReserveNext(ctx, "exec-"+site)
@@ -128,14 +133,14 @@ func TestALeaseOnASharedGPUExcludesItsOtherNodes(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSharedGPU(t, store)
 	ctx := context.Background()
-	if _, _, err := store.SubmitExecution(ctx, sharedSpec("on-a", "a", 10)); err != nil {
+	if _, _, err := store.SubmitExecution(ctx, sharedSpec("on-a", "a")); err != nil {
 		t.Fatal(err)
 	}
 	first, err := store.ReserveNext(ctx, "exec-a")
 	if err != nil || first == nil || first.Resources[0].ID != "gpu-GPU-S" {
 		t.Fatalf("reserve on a: %+v %v", first, err)
 	}
-	if _, _, err = store.SubmitExecution(ctx, sharedSpec("on-b", "b", 10)); err != nil {
+	if _, _, err = store.SubmitExecution(ctx, sharedSpec("on-b", "b")); err != nil {
 		t.Fatal(err)
 	}
 	if second, err := store.ReserveNext(ctx, "exec-b"); err != nil || second != nil {
@@ -165,7 +170,7 @@ func TestActivityTheOtherNodeCannotSeeIsTheLeaseHolders(t *testing.T) {
 	ctx := context.Background()
 	// unleased: activity no process explains blocks the device on both nodes
 	pollShared(t, store, false, true)
-	if _, _, err := store.SubmitExecution(ctx, sharedSpec("on-a", "a", 10)); err != nil {
+	if _, _, err := store.SubmitExecution(ctx, sharedSpec("on-a", "a")); err != nil {
 		t.Fatal(err)
 	}
 	if reservation, err := store.ReserveNext(ctx, "exec-a"); err != nil || reservation != nil {
@@ -220,38 +225,36 @@ func startPrepared(t *testing.T, store *Store, executorID string) *Launch {
 	return launch
 }
 
-func TestPreemptionReachesAVictimOnAnotherNodeOfASharedGPU(t *testing.T) {
+func TestRoomReachesAPersistentVictimOnAnotherNodeOfASharedGPU(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSharedGPU(t, store)
 	ctx := context.Background()
-	victim := startShared(t, store, "victim-on-b", "b", -100)
+	persistent := sharedSpec("victim-on-b", "b")
+	persistent.Persistent, persistent.Checkpointable, persistent.Preemptible = true, false, false
+	victim := startSharedSpec(t, store, persistent, "b")
 	pollShared(t, store, true, false) // (b's work, as a sees it: dropped)
-	if _, _, err := store.SubmitExecution(ctx, sharedSpec("waiter-on-a", "a", 10)); err != nil {
+	if _, _, err := store.SubmitExecution(ctx, sharedSpec("waiter-on-a", "a")); err != nil {
 		t.Fatal(err)
 	}
 	if reservation, err := store.ReserveNext(ctx, "exec-a"); err != nil || reservation != nil {
 		t.Fatalf("a reserved the device b holds: %+v %v", reservation, err)
 	}
-	commands, err := store.EnsurePriorityPreemption(ctx, "exec-a")
-	if err != nil || len(commands) != 1 {
-		t.Fatalf("preemption commands=%v err=%v", commands, err)
+	asked, err := store.EnsureRoom(ctx, "exec-a")
+	if err != nil || len(asked) != 1 || asked[0] != victim.Attempt.ID {
+		t.Fatalf("room: %v %v", asked, err)
 	}
-	var attemptID, origin string
-	if err = store.db.QueryRow(`SELECT attempt_id,origin FROM commands WHERE id=$1`, commands[0]).Scan(&attemptID, &origin); err != nil {
-		t.Fatal(err)
+	if terminations, err := store.ListQuarantineTerminations(ctx, "exec-b"); err != nil || len(terminations) != 1 || terminations[0].AttemptID != victim.Attempt.ID {
+		t.Fatalf("b's executor was not asked: %+v %v", terminations, err)
 	}
-	if attemptID != victim.Attempt.ID || origin != "priority_preemption" {
-		t.Fatalf("suspend for %s (%s), want %s", attemptID, origin, victim.Attempt.ID)
-	}
-	// a higher-priority victim stays
+	// finite work there stays
 	store2 := openCoordinationStore(t)
 	setupSharedGPU(t, store2)
-	startShared(t, store2, "victim-on-b", "b", 50)
-	if _, _, err := store2.SubmitExecution(ctx, sharedSpec("waiter-on-a", "a", 10)); err != nil {
+	startShared(t, store2, "victim-on-b", "b")
+	if _, _, err := store2.SubmitExecution(ctx, sharedSpec("waiter-on-a", "a")); err != nil {
 		t.Fatal(err)
 	}
-	if commands, err = store2.EnsurePriorityPreemption(ctx, "exec-a"); err != nil || len(commands) != 0 {
-		t.Fatalf("preempted a higher-priority execution: %v %v", commands, err)
+	if asked, err = store2.EnsureRoom(ctx, "exec-a"); err != nil || len(asked) != 0 {
+		t.Fatalf("stopped finite work: %v %v", asked, err)
 	}
 }
 
@@ -259,7 +262,7 @@ func TestMachineApplyKeepsALeasedSharedGPUOnItsNode(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSharedGPU(t, store)
 	ctx := context.Background()
-	startShared(t, store, "on-b", "b", 10)
+	startShared(t, store, "on-b", "b")
 	if _, err := store.ApplyMachines(ctx, machine.Spec{Nodes: []machine.Node{{ID: "a", GPUs: []string{"GPU-S"}}, {ID: "b"}}}, false); !errors.Is(err, ErrMachineConflict) {
 		t.Fatalf("took a leased GPU from its node: %v", err)
 	}

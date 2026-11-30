@@ -5,12 +5,18 @@ package store
 // all nodes with a live executor, every lease and claim. The pass, not the
 // executor that happens to poll first, decides where each execution goes:
 //
-//   - order: priority first (higher first); within a priority, an execution
-//     with a start_by or finish_by goes first, the one that must start
+//   - order: what Kairo shortens is the sum of the finite executions'
+//     completion times (there is no priority). Finite executions go first:
+//     one with a start_by or finish_by first, the one that must start
 //     soonest first (a finish_by less its estimated run time); then the
-//     project with the smallest dominant share of GPUs, CPU and RAM held,
-//     then the earlier submission. A wait that misses a start_by or
-//     finish_by says so; neither makes anything stop.
+//     earliest submission plus estimated run time left (unknownRunTime when
+//     nothing tells it): of work submitted together the shortest first,
+//     which makes the sum of completion times least, and none waits for
+//     work submitted later longer than its own run time; then the earlier
+//     submission. The hardware bench waits for every other finite
+//     execution, and persistent executions (Persistent@v1, persistent.go)
+//     for all finite ones, in submission order. A wait that misses a
+//     start_by or finish_by says so; neither makes anything stop.
 //   - not_before: an execution is not admitted, and holds nothing, before
 //     its not_before; from notBeforeHold before it, it holds what it needs
 //     where it is going from its not_before, as backfill holds are (work
@@ -26,15 +32,16 @@ package store
 //     if they are expected to end by then. An execution blocked by
 //     something that does not end by itself (a foreign GPU process, a stale
 //     observation, a node too small) holds nothing.
-//   - preemption: an execution that fits nowhere may suspend cooperative
-//     executions of lower priority (checkpointable and preemptible) whose
-//     GPUs or RAM are what stops it, the fewest needed. CPU is never a reason
-//     to suspend anything: too little of it slows work down, it breaks
-//     nothing.
+//   - room: running finite work is never stopped for waiting work. A finite
+//     execution that fits nowhere has persistent executions killed, and the
+//     hardware bench suspended, when their GPUs, RAM or host ports are what
+//     stops it, the fewest needed (room.go). CPU is never a reason to stop
+//     anything: too little of it slows work down, it breaks nothing.
 //   - accounting: a lease's capacity is counted once. CPU is total minus
-//     reservations, where an execution that declared cpu_millis_min lends
-//     the rest of its reservation to executions of the same or higher
-//     priority (it runs slower instead of being stopped); RAM is what is
+//     reservations, where a finite execution that declared cpu_millis_min
+//     lends the rest of its reservation to finite executions (it runs slower
+//     instead of being stopped), and a persistent one's CPU is the finite
+//     executions' (its cpu_millis_min part the persistent ones'); RAM is what is
 //     observed free minus the part of each reservation its attempt does not
 //     use yet (attempt_usage), a reservation counted only up to what runs
 //     like it were seen to take (estimate.go), when enough of them were;
@@ -48,8 +55,8 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"math"
 	"slices"
 	"sort"
 	"strings"
@@ -133,18 +140,21 @@ type planCapacity struct {
 type planLease struct {
 	id, executionID, attemptID, executorID, nodeID, projectID, label string
 	epoch                                                            int64
-	priority                                                         int
 	gang                                                             bool
 	startedAt                                                        time.Time
-	// victim: a running cooperative attempt that priority preemption may
-	// suspend; suspending: it already has a live suspend command.
-	victim, suspending, allowsUnattributed bool
-	preemptionCommand                      string
-	devices                                []string
-	capacity                               map[capKey]int64
-	used                                   map[capKey]int64 // taken up, of capacity
-	cpuLendable                            int64            // reserved CPU above cpu_millis_min
-	ramExpected                            int64            // RAM runs like it took at most, with headroom (0: not known)
+	// persistent: its execution is a persistent task's (killed for room);
+	// bench: the hardware bench's (suspended for room)
+	persistent, bench bool
+	// victim: a running attempt that may be stopped for room (persistent:
+	// killed; the bench: suspended); suspending: it already has a live
+	// suspend command; terminating: a kill for room is asked of it.
+	victim, suspending, terminating, allowsUnattributed bool
+	preemptionCommand                                   string
+	devices                                             []string
+	capacity                                            map[capKey]int64
+	used                                                map[capKey]int64 // taken up, of capacity
+	cpuLendable                                         int64            // reserved CPU above cpu_millis_min
+	ramExpected                                         int64            // RAM runs like it took at most, with headroom (0: not known)
 	// For its run-time estimate (estimate.go): the execution's queue, Task
 	// and argv, and when its attempt started and whether it has exited.
 	queueID, taskID *string
@@ -166,10 +176,13 @@ type capDemand struct {
 }
 
 type planDemand struct {
-	priority int // borrows lendable CPU of leases of no higher priority
-	gpus     []gpuDemand
-	capacity []capDemand
-	ports    []int // host ports its container publishes (ports.go)
+	// persistent: a persistent execution's demand, which borrows only the
+	// lendable CPU of persistent leases (a finite one borrows the lendable
+	// CPU of finite leases and the CPU of persistent ones)
+	persistent bool
+	gpus       []gpuDemand
+	capacity   []capDemand
+	ports      []int // host ports its container publishes (ports.go)
 }
 
 type planRank struct {
@@ -180,6 +193,9 @@ type planRank struct {
 
 type planCandidate struct {
 	executionCandidate
+	// bench: the hardware bench's execution (it waits for every other
+	// finite one)
+	bench  bool
 	label  string
 	demand planDemand
 	gangID string
@@ -216,8 +232,9 @@ type planModel struct {
 	storeMoving map[string]string
 	// portHolders: portKey -> the live lease whose execution publishes it
 	portHolders map[string]string
-	labels      map[string]string  // scope id -> name
-	totals      map[string]float64 // kind -> installation total, for shares
+	labels      map[string]string // scope id -> name
+	// benchQueue: the scope id of the hardware bench's queue (none: "")
+	benchQueue string
 	// leaseEnds is when each live lease is expected to give back what it
 	// holds (estimate.go); a lease without one is not expected to.
 	leaseEnds map[string]time.Time
@@ -315,9 +332,14 @@ func loadPlanModel(ctx context.Context, tx *sql.Tx, policy SchedulingPolicy, cal
 	m := &planModel{
 		stamp: time.Now().UTC(), policy: policy, gpus: map[string][]planGPU{}, devices: map[string]*planDevice{},
 		capacity: map[capKey]planCapacity{}, leases: map[string]*planLease{}, lowDisk: map[string][]string{},
-		labels: map[string]string{}, totals: map[string]float64{}, portHolders: map[string]string{},
+		labels: map[string]string{}, portHolders: map[string]string{},
 	}
 	if err := m.loadExecutors(ctx, tx, callerID); err != nil {
+		return nil, err
+	}
+	err := tx.QueryRowContext(ctx, `SELECT q.id FROM coordination_scopes q JOIN coordination_scopes p ON p.id=q.parent_id
+		WHERE q.kind='queue' AND q.external_key=$1 AND p.kind='project' AND p.external_key=$2`, BenchQueue, BenchProject).Scan(&m.benchQueue)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
 	if err := m.loadResources(ctx, tx); err != nil {
@@ -492,7 +514,6 @@ func (m *planModel) loadResources(ctx context.Context, tx *sql.Tx) error {
 			m.gpus[nodeID] = append(m.gpus[nodeID], planGPU{id: resourceID, nodeID: nodeID, device: identity, fresh: fresh, total: total, free: free})
 			if m.devices[identity] == nil {
 				m.devices[identity] = &planDevice{}
-				m.totals["gpu"]++
 			}
 			continue
 		}
@@ -514,9 +535,6 @@ func (m *planModel) loadResources(ctx context.Context, tx *sql.Tx) error {
 			}
 		}
 		m.capacity[key] = row
-		if kind != "disk" && total.Valid {
-			m.totals[kind] += float64(total.Int64)
-		}
 	}
 	if err = rows.Err(); err != nil {
 		return err
@@ -567,7 +585,7 @@ func (m *planModel) loadResources(ctx context.Context, tx *sql.Tx) error {
 
 func (m *planModel) loadLeases(ctx context.Context, tx *sql.Tx) error {
 	rows, err := tx.QueryContext(ctx, `SELECT l.id,l.execution_id,COALESCE(l.attempt_id,''),l.executor_id,x.node_id,x.enabled,l.state,l.coordination_epoch,COALESCE(a.state,''),
-		e.priority,e.checkpointable,e.preemptible,e.state,e.project_scope_id,COALESCE(e.task_scope_id,e.queue_scope_id,e.project_scope_id),COALESCE(e.started_at,''),
+		e.persistent,e.checkpointable,e.preemptible,e.state,e.project_scope_id,COALESCE(e.task_scope_id,e.queue_scope_id,e.project_scope_id),COALESCE(e.started_at,''),
 		EXISTS(SELECT 1 FROM gang_members gm WHERE gm.execution_id=e.id),
 		COALESCE((SELECT MIN(CASE WHEN COALESCE(rr.policy_json::jsonb->>'on_unattributed_activity','wait')='allow' THEN 1 ELSE 0 END)
 			FROM resource_requests rr WHERE rr.execution_id=e.id AND rr.request_type='exclusive' AND rr.kind='gpu'),0),
@@ -593,7 +611,7 @@ func (m *planModel) loadLeases(ctx context.Context, tx *sql.Tx) error {
 		var u usage
 		var portsRaw sql.NullString
 		if err = rows.Scan(&l.id, &l.executionID, &l.attemptID, &l.executorID, &l.nodeID, &executorEnabled, &leaseState, &l.epoch, &attemptState,
-			&l.priority, &checkpointable, &preemptible, &executionState, &l.projectID, &l.label, &started, &l.gang, &l.allowsUnattributed,
+			&l.persistent, &checkpointable, &preemptible, &executionState, &l.projectID, &l.label, &started, &l.gang, &l.allowsUnattributed,
 			&u.ram, &u.disk, &u.at, &l.cpuLendable, &l.queueID, &l.taskID, &l.argvJSON, &l.attemptStarted, &l.attemptExited, &portsRaw); err != nil {
 			rows.Close()
 			return err
@@ -605,7 +623,9 @@ func (m *planModel) loadLeases(ctx context.Context, tx *sql.Tx) error {
 			}
 		}
 		l.startedAt, _ = time.Parse(time.RFC3339Nano, started)
-		l.victim = l.attemptID != "" && leaseState == "active" && attemptState == "running" && executionState == "started" && checkpointable && preemptible && executorEnabled
+		l.bench = m.benchQueue != "" && l.queueID != nil && *l.queueID == m.benchQueue
+		live := l.attemptID != "" && leaseState == "active" && attemptState == "running" && executionState == "started" && executorEnabled
+		l.victim = live && (l.persistent || l.bench && checkpointable && preemptible)
 		running[l.id] = attemptState == "running" || attemptState == "quiescing"
 		usages[l.id] = u
 		m.leases[l.id] = l
@@ -696,7 +716,7 @@ func (m *planModel) loadLeases(ctx context.Context, tx *sql.Tx) error {
 		}
 		if !l.suspending {
 			l.suspending = true
-			if origin == "priority_preemption" {
+			if origin == "yield" {
 				l.preemptionCommand = commandID
 			}
 		}
@@ -704,10 +724,28 @@ func (m *planModel) loadLeases(ctx context.Context, tx *sql.Tx) error {
 	if err = commands.Err(); err != nil {
 		return err
 	}
-	// An attempt that rejected a suspend is not suspended again by
-	// preemption (that rejection is the project's answer, and asking again
-	// would loop): it is no victim, so the planner looks for room elsewhere
-	// instead of choosing it every pass.
+	// a persistent attempt asked to be killed for room (persistent.go)
+	terminating, err := tx.QueryContext(ctx, `SELECT attempt_id FROM yield_terminations WHERE state='pending'`)
+	if err != nil {
+		return err
+	}
+	defer terminating.Close()
+	for terminating.Next() {
+		var attemptID string
+		if err = terminating.Scan(&attemptID); err != nil {
+			return err
+		}
+		if l := byAttempt[attemptID]; l != nil {
+			l.terminating = true
+		}
+	}
+	if err = terminating.Err(); err != nil {
+		return err
+	}
+	// An attempt that rejected a suspend is not suspended again for room
+	// (that rejection is its answer, and asking again would loop): it is no
+	// victim, so the planner looks for room elsewhere instead of choosing it
+	// every pass.
 	for l := range refused {
 		if !l.suspending {
 			l.victim = false
@@ -797,9 +835,10 @@ func sortedPlanKeys(capacity map[capKey]planCapacity) []capKey {
 	return keys
 }
 
-// available is what capacity key offers to an execution of priority before
-// this pass hands any out, with the leases freed() names counted as gone.
-func (m *planModel) available(key capKey, c planCapacity, freed func(string) bool, priority int) (int64, bool) {
+// available is what capacity key offers to an execution (persistent: a
+// persistent one's) before this pass hands any out, with the leases freed()
+// names counted as gone.
+func (m *planModel) available(key capKey, c planCapacity, freed func(string) bool, persistent bool) (int64, bool) {
 	var reserved, outstanding, reclaimed, lent int64
 	for _, leaseID := range m.leaseIDs {
 		l := m.leases[leaseID]
@@ -831,7 +870,14 @@ func (m *planModel) available(key capKey, c planCapacity, freed func(string) boo
 		}
 		reserved += counted
 		outstanding += counted - used
-		if key.kind == "cpu" && l.priority <= priority {
+		// a finite execution borrows the lendable CPU of finite leases and
+		// all of persistent ones'; a persistent one only the lendable CPU of
+		// persistent leases
+		switch {
+		case key.kind != "cpu":
+		case !persistent && l.persistent:
+			lent += counted
+		case persistent == l.persistent:
 			lent += l.cpuLendable
 		}
 	}
@@ -867,7 +913,7 @@ func (m *planModel) fit(node string, demand planDemand, ov planOverlay, freed fu
 	// a host port is the node's: one execution publishes it at a time
 	for _, host := range demand.ports {
 		key := portKey(node, host)
-		if id := m.portHolders[key]; id != "" {
+		if id := m.portHolders[key]; id != "" && !freed(id) {
 			by := id
 			if l := m.leases[id]; l != nil && l.label != "" {
 				by = l.label
@@ -965,7 +1011,7 @@ func (m *planModel) fit(node string, demand planDemand, ov planOverlay, freed fu
 			if leased {
 				message += ", the rest leased by " + strings.Join(unique(holders), ", ")
 			}
-			f.fail("held_for_higher_priority", message, false)
+			f.fail("held_for_earlier", message, false)
 		case leased:
 			f.fail("gpu_leased", need+"; leased by "+strings.Join(unique(holders), ", "), false)
 		case lowMemory:
@@ -985,7 +1031,7 @@ func (m *planModel) fit(node string, demand planDemand, ov planOverlay, freed fu
 			f.fail("insufficient_"+c.kind, fmt.Sprintf("%s: no observed %s", node, name), false)
 			continue
 		}
-		available, known := m.available(key, row, freed, demand.priority)
+		available, known := m.available(key, row, freed, demand.persistent)
 		if !known {
 			f.fail("insufficient_"+c.kind, fmt.Sprintf("%s: %s is not observed", node, name), false)
 			continue
@@ -1019,10 +1065,19 @@ func (m *planModel) fit(node string, demand planDemand, ov planOverlay, freed fu
 func (m *planModel) leaseLabel(leaseID string) string {
 	l := m.leases[leaseID]
 	label := m.labels[l.projectID] + "/" + l.label
-	if l.suspending {
-		label += " (suspending)"
+	switch {
+	case l.persistent:
+		label += " (persistent)"
+	case l.bench:
+		label += " (hardware bench)"
 	}
-	return fmt.Sprintf("%s (priority %d)", label, l.priority)
+	switch {
+	case l.suspending:
+		label += " (suspending)"
+	case l.terminating:
+		label += " (being killed)"
+	}
+	return label
 }
 
 // freeGPUs counts node's GPUs nobody has or holds, apart from taken.
@@ -1055,7 +1110,7 @@ func (m *planModel) cpuLeft(f planFit, ov planOverlay) float64 {
 	if !ok || !row.total.Valid || row.total.Int64 <= 0 {
 		return 0
 	}
-	available, _ := m.available(key, row, noneFreed, math.MinInt)
+	available, _ := m.available(key, row, noneFreed, true)
 	available -= ov.capacity[key]
 	for _, c := range f.capacity {
 		if c.key == key {
@@ -1087,12 +1142,13 @@ type planPlacement struct {
 }
 
 type planner struct {
-	m       *planModel
-	ov      planOverlay
-	preempt bool
+	m  *planModel
+	ov planOverlay
+	// room: the pass may stop persistent executions and the hardware bench
+	// to make room for finite ones (room.go)
+	room bool
 	// victims are leases already chosen to make room in this pass.
 	victims map[string]bool
-	usage   map[string]map[string]float64 // project -> kind -> held
 	// holds are what waiting executions hold (place), apart from ov.
 	holds []planHold
 	// anyReach: assign places a gang's members whether or not their nodes
@@ -1139,38 +1195,44 @@ func fabricPair(a, b string) [2]string {
 	return [2]string{a, b}
 }
 
-func newPlanner(m *planModel, preempt bool) *planner {
-	p := &planner{m: m, ov: newOverlay(), preempt: preempt, victims: map[string]bool{}, usage: map[string]map[string]float64{}, measure: map[[2]string]bool{}}
-	for _, l := range m.leases {
-		p.account(l.projectID, "gpu", float64(len(l.devices)))
-		for key, quantity := range l.capacity {
-			p.account(l.projectID, key.kind, float64(quantity))
-		}
-	}
-	return p
+func newPlanner(m *planModel, room bool) *planner {
+	return &planner{m: m, ov: newOverlay(), room: room, victims: map[string]bool{}, measure: map[[2]string]bool{}}
 }
 
-func (p *planner) account(project, kind string, quantity float64) {
-	if p.usage[project] == nil {
-		p.usage[project] = map[string]float64{}
+// unknownRunTime is the run time a finite execution is taken to have, for
+// its order (due), when no run like it ended yet.
+const unknownRunTime = time.Hour
+
+// class orders kinds of candidates: finite executions, then the hardware
+// bench, then persistent executions.
+func (c *planCandidate) class() int {
+	switch {
+	case c.execution.Persistent:
+		return 2
+	case c.bench:
+		return 1
 	}
-	p.usage[project][kind] += quantity
+	return 0
 }
 
-// share is a project's dominant share of GPUs, CPU and RAM.
-func (p *planner) share(project string) float64 {
-	share := 0.0
-	for _, kind := range []string{"gpu", "cpu", "ram"} {
-		if total := p.m.totals[kind]; total > 0 {
-			share = math.Max(share, p.usage[project][kind]/total)
-		}
+// due is when a finite candidate would end had it started when it was
+// submitted: its submission plus its estimated run time left
+// (unknownRunTime when none). The earliest goes first: of candidates
+// submitted together the shortest (the order that makes the sum of their
+// completion times least); and as every later submission is due after it
+// was submitted, none waits for later ones longer than its own run time.
+func (c *planCandidate) due() time.Time {
+	run := c.endsIn
+	if run <= 0 {
+		run = unknownRunTime
 	}
-	return share
+	return c.submitted.Add(run)
 }
 
-// order yields candidates by priority, then the latest they may start to
-// keep their start_by and finish_by (those with one first), then fair share,
-// then submission.
+// order yields the finite candidates first: those with a start_by or
+// finish_by, the latest they may start to keep it first, then the earliest
+// due, then submission; then the hardware bench, then persistent
+// candidates, by submission.
 func (p *planner) order(candidates []*planCandidate, visit func(*planCandidate) (bool, error)) error {
 	remaining := append([]*planCandidate(nil), candidates...)
 	latest := make(map[*planCandidate]time.Time, len(candidates))
@@ -1183,31 +1245,33 @@ func (p *planner) order(candidates []*planCandidate, visit func(*planCandidate) 
 		best := 0
 		for i := 1; i < len(remaining); i++ {
 			a, b := remaining[i].execution, remaining[best].execution
-			if a.Priority != b.Priority {
-				if a.Priority > b.Priority {
+			if ca, cb := remaining[i].class(), remaining[best].class(); ca != cb {
+				if ca < cb {
 					best = i
 				}
 				continue
 			}
-			la, hasA := latest[remaining[i]]
-			lb, hasB := latest[remaining[best]]
-			if hasA != hasB {
-				if hasA {
-					best = i
+			if remaining[i].class() == 0 {
+				la, hasA := latest[remaining[i]]
+				lb, hasB := latest[remaining[best]]
+				if hasA != hasB {
+					if hasA {
+						best = i
+					}
+					continue
 				}
-				continue
-			}
-			if hasA && !la.Equal(lb) {
-				if la.Before(lb) {
-					best = i
+				if hasA && !la.Equal(lb) {
+					if la.Before(lb) {
+						best = i
+					}
+					continue
 				}
-				continue
-			}
-			if sa, sb := p.share(a.ProjectScopeID), p.share(b.ProjectScopeID); sa != sb {
-				if sa < sb {
-					best = i
+				if da, db := remaining[i].due(), remaining[best].due(); !da.Equal(db) {
+					if da.Before(db) {
+						best = i
+					}
+					continue
 				}
-				continue
 			}
 			at, bt := remaining[i].submitted, remaining[best].submitted
 			if !at.Equal(bt) {
@@ -1349,7 +1413,7 @@ func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 	}
 	if !transient {
 		f := p.m.fit(options[0][0].nodeID, ranks[0].demand, ov, noneFreed)
-		if f.ok || f.reason == "held_for_higher_priority" || f.reason == "gpu_leased" {
+		if f.ok || f.reason == "held_for_earlier" || f.reason == "gpu_leased" {
 			f = p.m.fit(options[0][0].nodeID, ranks[0].demand, newOverlay(), allFreed)
 		}
 		message := f.message
@@ -1358,16 +1422,16 @@ func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 		}
 		return planPlacement{wait: planWait{reason: f.reason, node: f.node, message: rankPrefix(c, ranks[0]) + message}}, time.Time{}
 	}
-	// Nothing is suspended for room that only an execution waiting for its
-	// not_before holds: it is free until then, and suspending work now would
+	// Nothing is stopped for room that only an execution waiting for its
+	// not_before holds: it is free until then, and stopping work now would
 	// leave it idle (the execution waits, holding as below, instead).
 	// Nor for room it would not make: what would still be short is then the
-	// reason it waits.
+	// reason it waits. Only a finite execution has room made (room.go).
 	var stuck planWait
 	if !p.onlyNotBeforeInTheWay(c, ranks, options) {
 		stuck = p.stillShort(c, ranks, target, ov)
 	}
-	if p.preempt && stuck.reason == "" && !p.onlyNotBeforeInTheWay(c, ranks, options) {
+	if p.room && stuck.reason == "" && !p.onlyNotBeforeInTheWay(c, ranks, options) {
 		if victims, slots, ok := p.makeRoom(c, ranks, target, ov); ok {
 			for _, v := range victims {
 				p.victims[v.id] = true
@@ -1375,11 +1439,22 @@ func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 			for _, s := range slots {
 				p.ov.take(s.fit, c.execution.ID)
 			}
-			labels := make([]string, len(victims))
-			for i, v := range victims {
-				labels[i] = p.m.leaseLabel(v.id)
+			var killed, suspended []string
+			for _, v := range victims {
+				if v.persistent {
+					killed = append(killed, p.m.leaseLabel(v.id))
+				} else {
+					suspended = append(suspended, p.m.leaseLabel(v.id))
+				}
 			}
-			return planPlacement{victims: victims, wait: planWait{reason: "preempting", node: slots[0].fit.node, message: "suspending " + strings.Join(labels, ", ") + " to make room"}}, time.Time{}
+			var doing []string
+			if len(killed) != 0 {
+				doing = append(doing, "killing "+strings.Join(killed, ", "))
+			}
+			if len(suspended) != 0 {
+				doing = append(doing, "suspending "+strings.Join(suspended, ", "))
+			}
+			return planPlacement{victims: victims, wait: planWait{reason: "making_room", node: slots[0].fit.node, message: strings.Join(doing, "; ") + " to make room"}}, time.Time{}
 		}
 	}
 	// Hold what it can use where it is going, from when it is expected to
@@ -1397,10 +1472,10 @@ func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 			wait = planWait{reason: f.reason, node: f.node, message: rankPrefix(c, ranks[i]) + f.message}
 		}
 	}
-	// What it may suspend would not make room: the reason is what would
-	// still be short (RAM, say, where a GPU it could have is leased).
+	// What it may stop would not make room: the reason is what would still
+	// be short (RAM, say, where a GPU it could have is leased).
 	if stuck.reason != "" {
-		message := stuck.message + ", so none is suspended for it"
+		message := stuck.message + ", so none is stopped for it"
 		if wait.reason != stuck.reason && wait.message != "" {
 			message += "; and " + wait.message
 		}
@@ -1713,27 +1788,21 @@ func (p *planner) assign(ranks []planRank, options [][]planExecutor, ov planOver
 func (p *planner) commit(c *planCandidate, slots []planSlot) {
 	for _, s := range slots {
 		p.ov.take(s.fit, c.execution.ID)
-		for _, d := range s.fit.devices {
-			_ = d
-			p.account(c.execution.ProjectScopeID, "gpu", 1)
-		}
-		for _, cc := range s.fit.capacity {
-			p.account(c.execution.ProjectScopeID, cc.key.kind, float64(cc.quantity))
-		}
 	}
 }
 
-// makeRoom finds the fewest lower-priority cooperative leases whose suspension
-// lets every rank of c fit on its target node.
+// makeRoom finds the fewest leases of persistent executions (killed) and of
+// the hardware bench (suspended) whose end lets every rank of the finite c
+// fit on its target node.
 func (p *planner) makeRoom(c *planCandidate, ranks []planRank, target []planSlot, ov planOverlay) ([]*planLease, []planSlot, bool) {
 	pool := p.victimPool(c, target)
 	sort.SliceStable(pool, func(a, b int) bool {
 		x, y := pool[a], pool[b]
-		if x.suspending != y.suspending {
-			return x.suspending // already going: costs nothing
+		if gx, gy := x.suspending || x.terminating, y.suspending || y.terminating; gx != gy {
+			return gx // already going: costs nothing
 		}
-		if x.priority != y.priority {
-			return x.priority < y.priority
+		if x.bench != y.bench {
+			return x.bench // goes on from where it was, unlike a killed one
 		}
 		if x.gang != y.gang {
 			return !x.gang // a gang victim stops every rank
@@ -1784,10 +1853,14 @@ func (p *planner) makeRoom(c *planCandidate, ranks []planRank, target []planSlot
 	return picked, slots, true
 }
 
-// victimPool lists the leases c may suspend to go to target: of lower
-// priority, cooperative (or already suspending), holding something there,
-// and not chosen for another execution of this pass.
+// victimPool lists the leases the finite c may stop to go to target: of a
+// persistent execution or the hardware bench (not for the bench itself),
+// running (or already going), holding something there, and not chosen for
+// another execution of this pass. A persistent c stops nothing.
 func (p *planner) victimPool(c *planCandidate, target []planSlot) []*planLease {
+	if c.execution.Persistent {
+		return nil
+	}
 	var pool []*planLease
 	nodes := map[string]bool{}
 	for _, s := range target {
@@ -1795,7 +1868,7 @@ func (p *planner) victimPool(c *planCandidate, target []planSlot) []*planLease {
 	}
 	for _, id := range p.m.leaseIDs {
 		l := p.m.leases[id]
-		if p.victims[id] || l.priority >= c.execution.Priority || !(l.victim || l.suspending) || !p.reaches(l, nodes) {
+		if p.victims[id] || !(l.persistent || l.bench) || l.bench && c.bench || !(l.victim || l.suspending || l.terminating) || !p.reaches(l, nodes) {
 			continue
 		}
 		pool = append(pool, l)
@@ -1803,12 +1876,13 @@ func (p *planner) victimPool(c *planCandidate, target []planSlot) []*planLease {
 	return pool
 }
 
-// roomNeeds is what victims are chosen for: GPUs and RAM only; CPU and disk
-// the waiting execution waits for, or borrows, as without preemption.
+// roomNeeds is what victims are chosen for: GPUs, RAM and host ports only;
+// CPU and disk the waiting execution waits for, or borrows (a persistent
+// lease's CPU is the finite executions' anyway).
 func roomNeeds(ranks []planRank) []planDemand {
 	needs := make([]planDemand, len(ranks))
 	for i, r := range ranks {
-		needs[i] = planDemand{priority: r.demand.priority, gpus: r.demand.gpus}
+		needs[i] = planDemand{gpus: r.demand.gpus, ports: r.demand.ports}
 		for _, c := range r.demand.capacity {
 			if c.kind == "ram" {
 				needs[i].capacity = append(needs[i].capacity, c)
@@ -1818,11 +1892,11 @@ func roomNeeds(ranks []planRank) []planDemand {
 	return needs
 }
 
-// stillShort says, for c that may suspend leases to go to target, what would
-// still be short there were all of them suspended (a GPU it could have
-// coming free, but not the RAM others hold, say): suspending them would not
-// make room, and so none is. It is empty when that would make room, or c may
-// suspend nothing (what is in its way is then the reason).
+// stillShort says, for c that may stop leases to go to target, what would
+// still be short there were all of them stopped (a GPU it could have coming
+// free, but not the RAM others hold, say): stopping them would not make
+// room, and so none is. It is empty when that would make room, or c may stop
+// nothing (what is in its way is then the reason).
 func (p *planner) stillShort(c *planCandidate, ranks []planRank, target []planSlot, ov planOverlay) planWait {
 	pool := p.victimPool(c, target)
 	if len(pool) == 0 {
@@ -1842,7 +1916,7 @@ func (p *planner) stillShort(c *planCandidate, ranks []planRank, target []planSl
 	needs := roomNeeds(ranks)
 	for i, s := range target {
 		if f := p.m.fit(s.fit.node, needs[i], ov, func(leaseID string) bool { return all[leaseID] }); !f.ok {
-			return planWait{reason: f.reason, node: f.node, message: rankPrefix(c, ranks[i]) + f.message + " even were " + strings.Join(labels, ", ") + " suspended"}
+			return planWait{reason: f.reason, node: f.node, message: rankPrefix(c, ranks[i]) + f.message + " even without " + strings.Join(labels, ", ")}
 		}
 	}
 	return planWait{}
@@ -1882,11 +1956,12 @@ func loadPlanCandidates(ctx context.Context, tx *sql.Tx, m *planModel) ([]*planC
 			WHERE g.scope_id IN(e.project_scope_id,e.queue_scope_id,e.task_scope_id) AND g.state!='open'
 		)
 		AND (gm.rank IS NULL OR gm.rank=0)
-		ORDER BY e.priority DESC,e.submitted_at,e.id`, nil, func(rows *sql.Rows) error {
+		ORDER BY e.submitted_at,e.id`, nil, func(rows *sql.Rows) error {
 		c := &planCandidate{}
 		if err := scanCandidate(rows, &c.executionCandidate, &c.gangID); err != nil {
 			return err
 		}
+		c.bench = m.benchQueue != "" && c.execution.QueueScopeID != nil && *c.execution.QueueScopeID == m.benchQueue
 		c.submitted, _ = time.Parse(time.RFC3339Nano, c.execution.SubmittedAt)
 		if c.gangID != "" {
 			gangIDs = append(gangIDs, c.gangID)
@@ -1973,10 +2048,10 @@ func loadPlanCandidates(ctx context.Context, tx *sql.Tx, m *planModel) ([]*planC
 		}
 		c.label = m.labels[c.execution.ProjectScopeID] + "/" + m.labels[task]
 		c.demand = demands[c.execution.ID]
-		c.demand.priority = c.execution.Priority
+		c.demand.persistent = c.execution.Persistent
 		for _, member := range members[c.gangID] {
 			demand := demands[member.candidate.execution.ID]
-			demand.priority = c.execution.Priority
+			demand.persistent = c.execution.Persistent
 			c.ranks = append(c.ranks, planRank{rank: member.rank, candidate: member.candidate, demand: demand})
 		}
 	}

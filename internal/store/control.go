@@ -29,12 +29,15 @@ func (s *Store) ReconcilePauseOperations(ctx context.Context, actuate bool) erro
 
 type pauseTargetFacts struct {
 	checkpointable bool
-	attemptID      *string
-	attemptState   *string
-	leaseID        *string
-	leaseState     *string
-	authorization  *string
-	liveProcesses  int
+	// persistent: a persistent task's execution, killed by a pause
+	// (persistent.go)
+	persistent    bool
+	attemptID     *string
+	attemptState  *string
+	leaseID       *string
+	leaseState    *string
+	authorization *string
+	liveProcesses int
 }
 
 func (s *Store) reconcilePauseOperation(ctx context.Context, operation PauseOperation, actuate bool) error {
@@ -240,6 +243,15 @@ func (s *Store) reconcilePauseTarget(ctx context.Context, operation PauseOperati
 		if operation.Force != nil {
 			return s.forceStopTarget(ctx, operation, target, facts, update)
 		}
+		// a persistent execution may be killed at any time: its task runs
+		// again once the gate opens
+		if facts.persistent {
+			if err := s.killPersistent(ctx, *facts.attemptID, target.ExecutionID, "scope "+operation.ScopeID+" paused"); err != nil {
+				return err
+			}
+			update.State = "quiescing"
+			return s.setPauseTargetIfChanged(ctx, target, update)
+		}
 		if !facts.checkpointable {
 			update.State = "blocked"
 			update.BlockerReason = stringPointer("execution_not_checkpointable")
@@ -281,7 +293,7 @@ func (s *Store) forceStopTarget(ctx context.Context, operation PauseOperation, t
 func (s *Store) loadPauseTargetFacts(ctx context.Context, target PauseTarget) (pauseTargetFacts, error) {
 	var facts pauseTargetFacts
 	var checkpointable bool
-	err := s.db.QueryRowContext(ctx, `SELECT checkpointable FROM execution_requests WHERE id=$1`, target.ExecutionID).Scan(&checkpointable)
+	err := s.db.QueryRowContext(ctx, `SELECT checkpointable,persistent FROM execution_requests WHERE id=$1`, target.ExecutionID).Scan(&checkpointable, &facts.persistent)
 	if errors.Is(err, sql.ErrNoRows) {
 		return facts, ErrNotFound
 	}

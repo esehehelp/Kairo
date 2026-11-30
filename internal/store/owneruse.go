@@ -28,12 +28,13 @@ import (
 //
 // While it holds, nothing is placed on the resource (wait reason
 // owner_use; on a node's CPU or RAM, on the node), and while it is in use
-// now (manual, or observed within ownerUseNow) the work holding it that can
-// checkpoint (checkpointable and preemptible) is suspended (origin
-// owner_use): on a GPU every attempt holding it; on a node's CPU or RAM the
-// one holding the most of it, one at a time, while the owner's use goes on
-// (all of them, for a manual one). The continuation goes elsewhere, or waits
-// for the resource (outputhome.go). Work that cannot checkpoint runs on to
+// now (manual, or observed within ownerUseNow) the work holding it that may
+// give way is stopped: a persistent execution killed (persistent.go), work
+// that can checkpoint (checkpointable and preemptible) suspended (origin
+// owner_use): on a GPU every attempt holding it; on a node's CPU or RAM one
+// at a time while the owner's use goes on (all of them, for a manual one),
+// persistent ones first, then the one holding the most. The continuation goes
+// elsewhere, or waits for the resource (outputhome.go). Other work runs on to
 // its end (issue #44).
 
 // ClaimOwnerUse is the kind of an owner's use claim.
@@ -164,11 +165,40 @@ func (s *Store) OwnerDone(ctx context.Context, node, actor string) (int, error) 
 	return int(n), tx.Commit()
 }
 
-// yieldableAttempt: running work that can checkpoint (checkpointable and
-// preemptible), with no suspend asked of it yet (a, l, e: its attempt, lease
-// and execution request).
-const yieldableAttempt = `l.state='active' AND a.state='running' AND e.checkpointable AND e.preemptible
-	AND NOT EXISTS(SELECT 1 FROM commands c WHERE c.attempt_id=a.id AND c.kind='suspend' AND c.state<>'rejected')`
+// yieldableAttempt: running work that may give way, a persistent execution
+// (killed) or one that can checkpoint (checkpointable and preemptible:
+// suspended), with no suspend nor kill asked of it yet (a, l, e: its attempt,
+// lease and execution request).
+const yieldableAttempt = `l.state='active' AND a.state='running' AND (e.persistent OR e.checkpointable AND e.preemptible)
+	AND NOT EXISTS(SELECT 1 FROM commands c WHERE c.attempt_id=a.id AND c.kind='suspend' AND c.state<>'rejected')
+	AND NOT EXISTS(SELECT 1 FROM yield_terminations y WHERE y.attempt_id=a.id)`
+
+// giveWay stops attemptID for reason: kills it when its execution is
+// persistent (persistent.go), else asks it to suspend (origin).
+func (s *Store) giveWay(ctx context.Context, attemptID, origin, reason string) error {
+	var persistent bool
+	var executionID string
+	if err := s.db.QueryRowContext(ctx, `SELECT e.persistent,e.id FROM attempts a JOIN execution_requests e ON e.id=a.execution_id WHERE a.id=$1`, attemptID).Scan(&persistent, &executionID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if persistent {
+		return s.killPersistent(ctx, attemptID, executionID, reason)
+	}
+	_, err := s.EnqueueSuspend(ctx, attemptID, origin, reason)
+	return err
+}
+
+// givingWayOn: a suspend of origin ($1) on node $2 asked after $3 whose
+// attempt still runs or ended at or after $4, or a kill of a persistent
+// attempt there asked after $3 whose attempt does (a, x: attempt, executor).
+const givingWayOn = `(EXISTS(SELECT 1 FROM commands c JOIN attempts a ON a.id=c.attempt_id JOIN executors x ON x.id=a.executor_id
+	WHERE c.kind='suspend' AND c.origin=$1 AND c.state<>'rejected' AND x.node_id=$2 AND c.created_at::timestamptz>$3::timestamptz
+	AND (a.state IN('authorized','running','quiescing') OR a.exited_at IS NOT NULL AND a.exited_at::timestamptz>=$4::timestamptz))
+	OR EXISTS(SELECT 1 FROM yield_terminations y JOIN attempts a ON a.id=y.attempt_id WHERE y.node_id=$2 AND y.requested_at::timestamptz>$3::timestamptz
+	AND (a.state IN('authorized','running','quiescing') OR a.exited_at IS NOT NULL AND a.exited_at::timestamptz>=$4::timestamptz)))`
 
 // ownerUseClearable reports whether an owner_use claim a provider did not
 // report now ends: never one set by hand, an observed one once the hold
@@ -232,7 +262,8 @@ func (s *Store) ReconcileOwnerUse(ctx context.Context) (int, error) {
 				// one at a time while the owner's use goes on
 				var inFlight bool
 				if err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM commands c JOIN attempts a ON a.id=c.attempt_id JOIN executors x ON x.id=a.executor_id
-					WHERE c.kind='suspend' AND c.origin=$1 AND c.state IN('pending','accepted','checkpointing') AND x.node_id=$2)`, ClaimOwnerUse, u.node).Scan(&inFlight); err != nil {
+					WHERE c.kind='suspend' AND c.origin=$1 AND c.state IN('pending','accepted','checkpointing') AND x.node_id=$2)
+					OR EXISTS(SELECT 1 FROM yield_terminations y WHERE y.state='pending' AND y.node_id=$2)`, ClaimOwnerUse, u.node).Scan(&inFlight); err != nil {
 					return asked, err
 				}
 				if inFlight {
@@ -242,7 +273,7 @@ func (s *Store) ReconcileOwnerUse(ctx context.Context) (int, error) {
 			err = eachRow(ctx, s.db, `SELECT a.id FROM lease_items li JOIN leases l ON l.id=li.lease_id JOIN attempts a ON a.id=l.attempt_id JOIN execution_requests e ON e.id=a.execution_id
 				JOIN executors x ON x.id=l.executor_id LEFT JOIN attempt_usage u ON u.attempt_id=a.id
 				WHERE x.node_id=$1 AND li.kind=$2 AND `+yieldableAttempt+`
-				ORDER BY CASE WHEN $2='ram' THEN COALESCE(u.ram_bytes,li.quantity) ELSE li.quantity END DESC,a.id`, []any{u.node, u.kind}, func(rows *sql.Rows) error {
+				ORDER BY e.persistent DESC,CASE WHEN $2='ram' THEN COALESCE(u.ram_bytes,li.quantity) ELSE li.quantity END DESC,a.id`, []any{u.node, u.kind}, func(rows *sql.Rows) error {
 				var id string
 				if err := rows.Scan(&id); err != nil {
 					return err
@@ -263,7 +294,7 @@ func (s *Store) ReconcileOwnerUse(ctx context.Context) (int, error) {
 			}
 			seen[attemptID] = true
 			reason := fmt.Sprintf("its owner uses %s %s on node %s", u.kind, u.resource, u.node)
-			if _, err := s.EnqueueSuspend(ctx, attemptID, ClaimOwnerUse, reason); err != nil {
+			if err := s.giveWay(ctx, attemptID, ClaimOwnerUse, reason); err != nil {
 				if errors.Is(err, ErrNotFound) {
 					continue
 				}

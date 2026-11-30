@@ -193,7 +193,7 @@ count = 1
 	if err = store.ActivateLaunch(ctx, launch.Attempt.ID, launch.Lease.ID, epoch, launch.AuthorizationToken, 100, "launcher:100"); err != nil {
 		t.Fatal(err)
 	}
-	commandID, err := store.EnqueueSuspend(ctx, launch.Attempt.ID, "priority_preemption", "test")
+	commandID, err := store.EnqueueSuspend(ctx, launch.Attempt.ID, "scope_pause", "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,10 +235,7 @@ func TestTaskDeclarationIsImmutable(t *testing.T) {
 	if _, err := store.ApplyProject(ctx, projectSpec(t, source)); err != nil {
 		t.Fatal(err)
 	}
-	changed := strings.Replace(source, "priority = 0", "priority = 1", 1)
-	if changed == source {
-		changed = strings.Replace(source, "cwd = \"/work\"", "cwd = \"/other\"", 1)
-	}
+	changed := strings.Replace(source, "cwd = \"/work\"", "cwd = \"/other\"", 1)
 	if _, err := store.ApplyProject(ctx, projectSpec(t, changed)); !errors.Is(err, ErrOrchestrationConflict) {
 		t.Fatalf("changed task declaration error=%v", err)
 	}

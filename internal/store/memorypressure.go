@@ -18,10 +18,11 @@ import (
 // under_floor_since). Who took it is not known, so it is no claim of the
 // owner's: nothing is held off the node for it beyond what admission
 // already leaves free. Once it has gone on for memoryPressureAfter, the work
-// on the node that can checkpoint gives its RAM back, the attempt holding the
-// most first, one at a time (a suspend of origin memory_pressure): the next
-// only once the last has ended and an observation made after its end still
-// finds the node under its floor (memoryPressureSettled).
+// on the node that may give way gives its RAM back, one at a time: a
+// persistent execution first (killed, persistent.go), then the attempt that
+// can checkpoint holding the most (a suspend of origin memory_pressure); the
+// next only once the last has ended and an observation made after its end
+// still finds the node under its floor (memoryPressureSettled).
 
 // OriginMemoryPressure is the origin of a suspend for a node's memory
 // pressure.
@@ -79,9 +80,7 @@ func (s *Store) ReconcileMemoryPressure(ctx context.Context) (int, error) {
 		// the last one's RAM given back and seen: its attempt ended before
 		// this observation (a rejected suspend gave nothing back)
 		var unsettled bool
-		if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM commands c JOIN attempts a ON a.id=c.attempt_id JOIN executors x ON x.id=a.executor_id
-			WHERE c.kind='suspend' AND c.origin=$1 AND c.state<>'rejected' AND x.node_id=$2 AND c.created_at::timestamptz>$3::timestamptz
-			AND (a.state IN('authorized','running','quiescing') OR a.exited_at IS NOT NULL AND a.exited_at::timestamptz>=$4::timestamptz))`,
+		if err := s.db.QueryRowContext(ctx, `SELECT `+givingWayOn,
 			OriginMemoryPressure, n.node, t.Add(-memoryPressureSettled).Format(time.RFC3339Nano), n.observed).Scan(&unsettled); err != nil {
 			return asked, err
 		}
@@ -93,7 +92,7 @@ func (s *Store) ReconcileMemoryPressure(ctx context.Context) (int, error) {
 		err := s.db.QueryRowContext(ctx, `SELECT a.id,COALESCE(u.ram_bytes,li.quantity) FROM lease_items li JOIN leases l ON l.id=li.lease_id JOIN attempts a ON a.id=l.attempt_id
 			JOIN execution_requests e ON e.id=a.execution_id JOIN executors x ON x.id=l.executor_id LEFT JOIN attempt_usage u ON u.attempt_id=a.id
 			WHERE x.node_id=$1 AND li.kind='ram' AND `+yieldableAttempt+`
-			ORDER BY COALESCE(u.ram_bytes,li.quantity) DESC,a.id LIMIT 1`, n.node).Scan(&attemptID, &held)
+			ORDER BY e.persistent DESC,COALESCE(u.ram_bytes,li.quantity) DESC,a.id LIMIT 1`, n.node).Scan(&attemptID, &held)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
@@ -102,7 +101,7 @@ func (s *Store) ReconcileMemoryPressure(ctx context.Context) (int, error) {
 		}
 		reason := fmt.Sprintf("node %s has had less RAM available than the %s kept free since %s (%s now); this attempt holds %s",
 			n.node, formatBytes(n.floor), n.since.Local().Format("15:04:05"), formatBytes(n.free), formatBytes(held))
-		if _, err := s.EnqueueSuspend(ctx, attemptID, OriginMemoryPressure, reason); err != nil {
+		if err := s.giveWay(ctx, attemptID, OriginMemoryPressure, reason); err != nil {
 			if errors.Is(err, ErrNotFound) {
 				continue
 			}

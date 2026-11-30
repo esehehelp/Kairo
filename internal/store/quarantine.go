@@ -155,7 +155,7 @@ func nodeQuarantinedTx(ctx context.Context, tx *sql.Tx, nodeID string) (bool, er
 // start (orchestration reason quarantine_restart). An attempt that exited but
 // whose lease is still held (processes it left run on) gets a termination
 // too, which ends what is left. New work is kept off the node by ReserveNext
-// / EnsurePriorityPreemption.
+// / EnsureRoom.
 func (s *Store) ReconcileNodeQuarantines(ctx context.Context) error {
 	rows, err := s.db.QueryContext(ctx, `SELECT a.id,a.execution_id,a.executor_id,x.node_id,e.checkpointable AND a.state='running'
 		FROM attempts a
@@ -220,12 +220,14 @@ func (s *Store) requestQuarantineTermination(ctx context.Context, attemptID, exe
 }
 
 // ListQuarantineTerminations returns the terminations executorID still has to
-// carry out, with the attempt's launcher process: those of a node quarantine
-// and those of a gang one of whose ranks stopped (gang.go).
+// carry out, with the attempt's launcher process: those of a node quarantine,
+// those of a gang one of whose ranks stopped (gang.go), and the kills of
+// persistent executions (persistent.go).
 func (s *Store) ListQuarantineTerminations(ctx context.Context, executorID string) ([]QuarantineTermination, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT t.attempt_id,t.execution_id,a.pid,a.process_identity,t.requested_at FROM quarantine_terminations t JOIN attempts a ON a.id=t.attempt_id WHERE t.executor_id=$1 AND t.state='pending'
-		UNION ALL SELECT t.attempt_id,t.execution_id,a.pid,a.process_identity,t.requested_at FROM gang_terminations t JOIN attempts a ON a.id=t.attempt_id WHERE t.executor_id=$2 AND t.state='pending'
-		ORDER BY 5`, executorID, executorID)
+		UNION ALL SELECT t.attempt_id,t.execution_id,a.pid,a.process_identity,t.requested_at FROM gang_terminations t JOIN attempts a ON a.id=t.attempt_id WHERE t.executor_id=$1 AND t.state='pending'
+		UNION ALL SELECT t.attempt_id,t.execution_id,a.pid,a.process_identity,t.requested_at FROM yield_terminations t JOIN attempts a ON a.id=t.attempt_id WHERE t.executor_id=$1 AND t.state='pending'
+		ORDER BY 5`, executorID)
 	if err != nil {
 		return nil, err
 	}
@@ -260,18 +262,28 @@ func (s *Store) MarkQuarantineTerminated(ctx context.Context, attemptID string) 
 		return err
 	}
 	defer tx.Rollback()
-	table, event := "quarantine_terminations", "quarantine_terminated"
 	var executionID string
-	err = tx.QueryRowContext(ctx, `SELECT execution_id FROM quarantine_terminations WHERE attempt_id=$1`, attemptID).Scan(&executionID)
-	if errors.Is(err, sql.ErrNoRows) {
-		table, event = "gang_terminations", "gang_terminated"
-		err = tx.QueryRowContext(ctx, `SELECT execution_id FROM gang_terminations WHERE attempt_id=$1`, attemptID).Scan(&executionID)
+	marked := 0
+	for _, t := range []struct{ table, event string }{{"quarantine_terminations", "quarantine_terminated"}, {"gang_terminations", "gang_terminated"}, {"yield_terminations", "yield_terminated"}} {
+		err = tx.QueryRowContext(ctx, `SELECT execution_id FROM `+t.table+` WHERE attempt_id=$1`, attemptID).Scan(&executionID)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		marked++
+		if err = markTerminatedTx(ctx, tx, t.table, t.event, attemptID, executionID); err != nil {
+			return err
+		}
 	}
-	if errors.Is(err, sql.ErrNoRows) {
+	if marked == 0 {
 		return ErrNotFound
-	} else if err != nil {
-		return err
 	}
+	return tx.Commit()
+}
+
+// markTerminatedTx records a termination of table carried out, once.
+func markTerminatedTx(ctx context.Context, tx *sql.Tx, table, event, attemptID, executionID string) error {
 	res, err := tx.ExecContext(ctx, `UPDATE `+table+` SET state='terminated',terminated_at=$1 WHERE attempt_id=$2 AND state='pending'`, now(), attemptID)
 	if err != nil {
 		return err
@@ -285,7 +297,7 @@ func (s *Store) MarkQuarantineTerminated(ctx context.Context, attemptID string) 
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 // terminationBeforeExit is the condition, on a quarantine termination t of

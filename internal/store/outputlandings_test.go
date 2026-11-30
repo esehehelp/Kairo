@@ -133,7 +133,7 @@ func suspendWith(t *testing.T, store *Store, launch *Launch, ref string) {
 	if err := store.ActivateLaunch(ctx, launch.Attempt.ID, launch.Lease.ID, epoch, launch.AuthorizationToken, 100, "launcher:100"); err != nil {
 		t.Fatal(err)
 	}
-	commandID, err := store.EnqueueSuspend(ctx, launch.Attempt.ID, "priority_preemption", "test")
+	commandID, err := store.EnqueueSuspend(ctx, launch.Attempt.ID, "scope_pause", "test")
 	if err != nil {
 		t.Fatal(err)
 	}

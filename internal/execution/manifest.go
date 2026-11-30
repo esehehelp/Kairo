@@ -26,9 +26,11 @@ type Manifest struct {
 	Argv            []string `toml:"argv" json:"argv"`
 	// Image is the image the execution runs in, pinned to its digest
 	// (registry/repository@sha256:...); every executor runs containers.
-	Image                string             `toml:"image" json:"image,omitempty"`
-	CWD                  string             `toml:"cwd" json:"cwd"`
-	Priority             int                `toml:"priority" json:"priority"`
+	Image string `toml:"image" json:"image,omitempty"`
+	CWD   string `toml:"cwd" json:"cwd"`
+	// Priority is no longer used: read only to say so (Warnings), cleared
+	// before the digest.
+	Priority             *int               `toml:"priority" json:"priority,omitempty"`
 	Checkpointable       bool               `toml:"checkpointable" json:"checkpointable"`
 	Preemptible          bool               `toml:"preemptible" json:"preemptible"`
 	InputContinuationRef *string            `toml:"input_continuation_ref" json:"input_continuation_ref,omitempty"`
@@ -80,8 +82,8 @@ type ExclusiveRequest struct {
 
 type CapacityRequest struct {
 	CPUMillis int64 `toml:"cpu_millis" json:"cpu_millis"`
-	// CPUMillisMin is the least of CPUMillis the execution keeps: executions
-	// of no higher priority may be admitted on the rest, slowing it down.
+	// CPUMillisMin is the least of CPUMillis the execution keeps: finite
+	// executions may be admitted on the rest, slowing it down.
 	CPUMillisMin int64         `toml:"cpu_millis_min" json:"cpu_millis_min,omitempty"`
 	RAMBytes     int64         `toml:"ram_bytes" json:"ram_bytes"`
 	Strength     string        `toml:"strength" json:"strength"`
@@ -98,6 +100,8 @@ type Validated struct {
 	Manifest   Manifest
 	Normalized []byte
 	Digest     string
+	// Warnings: what the manifest says that Kairo no longer reads.
+	Warnings []string
 }
 
 func Parse(source []byte) (Validated, error) {
@@ -112,12 +116,17 @@ func Parse(source []byte) (Validated, error) {
 	if err := normalizeAndValidate(&manifest); err != nil {
 		return Validated{}, err
 	}
+	var warnings []string
+	if manifest.Priority != nil {
+		warnings = append(warnings, "priority is no longer used (Kairo orders waiting work itself); remove it")
+		manifest.Priority = nil
+	}
 	normalized, err := json.Marshal(manifest)
 	if err != nil {
 		return Validated{}, err
 	}
 	sum := sha256.Sum256(normalized)
-	return Validated{Manifest: manifest, Normalized: normalized, Digest: hex.EncodeToString(sum[:])}, nil
+	return Validated{Manifest: manifest, Normalized: normalized, Digest: hex.EncodeToString(sum[:]), Warnings: warnings}, nil
 }
 
 func normalizeAndValidate(m *Manifest) error {

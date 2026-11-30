@@ -133,15 +133,14 @@ func normalizeExecutionSpec(spec ExecutionSpec) (ExecutionSpec, []byte, string, 
 	if err = instant.CheckOrder(spec.NotBefore, spec.StartBy, spec.FinishBy); err != nil {
 		return ExecutionSpec{}, nil, "", err
 	}
-	// Gang, Env, ScratchTmpdir and the times are left out of the digest when
-	// absent, so an execution without them keeps the digest it had before
-	// they existed.
+	// Gang, Env, ScratchTmpdir, the times and Persistent are left out of the
+	// digest when absent, so an execution without them keeps the digest it
+	// had before they existed.
 	digestValue := struct {
 		Scope                ScopePath
 		Argv                 []string
 		CWD                  string
 		ExecutorSelector     json.RawMessage
-		Priority             int
 		Checkpointable       bool
 		Preemptible          bool
 		InputContinuationRef *string
@@ -163,7 +162,8 @@ func normalizeExecutionSpec(spec ExecutionSpec) (ExecutionSpec, []byte, string, 
 		Streams              []orchestration.StreamDecl `json:",omitempty"`
 		InputCheckpoint      string                     `json:",omitempty"`
 		StreamSnapshot       string                     `json:",omitempty"`
-	}{spec.Scope, spec.Argv, spec.CWD, spec.ExecutorSelector, spec.Priority, spec.Checkpointable, spec.Preemptible, spec.InputContinuationRef, spec.Exclusive, spec.Capacity, spec.Gang, spec.Env, spec.ScratchTmpdir, spec.Ports, spec.NotBefore, spec.StartBy, spec.FinishBy, spec.Inputs, spec.Confine, spec.Store, spec.Regenerable, spec.SourceSnapshot, spec.Image, spec.Streams, spec.InputCheckpointCommand, spec.StreamSnapshot}
+		Persistent           bool                       `json:",omitempty"`
+	}{spec.Scope, spec.Argv, spec.CWD, spec.ExecutorSelector, spec.Checkpointable, spec.Preemptible, spec.InputContinuationRef, spec.Exclusive, spec.Capacity, spec.Gang, spec.Env, spec.ScratchTmpdir, spec.Ports, spec.NotBefore, spec.StartBy, spec.FinishBy, spec.Inputs, spec.Confine, spec.Store, spec.Regenerable, spec.SourceSnapshot, spec.Image, spec.Streams, spec.InputCheckpointCommand, spec.StreamSnapshot, spec.Persistent}
 	normalized, err := json.Marshal(digestValue)
 	if err != nil {
 		return ExecutionSpec{}, nil, "", err
@@ -454,7 +454,7 @@ func submitExecutionTx(ctx context.Context, tx *sql.Tx, spec ExecutionSpec, dige
 			}
 		}
 		executionID, stamp := id.New("exe"), now()
-		if _, err = tx.ExecContext(ctx, `INSERT INTO execution_requests(id,project_scope_id,queue_scope_id,task_scope_id,client_request_id,spec_digest,state,argv_json,cwd,executor_selector_json,priority,checkpointable,preemptible,input_continuation_ref,submitted_at,env_json,scratch_tmpdir,not_before,start_by,finish_by,inputs_json,confine,store_id,regenerable,source_snapshot_id,image_ref,streams_json,input_checkpoint_command_id,stream_snapshot_id,ports_json) VALUES($1,$2,$3,$4,$5,$6,'waiting',$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29)`, executionID, scopes.Project.ID, queueID, taskID, clientRequestID, digest, string(argv), spec.CWD, string(spec.ExecutorSelector), spec.Priority, spec.Checkpointable, spec.Preemptible, spec.InputContinuationRef, stamp, env, spec.ScratchTmpdir, nullable(spec.NotBefore), nullable(spec.StartBy), nullable(spec.FinishBy), inputs, spec.Confine, nullable(spec.Store), spec.Regenerable, nullable(spec.SourceSnapshot), nullable(spec.Image), streamsJSON, nullable(spec.InputCheckpointCommand), nullable(spec.StreamSnapshot), ports); err != nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO execution_requests(id,project_scope_id,queue_scope_id,task_scope_id,client_request_id,spec_digest,state,argv_json,cwd,executor_selector_json,persistent,checkpointable,preemptible,input_continuation_ref,submitted_at,env_json,scratch_tmpdir,not_before,start_by,finish_by,inputs_json,confine,store_id,regenerable,source_snapshot_id,image_ref,streams_json,input_checkpoint_command_id,stream_snapshot_id,ports_json) VALUES($1,$2,$3,$4,$5,$6,'waiting',$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29)`, executionID, scopes.Project.ID, queueID, taskID, clientRequestID, digest, string(argv), spec.CWD, string(spec.ExecutorSelector), spec.Persistent, spec.Checkpointable, spec.Preemptible, spec.InputContinuationRef, stamp, env, spec.ScratchTmpdir, nullable(spec.NotBefore), nullable(spec.StartBy), nullable(spec.FinishBy), inputs, spec.Confine, nullable(spec.Store), spec.Regenerable, nullable(spec.SourceSnapshot), nullable(spec.Image), streamsJSON, nullable(spec.InputCheckpointCommand), nullable(spec.StreamSnapshot), ports); err != nil {
 			return "", err
 		}
 		if err = insertExecutionResourcesTx(ctx, tx, executionID, spec); err != nil {
@@ -552,7 +552,7 @@ func scanExecution(row interface{ Scan(...any) error }) (ExecutionRequest, error
 	var execution ExecutionRequest
 	var argv, selector string
 	var env sql.NullString
-	err := row.Scan(&execution.ID, &execution.ProjectScopeID, &execution.QueueScopeID, &execution.TaskScopeID, &execution.ClientRequestID, &execution.SpecDigest, &execution.State, &argv, &execution.CWD, &selector, &execution.Priority, &execution.Checkpointable, &execution.Preemptible, &execution.InputContinuationRef, &execution.TerminalCause, &execution.SubmittedAt, &execution.AuthorizedAt, &execution.StartedAt, &execution.TerminalAt, &env, &execution.NotBefore, &execution.StartBy, &execution.FinishBy)
+	err := row.Scan(&execution.ID, &execution.ProjectScopeID, &execution.QueueScopeID, &execution.TaskScopeID, &execution.ClientRequestID, &execution.SpecDigest, &execution.State, &argv, &execution.CWD, &selector, &execution.Persistent, &execution.Checkpointable, &execution.Preemptible, &execution.InputContinuationRef, &execution.TerminalCause, &execution.SubmittedAt, &execution.AuthorizedAt, &execution.StartedAt, &execution.TerminalAt, &env, &execution.NotBefore, &execution.StartBy, &execution.FinishBy)
 	if err != nil {
 		return ExecutionRequest{}, err
 	}
@@ -578,7 +578,7 @@ func decodeEnv(column sql.NullString) (map[string]string, error) {
 	return env, nil
 }
 
-const executionSelect = `SELECT id,project_scope_id,queue_scope_id,task_scope_id,client_request_id,spec_digest,state,argv_json,cwd,executor_selector_json,priority,checkpointable,preemptible,input_continuation_ref,terminal_cause,submitted_at,authorized_at,started_at,terminal_at,env_json,not_before,start_by,finish_by FROM execution_requests`
+const executionSelect = `SELECT id,project_scope_id,queue_scope_id,task_scope_id,client_request_id,spec_digest,state,argv_json,cwd,executor_selector_json,persistent,checkpointable,preemptible,input_continuation_ref,terminal_cause,submitted_at,authorized_at,started_at,terminal_at,env_json,not_before,start_by,finish_by FROM execution_requests`
 
 func (s *Store) GetExecution(ctx context.Context, executionID string) (ExecutionRequest, error) {
 	execution, err := scanExecution(s.db.QueryRowContext(ctx, executionSelect+` WHERE id=$1`, executionID))

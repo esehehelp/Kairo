@@ -36,7 +36,7 @@ func TestASuspendIsAcknowledgedAtTheNextPointAndAContinuationFinishesTheRun(t *t
 	// points are in.
 	d.onCommands = func(_ int, d *fakeDaemon) {
 		if kindPoints(d, "gemm") == 2 && len(d.commands) == 0 && len(d.acks) == 0 {
-			d.commands = append(d.commands, store.Command{ID: "cmd-1", Kind: "suspend", Origin: "priority_preemption", State: "pending"})
+			d.commands = append(d.commands, store.Command{ID: "cmd-1", Kind: "suspend", Origin: "yield", State: "pending"})
 		}
 	}
 	r := &fakeRunner{d: d}

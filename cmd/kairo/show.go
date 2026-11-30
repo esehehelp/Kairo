@@ -38,7 +38,7 @@ func renderTask(w io.Writer, project string, t *taskDetail, now time.Time) {
 		if e.CWD != "" {
 			line("cwd", "%s", e.CWD)
 		}
-		line("priority", "%d  checkpointable: %s  preemptible: %s", e.Priority, yesNo(e.Checkpointable), yesNo(e.Preemptible))
+		line("policy", "%s  checkpointable: %s  preemptible: %s", s.Policy, yesNo(e.Checkpointable), yesNo(e.Preemptible))
 		if times := declaredTimes(e); times != "" {
 			line("times", "%s", times)
 		}

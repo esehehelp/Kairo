@@ -116,9 +116,8 @@ type executionCandidate struct {
 // ReserveNext runs a planning pass (planner.go) and reserves for executorID
 // what the pass places on it: one execution, or, when the pass places a gang
 // anywhere, every rank of it (this executor's rank, if any, is handed over).
-// Priority orders coordination admission; it does not imply retry or
-// workflow semantics. A pass that reserves nothing records every waiting
-// execution's reason.
+// The pass orders admission; it does not imply retry or workflow semantics.
+// A pass that reserves nothing records every waiting execution's reason.
 func (s *Store) ReserveNext(ctx context.Context, executorID string) (*Reservation, error) {
 	// A gang rank already placed on this executor is handed over first.
 	if reservation, err := s.deliverGangLease(ctx, executorID); reservation != nil || err != nil {

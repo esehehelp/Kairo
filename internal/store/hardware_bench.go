@@ -3,10 +3,11 @@ package store
 // Hardware benches: `kairo hardware bench HOST DEVICE` measures how a device
 // performs, and what energy it uses, at each setting of a grid, against
 // references at its defaults. A run is an ordinary Task of the Kairo-owned
-// project "kairo" (queue "hardware-bench", named after the run) at the lowest
-// priority, preemptible and checkpointable, holding the device exclusively:
-// it never displaces work, work never runs beside it, and work that needs
-// the device suspends it at its next point. The task's continuation carries
+// project "kairo" (queue "hardware-bench", named after the run), preemptible
+// and checkpointable, holding the device exclusively: it waits for every
+// other finite execution (planner.go), it never displaces finite work, work
+// never runs beside it, and finite work that needs the device suspends it at
+// its next point. The task's continuation carries
 // on the same run (benchTaskExecutionTx): the kinds it finished stay, the one
 // it was measuring is measured again. It runs in a container, as all work
 // does (BenchImage; BenchGPUImage for a GPU, whose CUDA toolkit builds the
@@ -37,8 +38,8 @@ import (
 	"kairo/internal/store/data"
 )
 
-// Bench tasks run in this project and queue, at BenchPriority, in these
-// images.
+// Bench tasks run in this project and queue (the planner tells a bench by
+// them), in these images.
 const (
 	BenchProject = "kairo"
 	BenchQueue   = "hardware-bench"
@@ -49,10 +50,6 @@ const (
 	// nodes' drivers support) builds kairo-bench-gpu from the source Kairo
 	// carries, once per node and source (cached in the project's cache).
 	BenchGPUImage = "docker.io/nvidia/cuda:13.3.1-devel-ubuntu24.04@sha256:4ff859525f99de5782aa73607ce24219b07dddd48d12b97c1c301d7e1cfb0a87"
-	// BenchPriority is below anything an operator would submit: a bench waits
-	// for every other execution, is never a reason to suspend one, and is
-	// suspended for any of them that needs its device.
-	BenchPriority = -1_000_000
 )
 
 // ErrBenchConflict: the device already has a live bench, the network to bench
@@ -684,7 +681,7 @@ func planBenchRunTx(ctx context.Context, tx *sql.Tx, req BenchRequest) (BenchRun
 	run := BenchRun{ID: id.New("bnc"), HostID: req.HostID, DeviceID: req.DeviceID, Class: class, Kinds: kinds, RequestedBy: req.Actor}
 	// Suspended for any other work (at its next point), it resumes from the
 	// kind it was measuring.
-	execution := orchestration.Execution{SchemaVersion: 2, Priority: BenchPriority, Checkpointable: true, Preemptible: true}
+	execution := orchestration.Execution{SchemaVersion: 2, Checkpointable: true, Preemptible: true}
 	// candidates: the host's nodes that can run the bench, in declared order.
 	candidates := func(need func(nodeID string, bench NodeBench) (bool, error)) ([]string, map[string]NodeBench, error) {
 		var nodes []string

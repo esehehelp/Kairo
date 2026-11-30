@@ -147,7 +147,6 @@ func TestAnInputNotHereIsAProblem(t *testing.T) {
 	lacking := spec
 	lacking.ClientRequestID = "lacking"
 	lacking.Scope.Task = "other"
-	lacking.Priority = -1
 	lacking.Inputs = []datainput.Input{{Name: "gone", Data: "nothing"}}
 	waiting, _, err := store.SubmitExecution(ctx, lacking)
 	if err != nil {

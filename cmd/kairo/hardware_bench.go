@@ -96,11 +96,8 @@ func renderBenchPlan(w io.Writer, plan store.BenchPlan) error {
 	for _, d := range e.Capacity.Disks {
 		holds = append(holds, formatSize(d.ReserveBytes)+" of "+d.Filesystem)
 	}
-	yields := "never preempted; waits for every other execution"
-	if e.Preemptible {
-		yields = "waits for every other execution; preemptible: suspended at its next point for work that needs the device, it resumes with the kinds not done"
-	}
-	fmt.Fprintf(w, "  holds %s, at priority %d in %s/%s (%s)\n", strings.Join(holds, ", "), e.Priority, e.Scope.Project, e.Scope.Queue, yields)
+	yields := "waits for every other finite execution; suspended at its next point for finite work that needs the device, it resumes with the kinds not done"
+	fmt.Fprintf(w, "  holds %s, in %s/%s (%s)\n", strings.Join(holds, ", "), e.Scope.Project, e.Scope.Queue, yields)
 	fmt.Fprintf(w, "  argv %s (cwd %s)\n", strings.Join(e.Argv, " "), e.CWD)
 	if !plan.DryRun {
 		fmt.Fprintf(w, "  follow it with kairo hardware profile %s %s (its task: kairo task show %s %s %s)\n", run.HostID, run.DeviceID, e.Scope.Project, e.Scope.Queue, run.ID)

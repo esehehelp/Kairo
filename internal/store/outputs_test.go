@@ -71,7 +71,7 @@ count = 1
 			t.Fatal(err)
 		}
 		if continuation != "" {
-			commandID, err := store.EnqueueSuspend(ctx, launch.Attempt.ID, "priority_preemption", "test")
+			commandID, err := store.EnqueueSuspend(ctx, launch.Attempt.ID, "scope_pause", "test")
 			if err != nil {
 				t.Fatal(err)
 			}

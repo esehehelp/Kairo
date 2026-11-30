@@ -33,6 +33,9 @@ func executionSubmit(args []string) error {
 	if err != nil {
 		return err
 	}
+	for _, w := range parsed.Warnings {
+		fmt.Fprintln(os.Stderr, "warning:", w)
+	}
 	body, err := submitBody(parsed.Manifest)
 	if err != nil {
 		return err

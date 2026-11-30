@@ -85,6 +85,9 @@ func readProjectSpec(in specInput) (orchestration.Validated, error) {
 	if err != nil {
 		return validated, err
 	}
+	for _, w := range validated.Warnings {
+		fmt.Fprintln(os.Stderr, "warning:", w)
+	}
 	return validated, validated.Manifest.EveryTaskInAnImage()
 }
 

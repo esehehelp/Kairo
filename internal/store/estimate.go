@@ -353,7 +353,9 @@ func loadEstimates(ctx context.Context, tx *sql.Tx, m *planModel, candidates []*
 	}
 	for _, id := range m.leaseIDs {
 		l := m.leases[id]
-		if l.suspending {
+		// going, or a persistent execution's: killed for a finite one when it
+		// is in the way (room.go)
+		if l.suspending || l.terminating || l.persistent {
 			m.leaseEnds[id] = m.stamp.Add(suspendSettle)
 			continue
 		}
@@ -373,6 +375,11 @@ func loadEstimates(ctx context.Context, tx *sql.Tx, m *planModel, candidates []*
 		m.leaseEnds[id] = m.stamp.Add(remaining(total, ran))
 	}
 	for i, c := range candidates {
+		// a persistent execution does not end: it uses nothing held for
+		// others (planner.overlayHolding)
+		if c.execution.Persistent {
+			continue
+		}
 		r := candidateRuns[i]
 		if total, known := history.estimate(r.keys); known {
 			c.endsIn = remaining(total, done[r.unit])

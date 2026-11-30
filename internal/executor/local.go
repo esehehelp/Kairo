@@ -263,7 +263,7 @@ func (e *Local) tick(ctx context.Context) error {
 }
 
 // reserveNext returns this executor's next reservation, or nil when it has
-// none (after requesting any priority preemption that it needs).
+// none (after asking for any room that it needs: store.EnsureRoom).
 func (e *Local) reserveNext(ctx context.Context) (*store.Reservation, error) {
 	e.beginStep("reserve-next")
 	defer e.endStep()
@@ -271,12 +271,12 @@ func (e *Local) reserveNext(ctx context.Context) (*store.Reservation, error) {
 	if err != nil || reservation != nil {
 		return reservation, err
 	}
-	commands, err := e.Store.EnsurePriorityPreemption(ctx, e.ID)
+	commands, err := e.Store.EnsureRoom(ctx, e.ID)
 	if err != nil {
 		return nil, err
 	}
 	if len(commands) != 0 {
-		e.Logger.Info("requested cooperative priority preemption", "commands", commands)
+		e.Logger.Info("asked for room: persistent attempts killed, the bench suspended", "asked", commands)
 	}
 	return nil, nil
 }
