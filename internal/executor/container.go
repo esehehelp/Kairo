@@ -98,6 +98,9 @@ type containerSpec struct {
 	// Ports are what the container publishes on the node's loopback
 	// (store.Port, issue #56): 127.0.0.1:Host reaches its Container port.
 	Ports []store.Port `json:"ports,omitempty"`
+	// CPUMillis is the CPU its execution reserved: its weight when the
+	// node's CPU is short (cpuWeight).
+	CPUMillis int64 `json:"cpu_millis,omitempty"`
 
 	// In the container: the argv, its directory and environment (declared,
 	// then Kairo's), the paths it may write and its /tmp.
@@ -372,11 +375,12 @@ func (e *Local) containerCommand(launch *store.Launch, opts containerOptions) (*
 			containerMount{Source: scratch, Path: containerRoot + "/scratch"},
 			containerMount{Source: output, Path: containerRoot + "/output"},
 		),
-		Writable: append(append([]string{containerRunDir}, writableLogs...), containerRoot+"/scratch", containerRoot+"/output"),
-		Tmp:      containerRoot + "/scratch/tmp",
-		Argv:     launch.Argv,
-		Streams:  launch.Streams,
-		Ports:    launch.Ports,
+		Writable:  append(append([]string{containerRunDir}, writableLogs...), containerRoot+"/scratch", containerRoot+"/output"),
+		Tmp:       containerRoot + "/scratch/tmp",
+		Argv:      launch.Argv,
+		Streams:   launch.Streams,
+		Ports:     launch.Ports,
+		CPUMillis: launch.CPUMillis,
 	}
 	spec.Runtime = opts.runtime
 	if e.APIProxy != "" && opts.runtime == "incus" {
@@ -696,4 +700,33 @@ func readContainerSpec(p string) (containerSpec, error) {
 		return spec, fmt.Errorf("%s: no instance or argv", p)
 	}
 	return spec, nil
+}
+
+// cpuWeight is the cgroup cpu.weight of the container of an execution that
+// reserved millis of CPU: a core is the default weight (100), so that when
+// more of a node's CPU is wanted than there is, containers share it in
+// proportion to what they reserved (admission counts what they take, not
+// what they reserved: store's cpuCounted).
+func cpuWeight(millis int64) int64 { return min(max(millis/10, 1), 10000) }
+
+// incusUsage reads an Incus instance's state: its memory in use and the CPU
+// time it has taken (a CPU time of 0 is one Incus does not know).
+func incusUsage(out []byte) (usageSample, error) {
+	var st struct {
+		Memory struct {
+			Usage int64 `json:"usage"`
+		} `json:"memory"`
+		CPU struct {
+			Usage int64 `json:"usage"`
+		} `json:"cpu"`
+	}
+	if err := json.Unmarshal(out, &st); err != nil {
+		return usageSample{}, err
+	}
+	ram, cpu := st.Memory.Usage, st.CPU.Usage
+	u := usageSample{ram: &ram}
+	if cpu > 0 {
+		u.cpuNanos = &cpu
+	}
+	return u, nil
 }

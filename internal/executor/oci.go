@@ -51,9 +51,9 @@ type ociRuntime interface {
 	remove(ctx context.Context, handle string) error
 	// containers are the attempts' containers the runtime has.
 	containers(ctx context.Context) ([]ociContainer, error)
-	// stats is what a running container uses: its memory and the bytes it
-	// has written (nil: not known).
-	stats(ctx context.Context, handle string) (ram, written *int64, err error)
+	// stats is what a running container uses: its memory, the bytes it has
+	// written and its CPU (nil: not known).
+	stats(ctx context.Context, handle string) (usageSample, error)
 }
 
 // ociContainer is an attempt's container as a runtime lists it.
@@ -209,9 +209,8 @@ func (b ociBackend) sample(ctx context.Context, targets []usageTarget) map[strin
 			if c.attempt != t.attemptID || !c.running {
 				continue
 			}
-			ram, written, err := b.rt.stats(ctx, c.handle)
-			if err == nil {
-				out[t.attemptID] = usageSample{ram: ram, written: written}
+			if s, err := b.rt.stats(ctx, c.handle); err == nil {
+				out[t.attemptID] = s
 			}
 		}
 	}

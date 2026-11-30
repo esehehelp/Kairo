@@ -239,32 +239,45 @@ func (wslcRuntime) kill(ctx context.Context, name string) error {
 	return err
 }
 
-// stats reads `wslc stats`: memory in use and the bytes written (BlockIO's
-// second figure).
-func (wslcRuntime) stats(ctx context.Context, name string) (*int64, *int64, error) {
+// stats reads `wslc stats`.
+func (wslcRuntime) stats(ctx context.Context, name string) (usageSample, error) {
 	out, err := wslcCommand(ctx, "stats", "--format", "json", name)
 	if err != nil {
-		return nil, nil, err
+		return usageSample{}, err
 	}
+	return wslcUsage(out)
+}
+
+// wslcUsage reads the first line of `wslc stats --format json`: memory in
+// use, the bytes written (BlockIO's second figure) and the CPU it takes
+// (CPUPerc: 100% is a core).
+func wslcUsage(out []byte) (usageSample, error) {
 	var s struct {
 		MemUsage string `json:"MemUsage"`
 		BlockIO  string `json:"BlockIO"`
+		CPUPerc  string `json:"CPUPerc"`
 	}
 	if err := json.Unmarshal(bytes.TrimSpace(bytes.SplitN(out, []byte("\n"), 2)[0]), &s); err != nil {
-		return nil, nil, fmt.Errorf("wslc stats: %w", err)
+		return usageSample{}, fmt.Errorf("wslc stats: %w", err)
 	}
-	var ram, written *int64
+	var u usageSample
 	if mem, _, ok := strings.Cut(s.MemUsage, "/"); ok {
 		if n, err := parseSize(mem); err == nil {
-			ram = &n
+			u.ram = &n
 		}
 	}
 	if _, w, ok := strings.Cut(s.BlockIO, "/"); ok {
 		if n, err := parseSize(w); err == nil {
-			written = &n
+			u.written = &n
 		}
 	}
-	return ram, written, nil
+	if perc, ok := strings.CutSuffix(strings.TrimSpace(s.CPUPerc), "%"); ok {
+		if v, err := strconv.ParseFloat(strings.TrimSpace(perc), 64); err == nil && v >= 0 {
+			millis := int64(v * 10)
+			u.cpuMillis = &millis
+		}
+	}
+	return u, nil
 }
 
 // parseSize reads a size as docker-style tools print it: 859MiB, 6.79MB,

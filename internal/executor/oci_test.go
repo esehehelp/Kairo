@@ -30,9 +30,9 @@ func (f *fakeRuntime) run(_ context.Context, spec containerSpec, _ func(string, 
 }
 func (f *fakeRuntime) stop(context.Context, string) error { return nil }
 func (f *fakeRuntime) kill(context.Context, string) error { return nil }
-func (f *fakeRuntime) stats(context.Context, string) (*int64, *int64, error) {
+func (f *fakeRuntime) stats(context.Context, string) (usageSample, error) {
 	ram, written := int64(1<<20), int64(4096)
-	return &ram, &written, nil
+	return usageSample{ram: &ram, written: &written}, nil
 }
 func (f *fakeRuntime) remove(_ context.Context, h string) error {
 	f.removed = append(f.removed, h)

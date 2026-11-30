@@ -87,23 +87,15 @@ func (incusRuntime) kill(ctx context.Context, name string) error {
 	return nil
 }
 
-// stats reads the instance's state: its memory in use (Incus says nothing
-// of the bytes it wrote).
-func (incusRuntime) stats(ctx context.Context, name string) (*int64, *int64, error) {
+// stats reads the instance's state: its memory in use and the CPU time it
+// has taken (Incus says nothing of the bytes it wrote; a CPU time of 0 is
+// one it does not know).
+func (incusRuntime) stats(ctx context.Context, name string) (usageSample, error) {
 	out, err := incusCommand(ctx, nil, "query", "/1.0/instances/"+name+"/state")
 	if err != nil {
-		return nil, nil, err
+		return usageSample{}, err
 	}
-	var st struct {
-		Memory struct {
-			Usage int64 `json:"usage"`
-		} `json:"memory"`
-	}
-	if err := json.Unmarshal(out, &st); err != nil {
-		return nil, nil, err
-	}
-	ram := st.Memory.Usage
-	return &ram, nil, nil
+	return incusUsage(out)
 }
 
 // remove deletes an instance (whatever the container wrote outside what
@@ -180,6 +172,11 @@ func runInstance(ctx context.Context, spec containerSpec, logf func(string, ...a
 	for name, d := range portDevices(spec.Ports) {
 		devices[name] = d
 	}
+	rawLXC := "lxc.mount.entry = tmpfs dev/shm tmpfs rw,nosuid,nodev,size=" + containerShm + ",create=dir 0 0"
+	if spec.CPUMillis > 0 && !nested && cgroupController("cpu") {
+		// its share of the node's CPU when more is wanted than there is
+		rawLXC += "\nlxc.cgroup2.cpu.weight = " + strconv.FormatInt(cpuWeight(spec.CPUMillis), 10)
+	}
 	body, err := json.Marshal(map[string]any{
 		"config": map[string]string{
 			"security.privileged": strconv.FormatBool(nested),
@@ -187,7 +184,7 @@ func runInstance(ctx context.Context, spec containerSpec, logf func(string, ...a
 			// Kairo's: it passes a stop of the container on to the argv and
 			// writes the argv's exit
 			"oci.entrypoint": containerRoot + "/bin/kairo " + containerInitArg + " " + containerSpecIn,
-			"raw.lxc":        "lxc.mount.entry = tmpfs dev/shm tmpfs rw,nosuid,nodev,size=" + containerShm + ",create=dir 0 0",
+			"raw.lxc":        rawLXC,
 			"boot.autostart": "false",
 		},
 		"devices": devices,
@@ -456,6 +453,15 @@ func toAttemptUserHere(st unix.Stat_t) (int, int) {
 		gid = containerGID
 	}
 	return uid, gid
+}
+
+// cgroupController reports whether the cgroup v2 controller name is enabled
+// for the cgroups under the root, where Incus puts its instances' (on a
+// host: lxc.payload.<name>). LXC refuses to start an instance with a limit of
+// a controller it cannot use.
+func cgroupController(name string) bool {
+	b, err := os.ReadFile("/sys/fs/cgroup/cgroup.subtree_control")
+	return err == nil && slices.Contains(strings.Fields(string(b)), name)
 }
 
 // inUserNamespace reports whether this process runs in a user namespace

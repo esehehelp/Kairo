@@ -38,10 +38,14 @@ package store
 //     stops it, the fewest needed (room.go). CPU is never a reason to stop
 //     anything: too little of it slows work down, it breaks nothing.
 //   - accounting: a lease's capacity is counted once. CPU is total minus
-//     reservations, where a finite execution that declared cpu_millis_min
-//     lends the rest of its reservation to finite executions (it runs slower
-//     instead of being stopped), and a persistent one's CPU is the finite
-//     executions' (its cpu_millis_min part the persistent ones'); RAM is what is
+//     what each lease is counted for (cpuCounted): its cpu_millis_min when
+//     it declared one (it lends the rest of its reservation, running
+//     slower instead of being stopped), else what its attempt took at most
+//     over the last window its executor sampled, with headroom, up to its
+//     reservation (all of it until a whole window was sampled); a
+//     persistent lease's CPU is finite work's, and persistent work borrows
+//     nothing of finite leases'. Incus containers share a node's CPU by
+//     weight in proportion to their reservations; RAM is what is
 //     observed free minus the part of each reservation its attempt does not
 //     use yet (attempt_usage), a reservation counted only up to what runs
 //     like it were seen to take (estimate.go), when enough of them were;
@@ -153,7 +157,7 @@ type planLease struct {
 	devices                                             []string
 	capacity                                            map[capKey]int64
 	used                                                map[capKey]int64 // taken up, of capacity
-	cpuLendable                                         int64            // reserved CPU above cpu_millis_min
+	cpuMin                                              int64            // its cpu_millis_min (-1: none declared)
 	ramExpected                                         int64            // RAM runs like it took at most, with headroom (0: not known)
 	// For its run-time estimate (estimate.go): the execution's queue, Task
 	// and argv, and when its attempt started and whether it has exited.
@@ -589,8 +593,8 @@ func (m *planModel) loadLeases(ctx context.Context, tx *sql.Tx) error {
 		EXISTS(SELECT 1 FROM gang_members gm WHERE gm.execution_id=e.id),
 		COALESCE((SELECT MIN(CASE WHEN COALESCE(rr.policy_json::jsonb->>'on_unattributed_activity','wait')='allow' THEN 1 ELSE 0 END)
 			FROM resource_requests rr WHERE rr.execution_id=e.id AND rr.request_type='exclusive' AND rr.kind='gpu'),0),
-		u.ram_bytes,u.disk_written_bytes,u.observed_at,
-		COALESCE((SELECT rr.quantity-(rr.constraints_json::jsonb->>'min_quantity')::bigint FROM resource_requests rr WHERE rr.execution_id=e.id AND rr.request_type='capacity' AND rr.kind='cpu' AND rr.constraints_json::jsonb->>'min_quantity' IS NOT NULL),0),
+		u.ram_bytes,u.disk_written_bytes,u.cpu_millis,u.observed_at,
+		COALESCE((SELECT (rr.constraints_json::jsonb->>'min_quantity')::bigint FROM resource_requests rr WHERE rr.execution_id=e.id AND rr.request_type='capacity' AND rr.kind='cpu' AND rr.constraints_json::jsonb->>'min_quantity' IS NOT NULL),-1),
 		e.queue_scope_id,e.task_scope_id,e.argv_json,COALESCE(a.started_at,''),a.exited_at IS NOT NULL,e.ports_json
 		FROM leases l JOIN executors x ON x.id=l.executor_id JOIN execution_requests e ON e.id=l.execution_id
 		LEFT JOIN attempts a ON a.id=l.attempt_id LEFT JOIN attempt_usage u ON u.attempt_id=l.attempt_id
@@ -599,8 +603,8 @@ func (m *planModel) loadLeases(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 	type usage struct {
-		ram, disk sql.NullInt64
-		at        sql.NullString
+		ram, disk, cpu sql.NullInt64
+		at             sql.NullString
 	}
 	usages := map[string]usage{}
 	running := map[string]bool{}
@@ -612,7 +616,7 @@ func (m *planModel) loadLeases(ctx context.Context, tx *sql.Tx) error {
 		var portsRaw sql.NullString
 		if err = rows.Scan(&l.id, &l.executionID, &l.attemptID, &l.executorID, &l.nodeID, &executorEnabled, &leaseState, &l.epoch, &attemptState,
 			&l.persistent, &checkpointable, &preemptible, &executionState, &l.projectID, &l.label, &started, &l.gang, &l.allowsUnattributed,
-			&u.ram, &u.disk, &u.at, &l.cpuLendable, &l.queueID, &l.taskID, &l.argvJSON, &l.attemptStarted, &l.attemptExited, &portsRaw); err != nil {
+			&u.ram, &u.disk, &u.cpu, &u.at, &l.cpuMin, &l.queueID, &l.taskID, &l.argvJSON, &l.attemptStarted, &l.attemptExited, &portsRaw); err != nil {
 			rows.Close()
 			return err
 		}
@@ -683,8 +687,11 @@ func (m *planModel) loadLeases(ctx context.Context, tx *sql.Tx) error {
 		// or a deleted temporary file counts in them, so they could only
 		// shrink a reservation too far.
 		for _, key := range sortedCapKeys(l.capacity) {
-			if key.kind == "ram" && u.ram.Valid {
+			switch {
+			case key.kind == "ram" && u.ram.Valid:
 				l.used[key] = min(u.ram.Int64, l.capacity[key])
+			case key.kind == "cpu" && u.cpu.Valid:
+				l.used[key] = min(u.cpu.Int64, l.capacity[key])
 			}
 		}
 	}
@@ -839,7 +846,7 @@ func sortedPlanKeys(capacity map[capKey]planCapacity) []capKey {
 // persistent one's) before this pass hands any out, with the leases freed()
 // names counted as gone.
 func (m *planModel) available(key capKey, c planCapacity, freed func(string) bool, persistent bool) (int64, bool) {
-	var reserved, outstanding, reclaimed, lent int64
+	var reserved, outstanding, reclaimed int64
 	for _, leaseID := range m.leaseIDs {
 		l := m.leases[leaseID]
 		quantity, ok := l.capacity[key]
@@ -859,6 +866,10 @@ func (m *planModel) available(key capKey, c planCapacity, freed func(string) boo
 			}
 			continue
 		}
+		if key.kind == "cpu" {
+			reserved += l.cpuCounted(quantity, used, measured, persistent)
+			continue
+		}
 		// A RAM reservation counts up to what runs like it were seen to
 		// take (with headroom), never less than its attempt uses now; one
 		// whose use is not known now counts in full, and so does one holding
@@ -870,20 +881,10 @@ func (m *planModel) available(key capKey, c planCapacity, freed func(string) boo
 		}
 		reserved += counted
 		outstanding += counted - used
-		// a finite execution borrows the lendable CPU of finite leases and
-		// all of persistent ones'; a persistent one only the lendable CPU of
-		// persistent leases
-		switch {
-		case key.kind != "cpu":
-		case !persistent && l.persistent:
-			lent += counted
-		case persistent == l.persistent:
-			lent += l.cpuLendable
-		}
 	}
 	switch key.kind {
 	case "cpu":
-		return c.total.Int64 - reserved + lent, c.total.Valid
+		return c.total.Int64 - reserved, c.total.Valid
 	case "ram":
 		if !c.total.Valid || !c.free.Valid {
 			return 0, false
@@ -894,6 +895,40 @@ func (m *planModel) available(key capKey, c planCapacity, freed func(string) boo
 	default:
 		return c.free.Int64 - outstanding, c.free.Valid
 	}
+}
+
+// cpuHeadroom is added to the CPU a lease was measured to take, after a
+// quarter again, for what it is counted for (cpuCounted).
+const cpuHeadroom = 250
+
+// cpuCounted is the CPU (millicores) a lease reserving quantity is counted
+// for against a demand (persistent: a persistent execution's):
+//   - by a finite demand, a persistent lease: none (all of its CPU is
+//     finite work's);
+//   - by a persistent demand, a finite lease: all of it (persistent work
+//     borrows nothing of finite work's);
+//   - a lease that declared cpu_millis_min: that, whatever it takes (it
+//     lends the rest; the hardware bench keeps all it reserved so);
+//   - any other: what its attempt took at most over its executor's last
+//     window (measured: used), plus a quarter and cpuHeadroom, up to its
+//     reservation; all of it while that is not known (a run that has not
+//     run a whole window may not have shown yet what it takes).
+//
+// Work that takes more than it is counted for shares the node's CPU with
+// the rest by weight, in proportion to what each reserved (the cpu.weight
+// of Incus containers), and slows down: CPU stops nothing.
+func (l *planLease) cpuCounted(quantity, used int64, measured, persistent bool) int64 {
+	switch {
+	case !persistent && l.persistent:
+		return 0
+	case persistent && !l.persistent:
+		return quantity
+	case l.cpuMin >= 0:
+		return min(l.cpuMin, quantity)
+	case measured:
+		return min(quantity, used+used/4+cpuHeadroom)
+	}
+	return quantity
 }
 
 func noneFreed(string) bool { return false }
@@ -2250,12 +2285,23 @@ func saveNodeAlertsTx(ctx context.Context, tx *sql.Tx, m *planModel) error {
 	return nil
 }
 
-// RecordAttemptUsage stores what an attempt's process tree uses now. A nil
-// field is not known.
-func (s *Store) RecordAttemptUsage(ctx context.Context, attemptID string, ramBytes, diskWrittenBytes *int64) error {
-	result, err := s.exec(ctx, `INSERT INTO attempt_usage(attempt_id,ram_bytes,disk_written_bytes,observed_at) SELECT id,$1,$2,$3 FROM attempts WHERE id=$4
-		ON CONFLICT(attempt_id) DO UPDATE SET ram_bytes=excluded.ram_bytes,disk_written_bytes=excluded.disk_written_bytes,observed_at=excluded.observed_at`,
-		ramBytes, diskWrittenBytes, now(), attemptID)
+// AttemptUsage is what an attempt's process tree uses; a nil field is not
+// known.
+type AttemptUsage struct {
+	// RAMBytes is the RAM it uses now; DiskWrittenBytes the most bytes it
+	// was seen to have written.
+	RAMBytes, DiskWrittenBytes *int64
+	// CPUMillis is the most CPU it took lately, in millicores: the most of
+	// the means between its executor's samples over the last window
+	// (executor/usage.go), known only once they cover a whole window.
+	CPUMillis *int64
+}
+
+// RecordAttemptUsage stores what an attempt's process tree uses now.
+func (s *Store) RecordAttemptUsage(ctx context.Context, attemptID string, u AttemptUsage) error {
+	result, err := s.exec(ctx, `INSERT INTO attempt_usage(attempt_id,ram_bytes,disk_written_bytes,cpu_millis,observed_at) SELECT id,$1,$2,$3,$4 FROM attempts WHERE id=$5
+		ON CONFLICT(attempt_id) DO UPDATE SET ram_bytes=excluded.ram_bytes,disk_written_bytes=excluded.disk_written_bytes,cpu_millis=excluded.cpu_millis,observed_at=excluded.observed_at`,
+		u.RAMBytes, u.DiskWrittenBytes, u.CPUMillis, now(), attemptID)
 	if err != nil {
 		return err
 	}

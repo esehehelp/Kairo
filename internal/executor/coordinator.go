@@ -34,7 +34,7 @@ type Coordinator interface {
 	MarkQuarantineTerminated(ctx context.Context, attemptID string) error
 	ForceStopOrders(ctx context.Context, executorID string) ([]store.ForceStopOrder, error)
 	AckForceStop(ctx context.Context, attemptID, phase string, detail json.RawMessage) error
-	RecordAttemptUsage(ctx context.Context, attemptID string, ramBytes, diskWrittenBytes *int64) error
+	RecordAttemptUsage(ctx context.Context, attemptID string, u store.AttemptUsage) error
 	// RecordAttemptStreams: what the loaders of an attempt's streams said
 	// last (streamstatus.go).
 	RecordAttemptStreams(ctx context.Context, attemptID string, streams []store.AttemptStream) error

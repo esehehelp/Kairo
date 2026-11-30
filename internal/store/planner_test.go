@@ -299,7 +299,7 @@ func TestPlannerCountsUsedRAMOnce(t *testing.T) {
 		t.Fatalf("next waits for %+v", w)
 	}
 	used := 20 * gib
-	if err := c.store.RecordAttemptUsage(c.ctx, running.Attempt.ID, &used, nil); err != nil {
+	if err := c.store.RecordAttemptUsage(c.ctx, running.Attempt.ID, AttemptUsage{RAMBytes: &used}); err != nil {
 		t.Fatal(err)
 	}
 	c.expectReserved("exec-a", next)
@@ -502,6 +502,64 @@ func TestPlannerLendsCPUToFiniteWork(t *testing.T) {
 	c.expectReserved("exec-a", other) // its elastic part
 	train := c.submit(planSpec("train", "p3", 0, 16000, 1))
 	c.expectReserved("exec-a", train) // all of persistent work's CPU
+}
+
+// A lease's CPU is counted as what its attempt took at most over its
+// executor's last window, with headroom, up to its reservation; all of its
+// reservation while that is not known. Its launch says what it reserved
+// (its container's weight). Persistent work borrows none of it; a lease
+// that declared cpu_millis_min is counted for that whatever it takes (the
+// hardware bench keeps a node's CPU so).
+func TestPlannerCountsCPUAsTaken(t *testing.T) {
+	c := newPlanCluster(t)
+	c.node("a", 0, 8000, 64, 500)
+	c.submit(planSpec("synth", "p1", 0, 4000, 1))
+	running := c.start("exec-a")
+	if running.CPUMillis != 4000 {
+		t.Fatalf("launch reserved %d millicores, want 4000", running.CPUMillis)
+	}
+	ci := c.submit(planSpec("ci", "p2", 0, 6000, 1))
+	took := func(millis int64) {
+		t.Helper()
+		if err := c.store.RecordAttemptUsage(c.ctx, running.Attempt.ID, AttemptUsage{CPUMillis: &millis}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, millis := range []int64{-1, 3000} { // not known; taking nearly all of it
+		if millis >= 0 {
+			took(millis)
+		}
+		if r := c.reserve("exec-a"); r != nil {
+			t.Fatalf("reserved %s while synth may take its reservation", r.Execution.ClientRequestID)
+		}
+		if w := c.wait(ci.ID); w.Reason != "insufficient_cpu" || !strings.Contains(w.Message, "6.0 CPU needed, 4.0 free") {
+			t.Fatalf("ci waits for %+v", w)
+		}
+	}
+	serve := c.submit(persistent(planSpec("serve", "p3", 0, 3000, 1)))
+	took(100) // counted 100+25+250
+	c.expectReserved("exec-a", ci)
+	if r := c.reserve("exec-a"); r != nil {
+		t.Fatalf("persistent %s borrowed finite work's CPU", r.Execution.ClientRequestID)
+	}
+	if w := c.wait(serve.ID); w.Reason != "insufficient_cpu" {
+		t.Fatalf("serve waits for %+v", w)
+	}
+
+	c = newPlanCluster(t)
+	c.node("a", 0, 8000, 64, 500)
+	keeps := planSpec("keeps", "p1", 0, 8000, 1)
+	keeps.Capacity.CPUMillisMin = 8000
+	c.submit(keeps)
+	running = c.start("exec-a")
+	took(100)
+	other := c.submit(planSpec("other", "p2", 0, 1000, 1))
+	if r := c.reserve("exec-a"); r != nil {
+		t.Fatalf("reserved %s beside work that keeps all its CPU", r.Execution.ClientRequestID)
+	}
+	if w := c.wait(other.ID); w.Reason != "insufficient_cpu" {
+		t.Fatalf("other waits for %+v", w)
+	}
 }
 
 // Too little CPU is waited for, never a reason to suspend anything.

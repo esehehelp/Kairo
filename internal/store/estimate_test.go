@@ -146,7 +146,7 @@ func (c *planCluster) ranUsing(spec ExecutionSpec, d time.Duration, ram int64) {
 	c.t.Helper()
 	c.submit(spec)
 	launch := c.start("exec-a")
-	if err := c.store.RecordAttemptUsage(c.ctx, launch.Attempt.ID, &ram, nil); err != nil {
+	if err := c.store.RecordAttemptUsage(c.ctx, launch.Attempt.ID, AttemptUsage{RAMBytes: &ram}); err != nil {
 		c.t.Fatal(err)
 	}
 	epoch := launch.Lease.CoordinationEpoch
@@ -177,7 +177,7 @@ func TestPlannerCountsRAMUpToWhatRunsLikeItTook(t *testing.T) {
 		running := c.start("exec-a")
 		if sampled {
 			used := int64(100 << 20)
-			if err := c.store.RecordAttemptUsage(c.ctx, running.Attempt.ID, &used, nil); err != nil {
+			if err := c.store.RecordAttemptUsage(c.ctx, running.Attempt.ID, AttemptUsage{RAMBytes: &used}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -239,7 +239,7 @@ func TestTaskDetailShowsTheRAMAnAttemptWasSeenToUse(t *testing.T) {
 		t.Fatalf("ram peak before any sample: %d", *got)
 	}
 	used := int64(300 << 20)
-	if err := store.RecordAttemptUsage(ctx, launch.Attempt.ID, &used, nil); err != nil {
+	if err := store.RecordAttemptUsage(ctx, launch.Attempt.ID, AttemptUsage{RAMBytes: &used}); err != nil {
 		t.Fatal(err)
 	}
 	if detail, err = store.GetTaskDetail(ctx, "orchestrated", "prepare"); err != nil {

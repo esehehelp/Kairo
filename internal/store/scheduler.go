@@ -85,6 +85,16 @@ type Launch struct {
 	// (a node path, as its filesystem provider names it): the executor
 	// hands the container a directory there (hardware_bench.go).
 	BenchDisk string `json:"bench_disk,omitempty"`
+	// CPUMillis is the CPU its lease reserved: its container's share of the
+	// node's CPU when more is wanted than there is (executor: cpuWeight).
+	CPUMillis int64 `json:"cpu_millis,omitempty"`
+}
+
+// launchCPUTx is the CPU a lease reserved, in millicores.
+func launchCPUTx(ctx context.Context, tx *sql.Tx, leaseID string) (int64, error) {
+	var millis int64
+	err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(quantity),0) FROM lease_items WHERE lease_id=$1 AND kind='cpu'`, leaseID).Scan(&millis)
+	return millis, err
 }
 
 type gpuConstraints struct {
@@ -714,6 +724,9 @@ func (s *Store) AuthorizeLaunch(ctx context.Context, reservation *Reservation) (
 		if launch.BenchDisk, err = launchBenchDiskTx(ctx, tx, executionID); err != nil {
 			return nil, err
 		}
+		if launch.CPUMillis, err = launchCPUTx(ctx, tx, launch.Lease.ID); err != nil {
+			return nil, err
+		}
 		return launch, tx.Commit()
 	}
 	if leaseState != "prepared" || executionState != "waiting" {
@@ -803,6 +816,10 @@ func (s *Store) AuthorizeLaunch(ctx context.Context, reservation *Reservation) (
 	if err != nil {
 		return nil, err
 	}
+	cpuMillis, err := launchCPUTx(ctx, tx, reservation.Lease.ID)
+	if err != nil {
+		return nil, err
+	}
 	if err = tx.Commit(); err != nil {
 		return nil, err
 	}
@@ -833,6 +850,7 @@ func (s *Store) AuthorizeLaunch(ctx context.Context, reservation *Reservation) (
 		Ports:                ports,
 		Streams:              streams,
 		BenchDisk:            benchDisk,
+		CPUMillis:            cpuMillis,
 	}
 	launch.Execution.State = "authorized"
 	launch.Execution.AuthorizedAt = &stamp

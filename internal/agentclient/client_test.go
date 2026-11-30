@@ -188,8 +188,8 @@ func TestNodeTokenIsBoundToItsNode(t *testing.T) {
 	forbidden(t, "read another node's force stops", err)
 	forbidden(t, "ack another node's attempt", other.AckForceStop(ctx, launch.Attempt.ID, "signalled", nil))
 	ram := int64(1 << 30)
-	forbidden(t, "report another node's attempt usage", other.RecordAttemptUsage(ctx, launch.Attempt.ID, &ram, nil))
-	if err := c.RecordAttemptUsage(ctx, launch.Attempt.ID, &ram, nil); err != nil {
+	forbidden(t, "report another node's attempt usage", other.RecordAttemptUsage(ctx, launch.Attempt.ID, store.AttemptUsage{RAMBytes: &ram}))
+	if err := c.RecordAttemptUsage(ctx, launch.Attempt.ID, store.AttemptUsage{RAMBytes: &ram}); err != nil {
 		t.Fatalf("report own attempt usage: %v", err)
 	}
 	forbidden(t, "terminal for another node's attempt", other.RecordTerminal(ctx, launch.Attempt.ID, launch.Lease.ID, launch.Lease.CoordinationEpoch, 0, ""))

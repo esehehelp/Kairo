@@ -184,6 +184,10 @@ type (
 		AttemptID        string `json:"attempt_id"`
 		RAMBytes         *int64 `json:"ram_bytes"`
 		DiskWrittenBytes *int64 `json:"disk_written_bytes"`
+		// CPUMillis (store.AttemptUsage): sent by agents from the build that
+		// measures CPU, which a daemon before it refuses (a daemon is
+		// swapped before its agents).
+		CPUMillis *int64 `json:"cpu_millis,omitempty"`
 	}
 	// AttemptStreams is what the loaders of an attempt's streams said last.
 	AttemptStreams struct {
