@@ -9,6 +9,9 @@ import (
 	"kairo/internal/store"
 )
 
+// The relays of these tests listen on the loopback only (relayHost).
+func init() { relayHost = net.IPv4(127, 0, 0, 1) }
+
 // freePorts are two UDP ports nobody listens on.
 func freePorts(t *testing.T) (int, int) {
 	t.Helper()

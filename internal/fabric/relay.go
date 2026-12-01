@@ -36,8 +36,15 @@ type forwarder struct {
 	done   sync.WaitGroup
 }
 
+// relayHost is the address a relay listens on: every interface (nil), as its
+// two sides reach it over the network. Tests listen on the loopback instead,
+// so a test run opens nothing to the network (Windows asks whether to let
+// each new test binary that listens beyond the loopback through its
+// firewall).
+var relayHost net.IP
+
 func listenRelay(port int) (*net.UDPConn, error) {
-	return net.ListenUDP("udp", &net.UDPAddr{Port: port})
+	return net.ListenUDP("udp", &net.UDPAddr{IP: relayHost, Port: port})
 }
 
 func newForwarder(ctx context.Context, r store.FabricRelay) (*forwarder, error) {
