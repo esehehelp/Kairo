@@ -232,7 +232,7 @@ Task の `depends_on`（およびそれに伴う `task = "T"` 入力）には、
 - **起動し直す**: Execution が終わったら、理由（空きを作るための kill、隔離、ロスト、自分での終了）にかかわらず、資源が解放されしだい Task は次の Execution を投入します（オーケストレーション理由 `persistent_restart`）。起動して 10 分以内に自分で終わることが続く場合は、30 秒から倍々に、最長 30 分まで間を空けます。Kairo が kill した分は数えません。
 - **止める**: `kairo task pause` は、走っている永続の Execution を kill します（suspend は待ちません）。次の Execution はゲートが開くまで待ちます。`kairo task pause --force` で止めた Task は `stopped` になり、起動し直しません（`kairo task rerun` で再開します）。
 - **持ち主の使用とメモリ不足**: 持ち主の使用（[所有者の使用](#所有者の使用owner-use)）とメモリ不足では、checkpoint できる仕事より先に永続の Execution を kill します。
-- **並び順**: 待っている永続の Execution は、すべての有限の Execution の後に、投入順で並びます。実行時間の推定は使わず、ほかの Execution のために確保された資源は使いません。
+- **並び順**: 待っている永続の Execution は、すべての有限の Execution の後に、投入順で並びます。実行時間の推定は使いません。走っている Execution の Lease と、同じ周回で有限の Execution に割り当てた資源は使いませんが、あとで始まる見込みの有限の Execution のために確保（hold）された資源は使えます。今空いていれば起動し、その有限の Execution が始まるときに GPU・RAM・ホストのポートが要れば kill されます（CPU は上記のとおり有限の Execution から見て空きです）。2026-12-01 まではこの確保も使わなかったため、PC の学習が終わるまでの約 44 時間、チャット用のサーバーが起動しませんでした。
 - **宣言できないもの**: `checkpointable`・`preemptible`・`continue_after_loss`（suspend しないため）、`start_by`・`finish_by`・`regenerable`（終わらないため）、Gang。永続タスクに依存する Task も宣言できません（成功しないため）。
 
 宣言フォーマットの詳細は `examples/project-spec.toml` を参照してください。`[tasks.execution.executor]` には `labels` のほか `node` を指定でき、指定するとそのノード上の Executor のみが Task を引き受けます。また、`[[tasks.execution.exclusive]]` には `device`（UUID による単一 GPU 指定、`count = 1`）を指定できます（`kairo hardware bench` の Task と同様の仕組みです）。

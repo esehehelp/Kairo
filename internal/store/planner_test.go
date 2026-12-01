@@ -283,6 +283,40 @@ func TestPlannerPutsTheBenchAndPersistentWorkLast(t *testing.T) {
 	}
 }
 
+// A persistent execution starts on what is free now, what is held for
+// finite work expected to start later included (issue #57, 2026-12-01: a
+// chat server waited 44 h behind a training's next run): that work still
+// starts when it can, the persistent one counting none of its CPU, and
+// finite work still waits behind the hold.
+func TestPlannerStartsPersistentWorkOnWhatIsHeldForLater(t *testing.T) {
+	c := newPlanCluster(t)
+	c.node("a", 0, 16000, 64, 500)
+	c.submit(planSpec("running", "p1", 0, 10000, 8))
+	running := c.start("exec-a")
+	// big fits once running ends: it holds the 6 cores left meanwhile.
+	big := c.submit(planSpec("big", "p2", 0, 12000, 8))
+	serve := c.submit(persistent(planSpec("serve", "p3", 0, 4000, 8)))
+	c.expectReserved("exec-a", serve)
+	if w := c.wait(big.ID); w.Reason != "insufficient_cpu" {
+		t.Fatalf("big waits for %+v", w)
+	}
+	greedy := c.submit(planSpec("greedy", "p4", 0, 4000, 1))
+	if r := c.reserve("exec-a"); r != nil {
+		t.Fatalf("reserved %s into big's hold", r.Execution.ClientRequestID)
+	}
+	if w := c.wait(greedy.ID); w.Reason != "insufficient_cpu" {
+		t.Fatalf("greedy waits for %+v", w)
+	}
+	epoch := running.Lease.CoordinationEpoch
+	if err := c.store.RecordTerminal(c.ctx, running.Attempt.ID, running.Lease.ID, epoch, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.store.FinalizeQuiescence(c.ctx, running.Attempt.ID, running.Lease.ID, epoch); err != nil {
+		t.Fatal(err)
+	}
+	c.expectReserved("exec-a", big)
+}
+
 // A lease's RAM is counted once: the part its attempt already uses is in
 // the observed free memory, not also in the reservations.
 func TestPlannerCountsUsedRAMOnce(t *testing.T) {

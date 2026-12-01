@@ -15,8 +15,11 @@ package store
 //     work submitted later longer than its own run time; then the earlier
 //     submission. The hardware bench waits for every other finite
 //     execution, and persistent executions (Persistent@v1, persistent.go)
-//     for all finite ones, in submission order. A wait that misses a
-//     start_by or finish_by says so; neither makes anything stop.
+//     come after all finite ones, in submission order: they take what is
+//     free now, what is held for finite work expected to start later too
+//     (that work kills them for room when it starts; overlayHolding), but
+//     never what the pass placed. A wait that misses a start_by or
+//     finish_by says so; neither makes anything stop.
 //   - not_before: an execution is not admitted, and holds nothing, before
 //     its not_before; from notBeforeHold before it, it holds what it needs
 //     where it is going from its not_before, as backfill holds are (work
@@ -1665,9 +1668,13 @@ func (p *planner) overlayFor(c *planCandidate) planOverlay {
 	return p.overlayHolding(c, func(planHold) bool { return true })
 }
 
-// overlayHolding is overlayFor(c) with only the holds keep accepts.
+// overlayHolding is overlayFor(c) with only the holds keep accepts. A
+// persistent execution sees none: it may start on what is held for finite
+// work expected to start later, which, when it does, has it killed for the
+// GPUs, RAM and ports it needs (room.go) and counts none of its CPU
+// (cpuCounted). It still never takes what this pass placed.
 func (p *planner) overlayHolding(c *planCandidate, keep func(planHold) bool) planOverlay {
-	if len(p.holds) == 0 {
+	if len(p.holds) == 0 || c != nil && c.execution.Persistent {
 		return p.ov
 	}
 	var end time.Time
