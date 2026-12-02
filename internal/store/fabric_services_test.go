@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -59,5 +60,37 @@ func TestAContainerAttemptIsOnTheServiceSegmentAndReachedAtItsAddress(t *testing
 	c.submit(other)
 	if second := c.start("exec-b"); second.Service == nil || second.Service.Address != "10.210.0.4/24" {
 		t.Fatalf("a second attempt on the segment: %+v", second.Service)
+	}
+
+	c.node("w", 0, 16000, 64, 500)
+	if err := c.store.UpsertNode(c.ctx, Node{ID: "w", Name: "w", OS: "windows", Architecture: "amd64", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.store.UpsertExecutor(c.ctx, Executor{ID: "exec-w", NodeID: "w", Kind: "wslc", Enabled: true,
+		Attributes: json.RawMessage(`{"site":"w","pool":"all","runtime":"wslc","pack_addr":"192.0.2.9:7475"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.store.SyncFabric(c.ctx, "w", plan, FabricSelf{PublicKey: fabricKey('w'), ListenPort: 51820, Routing: true}); err != nil {
+		t.Fatal(err)
+	}
+	windows := planSpec("serve-w", "p1", 0, 1000, 1)
+	windows.Image = testImagePin
+	windows.Ports = []Port{{Container: 8400, Host: 18400}}
+	c.submit(windows)
+	onWindows := c.start("exec-w")
+	if onWindows.Service == nil {
+		t.Fatal("the Windows attempt is not on the segment")
+	}
+	relayed, err := c.store.ServiceEndpoint(c.ctx, "p1", "serve-w", 8400)
+	if err != nil || relayed.NodeID != "a" || relayed.PackAddr != "192.0.2.1:7475" {
+		t.Fatalf("a Windows attempt's port is relayed by %+v (%v)", relayed, err)
+	}
+	token, err = c.store.GrantService(c.ctx, relayed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := strings.TrimSuffix(onWindows.Service.Address, "/24")
+	if target, err := c.store.AuthorizeService(c.ctx, "a", onWindows.Attempt.ID, 18400, token); err != nil || target != address+":8400" {
+		t.Fatalf("the relay is told to reach %q (%v)", target, err)
 	}
 }
