@@ -2060,7 +2060,7 @@ executor = { node = "node-b" }
 Task は宣言した stream を読みます（Windows の GPU は wslc のコンテナから使います）。まだないもの（#43）:
 
 - raw キャッシュのメモリでの保持
-- data object（`object = ...`）の source、非公開の Hugging Face ファイルの取得
+- 非公開の Hugging Face ファイルの取得
 
 ### 宣言（`[raws]`・`[streams]`）
 
@@ -2070,6 +2070,10 @@ urls = ["https://dumps.example.org/jawiki/20261101/jawiki-pages.xml.bz2"]   # 1 
 
 [raws.web]
 hf = { repo = "owner/name", revision = "<40 桁のコミット>", files = ["data/*.jsonl.zst"], type = "dataset" }
+
+[raws.corpus]
+data = "corpus-v7/fineweb2_ja"   # プロジェクトのデータオブジェクト（最新の pack 済みのもの）。object = "obj_..." でも可
+files = ["part-*.jsonl.zst"]     # オブジェクトの中のパスのパターン（省略ですべて）
 
 [streams.mix]
 sources = [ { raw = "wiki", weight = 3, format = "text.bz2" }, { raw = "web", format = "jsonl", field = "text", epochs = 2 } ]   # epochs: その source の周回数の上限（省略で上限なし）
@@ -2085,6 +2089,15 @@ streams = ["mix"]           # → KAIRO_STREAM_MIX
 ```
 
 - **Hugging Face**: `revision` はコミット（40 桁の 16 進）に限ります。同じファイルの組を、いつまでも同じに指すためです。`kairo project apply` が、そのコミットのファイル一覧（パスが `files` のどれかに一致するもの。各 LFS ファイルのサイズと sha256 も）を取り、宣言に添えて送ります（環境変数 `HF_TOKEN` があれば使います）。
+- **データオブジェクト**: `data`（名前）か `object`（ID）で、プロジェクトの pack 済みの durable なデータオブジェクトのファイルを raw にします。ミラーを立てて URL で配信する必要はありません。
+  - **一覧の解決**: `kairo project apply` が、デーモンにオブジェクトのファイル一覧（パス、サイズ、sha256）を尋ねます（`GET /api/projects/<p>/object-files?data=<名前>`）。`data` は、その時点の最新のオブジェクトの ID に解決されます。デーモンがまだ一覧を持っていなければ、durable の写しを持つ Executor に、写しの横の `.files.tsv` を送らせます（`CopyOrder.list_only`、`keep-identity`。pack の記録の sha256 と合うものだけを `data_objects.manifest` に残します）。apply は、それが届くまで最大 3 分待ちます。
+  - **照合**: デーモンは apply を受け付けるとき、各ファイルがそのオブジェクトの一覧どおりか（パス・サイズ・sha256）を確かめます。ファイルの URL は `kairo-object:<object id>/<パス>` で、一覧の sha256 とサイズが公開値として扱われます。
+  - **バイトの出どころ**: raw キャッシュは、`kairo-object:` のファイルをデーモンに尋ねます（エージェント操作 `object-sources`）。答えは次のとおりです。
+    1. そのノードに展開済み（`object_placements` が `ready`）なら、その展開先（`<root>/inputs/<object id>/<パス>`）から直接読みます。
+    2. 他のノードに展開済みなら、そのノードの agent の転送の口（7475、TLS）の `GET /object/<object id>/<パス>` から読みます。トークンはデーモンがその 1 ファイル用に発行したもので（1 時間有効、テーブル `object_reads`）、置いている側の agent がデーモンに確かめます（`object-read`）。
+    3. どこにも展開されていなければ、デーモンはオブジェクトを尋ねたノードへ持ち込む指示を出し（[持ち込み入力](#データストア)と同じ）、Loader は届くまで待ちます。
+
+    どこから読んでも、他の raw と同じくチャンクごとに照合して raw キャッシュに置きます。置く余地がないとき、オブジェクトのファイルは上流から直接読ませる代わりに、空くまで待たせます。同じ sha256 のファイルがすでに raw キャッシュにあれば（以前に URL のミラーで読んだものなど）、それをそのまま使います。
 - **Task への固定**: Task には、読む stream の宣言と、その raw のファイル一覧（解決済み）が入り、Task の digest の一部になります。stream を変えるなら、Task も新しい名前で宣言し直します。
 - **検証**: 宣言にない raw・stream、コミットでない revision、未知の形式、`field` を取らない形式（text・lenbin・file）の `field`、Parquet・Arrow の外側の圧縮、image のない Task は拒否されます。
 

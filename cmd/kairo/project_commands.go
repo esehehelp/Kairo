@@ -74,6 +74,15 @@ func parseSpec(source []byte) (orchestration.Validated, error) {
 	if err := resolveRawListings(&manifest); err != nil {
 		return orchestration.Validated{}, err
 	}
+	if needsObjectListings(&manifest) {
+		client, err := newAPIClient("")
+		if err != nil {
+			return orchestration.Validated{}, err
+		}
+		if err := resolveObjectListings(&manifest, client); err != nil {
+			return orchestration.Validated{}, err
+		}
+	}
 	return orchestration.Normalize(manifest)
 }
 

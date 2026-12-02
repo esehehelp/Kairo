@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"kairo/internal/orchestration"
+	"kairo/internal/store"
 )
 
 // hfAPI is where Hugging Face repositories are listed (a test's server
@@ -101,6 +102,79 @@ func resolveRawListings(m *orchestration.Manifest) error {
 		}
 		m.RawFiles[name] = files
 		fmt.Fprintf(os.Stderr, "raw %s: %d files of %s at %s\n", name, len(files), h.Repo, h.Revision[:12])
+	}
+	return nil
+}
+
+func needsObjectListings(m *orchestration.Manifest) bool {
+	for _, raw := range m.Raws {
+		if raw.Data != "" || raw.Object != "" {
+			return true
+		}
+	}
+	return false
+}
+
+var objectListingWait = 3 * time.Minute
+
+func resolveObjectListings(m *orchestration.Manifest, client *apiClient) error {
+	names := make([]string, 0, len(m.Raws))
+	for name, raw := range m.Raws {
+		if raw.Data != "" || raw.Object != "" {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		raw := m.Raws[name]
+		q := url.Values{}
+		what := "object " + raw.Object
+		if raw.Data != "" {
+			q.Set("data", raw.Data)
+			what = "data " + raw.Data
+		} else {
+			q.Set("object", raw.Object)
+		}
+		path := "/api/projects/" + url.PathEscape(m.Project.Name) + "/object-files?" + q.Encode()
+		deadline := time.Now().Add(objectListingWait)
+		told := false
+		var list store.ObjectFileList
+		for {
+			status, payload, err := client.do(http.MethodGet, path, nil)
+			if err != nil {
+				return fmt.Errorf("raw %s: the file list of %s: %w", name, what, err)
+			}
+			if status != http.StatusOK && status != http.StatusAccepted {
+				return fmt.Errorf("raw %s: the file list of %s: %w", name, what, httpError(status, payload))
+			}
+			if err := json.Unmarshal(payload, &list); err != nil {
+				return fmt.Errorf("raw %s: the file list of %s: %w", name, what, err)
+			}
+			if list.Reading == "" {
+				break
+			}
+			if time.Now().After(deadline) {
+				return fmt.Errorf("raw %s: the file list of %s (%s) is still not read after %s: %s; apply again later", name, what, list.ObjectID, objectListingWait, list.Reading)
+			}
+			if !told {
+				fmt.Fprintf(os.Stderr, "raw %s: %s (%s): %s; waiting\n", name, what, list.ObjectID, list.Reading)
+				told = true
+			}
+			time.Sleep(3 * time.Second)
+		}
+		var files []orchestration.RawFile
+		for _, f := range list.Files {
+			if len(raw.Files) > 0 && !matchesAny(raw.Files, f.Path) {
+				continue
+			}
+			files = append(files, orchestration.RawFile{Name: f.Path, URL: orchestration.ObjectFileURL(list.ObjectID, f.Path), Size: f.Bytes, SHA256: f.SHA256, SizeKnown: true})
+		}
+		sort.Slice(files, func(i, j int) bool { return files[i].Name < files[j].Name })
+		if m.RawFiles == nil {
+			m.RawFiles = map[string][]orchestration.RawFile{}
+		}
+		m.RawFiles[name] = files
+		fmt.Fprintf(os.Stderr, "raw %s: %d files of %s (%s)\n", name, len(files), what, list.ObjectID)
 	}
 	return nil
 }

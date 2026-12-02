@@ -65,6 +65,7 @@ type CopyOrder struct {
 	Shed     bool `json:"shed,omitempty"`
 	Drop     bool `json:"drop,omitempty"`
 	SendList bool `json:"send_list,omitempty"`
+	ListOnly bool `json:"list_only,omitempty"`
 	// CoveredBy: the copy, of a run snapshot, is to be checked against its
 	// run's output's copy on the same store (snapshot_coverage.go,
 	// RecordCoverage).
@@ -449,6 +450,11 @@ func (s *Store) CopiesToMake(ctx context.Context, executorID string) ([]CopyOrde
 		return nil, err
 	}
 	out = append(out, covers...)
+	lists, err := listOrdersTx(ctx, tx, me, executorID, declared)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, lists...)
 	return out, tx.Commit()
 }
 

@@ -79,7 +79,7 @@ func TestATaskReadsDeclaredStreams(t *testing.T) {
 		{`streams = ["mix"]`, "streams = [\"mix\"]\n[tasks.execution.capacity]\nram_bytes = 9223372036854000000", "add up past what is counted"},
 		{`"https://dumps.example.org/jawiki/20261101/abstract.xml.gz"`, `"https://dumps.example.org/other/jawiki-pages.xml.bz2"`, "two files named"},
 		{`urls = [`, `hf = { repo = "a/b", revision = "0123456789abcdef0123456789abcdef01234567", files = ["*"] }
-urls = [`, "urls or hf"},
+urls = [`, "urls, hf, data or object, one of them"},
 	} {
 		text := strings.Replace(streamManifest, bad.from, bad.to, 1)
 		if text == streamManifest {
@@ -93,6 +93,74 @@ urls = [`, "urls or hf"},
 	forged["web"][0].URL = "https://elsewhere.example.org/a.parquet"
 	if _, err := parseWithListing(streamManifest, forged); err == nil || !strings.Contains(err.Error(), "is not one of") {
 		t.Fatalf("a listing of another place: %v", err)
+	}
+}
+
+func withObjectListing(text string, listing map[string][]RawFile) (Validated, error) {
+	m, err := Decode([]byte(text))
+	if err != nil {
+		return Validated{}, err
+	}
+	m.RawFiles = listing
+	return Normalize(m)
+}
+
+func TestARawMayBeTheFilesOfADataObject(t *testing.T) {
+	const objectID = "obj_0123456789abcdef0123456789abcdef"
+	sha := strings.Repeat("ab", 32)
+	text := strings.Replace(streamManifest, `[raws.web]
+hf = { repo = "someone/web-ja", revision = "0123456789abcdef0123456789abcdef01234567", files = ["data/*.parquet"] }`, `[raws.web]
+data = "corpus-v7/web"
+files = ["part-*"]`, 1)
+	listing := func() map[string][]RawFile {
+		return map[string][]RawFile{"web": {
+			{Name: "part-0.parquet", URL: ObjectFileURL(objectID, "part-0.parquet"), Size: 10, SHA256: sha, SizeKnown: true},
+			{Name: "part-1.parquet", URL: ObjectFileURL(objectID, "part-1.parquet"), Size: 20, SHA256: sha, SizeKnown: true},
+		}}
+	}
+	if _, err := withObjectListing(text, nil); err == nil || !strings.Contains(err.Error(), "no file list of data corpus-v7/web") {
+		t.Fatalf("without its file list: %v", err)
+	}
+	parsed, err := withObjectListing(text, listing())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := parsed.Manifest.Tasks[0].Execution.StreamDecls[0]
+	if got := d.Files["web"]; len(got) != 2 || got[1].URL != "kairo-object:"+objectID+"/part-1.parquet" {
+		t.Fatalf("files %+v", got)
+	}
+	for _, bad := range []struct {
+		change func(map[string][]RawFile)
+		want   string
+	}{
+		{func(l map[string][]RawFile) {
+			l["web"][1].URL = ObjectFileURL("obj_ffffffffffffffffffffffffffffffff", "part-1.parquet")
+		}, "is not one of"},
+		{func(l map[string][]RawFile) {
+			l["web"][1].Name, l["web"][1].URL = "other.parquet", ObjectFileURL(objectID, "other.parquet")
+		}, "is not one of"},
+		{func(l map[string][]RawFile) { l["web"][0].SHA256 = "" }, "is not one of"},
+		{func(l map[string][]RawFile) { l["web"][0], l["web"][1] = l["web"][1], l["web"][0] }, "not in order"},
+		{func(l map[string][]RawFile) { l["web"][0].URL = ObjectFileURL(objectID, "../part-0.parquet") }, "is not one of"},
+	} {
+		l := listing()
+		bad.change(l)
+		if _, err := withObjectListing(text, l); err == nil || !strings.Contains(err.Error(), bad.want) {
+			t.Fatalf("%+v: %v, want %q", l["web"], err, bad.want)
+		}
+	}
+	both := strings.Replace(text, `data = "corpus-v7/web"`, `data = "corpus-v7/web"
+object = "`+objectID+`"`, 1)
+	if _, err := withObjectListing(both, listing()); err == nil || !strings.Contains(err.Error(), "one of them") {
+		t.Fatalf("data and object: %v", err)
+	}
+	patternOnURLs := strings.Replace(streamManifest, `"https://dumps.example.org/jawiki/20261101/abstract.xml.gz"]`, `"https://dumps.example.org/jawiki/20261101/abstract.xml.gz"]
+files = ["*"]`, 1)
+	if _, err := parseWithListing(patternOnURLs, webListing()); err == nil || !strings.Contains(err.Error(), "patterns of a data object's files") {
+		t.Fatalf("files on urls: %v", err)
+	}
+	if _, _, ok := ParseObjectFileURL("kairo-object:" + objectID + "/a//b"); ok {
+		t.Fatal("an empty path element taken")
 	}
 }
 

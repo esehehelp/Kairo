@@ -69,6 +69,20 @@ func (s *Server) projectSpecFiles(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"files": files})
 }
 
+func (s *Server) projectObjectFiles(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	list, err := s.Store.ObjectFileList(r.Context(), r.PathValue("project"), q.Get("data"), q.Get("object"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	status := http.StatusOK
+	if list.Reading != "" {
+		status = http.StatusAccepted
+	}
+	writeJSON(w, status, list)
+}
+
 // changeProjectSpecFiles adds, drops or moves files a project is declared
 // from (kairo project files --add, --drop, --move; kairo project split).
 func (s *Server) changeProjectSpecFiles(w http.ResponseWriter, r *http.Request) {

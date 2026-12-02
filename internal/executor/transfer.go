@@ -96,6 +96,11 @@ func (e *storeWorker) copyDue(ctx context.Context) {
 			if tried[key] || !ok || !s.usable || s.decl.Class != machine.StoreDurable || s.decl.Root != o.Root || !e.due(&e.copies, o.ObjectID) {
 				continue
 			}
+			if o.ListOnly {
+				tried[key] = true
+				e.sendList(ctx, s, o)
+				continue
+			}
 			if o.Shed {
 				tried[key] = true
 				e.shedCopy(ctx, s, o)
@@ -864,6 +869,10 @@ func (p *PackServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if sha256, ok := strings.CutPrefix(r.URL.Path, rawPeerPrefix); ok {
 		p.serveRaw(w, r, sha256)
+		return
+	}
+	if rest, ok := strings.CutPrefix(r.URL.Path, objectFilePrefix); ok {
+		p.serveObjectFile(w, r, rest)
 		return
 	}
 	name, ok := strings.CutPrefix(r.URL.Path, "/packs/")

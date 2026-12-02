@@ -144,6 +144,9 @@ func applyProjectTx(ctx context.Context, tx *sql.Tx, spec orchestration.Validate
 	if err != nil {
 		return ApplyResult{}, err
 	}
+	if err := checkObjectRawsTx(ctx, tx, projectScope.ID, spec.Manifest); err != nil {
+		return ApplyResult{}, err
+	}
 	// from the files the project is declared from (specfiles.go; an apply
 	// within the daemon names none)
 	if len(spec.Manifest.SpecFiles) > 0 {

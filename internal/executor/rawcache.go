@@ -218,6 +218,7 @@ func (e *storeWorker) rawCacheFor(s servedStore) (*rawCache, error) {
 				e.Logger.Warn("raw file not fetched yet", "url", f.URL, "error", err)
 			}
 		}}}
+	c.fetch.Origin = rawOrigin{c: c}
 	c.restoreViews()
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -686,11 +687,13 @@ func (c *rawCache) make(ctx context.Context, declared loader.File) (loader.File,
 	if found {
 		size = canonical.Size
 	}
-	if size <= 0 {
+	known := size > 0 || found || isObjectURL(declared.URL) && declared.PublishedSize != nil
+	if !known {
 		size = c.contentLength(ctx, declared)
+		known = size > 0
 	}
 	// a size not known is not kept: room is held for what is known only
-	if size <= 0 || !c.reserve(size) {
+	if !known || !c.reserve(size) {
 		identity, kept, err := c.notKept(ctx, declared, canonical, found)
 		return identity, kept, "", err
 	}
@@ -822,6 +825,9 @@ func (c *rawCache) keptAsPublished(declared loader.File) (loader.File, bool, err
 // notKept is a file not kept for want of room: identified (once) when it
 // never was, to be read from upstream.
 func (c *rawCache) notKept(ctx context.Context, declared, canonical loader.File, found bool) (loader.File, bool, error) {
+	if isObjectURL(declared.URL) {
+		return loader.File{}, false, fmt.Errorf("store %s has no room to keep %s (%d bytes) now, and an object's file is read from the raw cache only", c.storeID, declared.Name, declared.Size)
+	}
 	if found {
 		return canonical, false, nil
 	}

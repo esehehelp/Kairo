@@ -76,6 +76,8 @@ type Coordinator interface {
 	// a token was issued to read here (rawpeers.go).
 	RawSources(ctx context.Context, executorID, url string) ([]store.RawSource, error)
 	AuthorizeRawRead(ctx context.Context, nodeID, sha256, token string) (store.PackRead, error)
+	ObjectFileSources(ctx context.Context, executorID, url string) (store.ObjectFileSources, error)
+	AuthorizeObjectRead(ctx context.Context, nodeID, objectID, path, token string) (store.ObjectRead, error)
 	// InputGone: an input's path is not there at launch.
 	InputGone(ctx context.Context, executorID, objectID, path string) error
 	// InputIsFile: an import read in place is a file, not a directory.

@@ -255,6 +255,16 @@ func (c *Client) AuthorizeRawRead(ctx context.Context, nodeID, sha256, token str
 	return out.Read, err
 }
 
+func (c *Client) ObjectFileSources(ctx context.Context, executorID, url string) (store.ObjectFileSources, error) {
+	out, err := do(ctx, c, agentops.ObjectSources, agentops.RawIdentityRequest{ExecutorID: executorID, URL: url})
+	return out.Sources, err
+}
+
+func (c *Client) AuthorizeObjectRead(ctx context.Context, nodeID, objectID, path, token string) (store.ObjectRead, error) {
+	out, err := do(ctx, c, agentops.ObjectRead, agentops.ObjectReadRequest{NodeID: nodeID, ObjectID: objectID, Path: path, Token: token})
+	return out.Read, err
+}
+
 // RawRecords records how many records a kept raw file holds.
 func (c *Client) RawRecords(ctx context.Context, executorID string, count store.RecordsCount) error {
 	return done(ctx, c, agentops.RawRecords, agentops.RawRecordsRequest{ExecutorID: executorID, Count: count})

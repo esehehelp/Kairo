@@ -16,8 +16,41 @@ import (
 // file's sha256 and chunk hashes, made the first time it is read). Either
 // URLs, one file each, or the files of a Hugging Face repository at a commit.
 type Raw struct {
-	URLs []string `toml:"urls" json:"urls,omitempty"`
-	HF   *HFRaw   `toml:"hf" json:"hf,omitempty"`
+	URLs   []string `toml:"urls" json:"urls,omitempty"`
+	HF     *HFRaw   `toml:"hf" json:"hf,omitempty"`
+	Data   string   `toml:"data" json:"data,omitempty"`
+	Object string   `toml:"object" json:"object,omitempty"`
+	Files  []string `toml:"files" json:"files,omitempty"`
+}
+
+const ObjectURLScheme = "kairo-object:"
+
+func ObjectFileURL(objectID, path string) string { return ObjectURLScheme + objectID + "/" + path }
+
+func ParseObjectFileURL(u string) (string, string, bool) {
+	rest, ok := strings.CutPrefix(u, ObjectURLScheme)
+	if !ok {
+		return "", "", false
+	}
+	objectID, p, ok := strings.Cut(rest, "/")
+	if !ok || !objectIDName.MatchString(objectID) || !validObjectPath(p) {
+		return "", "", false
+	}
+	return objectID, p, true
+}
+
+var objectIDName = regexp.MustCompile(`^obj_[0-9a-f]{32}$`)
+
+func validObjectPath(p string) bool {
+	if p == "" || strings.HasPrefix(p, "/") || strings.ContainsAny(p, "\\\x00") {
+		return false
+	}
+	for _, part := range strings.Split(p, "/") {
+		if part == "" || part == "." || part == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 // HFRaw is the files of a Hugging Face repository at a commit whose paths
@@ -112,6 +145,45 @@ func HFFileURL(h HFRaw, name string) string {
 	return prefix + h.Repo + "/resolve/" + h.Revision + "/" + (&url.URL{Path: name}).EscapedPath()
 }
 
+func objectRawFiles(name string, raw Raw, listings map[string][]RawFile) ([]RawFile, error) {
+	if raw.Object != "" && !objectIDName.MatchString(raw.Object) {
+		return nil, fmt.Errorf("raw %q: object %q is no object id (obj_ and 32 hex digits)", name, raw.Object)
+	}
+	for _, p := range raw.Files {
+		if _, err := path.Match(p, ""); err != nil {
+			return nil, fmt.Errorf("raw %q: file pattern %q: %w", name, p, err)
+		}
+	}
+	what := "object " + raw.Object
+	if raw.Data != "" {
+		what = "data " + raw.Data
+	}
+	resolved, ok := listings[name]
+	if !ok {
+		return nil, fmt.Errorf("raw %q: this apply sent no file list of %s (apply with a kairo that resolves them)", name, what)
+	}
+	if len(resolved) == 0 {
+		return nil, fmt.Errorf("raw %q: no file of %s matches %v", name, what, raw.Files)
+	}
+	objectID := ""
+	for i, f := range resolved {
+		id, p, ok := ParseObjectFileURL(f.URL)
+		matches := len(raw.Files) == 0
+		for _, pattern := range raw.Files {
+			hit, _ := path.Match(pattern, p)
+			matches = matches || hit
+		}
+		if !ok || p != f.Name || !matches || i > 0 && id != objectID || raw.Object != "" && id != raw.Object || !f.SizeKnown || f.Size < 0 || !sha256Hex.MatchString(f.SHA256) {
+			return nil, fmt.Errorf("raw %q: the file list's file %q is not one of %s matching %v", name, f.Name, what, raw.Files)
+		}
+		if i > 0 && resolved[i-1].Name >= f.Name {
+			return nil, fmt.Errorf("raw %q: the file list is not in order by name, each once (%q after %q)", name, f.Name, resolved[i-1].Name)
+		}
+		objectID = id
+	}
+	return resolved, nil
+}
+
 // normalizeStreams checks [raws] and [streams], resolves each raw's files
 // (URLs, or the Hugging Face listing the apply sent in RawFiles) and puts in
 // each task the streams it reads (StreamDecls).
@@ -121,9 +193,24 @@ func normalizeStreams(m *Manifest) error {
 		if !streamName.MatchString(name) {
 			return fmt.Errorf("raw name %q: a letter, then letters, digits, '_' or '-' (64 at most)", name)
 		}
+		kinds := 0
+		for _, set := range []bool{len(raw.URLs) > 0, raw.HF != nil, raw.Data != "", raw.Object != ""} {
+			if set {
+				kinds++
+			}
+		}
+		if len(raw.Files) > 0 && raw.Data == "" && raw.Object == "" {
+			return fmt.Errorf("raw %q: files are patterns of a data object's files (data or object)", name)
+		}
 		switch {
-		case len(raw.URLs) > 0 && raw.HF != nil, len(raw.URLs) == 0 && raw.HF == nil:
-			return fmt.Errorf("raw %q: urls or hf, one of them", name)
+		case kinds != 1:
+			return fmt.Errorf("raw %q: urls, hf, data or object, one of them", name)
+		case raw.Data != "" || raw.Object != "":
+			resolved, err := objectRawFiles(name, raw, m.RawFiles)
+			if err != nil {
+				return err
+			}
+			files[name] = resolved
 		case raw.HF != nil:
 			h := raw.HF
 			if !hfRepo.MatchString(h.Repo) || !commitHash.MatchString(h.Revision) || len(h.Files) == 0 || h.Type != "" && h.Type != "dataset" && h.Type != "model" {
@@ -155,7 +242,7 @@ func normalizeStreams(m *Manifest) error {
 				}
 			}
 			files[name] = resolved
-		default:
+		case len(raw.URLs) > 0:
 			if _, sent := m.RawFiles[name]; sent {
 				return fmt.Errorf("raw %q: a listing sent for urls", name)
 			}

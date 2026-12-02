@@ -202,11 +202,11 @@ func (s *Store) KeepIdentity(ctx context.Context, executorID, objectID, storeID,
 		return err
 	}
 	defer tx.Rollback()
-	var dropped, kept bool
+	var dropped, kept, wanted bool
 	var listSHA string
 	var projectID *string
-	err = tx.QueryRowContext(ctx, `SELECT d.dropped_at IS NOT NULL,d.manifest IS NOT NULL,COALESCE(d.manifest_sha256,''),d.project_scope_id FROM object_copies c JOIN data_objects d ON d.id=c.object_id
-		WHERE c.object_id=$1 AND c.store_id=$2 FOR UPDATE OF d`, objectID, storeID).Scan(&dropped, &kept, &listSHA, &projectID)
+	err = tx.QueryRowContext(ctx, `SELECT d.dropped_at IS NOT NULL,d.manifest IS NOT NULL,d.list_wanted_at IS NOT NULL,COALESCE(d.manifest_sha256,''),d.project_scope_id FROM object_copies c JOIN data_objects d ON d.id=c.object_id
+		WHERE c.object_id=$1 AND c.store_id=$2 FOR UPDATE OF d`, objectID, storeID).Scan(&dropped, &kept, &wanted, &listSHA, &projectID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("%w: no copy of %s on %s", ErrIdentityRefused, objectID, storeID)
 	}
@@ -229,8 +229,8 @@ func (s *Store) KeepIdentity(ctx context.Context, executorID, objectID, storeID,
 	switch {
 	case !served:
 		return fmt.Errorf("%w: executor %s does not serve durable store %s", ErrIdentityRefused, executorID, storeID)
-	case !dropped:
-		return fmt.Errorf("%w: %s is not dropped", ErrIdentityRefused, objectID)
+	case !dropped && !wanted:
+		return fmt.Errorf("%w: %s is not dropped, nor its file list asked for", ErrIdentityRefused, objectID)
 	case kept:
 		return tx.Commit()
 	case len(list) > maxManifestBytes:

@@ -40,6 +40,11 @@ type (
 	PackRead          = data.PackRead
 	PlacementStatus   = data.PlacementStatus
 	RawSource         = data.RawSource
+	ObjectFileSources = data.ObjectFileSources
+	ObjectFileList    = data.ObjectFileList
+	ObjectFileSource  = data.ObjectFileSource
+	ObjectFilePlace   = data.ObjectFilePlace
+	ObjectRead        = data.ObjectRead
 	RecordsCount      = data.RecordsCount
 	ReleaseRequest    = data.ReleaseRequest
 	ReleasedSource    = data.ReleasedSource
