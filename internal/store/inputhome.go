@@ -11,6 +11,8 @@ import (
 	"kairo/internal/store/selectors"
 )
 
+const replanSettle = 30 * time.Minute
+
 type inputsReplan struct {
 	From             string         `json:"from"`
 	To               string         `json:"to"`
@@ -50,6 +52,9 @@ func (p *planner) planInputsNode(c *planCandidate, ranks []planRank) (planPlacem
 		est.Nodes = append(est.Nodes, n)
 	}
 	to, ok := bestMove(est.Nodes, here, p.m.stamp)
+	if ok && !c.replannedAt.IsZero() && p.m.stamp.Sub(c.replannedAt) < replanSettle {
+		ok = false
+	}
 	if !ok {
 		if c.inputsWait != "" {
 			p.holdForInputs(c, ranks, here, est.Nodes)
@@ -75,7 +80,11 @@ func (p *planner) holdForInputs(c *planCandidate, ranks []planRank, node string,
 		if n.known && n.start.After(from) {
 			from = n.start
 		}
-		f := p.m.fit(node, ranks[0].demand, p.overlayFor(nil), noneFreed)
+		endedBy := func(id string) bool {
+			end, ok := p.m.leaseEnds[id]
+			return ok && !end.After(from)
+		}
+		f := p.m.fit(node, ranks[0].demand, p.overlayFor(nil), endedBy)
 		p.holds = append(p.holds, planHold{from: from, fit: f, by: c.execution.ID})
 		return
 	}
@@ -105,7 +114,7 @@ func (p *planner) inputsTransfer(costs []data.InputCost, node string) (time.Dura
 }
 
 func replanInputsNodeTx(ctx context.Context, tx *sql.Tx, c *planCandidate, r *inputsReplan) (bool, error) {
-	result, err := tx.ExecContext(ctx, `UPDATE execution_requests SET executor_selector_json=$1 WHERE id=$2 AND state='waiting' AND node_from_inputs AND executor_selector_json=$3`, r.selector, c.execution.ID, c.selectorJSON)
+	result, err := tx.ExecContext(ctx, `UPDATE execution_requests SET executor_selector_json=$1,replanned_at=$4 WHERE id=$2 AND state='waiting' AND node_from_inputs AND executor_selector_json=$3`, r.selector, c.execution.ID, c.selectorJSON, now())
 	if err != nil {
 		return false, err
 	}

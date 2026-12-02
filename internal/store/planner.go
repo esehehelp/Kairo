@@ -228,6 +228,7 @@ type planCandidate struct {
 
 	nodeFromInputs bool
 	inputCosts     []data.InputCost
+	replannedAt    time.Time
 }
 
 type planModel struct {

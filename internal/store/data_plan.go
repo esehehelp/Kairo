@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"kairo/internal/machine"
 	"kairo/internal/store/data"
@@ -121,13 +122,15 @@ func pinInputNodeTx(ctx context.Context, q queryer, project string, spec *Execut
 func loadInputsWaits(ctx context.Context, tx *sql.Tx, candidates []*planCandidate, ids []string) error {
 	inputs := map[string]string{}
 	fromInputs := map[string]bool{}
-	err := eachRow(ctx, tx, `SELECT id,inputs_json,node_from_inputs FROM execution_requests WHERE id=ANY($1::text[]) AND inputs_json IS NOT NULL`, []any{ids}, func(rows *sql.Rows) error {
-		var id, body string
+	replanned := map[string]time.Time{}
+	err := eachRow(ctx, tx, `SELECT id,inputs_json,node_from_inputs,COALESCE(replanned_at,'') FROM execution_requests WHERE id=ANY($1::text[]) AND inputs_json IS NOT NULL`, []any{ids}, func(rows *sql.Rows) error {
+		var id, body, at string
 		var chosen bool
-		if err := rows.Scan(&id, &body, &chosen); err != nil {
+		if err := rows.Scan(&id, &body, &chosen, &at); err != nil {
 			return err
 		}
 		inputs[id], fromInputs[id] = body, chosen
+		replanned[id], _ = time.Parse(time.RFC3339Nano, at)
 		return nil
 	})
 	if err != nil || len(inputs) == 0 {
@@ -149,6 +152,7 @@ func loadInputsWaits(ctx context.Context, tx *sql.Tx, candidates []*planCandidat
 			if c.inputCosts, c.nodeFromInputs, err = data.InputCostsTx(ctx, tx, declared, c.execution.ProjectScopeID, body); err != nil {
 				return err
 			}
+			c.replannedAt = replanned[c.execution.ID]
 		}
 	}
 	return nil
