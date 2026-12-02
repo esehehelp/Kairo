@@ -305,6 +305,10 @@ func (c *Client) AuthorizePackRead(ctx context.Context, nodeID, objectID, token 
 	return out.Read, err
 }
 
+func (c *Client) AuthorizeService(ctx context.Context, nodeID, attemptID string, hostPort int, token string) error {
+	return done(ctx, c, agentops.ServiceAuthorize, agentops.ServiceAuthorizeRequest{NodeID: nodeID, AttemptID: attemptID, HostPort: hostPort, Token: token})
+}
+
 // NetBenches are the network benches this node's agent measures.
 func (c *Client) NetBenches(ctx context.Context, nodeID string) ([]store.NetBench, error) {
 	out, err := do(ctx, c, agentops.NetBenches, agentops.NetBenchesRequest{NodeID: nodeID})

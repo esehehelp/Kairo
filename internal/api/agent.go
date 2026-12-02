@@ -343,6 +343,11 @@ func (s *Server) agentOps() []agentOp {
 				read, err := s.Store.AuthorizePackRead(ctx, b.NodeID, b.ObjectID, b.Token)
 				return agentops.PackReadAnswer{Read: read}, err
 			}),
+		handle(s, agentops.ServiceAuthorize,
+			func(_ context.Context, b agentops.ServiceAuthorizeRequest) (string, error) { return b.NodeID, nil },
+			func(ctx context.Context, b agentops.ServiceAuthorizeRequest) (agentops.OK, error) {
+				return recorded(s.Store.AuthorizeService(ctx, b.NodeID, b.AttemptID, b.HostPort, b.Token))
+			}),
 		handle(s, agentops.NetBenches,
 			func(_ context.Context, b agentops.NetBenchesRequest) (string, error) { return b.NodeID, nil },
 			func(ctx context.Context, b agentops.NetBenchesRequest) (agentops.NetBenchesAnswer, error) {

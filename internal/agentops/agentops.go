@@ -353,6 +353,12 @@ type (
 	PackReadAnswer struct {
 		Read store.PackRead `json:"read"`
 	}
+	ServiceAuthorizeRequest struct {
+		NodeID    string `json:"node_id"`
+		AttemptID string `json:"attempt_id"`
+		HostPort  int    `json:"host_port"`
+		Token     string `json:"token"`
+	}
 )
 
 // Network benches, between two nodes' agents (store.NetBench): the
@@ -477,7 +483,8 @@ var (
 	ScrubsToMake     = Op[ExecutorRequest, ScrubsAnswer]{Name: "scrubs-to-make", Observe: Empty, Empty: ScrubsAnswer{Scrubs: []store.ScrubOrder{}}}
 	RecordScrub      = Op[RecordScrubRequest, OK]{Name: "record-scrub", Observe: Refused}
 	// The agent of a pack's node asks before handing it over.
-	PackRead = Op[PackReadRequest, PackReadAnswer]{Name: "pack-read", Observe: Refused}
+	PackRead         = Op[PackReadRequest, PackReadAnswer]{Name: "pack-read", Observe: Refused}
+	ServiceAuthorize = Op[ServiceAuthorizeRequest, OK]{Name: "service-authorize", Observe: Refused}
 	// Network benches (between agents).
 	NetBenches           = Op[NetBenchesRequest, NetBenchesAnswer]{Name: "net-benches", Observe: Empty, Empty: NetBenchesAnswer{Benches: []store.NetBench{}}}
 	NetBenchStatus       = Op[NetBenchRequest, NetBenchStatusAnswer]{Name: "net-bench-status", Observe: Refused}
@@ -528,13 +535,15 @@ var (
 	DeviceSamples = Op[DeviceSamplesRequest, SkippedAnswer]{Name: "device-samples", Observe: Allowed}
 )
 
+const ServicePathPrefix = "/services/"
+
 // All are every operation, for the daemon to check it serves each.
 var All = []Named{
 	Register, Observations, ReserveNext, EnsurePreemption, Stores, StoreObservation, AttemptScratch, ScratchToSettle,
 	SettleScratch, RunOutput, PacksToMake, RecordPack, CopiesToMake, RecordDescribed, AbandonPack, PackProblem, InPlaceSources,
 	InputGone, InputIsFile, ClaimShed, KeepIdentity, RecordCoverage, RawPlaced, RawIdentity, RawSources, RawRead, RawRecords, InventoryDurable, AdoptCopies, RecordCopy, FetchesToMake, RecordFetch,
 	DeletionsToMake, SettleDeletion, SourcesInUse, EvictionsToMake, SettleEviction, ScrubsToMake, RecordScrub,
-	PackRead, NetBenches, NetBenchStatus, NetBenchStart, NetBenchPoints, NetBenchKind, NetBenchFinish, NetBenchAuthorize, UnlaunchedLeases, ValidateReservation, MarkLeasePrepared, ReleaseReservation, AuthorizeLaunch,
+	PackRead, ServiceAuthorize, NetBenches, NetBenchStatus, NetBenchStart, NetBenchPoints, NetBenchKind, NetBenchFinish, NetBenchAuthorize, UnlaunchedLeases, ValidateReservation, MarkLeasePrepared, ReleaseReservation, AuthorizeLaunch,
 	ActivateLaunch, SetLogPaths, LogProblem, MarkProcessExited, RecordTerminal, QuiescenceCandidates,
 	FinalizeQuiescence, QuarantineTerms, QuarantineTerminated, ForceStopOrders, ForceStopAcked, AttemptUsed, AttemptStreamsSaid, FabricSync, FabricLinksSaid,
 	ControllerRegister, DeviceSettings, DeviceReport, TrimsToMake, RecordTrim, DeviceSamples,

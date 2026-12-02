@@ -186,7 +186,13 @@ func serve(args []string) error {
 			return err
 		}
 	}
-	handler := (&api.Server{Store: st, ObserveOnly: daemonConfig.ObserveOnly, LogDirectory: daemonConfig.LogDirectory, SourceDirectory: daemonConfig.SourceDirectory, Logger: logger,
+	var serviceCA []byte
+	if daemonConfig.TLS() {
+		if serviceCA, err = os.ReadFile(daemonConfig.TLSCAFile); err != nil {
+			return fmt.Errorf("read TLS CA: %w", err)
+		}
+	}
+	handler := (&api.Server{Store: st, ObserveOnly: daemonConfig.ObserveOnly, LogDirectory: daemonConfig.LogDirectory, SourceDirectory: daemonConfig.SourceDirectory, Logger: logger, ServiceCA: serviceCA,
 		FabricPrefix: daemonConfig.Fabric.Prefix, FabricASN: daemonConfig.Fabric.ASN, FabricVXLANPort: daemonConfig.Fabric.VXLANPort,
 		FabricSegmentPrefix: daemonConfig.Fabric.SegmentPrefix,
 		DumpDatabase:        func(ctx context.Context, w io.Writer) error { return pgDumpTo(ctx, pgDump, dsn, w) }, ControlFiles: controlFiles}).Handler()

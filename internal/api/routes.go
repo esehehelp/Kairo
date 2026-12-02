@@ -55,6 +55,11 @@ func (s *Server) routes() []route {
 		{"POST", "/api/nodes/{id}/fence", roleAdmin, s.fenceNode},
 		{"POST", "/api/nodes/{id}/retire", roleAdmin, s.retireNode},
 
+		{"GET", servicesRoute + "{project}/{task}/{port}/{path...}", roleRead, s.serviceProxy},
+		{"POST", servicesRoute + "{project}/{task}/{port}/{path...}", roleRead, s.serviceProxy},
+		{"PUT", servicesRoute + "{project}/{task}/{port}/{path...}", roleRead, s.serviceProxy},
+		{"PATCH", servicesRoute + "{project}/{task}/{port}/{path...}", roleRead, s.serviceProxy},
+		{"DELETE", servicesRoute + "{project}/{task}/{port}/{path...}", roleRead, s.serviceProxy},
 		{"GET", "/api/resources", roleRead, s.resourceStatus},
 		{"POST", "/api/resources/{id}/enable", roleAdmin, s.enableResource},
 		{"POST", "/api/resources/{id}/quarantine", roleAdmin, s.quarantineResource},

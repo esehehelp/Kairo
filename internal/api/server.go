@@ -50,8 +50,14 @@ type Server struct {
 	ControlFiles []string
 	// SlowRequest: a request that takes this long or longer is logged at
 	// WARN (timed; 0 is 2 s). Logger receives it (nil: slog's default).
-	SlowRequest time.Duration
-	Logger      *slog.Logger
+	SlowRequest      time.Duration
+	Logger           *slog.Logger
+	ServiceCA        []byte
+	ServiceTransport http.RoundTripper
+
+	serviceOnce sync.Once
+	serviceRT   http.RoundTripper
+	serviceErr  error
 
 	logMu sync.Mutex
 	// sourceMu: one snapshot sent is kept at a time (sources.go).
@@ -71,7 +77,11 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	for _, rt := range s.routes() {
 		pattern := rt.method + " " + rt.pattern
-		mux.HandleFunc(pattern, s.timed(pattern, s.authorize(rt.role, rt.handler)))
+		handler := s.authorize(rt.role, rt.handler)
+		if !strings.HasPrefix(rt.pattern, servicesRoute) {
+			handler = s.timed(pattern, handler)
+		}
+		mux.HandleFunc(pattern, handler)
 	}
 	return mux
 }

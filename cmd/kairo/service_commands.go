@@ -1,0 +1,96 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+)
+
+func serviceBase(client *apiClient, project, task, port string) (*url.URL, error) {
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+		return nil, usageError("%q is no port", port)
+	}
+	base, err := url.Parse(strings.TrimRight(client.baseURL, "/"))
+	if err != nil {
+		return nil, err
+	}
+	base.Path += "/api/services/" + url.PathEscape(project) + "/" + url.PathEscape(task) + "/" + port + "/"
+	return base, nil
+}
+
+func serviceURL(args []string) error {
+	fs := newFlags("service url")
+	api := apiFlag(fs)
+	positional, err := parseFlags(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(positional) != 3 {
+		return usageError("service url takes PROJECT TASK PORT")
+	}
+	client, err := newAPIClient(*api)
+	if err != nil {
+		return err
+	}
+	base, err := serviceBase(client, positional[0], positional[1], positional[2])
+	if err != nil {
+		return err
+	}
+	fmt.Println(base.String())
+	return nil
+}
+
+func serviceForward(args []string) error {
+	fs := newFlags("service forward")
+	api := apiFlag(fs)
+	listen := fs.String("listen", "", "the local address to listen on (default 127.0.0.1:PORT)")
+	positional, err := parseFlags(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(positional) != 3 {
+		return usageError("service forward takes PROJECT TASK PORT")
+	}
+	client, err := newAPIClient(*api)
+	if err != nil {
+		return err
+	}
+	base, err := serviceBase(client, positional[0], positional[1], positional[2])
+	if err != nil {
+		return err
+	}
+	address := *listen
+	if address == "" {
+		address = "127.0.0.1:" + positional[2]
+	}
+	transport := client.http.Transport
+	proxy := &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.Out.URL.Scheme, pr.Out.URL.Host = base.Scheme, base.Host
+			pr.Out.URL.Path = strings.TrimRight(base.Path, "/") + "/" + strings.TrimLeft(pr.In.URL.Path, "/")
+			pr.Out.URL.RawPath = ""
+			pr.Out.Host = base.Host
+			pr.Out.Header.Set("Authorization", "Bearer "+client.token)
+		},
+		Transport:     transport,
+		FlushInterval: -1,
+	}
+	server := &http.Server{Addr: address, Handler: proxy}
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt)
+	go func() {
+		<-stop
+		server.Close()
+	}()
+	fmt.Fprintf(os.Stderr, "forwarding http://%s to %s\n", address, base.String())
+	if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}

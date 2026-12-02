@@ -850,6 +850,10 @@ func (p *PackServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.serveFabricSample(w, r)
 		return
 	}
+	if rest, ok := strings.CutPrefix(r.URL.Path, agentops.ServicePathPrefix); ok {
+		p.serveService(w, r, rest)
+		return
+	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return

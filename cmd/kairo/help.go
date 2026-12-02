@@ -204,6 +204,12 @@ func init() {
 			},
 			aliases: map[string]string{"ls": "status", "list": "status", "show": "status", "release": "enable"},
 		}},
+		{name: "service", summary: "reach a port a running task publishes, through the daemon", group: &commandGroup{
+			subs: []command{
+				{"url", "PROJECT TASK PORT", "the URL of the task's port at the daemon (with a read token as Bearer, and the Kairo CA)", serviceURL},
+				{"forward", "PROJECT TASK PORT [--listen ADDR]", "serve the task's port on this machine (default 127.0.0.1:PORT), through the daemon", serviceForward},
+			},
+		}},
 		{name: "machine", summary: "declare which node holds which GPU and which host holds which node (apply), and show it", group: &commandGroup{
 			subs: []command{
 				{"apply", "FILE [--dry-run] [--json]", "replace the machine declaration with FILE's", machineApply},
