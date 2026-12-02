@@ -136,7 +136,7 @@ func LinkCommand(ctx context.Context, args []string, stdout io.Writer) error {
 		if err := errors.Join(err1, err2, err3); err != nil {
 			return err
 		}
-		return linuxEnsureSegment(ctx, args[1], vni, mtu, args[4], port)
+		return linuxEnsureSegment(ctx, args[1], vni, mtu, args[4], port, len(args) < 7 || args[6] != "flood-arp")
 	case "segment-remove":
 		if err := need(2); err != nil {
 			return err

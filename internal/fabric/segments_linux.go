@@ -45,7 +45,7 @@ func linuxSegments(ctx context.Context, names string) ([]int, error) {
 }
 
 func (nlLink) ensureSegment(ctx context.Context, names string, seg store.FabricSegment, local string, port int) error {
-	return linuxEnsureSegment(ctx, names, seg.VNI, seg.MTU, local, port)
+	return linuxEnsureSegment(ctx, names, seg.VNI, seg.MTU, local, port, suppressesARP(seg))
 }
 
 // noIPv6 keeps dev without IPv6 (no link-local address): a segment does
@@ -59,7 +59,7 @@ func noIPv6(dev string) {
 // (again when it is there with another local address or port), a port of
 // the bridge that learns nothing (EVPN says where MACs are) and answers
 // ARP from what EVPN said.
-func linuxEnsureSegment(ctx context.Context, names string, vni, mtu int, local string, port int) error {
+func linuxEnsureSegment(ctx context.Context, names string, vni, mtu int, local string, port int, suppress bool) error {
 	bridge, vxlan := segmentDevices(names, vni)
 	m := strconv.Itoa(mtu)
 	if _, err := run(ctx, "ip", "link", "show", "dev", bridge); err != nil {
@@ -88,7 +88,11 @@ func linuxEnsureSegment(ctx context.Context, names string, vni, mtu int, local s
 	if _, err := run(ctx, "ip", "link", "set", "dev", vxlan, "master", bridge, "mtu", m, "up"); err != nil {
 		return err
 	}
-	_, err := run(ctx, "bridge", "link", "set", "dev", vxlan, "neigh_suppress", "on", "learning", "off")
+	neigh := "off"
+	if suppress {
+		neigh = "on"
+	}
+	_, err := run(ctx, "bridge", "link", "set", "dev", vxlan, "neigh_suppress", neigh, "learning", "off")
 	return err
 }
 

@@ -351,7 +351,11 @@ func (v *vmLink) ensureSegment(ctx context.Context, names string, seg store.Fabr
 			return err
 		}
 	}
-	_, err = v.do(ctx, nil, "segment-ensure", names, strconv.Itoa(seg.VNI), strconv.Itoa(seg.MTU), local, strconv.Itoa(port))
+	arp := "suppress-arp"
+	if !suppressesARP(seg) {
+		arp = "flood-arp"
+	}
+	_, err = v.do(ctx, nil, "segment-ensure", names, strconv.Itoa(seg.VNI), strconv.Itoa(seg.MTU), local, strconv.Itoa(port), arp)
 	return err
 }
 

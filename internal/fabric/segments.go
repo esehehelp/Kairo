@@ -69,6 +69,8 @@ const (
 const DefaultNames = "kf"
 
 // segmentDevices are segment vni's bridge and VXLAN device, named with names.
+func suppressesARP(seg store.FabricSegment) bool { return seg.Purpose != "service" }
+
 func segmentDevices(names string, vni int) (bridge, vxlan string) {
 	return names + "b" + strconv.Itoa(vni), names + "v" + strconv.Itoa(vni)
 }
