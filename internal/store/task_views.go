@@ -321,9 +321,10 @@ type OutputCopy struct {
 // the current sizes of the logs.
 type AttemptDetail struct {
 	AttemptView
-	StdoutBytes *int64  `json:"stdout_bytes,omitempty"`
-	StderrBytes *int64  `json:"stderr_bytes,omitempty"`
-	NodeID      *string `json:"node_id,omitempty"`
+	StdoutBytes    *int64  `json:"stdout_bytes,omitempty"`
+	StderrBytes    *int64  `json:"stderr_bytes,omitempty"`
+	NodeID         *string `json:"node_id,omitempty"`
+	ServiceAddress string  `json:"service_address,omitempty"`
 	// LogProblems are what went wrong with the attempt's logs while it ran.
 	LogProblems []LogProblem `json:"log_problems,omitempty"`
 	// Energy is what the GPUs of its lease used while it ran, once a sample
@@ -548,15 +549,17 @@ func (s *Store) taskRefs(ctx context.Context, query, taskScopeID string) ([]Task
 // taskAttemptDetails lists the attempts of a task's executions by execution.
 func (s *Store) taskAttemptDetails(ctx context.Context, taskScopeID string) (map[string][]AttemptDetail, error) {
 	out := map[string][]AttemptDetail{}
-	err := eachRow(ctx, s.db, `SELECT x.node_id,u.ram_bytes,`+attemptColumns+` FROM orchestration_task_executions te JOIN attempts a ON a.execution_id=te.execution_id LEFT JOIN executors x ON x.id=a.executor_id
-		LEFT JOIN attempt_usage u ON u.attempt_id=a.id WHERE te.task_scope_id=$1 ORDER BY COALESCE(a.authorized_at,a.started_at) NULLS FIRST,a.id`, []any{taskScopeID}, func(rows *sql.Rows) error {
+	err := eachRow(ctx, s.db, `SELECT x.node_id,u.ram_bytes,COALESCE(sa.address,''),`+attemptColumns+` FROM orchestration_task_executions te JOIN attempts a ON a.execution_id=te.execution_id LEFT JOIN executors x ON x.id=a.executor_id
+		LEFT JOIN attempt_usage u ON u.attempt_id=a.id LEFT JOIN fabric_service_addresses sa ON sa.kind='attempt' AND sa.owner=a.id
+		WHERE te.task_scope_id=$1 ORDER BY COALESCE(a.authorized_at,a.started_at) NULLS FIRST,a.id`, []any{taskScopeID}, func(rows *sql.Rows) error {
 		var nodeID *string
 		var ram *int64
-		v, err := scanAttempt(rows, &nodeID, &ram)
+		var address string
+		v, err := scanAttempt(rows, &nodeID, &ram, &address)
 		if err != nil {
 			return err
 		}
-		out[v.ExecutionID] = append(out[v.ExecutionID], AttemptDetail{AttemptView: v, NodeID: nodeID, RAMPeakBytes: ram})
+		out[v.ExecutionID] = append(out[v.ExecutionID], AttemptDetail{AttemptView: v, NodeID: nodeID, RAMPeakBytes: ram, ServiceAddress: address})
 		return nil
 	})
 	return out, err

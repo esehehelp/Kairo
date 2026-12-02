@@ -92,6 +92,12 @@ func linuxEnsureSegment(ctx context.Context, names string, vni, mtu int, local s
 	return err
 }
 
+func (nlLink) hostOnSegment(ctx context.Context, names string, seg store.FabricSegment) error {
+	bridge, _ := segmentDevices(names, seg.VNI)
+	_, err := run(ctx, "ip", "addr", "replace", seg.HostAddress, "dev", bridge)
+	return err
+}
+
 func (nlLink) removeSegment(ctx context.Context, names string, vni int) error {
 	return linuxRemoveSegment(ctx, names, vni, true)
 }
@@ -296,9 +302,9 @@ func (r dockerRouter) show(ctx context.Context, command string) ([]byte, error) 
 }
 
 // guardIngress applies ingressRules with nft (one transaction).
-func (nlLink) guardIngress(ctx context.Context, names, iface, address string, vxlanPort int, reach []netip.AddrPort) error {
+func (nlLink) guardIngress(ctx context.Context, names, iface, address string, vxlanPort int, reach []netip.AddrPort, hostBridges []string) error {
 	cmd := exec.CommandContext(ctx, "nft", "-f", "-")
-	cmd.Stdin = strings.NewReader(ingressRules(names, iface, address, vxlanPort, reach))
+	cmd.Stdin = strings.NewReader(ingressRules(names, iface, address, vxlanPort, reach, hostBridges))
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("nft: %w: %s", err, strings.TrimSpace(string(out)))
 	}

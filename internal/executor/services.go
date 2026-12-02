@@ -20,12 +20,16 @@ func (p *PackServer) serveService(w http.ResponseWriter, r *http.Request, rest s
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	if err := p.Store.AuthorizeService(r.Context(), p.NodeID, attemptID, hostPort, token); err != nil {
+	to, err := p.Store.AuthorizeService(r.Context(), p.NodeID, attemptID, hostPort, token)
+	if err != nil {
 		p.warn(attemptID, "service request refused", "remote", r.RemoteAddr, "port", hostPort, "error", err)
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	target := &url.URL{Scheme: "http", Host: "127.0.0.1:" + strconv.Itoa(hostPort)}
+	if to == "" {
+		to = "127.0.0.1:" + strconv.Itoa(hostPort)
+	}
+	target := &url.URL{Scheme: "http", Host: to}
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)

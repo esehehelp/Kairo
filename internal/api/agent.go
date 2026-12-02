@@ -345,8 +345,9 @@ func (s *Server) agentOps() []agentOp {
 			}),
 		handle(s, agentops.ServiceAuthorize,
 			func(_ context.Context, b agentops.ServiceAuthorizeRequest) (string, error) { return b.NodeID, nil },
-			func(ctx context.Context, b agentops.ServiceAuthorizeRequest) (agentops.OK, error) {
-				return recorded(s.Store.AuthorizeService(ctx, b.NodeID, b.AttemptID, b.HostPort, b.Token))
+			func(ctx context.Context, b agentops.ServiceAuthorizeRequest) (agentops.ServiceAuthorizeAnswer, error) {
+				target, err := s.Store.AuthorizeService(ctx, b.NodeID, b.AttemptID, b.HostPort, b.Token)
+				return agentops.ServiceAuthorizeAnswer{Target: target}, err
 			}),
 		handle(s, agentops.NetBenches,
 			func(_ context.Context, b agentops.NetBenchesRequest) (string, error) { return b.NodeID, nil },
@@ -495,7 +496,7 @@ func (s *Server) agentOps() []agentOp {
 				if s.FabricPrefix == "" {
 					return store.FabricView{}, fmt.Errorf("%w: the daemon has no [fabric] prefix", store.ErrFabric)
 				}
-				return s.Store.SyncFabric(ctx, b.NodeID, store.FabricPlan{Prefix: s.FabricPrefix, ASN: s.FabricASN, VXLANPort: s.FabricVXLANPort}, b.FabricSelf)
+				return s.Store.SyncFabric(ctx, b.NodeID, store.FabricPlan{Prefix: s.FabricPrefix, ASN: s.FabricASN, VXLANPort: s.FabricVXLANPort, SegmentPrefix: s.FabricSegmentPrefix}, b.FabricSelf)
 			}),
 		handle(s, agentops.FabricLinksSaid,
 			func(_ context.Context, b agentops.FabricLinksRequest) (string, error) { return b.NodeID, nil },

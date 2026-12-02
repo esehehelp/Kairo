@@ -118,6 +118,9 @@ func (wslcRuntime) run(ctx context.Context, spec containerSpec, logf func(string
 	if spec.Gang != nil {
 		go wslcJoinSegment(ctx, spec, logf)
 	}
+	if s := spec.Service; s != nil {
+		go wslcConnect(ctx, spec.Instance, s.Device, s.Address, logf)
+	}
 	// wslc sometimes fails a run before it made the container (two runs
 	// started at once): made again, a few times, unless a stop was asked
 	// for meanwhile
@@ -155,23 +158,27 @@ func (wslcRuntime) run(ctx context.Context, spec containerSpec, logf func(string
 // wslcJoinSegment connects spec's container, once wslc has it, to its
 // gang's segment network with its address there.
 func wslcJoinSegment(ctx context.Context, spec containerSpec, logf func(string, ...any)) {
-	address, err := netip.ParsePrefix(spec.Gang.Address)
+	wslcConnect(ctx, spec.Instance, spec.Gang.Device, spec.Gang.Address, logf)
+}
+
+func wslcConnect(ctx context.Context, instance, network, prefixed string, logf func(string, ...any)) {
+	address, err := netip.ParsePrefix(prefixed)
 	if err != nil {
-		logf("gang address %q: %v", spec.Gang.Address, err)
+		logf("segment address %q: %v", prefixed, err)
 		return
 	}
-	for deadline := time.Now().Add(gangAddressWait); !wslcHas(ctx, spec.Instance); {
+	for deadline := time.Now().Add(gangAddressWait); !wslcHas(ctx, instance); {
 		if time.Now().After(deadline) || ctx.Err() != nil {
-			logf("container %s not made in %s: not connected to segment network %s", spec.Instance, gangAddressWait, spec.Gang.Device)
+			logf("container %s not made in %s: not connected to segment network %s", instance, gangAddressWait, network)
 			return
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
-	if _, err := wslcCommand(ctx, "network", "connect", "--ip", address.Addr().String(), spec.Gang.Device, spec.Instance); err != nil {
-		logf("connect %s to segment network %s: %v", spec.Instance, spec.Gang.Device, err)
+	if _, err := wslcCommand(ctx, "network", "connect", "--ip", address.Addr().String(), network, instance); err != nil {
+		logf("connect %s to segment network %s: %v", instance, network, err)
 		return
 	}
-	logf("%s connected to segment network %s as %s", spec.Instance, spec.Gang.Device, address.Addr())
+	logf("%s connected to segment network %s as %s", instance, network, address.Addr())
 }
 
 // wslcRunning: wslc has a container named name that may still run (an

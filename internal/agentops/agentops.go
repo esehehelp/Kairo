@@ -359,6 +359,9 @@ type (
 		HostPort  int    `json:"host_port"`
 		Token     string `json:"token"`
 	}
+	ServiceAuthorizeAnswer struct {
+		Target string `json:"target"`
+	}
 )
 
 // Network benches, between two nodes' agents (store.NetBench): the
@@ -484,7 +487,7 @@ var (
 	RecordScrub      = Op[RecordScrubRequest, OK]{Name: "record-scrub", Observe: Refused}
 	// The agent of a pack's node asks before handing it over.
 	PackRead         = Op[PackReadRequest, PackReadAnswer]{Name: "pack-read", Observe: Refused}
-	ServiceAuthorize = Op[ServiceAuthorizeRequest, OK]{Name: "service-authorize", Observe: Refused}
+	ServiceAuthorize = Op[ServiceAuthorizeRequest, ServiceAuthorizeAnswer]{Name: "service-authorize", Observe: Refused}
 	// Network benches (between agents).
 	NetBenches           = Op[NetBenchesRequest, NetBenchesAnswer]{Name: "net-benches", Observe: Empty, Empty: NetBenchesAnswer{Benches: []store.NetBench{}}}
 	NetBenchStatus       = Op[NetBenchRequest, NetBenchStatusAnswer]{Name: "net-bench-status", Observe: Refused}

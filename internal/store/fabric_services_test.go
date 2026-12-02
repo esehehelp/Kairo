@@ -1,0 +1,63 @@
+package store
+
+import (
+	"encoding/json"
+	"testing"
+)
+
+func TestAContainerAttemptIsOnTheServiceSegmentAndReachedAtItsAddress(t *testing.T) {
+	c := newPlanCluster(t)
+	plan := FabricPlan{Prefix: "10.209.0.0/16", SegmentPrefix: "10.210.0.0/16"}
+	hosts := map[string]string{}
+	for i, node := range []string{"a", "b"} {
+		c.node(node, 0, 16000, 64, 500)
+		if err := c.store.UpsertExecutor(c.ctx, Executor{ID: "exec-" + node, NodeID: node, Kind: "incus", Enabled: true,
+			Attributes: json.RawMessage(`{"site":"` + node + `","pool":"all","runtime":"incus","pack_addr":"192.0.2.` + string(rune('1'+i)) + `:7475"}`)}); err != nil {
+			t.Fatal(err)
+		}
+		view, err := c.store.SyncFabric(c.ctx, node, plan, FabricSelf{PublicKey: fabricKey(byte('a' + i)), ListenPort: 51820, Routing: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, seg := range view.Segments {
+			if seg.Purpose == "service" {
+				hosts[node] = seg.HostAddress
+			}
+		}
+	}
+	if hosts["a"] != "10.210.0.1/24" || hosts["b"] != "10.210.0.2/24" {
+		t.Fatalf("the hosts' addresses on the service segment: %v", hosts)
+	}
+
+	spec := planSpec("serve", "p1", 0, 1000, 1)
+	spec.Image = testImagePin
+	spec.Ports = []Port{{Container: 8300, Host: 18300}}
+	c.submit(spec)
+	launch := c.start("exec-a")
+	if launch.Service == nil || launch.Service.Address != "10.210.0.3/24" || launch.Service.Subnet != "10.210.0.0/24" {
+		t.Fatalf("the launch's service segment: %+v", launch.Service)
+	}
+	services, err := c.store.RunningServices(c.ctx)
+	if err != nil || len(services) != 1 || services[0].Address != "10.210.0.3" || len(services[0].Ports) != 1 || services[0].Ports[0] != 8300 || services[0].Task != "serve" {
+		t.Fatalf("running services: %+v %v", services, err)
+	}
+	endpoint, err := c.store.ServiceEndpoint(c.ctx, "p1", "serve", 8300)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := c.store.GrantService(c.ctx, endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := c.store.AuthorizeService(c.ctx, "a", launch.Attempt.ID, 18300, token)
+	if err != nil || target != "10.210.0.3:8300" {
+		t.Fatalf("the agent is told to reach %q (%v)", target, err)
+	}
+
+	other := planSpec("serve-2", "p1", 0, 1000, 1)
+	other.Image = testImagePin
+	c.submit(other)
+	if second := c.start("exec-b"); second.Service == nil || second.Service.Address != "10.210.0.4/24" {
+		t.Fatalf("a second attempt on the segment: %+v", second.Service)
+	}
+}

@@ -46,6 +46,7 @@ type Launch struct {
 	Resources            []ResourceInstance `json:"resources"`
 	InputContinuationRef *string            `json:"input_continuation_ref,omitempty"`
 	Gang                 *GangLaunch        `json:"gang,omitempty"`
+	Service              *ServiceLaunch     `json:"service,omitempty"`
 	// Env is the execution's declared environment (a gang rank's already
 	// merged with the gang's), read from the store, never from the caller.
 	Env map[string]string `json:"env,omitempty"`
@@ -820,6 +821,12 @@ func (s *Store) AuthorizeLaunch(ctx context.Context, reservation *Reservation) (
 	if err != nil {
 		return nil, err
 	}
+	var service *ServiceLaunch
+	if image != "" {
+		if service, err = serviceLaunchTx(ctx, tx, attemptID, executorID); err != nil {
+			return nil, err
+		}
+	}
 	if err = tx.Commit(); err != nil {
 		return nil, err
 	}
@@ -838,6 +845,7 @@ func (s *Store) AuthorizeLaunch(ctx context.Context, reservation *Reservation) (
 		Resources:            append([]ResourceInstance(nil), reservation.Resources...),
 		InputContinuationRef: reservation.Execution.InputContinuationRef,
 		Gang:                 gang,
+		Service:              service,
 		Env:                  env,
 		ScratchTmpdir:        scratchTmpdir,
 		RunID:                runID,
@@ -908,6 +916,14 @@ func reissueLaunchTx(ctx context.Context, tx *sql.Tx, reservation *Reservation, 
 	if err = appendCoordinationEventTx(ctx, tx, "launch_reauthorized", &projectID, "attempt", attemptID, &epoch, map[string]string{"execution_id": executionID, "lease_id": leaseID, "authorization_id": authorizationID}); err != nil {
 		return nil, err
 	}
+	var service *ServiceLaunch
+	if address, err := attemptServiceAddressTx(ctx, tx, attemptID); err != nil {
+		return nil, err
+	} else if address != "" {
+		if service, err = serviceLaunchTx(ctx, tx, attemptID, executorID); err != nil {
+			return nil, err
+		}
+	}
 	reservation.Lease.AttemptID = &attemptID
 	launch := &Launch{
 		Execution:            reservation.Execution,
@@ -921,6 +937,7 @@ func reissueLaunchTx(ctx context.Context, tx *sql.Tx, reservation *Reservation, 
 		Resources:            append([]ResourceInstance(nil), reservation.Resources...),
 		InputContinuationRef: reservation.Execution.InputContinuationRef,
 		Gang:                 gang,
+		Service:              service,
 	}
 	launch.Execution.State = "authorized"
 	if authorizedAt.Valid {

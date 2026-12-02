@@ -153,7 +153,7 @@ func serve(args []string) error {
 		}
 		fab := &fabric.Manager{Interface: iface, ListenPort: port, KeyFile: keyFile, Endpoints: f.Endpoints, Logger: logger,
 			Sync: func(ctx context.Context, self store.FabricSelf) (store.FabricView, error) {
-				return st.SyncFabric(ctx, daemonConfig.Node.ID, store.FabricPlan{Prefix: f.Prefix, ASN: f.ASN, VXLANPort: f.VXLANPort}, self)
+				return st.SyncFabric(ctx, daemonConfig.Node.ID, store.FabricPlan{Prefix: f.Prefix, ASN: f.ASN, VXLANPort: f.VXLANPort, SegmentPrefix: f.SegmentPrefix}, self)
 			},
 			Report: func(ctx context.Context, report store.FabricLinksReport) error {
 				return st.RecordFabricLinks(ctx, daemonConfig.Node.ID, report)

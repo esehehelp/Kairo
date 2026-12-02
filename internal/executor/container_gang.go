@@ -14,7 +14,9 @@ import "time"
 
 const (
 	// gangNIC is the name of an Incus member's NIC on the segment.
-	gangNIC = "gang0"
+	gangNIC            = "gang0"
+	serviceNIC         = "svc0"
+	serviceAddressWait = 30 * time.Second
 	// gangBarrierPort is where members say hello to each other on the
 	// segment before the argv starts (not torchrun's 29400 or 29500).
 	gangBarrierPort = 29399

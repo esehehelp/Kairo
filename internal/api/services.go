@@ -38,6 +38,15 @@ func (s *Server) serviceTransport() (http.RoundTripper, error) {
 	return s.serviceRT, s.serviceErr
 }
 
+func (s *Server) listServices(w http.ResponseWriter, r *http.Request) {
+	services, err := s.Store.RunningServices(r.Context())
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"services": services})
+}
+
 func (s *Server) serviceProxy(w http.ResponseWriter, r *http.Request) {
 	port, err := strconv.Atoi(r.PathValue("port"))
 	if err != nil || port < 1 || port > 65535 {

@@ -206,6 +206,9 @@ func renderAttempt(w io.Writer, a attemptInfo) {
 		text += " " + exit
 	}
 	line("attempt", "%s", text)
+	if a.ServiceAddress != "" && !a.ended() {
+		line("address", "%s (the service segment)", a.ServiceAddress)
+	}
 	if a.LastHeartbeatAt != nil && !a.ended() {
 		line("heartbeat", "%s", longStamp(a.LastHeartbeatAt))
 	}

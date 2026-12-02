@@ -25,7 +25,8 @@ type FabricPlan struct {
 	// ASN is the fabric's one autonomous system (iBGP).
 	ASN uint32
 	// VXLANPort is the UDP port of every segment's VXLAN.
-	VXLANPort int
+	VXLANPort     int
+	SegmentPrefix string
 }
 
 // The plan's defaults: a private 4-byte ASN, VXLAN's port.
@@ -56,12 +57,13 @@ type FabricRouting struct {
 // FabricSegment is a segment: its VNI, subnet and MTU (and, listed, its
 // nodes).
 type FabricSegment struct {
-	VNI     int      `json:"vni"`
-	Subnet  string   `json:"subnet"`
-	MTU     int      `json:"mtu"`
-	Purpose string   `json:"purpose,omitempty"`
-	Nodes   []string `json:"nodes,omitempty"`
-	Created string   `json:"created_at,omitempty"`
+	VNI         int      `json:"vni"`
+	Subnet      string   `json:"subnet"`
+	MTU         int      `json:"mtu"`
+	Purpose     string   `json:"purpose,omitempty"`
+	Nodes       []string `json:"nodes,omitempty"`
+	Created     string   `json:"created_at,omitempty"`
+	HostAddress string   `json:"host_address,omitempty"`
 }
 
 // The reflectors are this many, chosen among nodes that run FRR and said
@@ -110,10 +112,11 @@ func routingTx(ctx context.Context, tx *sql.Tx, nodeID string, plan FabricPlan) 
 // segmentsOfTx are the segments node is on.
 func segmentsOfTx(ctx context.Context, tx *sql.Tx, nodeID string) ([]FabricSegment, error) {
 	var out []FabricSegment
-	err := eachRow(ctx, tx, `SELECT s.vni,s.subnet,s.mtu FROM fabric_segments s JOIN fabric_segment_members m ON m.vni=s.vni
+	err := eachRow(ctx, tx, `SELECT s.vni,s.subnet,s.mtu,s.purpose,COALESCE((SELECT a.address FROM fabric_service_addresses a WHERE a.vni=s.vni AND a.kind='host' AND a.owner=$1),'')
+		FROM fabric_segments s JOIN fabric_segment_members m ON m.vni=s.vni
 		WHERE m.node_id=$1 ORDER BY s.vni`, []any{nodeID}, func(rows *sql.Rows) error {
 		var seg FabricSegment
-		if err := rows.Scan(&seg.VNI, &seg.Subnet, &seg.MTU); err != nil {
+		if err := rows.Scan(&seg.VNI, &seg.Subnet, &seg.MTU, &seg.Purpose, &seg.HostAddress); err != nil {
 			return err
 		}
 		out = append(out, seg)

@@ -228,6 +228,15 @@ func (s *Store) SyncFabric(ctx context.Context, nodeID string, plan FabricPlan, 
 		return FabricView{}, err
 	}
 	if view.Routing != nil {
+		seg, err := serviceSegmentTx(ctx, tx, plan.SegmentPrefix, nodeID)
+		if err != nil {
+			return FabricView{}, err
+		}
+		if seg != nil {
+			if _, err = serviceAddressTx(ctx, tx, *seg, "host", nodeID, nodeID); err != nil {
+				return FabricView{}, err
+			}
+		}
 		if view.Segments, err = segmentsOfTx(ctx, tx, nodeID); err != nil {
 			return FabricView{}, err
 		}

@@ -87,7 +87,7 @@ type Coordinator interface {
 	FetchesToMake(ctx context.Context, executorID string) ([]store.FetchOrder, error)
 	RecordFetch(ctx context.Context, made store.FetchMade) error
 	AuthorizePackRead(ctx context.Context, nodeID, objectID, token string) (store.PackRead, error)
-	AuthorizeService(ctx context.Context, nodeID, attemptID string, hostPort int, token string) error
+	AuthorizeService(ctx context.Context, nodeID, attemptID string, hostPort int, token string) (string, error)
 	// AuthorizeBenchNet: token is that of a live network bench measuring
 	// nodeID's transfer endpoint (runID).
 	AuthorizeBenchNet(ctx context.Context, nodeID, runID, token string) error

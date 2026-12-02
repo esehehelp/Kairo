@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -10,6 +11,9 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"text/tabwriter"
+
+	"kairo/internal/store"
 )
 
 func serviceBase(client *apiClient, project, task, port string) (*url.URL, error) {
@@ -22,6 +26,54 @@ func serviceBase(client *apiClient, project, task, port string) (*url.URL, error
 	}
 	base.Path += "/api/services/" + url.PathEscape(project) + "/" + url.PathEscape(task) + "/" + port + "/"
 	return base, nil
+}
+
+func serviceList(args []string) error {
+	fs := newFlags("service list")
+	api := apiFlag(fs)
+	asJSON := fs.Bool("json", false, "print the daemon's response")
+	positional, err := parseFlags(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(positional) != 0 {
+		return usageError("service list takes no arguments")
+	}
+	client, err := newAPIClient(*api)
+	if err != nil {
+		return err
+	}
+	payload, err := client.call(http.MethodGet, "/api/services", nil)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		_, err = os.Stdout.Write(payload)
+		return err
+	}
+	var out struct {
+		Services []store.RunningService `json:"services"`
+	}
+	if err := json.Unmarshal(payload, &out); err != nil {
+		return err
+	}
+	if len(out.Services) == 0 {
+		fmt.Println("no attempt runs on the service segment")
+		return nil
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "PROJECT\tTASK\tNODE\tADDRESS\tPORTS")
+	for _, s := range out.Services {
+		ports := make([]string, len(s.Ports))
+		for i, p := range s.Ports {
+			ports[i] = strconv.Itoa(p)
+		}
+		if len(ports) == 0 {
+			ports = []string{"-"}
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", s.Project, s.Task, s.NodeID, s.Address, strings.Join(ports, ","))
+	}
+	return w.Flush()
 }
 
 func serviceURL(args []string) error {

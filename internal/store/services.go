@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/netip"
+	"strconv"
 	"time"
 )
 
@@ -64,13 +66,37 @@ func (s *Store) GrantService(ctx context.Context, e ServiceEndpoint) (string, er
 	return token, err
 }
 
-func (s *Store) AuthorizeService(ctx context.Context, nodeID, attemptID string, hostPort int, token string) error {
+func (s *Store) AuthorizeService(ctx context.Context, nodeID, attemptID string, hostPort int, token string) (string, error) {
 	result, err := s.exec(ctx, `DELETE FROM service_grants WHERE token_hash=$1 AND node_id=$2 AND attempt_id=$3 AND host_port=$4 AND expires_at>$5`, hashToken(token), nodeID, attemptID, hostPort, time.Now().UTC())
 	if err != nil {
-		return err
+		return "", err
 	}
 	if n, _ := result.RowsAffected(); n != 1 {
-		return ErrUnauthorized
+		return "", ErrUnauthorized
 	}
-	return nil
+	loopback := "127.0.0.1:" + strconv.Itoa(hostPort)
+	var address, hostAddress, os string
+	var ports sql.NullString
+	err = s.db.QueryRowContext(ctx, `SELECT COALESCE(a.address,''),COALESCE(h.address,''),n.os,e.ports_json FROM attempts t
+		JOIN execution_requests e ON e.id=t.execution_id JOIN nodes n ON n.id=$2
+		LEFT JOIN fabric_service_addresses a ON a.kind='attempt' AND a.owner=t.id
+		LEFT JOIN fabric_service_addresses h ON h.kind='host' AND h.owner=$2 AND h.vni=a.vni
+		WHERE t.id=$1`, attemptID, nodeID).Scan(&address, &hostAddress, &os, &ports)
+	if err != nil || address == "" || hostAddress == "" || os != "linux" {
+		return loopback, nil
+	}
+	published, err := decodePorts(ports)
+	if err != nil {
+		return loopback, nil
+	}
+	prefix, err := netip.ParsePrefix(address)
+	if err != nil {
+		return loopback, nil
+	}
+	for _, p := range published {
+		if p.Host == hostPort {
+			return netip.AddrPortFrom(prefix.Addr(), uint16(p.Container)).String(), nil
+		}
+	}
+	return loopback, nil
 }

@@ -124,16 +124,26 @@ func (m *Manager) applyRouting(ctx context.Context, view store.FabricView) error
 		return err
 	}
 	var failed []error
+	var hostBridges []string
 	for _, seg := range view.Segments {
 		if err := link.ensureSegment(ctx, names, seg, view.Address, r.VXLANPort); err != nil {
 			failed = append(failed, fmt.Errorf("segment %d: %w", seg.VNI, err))
+			continue
+		}
+		if h, ok := link.(segmentHost); ok && seg.HostAddress != "" {
+			if err := h.hostOnSegment(ctx, names, seg); err != nil {
+				failed = append(failed, fmt.Errorf("segment %d, the host's address %s: %w", seg.VNI, seg.HostAddress, err))
+				continue
+			}
+			bridge, _ := segmentDevices(names, seg.VNI)
+			hostBridges = append(hostBridges, bridge)
 		}
 	}
 	// VXLAN, BFD and BGP only from the fabric: a frame that did not come
 	// over WireGuard is not a peer's; and nothing the host routes onto it
 	// but to Reach (ingressGuard)
 	if g, ok := link.(ingressGuard); ok {
-		if err := g.guardIngress(ctx, names, m.Interface, view.Address, r.VXLANPort, m.Reach); err != nil {
+		if err := g.guardIngress(ctx, names, m.Interface, view.Address, r.VXLANPort, m.Reach, hostBridges); err != nil {
 			failed = append(failed, fmt.Errorf("ingress guard: %w", err))
 		}
 	}
@@ -200,7 +210,11 @@ func (m *Manager) stopRouting(ctx context.Context, names string) error {
 // its interfaces), and keeps what the host routes (its containers) off the
 // fabric but for reach (ingressRules).
 type ingressGuard interface {
-	guardIngress(ctx context.Context, names, iface, address string, vxlanPort int, reach []netip.AddrPort) error
+	guardIngress(ctx context.Context, names, iface, address string, vxlanPort int, reach []netip.AddrPort, hostBridges []string) error
+}
+
+type segmentHost interface {
+	hostOnSegment(ctx context.Context, names string, seg store.FabricSegment) error
 }
 
 // frrFiles are /etc/frr for node with view: iBGP in the fabric's ASN over
@@ -263,7 +277,7 @@ func frrFiles(node string, view store.FabricView) map[string]string {
 //     gang's segment, a BGP session. What the fabric carries for the host
 //     (WireGuard, FRR in its network namespace, the relay, an Incus proxy
 //     to the API) is the host's own, not routed.
-func ingressRules(names, iface, address string, vxlanPort int, reach []netip.AddrPort) string {
+func ingressRules(names, iface, address string, vxlanPort int, reach []netip.AddrPort, hostBridges []string) string {
 	table := names + "fabric"
 	to := ""
 	if a, err := netip.ParseAddr(address); err == nil {
@@ -281,6 +295,11 @@ func ingressRules(names, iface, address string, vxlanPort int, reach []netip.Add
 		}
 		fmt.Fprintf(&allowed, "\t\toifname %q %s daddr %s tcp dport %d accept\n", iface, family, a.Addr().Unmap(), a.Port())
 	}
+	var hostIn, hostRouted strings.Builder
+	for _, b := range hostBridges {
+		fmt.Fprintf(&hostIn, "\t\tiifname %q ct state established,related accept\n\t\tiifname %q drop\n", b, b)
+		fmt.Fprintf(&hostRouted, "\t\tiifname %q drop\n\t\toifname %q drop\n", b, b)
+	}
 	return fmt.Sprintf(`table inet %[1]s {}
 delete table inet %[1]s
 table inet %[1]s {
@@ -288,13 +307,13 @@ table inet %[1]s {
 		type filter hook input priority -10; policy accept;
 		%[5]sudp dport { %[3]d, 3784, 3785, 4784 } iifname != %[2]q drop
 		%[5]stcp dport 179 iifname != %[2]q drop
-	}
+%[6]s	}
 	chain forward {
 		type filter hook forward priority -10; policy accept;
-		iifname %[2]q ct state established,related accept
+%[7]s		iifname %[2]q ct state established,related accept
 %[4]s		oifname %[2]q drop
 		iifname %[2]q drop
 	}
 }
-`, table, iface, vxlanPort, allowed.String(), to)
+`, table, iface, vxlanPort, allowed.String(), to, hostIn.String(), hostRouted.String())
 }

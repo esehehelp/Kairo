@@ -168,6 +168,9 @@ func runInstance(ctx context.Context, spec containerSpec, logf func(string, ...a
 		// init gives it its address)
 		devices["kairo-gang"] = map[string]string{"type": "nic", "nictype": "bridged", "parent": g.Device, "mtu": strconv.Itoa(g.MTU), "name": gangNIC}
 	}
+	if s := spec.Service; s != nil {
+		devices["kairo-service"] = map[string]string{"type": "nic", "nictype": "bridged", "parent": s.Device, "mtu": strconv.Itoa(s.MTU), "name": serviceNIC}
+	}
 	// its published ports: the host's loopback port forwarded into it
 	for name, d := range portDevices(spec.Ports) {
 		devices[name] = d
@@ -755,6 +758,11 @@ func containerInit(specPath string) int {
 			return writeShimExit(containerExitIn, shimGangUnmet)
 		}
 		gangIface = iface
+	}
+	if spec.Service != nil {
+		if err := serviceJoin(spec.Service, stderr); err != nil {
+			fmt.Fprintln(stderr, "kairo container: service segment:", err)
+		}
 	}
 	env := containerEnv(os.Environ(), spec.Env, len(spec.GPUs) > 0)
 	env = replaceEnv(replaceEnv(env, "USER", user), "LOGNAME", user)

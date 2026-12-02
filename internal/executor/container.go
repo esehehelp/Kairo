@@ -129,7 +129,8 @@ type containerSpec struct {
 	// to the argv).
 	Runtime string `json:"runtime,omitempty"`
 	// Gang: of a gang member, its generation's segment (container_gang.go).
-	Gang *containerGang `json:"gang,omitempty"`
+	Gang    *containerGang    `json:"gang,omitempty"`
+	Service *containerService `json:"service,omitempty"`
 	// APIProxy: the daemon's API on the fabric (ip:port), which the
 	// container reaches through its runtime's proxy at that very address
 	// (Incus: a proxy device listening in the container, connecting from
@@ -150,6 +151,12 @@ type containerGang struct {
 	Members   []string `json:"members"`
 	Rank      int      `json:"rank"`
 	Placement string   `json:"placement"`
+}
+
+type containerService struct {
+	Device  string `json:"device"`
+	MTU     int    `json:"mtu"`
+	Address string `json:"address"`
 }
 
 // streamSourceOf is the snapshot launch's streams' stages run in when it is
@@ -398,6 +405,16 @@ func (e *Local) containerCommand(launch *store.Launch, opts containerOptions) (*
 			return nil, fmt.Errorf("the gang's segment %d on this node: %w", g.VNI, err)
 		}
 		spec.Gang = &containerGang{Device: device, MTU: g.MTU, Address: g.Address, Members: g.Addresses, Rank: g.Rank, Placement: g.PlacementID}
+	}
+	if s := launch.Service; s != nil && e.Segments != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), segmentWait)
+		device, err := e.Segments(ctx, store.FabricSegment{VNI: s.VNI, Subnet: s.Subnet, MTU: s.MTU})
+		cancel()
+		if err != nil {
+			e.Logger.Warn("attempt starts off the service segment", "attempt_id", launch.Attempt.ID, "vni", s.VNI, "error", err)
+		} else {
+			spec.Service = &containerService{Device: device, MTU: s.MTU, Address: s.Address}
+		}
 	}
 	// the ordinary user it runs as (containerUID) has no home in the image:
 	// one in the scratch, unless the execution declares its own

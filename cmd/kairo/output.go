@@ -75,6 +75,7 @@ type attemptInfo struct {
 	State           string                 `json:"state"`
 	ExecutorID      string                 `json:"executor_id"`
 	NodeID          string                 `json:"node_id"`
+	ServiceAddress  string                 `json:"service_address"`
 	PID             *int                   `json:"pid"`
 	ExitCode        *int                   `json:"exit_code"`
 	ExitSignal      *string                `json:"exit_signal"`
