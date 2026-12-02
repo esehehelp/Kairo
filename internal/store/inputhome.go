@@ -44,13 +44,16 @@ func (p *planner) planInputsNode(c *planCandidate, ranks []planRank) (planPlacem
 			if s := p.m.speed(e.nodeID, ranks[0].demand); s > 0 && hereSpeed > 0 {
 				n.SpeedRatio = s / hereSpeed
 			}
-			n.finish, n.known = expectedEnd(p.m.stamp, start, transfer, c.endsIn, n.SpeedRatio), true
+			n.start, n.finish, n.known = start, expectedEnd(p.m.stamp, start, transfer, c.endsIn, n.SpeedRatio), true
 			n.Start, n.Finish = instantString(start), instantString(n.finish)
 		}
 		est.Nodes = append(est.Nodes, n)
 	}
 	to, ok := bestMove(est.Nodes, here, p.m.stamp)
 	if !ok {
+		if c.inputsWait != "" {
+			p.holdForInputs(c, ranks, here, est.Nodes)
+		}
 		return planPlacement{}, false
 	}
 	pinned, err := selectors.PinNode(json.RawMessage(c.selectorJSON), to)
@@ -58,8 +61,24 @@ func (p *planner) planInputsNode(c *planCandidate, ranks []planRank) (planPlacem
 		return planPlacement{}, false
 	}
 	est.To, est.selector = to, string(pinned)
+	p.holdForInputs(c, ranks, to, est.Nodes)
 	return planPlacement{replan: &est, wait: planWait{reason: "replanned", node: to,
 		message: fmt.Sprintf("planned again from %s onto %s, where it is expected to end sooner (its inputs brought there if they are not)", here, to)}}, true
+}
+
+func (p *planner) holdForInputs(c *planCandidate, ranks []planRank, node string, nodes []nodeEstimate) {
+	for _, n := range nodes {
+		if n.Node != node {
+			continue
+		}
+		from := p.m.stamp.Add(time.Duration(n.TransferSeconds * float64(time.Second)))
+		if n.known && n.start.After(from) {
+			from = n.start
+		}
+		f := p.m.fit(node, ranks[0].demand, p.overlayFor(nil), noneFreed)
+		p.holds = append(p.holds, planHold{from: from, fit: f, by: c.execution.ID})
+		return
+	}
 }
 
 func (p *planner) inputsTransfer(costs []data.InputCost, node string) (time.Duration, bool) {

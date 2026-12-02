@@ -85,6 +85,7 @@ type nodeEstimate struct {
 	// (absent when either was not measured: taken as equal).
 	SpeedRatio float64 `json:"speed_ratio,omitempty"`
 	Finish     string  `json:"finish,omitempty"`
+	start      time.Time
 	finish     time.Time
 	known      bool
 }

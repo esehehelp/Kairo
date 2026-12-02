@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -50,6 +51,23 @@ policy = "RunToCompletion@v1"
 [tasks.execution]
 schema_version = 2
 argv = ["python", "train.py"]
+cwd = "/work"
+[tasks.execution.executor]
+labels = { environment = "wsl2" }
+[[tasks.execution.exclusive]]
+kind = "gpu"
+count = 1
+[[tasks.execution.inputs]]
+name = "corpus"
+task = "make"
+[[tasks]]
+name = "train2"
+queue = "q"
+depends_on = ["make"]
+policy = "RunToCompletion@v1"
+[tasks.execution]
+schema_version = 2
+argv = ["python", "train.py", "--other"]
 cwd = "/work"
 [tasks.execution.executor]
 labels = { environment = "wsl2" }
@@ -115,6 +133,10 @@ func TestAnExecutionPlannedWhereItsInputsAreGoesWhereItEndsSooner(t *testing.T) 
 	if err := store.FinalizeQuiescence(ctx, make.Attempt.ID, make.Lease.ID, epoch); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := store.testExec(`UPDATE attempts SET started_at=to_char((exited_at::timestamptz - interval '3 hours') AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') WHERE id=$1`, make.Attempt.ID); err != nil {
+		t.Fatal(err)
+	}
+	store.runs.invalidate()
 	if err := store.ReconcileProjectTasks(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -138,19 +160,38 @@ func TestAnExecutionPlannedWhereItsInputsAreGoesWhereItEndsSooner(t *testing.T) 
 		}
 	}
 	lifecycle := "durable"
-	var train, selector string
-	var fromInputs bool
-	if err := store.db.QueryRow(`SELECT e.id,e.executor_selector_json,e.node_from_inputs FROM execution_requests e JOIN orchestration_tasks t ON t.task_scope_id=e.task_scope_id WHERE t.name='train'`).Scan(&train, &selector, &fromInputs); err != nil {
-		t.Fatal(err)
+	nodes := func() map[string]string {
+		t.Helper()
+		out := map[string]string{}
+		err := eachRow(ctx, store.db, `SELECT e.id,e.executor_selector_json,e.node_from_inputs FROM execution_requests e JOIN orchestration_tasks t ON t.task_scope_id=e.task_scope_id WHERE t.name IN('train','train2')`, nil, func(rows *sql.Rows) error {
+			var id, selector string
+			var fromInputs bool
+			if err := rows.Scan(&id, &selector, &fromInputs); err != nil {
+				return err
+			}
+			if !fromInputs {
+				t.Fatalf("%s not marked as planned from its inputs", id)
+			}
+			out[id] = selectors.Node(selector)
+			return nil
+		})
+		if err != nil || len(out) != 2 {
+			t.Fatalf("trainings %v %v", out, err)
+		}
+		return out
 	}
-	if selectors.Node(selector) != "node" || !fromInputs {
-		t.Fatalf("train planned onto %q (from its inputs: %v), not where its input is", selectors.Node(selector), fromInputs)
+	for id, node := range nodes() {
+		if node != "node" {
+			t.Fatalf("%s planned onto %q, not where its input is", id, node)
+		}
 	}
 	if got := reserveOn(t, store, "executor"); got != nil {
 		t.Fatalf("placed on node, whose GPU hog holds: %s", got.Execution.ID)
 	}
-	if reason, _ := waitOf(t, store, train); reason == "replanned" {
-		t.Fatal("moved with nowhere else to go")
+	for id := range nodes() {
+		if reason, _ := waitOf(t, store, id); reason == "replanned" {
+			t.Fatal("moved with nowhere else to go")
+		}
 	}
 
 	if err := store.UpsertProvider(ctx, "gpu-provider-2", "node2", "nvidia", nil); err != nil {
@@ -164,8 +205,20 @@ func TestAnExecutionPlannedWhereItsInputsAreGoesWhereItEndsSooner(t *testing.T) 
 	if got := reserveOn(t, store, "exec2"); got != nil {
 		t.Fatalf("launched on node2 before its input is there: %s", got.Execution.ID)
 	}
-	if err := store.db.QueryRow(`SELECT executor_selector_json FROM execution_requests WHERE id=$1`, train).Scan(&selector); err != nil || selectors.Node(selector) != "node2" {
-		t.Fatalf("train not planned again onto node2: %s %v", selector, err)
+	var train, stays string
+	for id, node := range nodes() {
+		switch node {
+		case "node2":
+			if train != "" {
+				t.Fatal("both trainings planned again onto node2's one GPU")
+			}
+			train = id
+		default:
+			stays = id
+		}
+	}
+	if train == "" || stays == "" {
+		t.Fatalf("not one training planned again onto node2: %v", nodes())
 	}
 	if reason, detail := waitOf(t, store, train); reason != "replanned" || !strings.Contains(detail, "from node onto node2") {
 		t.Fatalf("wait %s %s", reason, detail)
@@ -181,8 +234,8 @@ func TestAnExecutionPlannedWhereItsInputsAreGoesWhereItEndsSooner(t *testing.T) 
 	if reason, detail := waitOf(t, store, train); reason != "inputs_not_ready" || !strings.Contains(detail, "node2") {
 		t.Fatalf("wait after the move %s %s", reason, detail)
 	}
-	if err := store.db.QueryRow(`SELECT executor_selector_json FROM execution_requests WHERE id=$1`, train).Scan(&selector); err != nil || selectors.Node(selector) != "node2" {
-		t.Fatalf("train moved again: %s %v", selector, err)
+	if now := nodes(); now[train] != "node2" || now[stays] != "node" {
+		t.Fatalf("moved again, or the other followed it onto node2's one GPU: %v", now)
 	}
 	if err := store.OrderInputFetches(ctx); err != nil {
 		t.Fatal(err)
