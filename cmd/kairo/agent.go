@@ -92,7 +92,7 @@ func agentCommand(args []string) error {
 		case "host":
 			providerSet[p.ID] = &provider.Host{ProviderID: p.ID, NodeID: cfg.Node.ID, TTL: ttl, Owner: owner}
 		case "filesystem":
-			providerSet[p.ID] = &provider.Filesystem{ProviderID: p.ID, NodeID: cfg.Node.ID, Filesystems: p.Filesystems, TTL: ttl}
+			providerSet[p.ID] = &provider.Filesystem{ProviderID: p.ID, NodeID: cfg.Node.ID, Filesystems: p.Filesystems, ThinPools: p.ThinPools, TTL: ttl}
 		default:
 			return fmt.Errorf("unsupported provider kind %q", p.Kind)
 		}

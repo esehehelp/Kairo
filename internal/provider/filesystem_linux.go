@@ -5,13 +5,16 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
+	"kairo/internal/config"
 	"kairo/internal/store"
 )
 
@@ -21,6 +24,7 @@ type Filesystem struct {
 	ProviderID  string
 	NodeID      string
 	Filesystems []string
+	ThinPools   []string
 	TTL         time.Duration
 }
 
@@ -63,10 +67,32 @@ func (p *Filesystem) Observe(context.Context) (Snapshot, error) {
 		}
 		snap.Observations = append(snap.Observations, store.Observation{ResourceID: resourceID, ObservedAt: t.Format(time.RFC3339Nano), ValidUntil: t.Add(ttl).Format(time.RFC3339Nano), TotalBytes: &totalI, FreeBytes: &freeI, TemperatureC: hottest(disks), Evidence: evidence})
 	}
+	for _, pool := range p.ThinPools {
+		identity := config.ThinPoolPrefix + pool
+		resourceID := p.NodeID + "-disk-" + identity
+		binding, _ := json.Marshal(map[string]string{"thin_pool": pool})
+		snap.Resources = append(snap.Resources, store.ResourceInstance{ID: resourceID, NodeID: p.NodeID, ProviderID: p.ProviderID, Kind: "disk", StableIdentity: identity, Binding: binding, Attributes: json.RawMessage(`{}`), AdminState: "enabled"})
+		usage, err := thinPoolUsage(pool)
+		if err != nil {
+			failed = err
+			continue
+		}
+		total, free := usage.room()
+		evidence, _ := json.Marshal(map[string]any{"thin_pool": pool, "size_bytes": usage.size, "data_percent": usage.data, "metadata_percent": usage.metadata, "kept_free_bytes": usage.size - total})
+		snap.Observations = append(snap.Observations, store.Observation{ResourceID: resourceID, ObservedAt: t.Format(time.RFC3339Nano), ValidUntil: t.Add(ttl).Format(time.RFC3339Nano), TotalBytes: &total, FreeBytes: &free, Evidence: evidence})
+	}
 	if len(snap.Observations) == 0 && failed != nil {
 		return Snapshot{}, failed
 	}
 	return snap, nil
+}
+
+func thinPoolUsage(pool string) (thinUsage, error) {
+	out, err := exec.Command("lvs", "--noheadings", "--nosuffix", "--units", "b", "-o", "lv_size,data_percent,metadata_percent", pool).Output()
+	if err != nil {
+		return thinUsage{}, fmt.Errorf("thin pool %s: %w", pool, err)
+	}
+	return parseThinUsage(pool, string(out))
 }
 
 // mountPoints are the mount points of this mount namespace

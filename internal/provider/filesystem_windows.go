@@ -15,6 +15,7 @@ type Filesystem struct {
 	ProviderID  string
 	NodeID      string
 	Filesystems []string
+	ThinPools   []string
 	TTL         time.Duration
 }
 

@@ -66,6 +66,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -193,6 +194,7 @@ type planDemand struct {
 	chooseStore         bool
 	project             string
 	homeNode, homeStore string
+	container           bool
 }
 
 type planRank struct {
@@ -271,7 +273,19 @@ type planModel struct {
 	// metered: the nodes whose uplink is (fabric_evidence.go)
 	links   map[[2]string]linkEvidence
 	metered map[string]bool
+
+	rootPools map[string]rootPool
 }
+
+type rootPool struct {
+	filesystem string
+	reserve    int64
+}
+
+const (
+	rootPoolAttribute    = "root_pool"
+	rootReserveAttribute = "root_reserve_bytes"
+)
 
 // planOverlay is what the pass has handed out so far: devices placed on or
 // held for an execution, and capacity placed or held per node. The pass
@@ -460,6 +474,17 @@ func (m *planModel) loadExecutors(ctx context.Context, tx *sql.Tx, callerID stri
 			}
 		}
 		m.executors = append(m.executors, e)
+		var attrs map[string]any
+		if json.Unmarshal([]byte(e.attributes), &attrs) == nil {
+			pool, _ := attrs[rootPoolAttribute].(string)
+			reserve, _ := strconv.ParseInt(fmt.Sprint(attrs[rootReserveAttribute]), 10, 64)
+			if pool != "" && reserve > 0 {
+				if m.rootPools == nil {
+					m.rootPools = map[string]rootPool{}
+				}
+				m.rootPools[e.nodeID] = rootPool{filesystem: pool, reserve: reserve}
+			}
+		}
 	}
 	if err = rows.Err(); err != nil {
 		return err
@@ -1071,7 +1096,11 @@ func (m *planModel) fit(node string, demand planDemand, ov planOverlay, freed fu
 			f.fail("insufficient_gpu", need, false)
 		}
 	}
-	for _, c := range demand.capacity {
+	capacity := demand.capacity
+	if p, ok := m.rootPools[node]; ok && demand.container {
+		capacity = append(append([]capDemand(nil), demand.capacity...), capDemand{kind: "disk", filesystem: p.filesystem, quantity: p.reserve})
+	}
+	for _, c := range capacity {
 		if c.kind == "disk" && c.filesystem == "" {
 			continue
 		}
@@ -2120,6 +2149,7 @@ func loadPlanCandidates(ctx context.Context, tx *sql.Tx, m *planModel) ([]*planC
 		c.demand.persistent = c.execution.Persistent
 		c.demand.chooseStore = unnamed[c.execution.ID]
 		c.demand.project = c.execution.ProjectScopeID
+		c.demand.container = selectors.Container(c.selectorJSON)
 		if c.output != nil && c.output.home != nil {
 			c.demand.homeNode, c.demand.homeStore = c.output.home.NodeID, c.output.home.StoreID
 		}
@@ -2128,6 +2158,7 @@ func loadPlanCandidates(ctx context.Context, tx *sql.Tx, m *planModel) ([]*planC
 			demand.persistent = c.execution.Persistent
 			demand.chooseStore = unnamed[member.candidate.execution.ID]
 			demand.project = c.execution.ProjectScopeID
+			demand.container = selectors.Container(member.candidate.selectorJSON)
 			c.ranks = append(c.ranks, planRank{rank: member.rank, candidate: member.candidate, demand: demand})
 		}
 	}

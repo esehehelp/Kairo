@@ -300,11 +300,21 @@ type Node struct {
 	Labels       map[string]string `toml:"labels"`
 }
 type Executor struct {
-	ID      string            `toml:"id"`
-	Kind    string            `toml:"kind"`
-	Labels  map[string]string `toml:"labels"`
-	Enabled *bool             `toml:"enabled"`
+	ID             string            `toml:"id"`
+	Kind           string            `toml:"kind"`
+	Labels         map[string]string `toml:"labels"`
+	Enabled        *bool             `toml:"enabled"`
+	RootPool       string            `toml:"root_pool"`
+	RootReserveMiB int64             `toml:"root_reserve_mib"`
 }
+
+const (
+	RootPoolAttribute        = "root_pool"
+	RootReserveAttribute     = "root_reserve_bytes"
+	ThinPoolPrefix           = "lvm-thin:"
+	defaultRootReserveMiB    = 2048
+	rootPoolNeedsIncusRemark = "root_pool is where an incus executor's containers' root disks are (an LVM thin pool, VG/LV)"
+)
 
 // KindIncus is an executor that runs every attempt in an Incus container
 // of the attempt's image (executor/container.go), on Linux.
@@ -335,6 +345,23 @@ func (e Executor) Attributes() (map[string]string, error) {
 	if containerKinds[e.Kind] != "" {
 		out["runtime"] = e.Kind
 	}
+	for _, reserved := range []string{RootPoolAttribute, RootReserveAttribute} {
+		if _, ok := e.Labels[reserved]; ok {
+			return nil, fmt.Errorf("executor %s: label %s is set from its root_pool, not declared", e.ID, reserved)
+		}
+	}
+	if e.RootPool != "" {
+		vg, lv, ok := strings.Cut(e.RootPool, "/")
+		if e.Kind != KindIncus || !ok || vg == "" || lv == "" || strings.Contains(lv, "/") || e.RootReserveMiB < 0 {
+			return nil, fmt.Errorf("executor %s: %s", e.ID, rootPoolNeedsIncusRemark)
+		}
+		reserve := e.RootReserveMiB
+		if reserve == 0 {
+			reserve = defaultRootReserveMiB
+		}
+		out[RootPoolAttribute] = ThinPoolPrefix + e.RootPool
+		out[RootReserveAttribute] = strconv.FormatInt(reserve<<20, 10)
+	}
 	return out, nil
 }
 
@@ -361,6 +388,7 @@ type Provider struct {
 	ID                    string   `toml:"id"`
 	Kind                  string   `toml:"kind"`
 	Filesystems           []string `toml:"filesystems"`
+	ThinPools             []string `toml:"thin_pools"`
 	ObservationTTLSeconds int      `toml:"observation_ttl_seconds"`
 }
 

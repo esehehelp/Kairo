@@ -1,0 +1,62 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestAContainersRootDiskTakesItsReserveOfTheThinPool(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	ctx := context.Background()
+	if err := store.UpsertExecutor(ctx, Executor{ID: "ctr", NodeID: "node", Kind: "incus", Attributes: json.RawMessage(`{"environment":"wsl2","runtime":"incus","root_pool":"lvm-thin:pve/data","root_reserve_bytes":"2147483648"}`), Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	observe := func(id, kind, identity string, total, free int64) {
+		t.Helper()
+		if err := store.UpsertResourceInstance(ctx, ResourceInstance{ID: id, NodeID: "node", ProviderID: "gpu-provider", Kind: kind, StableIdentity: identity, Binding: json.RawMessage(`{}`), AdminState: "enabled"}); err != nil {
+			t.Fatal(err)
+		}
+		at := time.Now().UTC()
+		if err := store.RecordObservation(ctx, Observation{ResourceID: id, ObservedAt: at.Format(time.RFC3339Nano), ValidUntil: at.Add(time.Minute).Format(time.RFC3339Nano), TotalBytes: &total, FreeBytes: &free}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	observe("ram", "ram", "physical-memory", 64<<30, 40<<30)
+	observe("pool", "disk", "lvm-thin:pve/data", 50<<30, 6<<30)
+	submit := func(name string) string {
+		t.Helper()
+		spec := schedulerExecutionSpec(name)
+		spec.Image = testImagePin
+		spec.Exclusive, spec.Checkpointable, spec.Preemptible = []ExclusiveRequest{}, false, false
+		spec.ExecutorSelector = json.RawMessage(`{"labels":{"environment":"wsl2"}}`)
+		e, _, err := store.SubmitExecution(ctx, spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e.ID
+	}
+	first := submit("first")
+	reservation, err := store.ReserveNext(ctx, "ctr")
+	if err != nil || reservation == nil || reservation.Execution.ID != first {
+		t.Fatalf("first not reserved on ctr: %+v %v", reservation, err)
+	}
+	var reserved int64
+	if err := store.db.QueryRow(`SELECT COALESCE(SUM(quantity),0) FROM lease_items WHERE lease_id=$1 AND kind='disk' AND filesystem='lvm-thin:pve/data'`, reservation.Lease.ID).Scan(&reserved); err != nil || reserved != 2<<30 {
+		t.Fatalf("the root's reserve of the pool: %d %v", reserved, err)
+	}
+	second := submit("second")
+	if r, err := store.ReserveNext(ctx, "ctr"); err != nil || r != nil {
+		t.Fatalf("second placed with the pool at its floor: %+v %v", r, err)
+	}
+	if reason, detail := waitOf(t, store, second); reason != "insufficient_disk" || !strings.Contains(detail, "lvm-thin:pve/data") {
+		t.Fatalf("wait %s %s", reason, detail)
+	}
+	observe("pool", "disk", "lvm-thin:pve/data", 50<<30, 20<<30)
+	if r, err := store.ReserveNext(ctx, "ctr"); err != nil || r == nil || r.Execution.ID != second {
+		t.Fatalf("second with room in the pool: %+v %v", r, err)
+	}
+}

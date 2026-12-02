@@ -84,6 +84,14 @@ func NormalizeSecrets(names []string) ([]string, error) {
 	return out, nil
 }
 
+func Container(selector string) bool {
+	var sel struct {
+		Container bool `json:"container"`
+	}
+	_ = json.Unmarshal([]byte(selector), &sel)
+	return sel.Container
+}
+
 // Node is the node an executor selector names ("" for none).
 func Node(selector string) string {
 	var sel struct {
