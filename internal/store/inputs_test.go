@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -123,6 +124,129 @@ task = "train"
 	finish(decay)
 	if deletions, err := store.DeletionsToMake(ctx, "executor"); err != nil || len(deletions) != 1 || deletions[0].ObjectID != objectID {
 		t.Fatalf("once decay is done, the source is deleted: %+v %v", deletions, err)
+	}
+}
+
+func TestATaskInputWaitsWhileTheTasksLatestRunHasNotEnded(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	addTestDisk(t, store, "node", "/")
+	ctx := context.Background()
+	declareTestStore(t, store,
+		machine.Store{ID: "w-scratch", Class: machine.StoreVolatile, Node: "node", Executor: "executor", Root: "/var/kairo", Filesystem: "/"},
+	)
+	if _, err := store.ApplyProject(ctx, projectSpec(t, `schema_version = 1
+[project]
+name = "chain"
+[[tasks]]
+name = "train"
+queue = "q"
+depends_on = []
+policy = "RunToCompletion@v1"
+[tasks.execution]
+schema_version = 2
+argv = ["python", "train.py"]
+cwd = "/work"
+[tasks.execution.executor]
+labels = { environment = "wsl2" }
+[[tasks]]
+name = "decay"
+queue = "q"
+depends_on = ["train"]
+policy = "RunToCompletion@v1"
+[tasks.execution]
+schema_version = 2
+argv = ["python", "decay.py"]
+cwd = "/work"
+[tasks.execution.executor]
+labels = { environment = "wsl2" }
+[[tasks.execution.inputs]]
+name = "init"
+task = "train"
+`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReconcileProjectTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	run := func(launch *Launch) data.RunOutput {
+		t.Helper()
+		out := data.RunOutput{AttemptID: launch.Attempt.ID, LeaseID: launch.Lease.ID, Epoch: launch.Lease.CoordinationEpoch, RunID: launch.RunID,
+			StoreID: "w-scratch", ExecutorID: "executor", Root: "/var/kairo", Path: "/var/kairo/outputs/" + launch.RunID}
+		if err := store.RecordRunOutput(ctx, out); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.ActivateLaunch(ctx, launch.Attempt.ID, launch.Lease.ID, launch.Lease.CoordinationEpoch, launch.AuthorizationToken, 100, "launcher:100"); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	finish := func(launch *Launch) {
+		t.Helper()
+		epoch := launch.Lease.CoordinationEpoch
+		if err := store.RecordTerminal(ctx, launch.Attempt.ID, launch.Lease.ID, epoch, 0, ""); err != nil {
+			t.Fatal(err)
+		}
+		refreshSchedulerGPU(t, store)
+		if err := store.FinalizeQuiescence(ctx, launch.Attempt.ID, launch.Lease.ID, epoch); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.ReconcileProjectTasks(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	train := authorizeNext(t, store)
+	run(train)
+	finish(train)
+	if err := store.ReconcileProjectTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	reservation, err := store.ReserveNext(ctx, "executor")
+	if err != nil || reservation == nil {
+		t.Fatalf("decay not reserved: %+v %v", reservation, err)
+	}
+	if err = store.MarkLeasePrepared(ctx, reservation.Lease.ID, reservation.Lease.CoordinationEpoch); err != nil {
+		t.Fatal(err)
+	}
+	decayID := reservation.Execution.ID
+	var trainScope string
+	if err := store.db.QueryRow(`SELECT task_scope_id FROM orchestration_tasks WHERE name='train'`).Scan(&trainScope); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := store.beginWrite(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (dataCallbacks{}).RerunTask(ctx, tx, trainScope, "regenerate:obj_test", "node"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReconcileProjectTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AuthorizeLaunch(ctx, reservation); !errors.Is(err, ErrGateClosed) || !strings.Contains(err.Error(), "task train has not ended") {
+		t.Fatalf("decay launched while train is run again: %v", err)
+	}
+	if err := store.ReleaseReservation(ctx, reservation.Lease.ID, reservation.Lease.CoordinationEpoch, "gate closed"); err != nil {
+		t.Fatal(err)
+	}
+	again := authorizeNext(t, store)
+	if again.Execution.ID == decayID {
+		t.Fatal("decay launched before train's rerun")
+	}
+	newer := run(again)
+	if _, err := store.ReserveNext(ctx, "executor"); err != nil {
+		t.Fatal(err)
+	}
+	if reason, detail := waitOf(t, store, decayID); !strings.Contains(detail, "has not ended") {
+		t.Fatalf("decay's wait while train runs again: %s %s", reason, detail)
+	}
+	finish(again)
+	decay := authorizeNext(t, store)
+	if decay.Execution.ID != decayID || len(decay.Inputs) != 1 || decay.Inputs[0].Path != newer.Path || decay.Inputs[0].Problem != "" {
+		t.Fatalf("decay reads the rerun's output once it ended: %+v", decay.Inputs)
 	}
 }
 

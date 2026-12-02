@@ -749,6 +749,11 @@ func (s *Store) AuthorizeLaunch(ctx context.Context, reservation *Reservation) (
 	} else if moving != "" {
 		return nil, fmt.Errorf("%w: %s", ErrGateClosed, moving)
 	}
+	if unended, err := data.InputsUnendedTx(ctx, tx, projectID, inputsJSON); err != nil {
+		return nil, err
+	} else if unended != "" {
+		return nil, fmt.Errorf("%w: %s", ErrGateClosed, unended)
+	}
 	// Launch barrier: a gang rank launches only once every rank is prepared.
 	gang, err := gangLaunchGateTx(ctx, tx, reservation.Lease.ID)
 	if err != nil {

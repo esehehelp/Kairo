@@ -105,6 +105,38 @@ func latestRunTx(ctx context.Context, q dbtx.Queryer, projectScopeID, task strin
 	return runID, err
 }
 
+func taskUnendedTx(ctx context.Context, q dbtx.Queryer, projectScopeID, task string) (string, error) {
+	var state string
+	err := q.QueryRowContext(ctx, `SELECT state FROM orchestration_tasks WHERE project_scope_id=$1 AND name=$2`, projectScopeID, task).Scan(&state)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil || state != "pending" && state != "running" {
+		return "", err
+	}
+	return state, nil
+}
+
+func InputsUnendedTx(ctx context.Context, q dbtx.Queryer, projectScopeID string, inputsJSON sql.NullString) (string, error) {
+	inputs, err := decodeInputs(inputsJSON.String)
+	if err != nil {
+		return "", nil
+	}
+	for _, in := range inputs {
+		if in.Task == "" {
+			continue
+		}
+		state, err := taskUnendedTx(ctx, q, projectScopeID, in.Task)
+		if err != nil {
+			return "", err
+		}
+		if state != "" {
+			return "input " + in.Name + ": the latest run of task " + in.Task + " has not ended (the task is " + state + ")", nil
+		}
+	}
+	return "", nil
+}
+
 // InputSourceTx is what an input of an execution of a project names now
 // (see inputSource).
 func InputSourceTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, projectScopeID string, in datainput.Input) (inputSource, error) {
@@ -123,6 +155,11 @@ func InputSourceTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store
 			return src, err
 		}
 		what += "'s latest run " + runID
+		if state, err := taskUnendedTx(ctx, q, projectScopeID, in.Task); err != nil {
+			return src, err
+		} else if state != "" {
+			return inputSource{problem: what + " has not ended (the task is " + state + ")"}, nil
+		}
 		var state, lifecycle, sourceState string
 		err = q.QueryRowContext(ctx, `SELECT id,state,lifecycle,source_state FROM data_objects WHERE kind='output' AND source_id=$1 ORDER BY created_at DESC LIMIT 1`, runID).Scan(&src.objectID, &state, &lifecycle, &sourceState)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
