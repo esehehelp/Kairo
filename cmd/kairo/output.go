@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -45,22 +46,23 @@ type taskStatus struct {
 }
 
 type taskExecution struct {
-	Ordinal          int             `json:"ordinal"`
-	ExecutionID      string          `json:"execution_id"`
-	Reason           string          `json:"reason"`
-	State            string          `json:"state"`
-	ExitCode         *int            `json:"exit_code"`
-	ExitSignal       *string         `json:"exit_signal"`
-	TerminalCause    *string         `json:"terminal_cause"`
-	AttemptID        *string         `json:"attempt_id"`
-	ExecutorID       *string         `json:"executor_id"`
-	SubmittedAt      *string         `json:"submitted_at"`
-	StartedAt        *string         `json:"started_at"`
-	TerminalAt       *string         `json:"terminal_at"`
-	AttemptStartedAt *string         `json:"attempt_started_at"`
-	ExitedAt         *string         `json:"exited_at"`
-	Progress         json.RawMessage `json:"progress"`
-	AdmissionWait    *string         `json:"admission_wait"`
+	Ordinal          int                         `json:"ordinal"`
+	ExecutionID      string                      `json:"execution_id"`
+	Reason           string                      `json:"reason"`
+	State            string                      `json:"state"`
+	ExitCode         *int                        `json:"exit_code"`
+	ExitSignal       *string                     `json:"exit_signal"`
+	TerminalCause    *string                     `json:"terminal_cause"`
+	AttemptID        *string                     `json:"attempt_id"`
+	ExecutorID       *string                     `json:"executor_id"`
+	SubmittedAt      *string                     `json:"submitted_at"`
+	StartedAt        *string                     `json:"started_at"`
+	TerminalAt       *string                     `json:"terminal_at"`
+	AttemptStartedAt *string                     `json:"attempt_started_at"`
+	ExitedAt         *string                     `json:"exited_at"`
+	Progress         json.RawMessage             `json:"progress"`
+	AdmissionWait    *string                     `json:"admission_wait"`
+	StreamEpochs     map[string]map[string]int64 `json:"stream_epochs"`
 	// Task detail only.
 	Attempts []attemptInfo        `json:"attempts"` // at most one
 	Gang     []store.TaskGangRank `json:"gang"`
@@ -533,6 +535,37 @@ func progressText(raw json.RawMessage) string {
 
 func number(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
 
+func streamEpochsText(byStream map[string]map[string]int64) string {
+	var parts []string
+	for _, stream := range slices.Sorted(maps.Keys(byStream)) {
+		top, at := "", int64(0)
+		for _, source := range slices.Sorted(maps.Keys(byStream[stream])) {
+			if e := byStream[stream][source]; e > at {
+				top, at = source, e
+			}
+		}
+		if top == "" {
+			continue
+		}
+		text := fmt.Sprintf("stream %s repeats: %s in epoch %d", stream, top, at)
+		if n := len(byStream[stream]); n > 1 {
+			text += fmt.Sprintf(", %d sources past their first", n)
+		}
+		parts = append(parts, text)
+	}
+	return strings.Join(parts, "; ")
+}
+
+func joinNotes(notes ...string) string {
+	var kept []string
+	for _, n := range notes {
+		if n != "" {
+			kept = append(kept, n)
+		}
+	}
+	return strings.Join(kept, "; ")
+}
+
 // exitText is "exit 1", "signal SIGKILL" or "".
 func exitText(code *int, signal *string) string {
 	switch {
@@ -554,8 +587,9 @@ func taskNote(t taskStatus) string {
 	switch {
 	case t.State == "running":
 		if e != nil {
+			repeats := streamEpochsText(e.StreamEpochs)
 			if p := progressText(e.Progress); p != "" {
-				return p
+				return joinNotes(p, repeats)
 			}
 			if e.AttemptID == nil && e.State != "" && e.State != "started" {
 				// Submitted, not started yet (waiting for resources or a gate).
@@ -564,6 +598,7 @@ func taskNote(t taskStatus) string {
 				}
 				return "execution " + e.State
 			}
+			return repeats
 		}
 		return ""
 	case t.State == "pending":

@@ -190,10 +190,10 @@ func loaderSpecTx(ctx context.Context, q dbtx.Queryer, d orchestration.StreamDec
 		spec.Epochs = *d.Stream.Epochs
 	}
 	for _, st := range d.Stream.Stages {
-		spec.Stages = append(spec.Stages, loader.Stage{Argv: st.Argv, Workers: st.Workers})
+		spec.Stages = append(spec.Stages, loader.Stage{Argv: st.Argv, Workers: st.Workers, Info: st.Info})
 	}
 	for _, src := range d.Stream.Sources {
-		s := loader.SourceSpec{Name: src.Raw, Weight: src.Weight, Format: src.Format, Field: src.Field, Records: map[string]int64{}}
+		s := loader.SourceSpec{Name: src.Raw, Weight: src.Weight, Format: src.Format, Field: src.Field, Epochs: src.Epochs, Records: map[string]int64{}}
 		for _, f := range d.Files[src.Raw] {
 			file := loader.File{Name: f.Name, URL: f.URL, Size: f.Size, SHA256: f.SHA256, PublishedSHA256: f.SHA256}
 			if f.SizeKnown {

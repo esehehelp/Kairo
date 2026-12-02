@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 
 	"kairo/internal/loader"
 	"kairo/internal/store/dbtx"
@@ -30,8 +32,8 @@ func (s *Store) RecordAttemptStreams(ctx context.Context, attemptID string, stre
 		return err
 	}
 	defer tx.Rollback()
-	var executionID string
-	if err := tx.QueryRowContext(ctx, `SELECT execution_id FROM attempts WHERE id=$1`, attemptID).Scan(&executionID); err == sql.ErrNoRows {
+	var executionID, projectID string
+	if err := tx.QueryRowContext(ctx, `SELECT a.execution_id,e.project_scope_id FROM attempts a JOIN execution_requests e ON e.id=a.execution_id WHERE a.id=$1`, attemptID).Scan(&executionID, &projectID); err == sql.ErrNoRows {
 		return dbtx.ErrNotFound
 	} else if err != nil {
 		return err
@@ -56,12 +58,43 @@ func (s *Store) RecordAttemptStreams(ctx context.Context, attemptID string, stre
 		if err != nil {
 			return err
 		}
+		var before loader.Status
+		var prev string
+		err = tx.QueryRowContext(ctx, `SELECT status_json FROM attempt_streams WHERE attempt_id=$1 AND stream=$2 FOR UPDATE`, attemptID, st.Stream).Scan(&prev)
+		if err != nil && err != sql.ErrNoRows {
+			return err
+		}
+		if err == nil {
+			_ = json.Unmarshal([]byte(prev), &before)
+		}
+		was, now := SourceEpochs(before), SourceEpochs(st.Status)
+		for _, source := range slices.Sorted(maps.Keys(now)) {
+			epoch := now[source]
+			if epoch < 1 || epoch <= was[source] {
+				continue
+			}
+			if err := dbtx.AppendEvent(ctx, tx, "stream_epoch", &projectID, "attempt", attemptID, nil, map[string]any{"execution_id": executionID, "stream": st.Stream, "source": source, "epoch": epoch}); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO attempt_streams(attempt_id,stream,status_json,observed_at) VALUES($1,$2,$3,$4)
 			ON CONFLICT(attempt_id,stream) DO UPDATE SET status_json=excluded.status_json,observed_at=excluded.observed_at`, attemptID, st.Stream, string(body), at); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
+}
+
+func SourceEpochs(st loader.Status) map[string]int64 {
+	out := map[string]int64{}
+	for _, r := range st.Ranks {
+		for _, at := range r.Reading {
+			if e, ok := out[at.Source]; !ok || at.Epoch > e {
+				out[at.Source] = at.Epoch
+			}
+		}
+	}
+	return out
 }
 
 // TaskAttemptStreams are what the loaders of a task's attempts said last, by

@@ -62,7 +62,8 @@ type TaskExecution struct {
 	Progress json.RawMessage `json:"progress,omitempty"`
 	// AdmissionWait is the reason code admission planning last gave for an
 	// execution that waits (admission_waits).
-	AdmissionWait *string `json:"admission_wait,omitempty"`
+	AdmissionWait *string                     `json:"admission_wait,omitempty"`
+	StreamEpochs  map[string]map[string]int64 `json:"stream_epochs,omitempty"`
 }
 
 type plannedOrchestrationDecision struct {

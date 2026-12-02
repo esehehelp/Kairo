@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -24,6 +25,46 @@ type Stage struct {
 	Dir     string   `json:"dir,omitempty"`
 	Env     []string `json:"env,omitempty"`
 	Workers int      `json:"workers,omitempty"`
+	Info    bool     `json:"info,omitempty"`
+}
+
+type recordInfo struct {
+	Source string `json:"source"`
+	Epoch  int64  `json:"epoch"`
+}
+
+func (s Spec) infoWanted() bool {
+	for _, st := range s.Stages {
+		if st.Info {
+			return true
+		}
+	}
+	return false
+}
+
+type infoCache struct {
+	spec   *Spec
+	wanted bool
+	made   map[recordFrom][]byte
+}
+
+func newInfoCache(spec *Spec) *infoCache {
+	return &infoCache{spec: spec, wanted: spec.infoWanted(), made: map[recordFrom][]byte{}}
+}
+
+func (c *infoCache) of(from recordFrom) []byte {
+	if !c.wanted {
+		return nil
+	}
+	if body, ok := c.made[from]; ok {
+		return body
+	}
+	body, _ := json.Marshal(recordInfo{Source: c.spec.Sources[from.source].Name, Epoch: from.epoch})
+	if len(c.made) > 4096 {
+		clear(c.made)
+	}
+	c.made[from] = body
+	return body
 }
 
 // endOfOutputs ends a record's outputs on a stage's stdout.
@@ -37,6 +78,7 @@ const stageRestarts = 3
 // output of the order (its g), in order.
 type group struct {
 	g    int64
+	info []byte
 	recs [][]byte
 }
 
@@ -197,7 +239,7 @@ func (w *stageWorker) runProcess(ctx context.Context) (answered int, err error) 
 		w.pending = w.pending[1:]
 		w.mu.Unlock()
 		select {
-		case w.out <- group{g: g.g, recs: outs}:
+		case w.out <- group{g: g.g, info: g.info, recs: outs}:
 		case <-ctx.Done():
 			cancel()
 			cmd.Wait()
@@ -228,13 +270,22 @@ func (w *stageWorker) write(ctx context.Context, stdin io.WriteCloser, sent chan
 		case <-ctx.Done():
 			return ctx.Err()
 		}
-		for _, rec := range g.recs {
+		frame := func(b []byte) error {
 			var size [4]byte
-			binary.LittleEndian.PutUint32(size[:], uint32(len(rec)))
+			binary.LittleEndian.PutUint32(size[:], uint32(len(b)))
 			if _, err := bw.Write(size[:]); err != nil {
 				return err
 			}
-			if _, err := bw.Write(rec); err != nil {
+			_, err := bw.Write(b)
+			return err
+		}
+		for _, rec := range g.recs {
+			if w.st.Info {
+				if err := frame(g.info); err != nil {
+					return err
+				}
+			}
+			if err := frame(rec); err != nil {
 				return err
 			}
 		}

@@ -2071,9 +2071,9 @@ urls = ["https://dumps.example.org/jawiki/20261101/jawiki-pages.xml.bz2"]   # 1 
 hf = { repo = "owner/name", revision = "<40 桁のコミット>", files = ["data/*.jsonl.zst"], type = "dataset" }
 
 [streams.mix]
-sources = [ { raw = "wiki", weight = 3, format = "text.bz2" }, { raw = "web", format = "jsonl", field = "text" } ]
+sources = [ { raw = "wiki", weight = 3, format = "text.bz2" }, { raw = "web", format = "jsonl", field = "text", epochs = 2 } ]   # epochs: その source の周回数の上限（省略で上限なし）
 shuffle = { seed = 7, block = 65536, files = true }
-stages  = [ { argv = ["bin/normalize"], workers = 8 } ]
+stages  = [ { argv = ["bin/normalize"], workers = 8, info = true } ]   # info: 各レコードの source と周回数も受け取る
 epochs  = 1                 # 最初の source の周回数（既定 1、0 で終わりなし）
 memory_bytes = 4294967296   # Loader が持つ分。Task の RAM に足される
 weight_by = "input"         # 重みが何の割合か: 読むレコード（"input"、既定）か stage の出力（"output"）
@@ -2131,10 +2131,11 @@ stream（`loader.Spec`、JSON）は、source（raw データとその重み・�
    - `webdataset`: tar の中で同じキー（名前の最初の `.` までのパス）を持つ連続したメンバーの組を 1 件とします。`field` を指定するとその拡張子（`jpg`・`json` など）のメンバーのバイト列だけ（ないサンプルはエラー）。なければサンプル全体を「4 バイトの個数、各メンバー（名前順）の 4 バイトの名前の長さ・名前・4 バイトのデータの長さ・データ」で 1 件にしたもの（メンバー名は `__key__` と各拡張子。SDK の `streams.sample(item)` が辞書に戻します）
 
    Parquet と Arrow は索引がファイルの末尾にあるため、ストリームではなく、照合済みのチャンク（4 MiB）単位で好きな位置から読みます（直近の 8 チャンクを持ちます）。そのため識別情報のあるファイルに限り（raw キャッシュを通せば必ずあります）、外側の圧縮も付けられません。
-3. **混合**: source の列を重み（`weight`、合計 65536 まで）の滑らかな重み付きラウンドロビンで交互に並べます。乱数は使わず、重みの合計ごとに同じ並びを繰り返すため、どの位置でも各 source の何件目かが計算で分かります。source ごとに epoch を数え、尽きたら次の epoch に進みます。最初の source が `epochs` 回りきったところで stream は終わります（0 なら終わりません）。
+3. **混合**: source の列を重み（`weight`、合計 65536 まで）の滑らかな重み付きラウンドロビンで交互に並べます。乱数は使わず、重みの合計ごとに同じ並びを繰り返すため、どの位置でも各 source の何件目かが計算で分かります。source ごとに epoch を数え、尽きたら次の epoch に進みます。最初の source が `epochs` 回りきったところで stream は終わります（0 なら終わりません）。source に自分の `epochs` を書くと、その source が回りきったところでも stream は終わります（最初の source は、stream の `epochs` と小さいほう）。重みの小さい source を何周も読むのは混合の性質なので、上限を書かない source は黙って回り続けます。回っていることは [状態](#状態task-show) で分かります。
 4. **ブロックシャッフル**: `block` 件ずつ (seed, ブロック番号) で並べ替えます。メモリはブロック 1 つ分で済み、どの位置からでも正確に再開できます。
 5. **rank への分割**: 並べた列の g 番目は rank `g mod W` の `g / W` 番目のレコードです。
 6. **stage**: プロジェクトのプロセスです。stdin で長さ付きのレコードを受け取り、レコードごとに 0 件以上の出力（長さ付き）と終わりの印 `ff ff ff ff` を stdout に書きます。`workers` 本を rank で分けて並列に動かし（rank ごとに `workers` ÷ rank 数、最低 1 本）、出力は入力の順に戻します。同じ入力には同じ出力を返すことが条件で、落ちた stage は起動し直して、答えていなかったレコードから渡し直します（続けて 3 回落ちたら stream のエラー）。
+   - **`info = true`**: 各レコードの前に、そのレコードのもとになった raw のレコードの情報を、同じ長さ付きの形で 1 つ渡します。中身は JSON の `{"source":"<raw の名前>","epoch":<その source の何周目か、0 から>}` です。2 段目以降の stage でも、もとの raw のレコードの情報です（1 件から出た出力にはすべて同じものが付きます）。同じレコードでも周回ごとに違う出力を作りたい stage（文の選び方を周回で変えるなど）は、これを使います。同じ入力（情報を含む）には同じ出力を返す条件は変わりません。
 
 位置は rank ごとの `{rank, record, sub}`（その rank のレコードを `record` 件取り終え、次のレコードの出力を `sub` 件取った）です。再開では、W は変えられません。
 
@@ -2187,6 +2188,7 @@ Loader は 5 秒ごとに、stream の状態を `--status FILE`（init は `/kai
 - **waited for data**: 直近 30 秒のうち、受け取り側が項目を求めているのに、作ったものがなかった時間の割合です。高ければ、学習はデータを待っています（Loader の stage や取り寄せが遅い）。受け取り側（SDK）が先読みのために求めている分も含むので、学習が実際に止まっている時間の上限です。
 - **reading**: その rank の作り手が、いま読んでいる各 source の epoch とファイルです（渡した位置より、作り置きと stage の中にある分だけ先です）。
 - 失敗した stream は、その理由も出ます。
+- **周回**: どこかの rank の作り手が source の 2 周目以降（epoch 1 以上）を読み始めると、そのたびにイベント `stream_epoch`（`{execution_id, stream, source, epoch}`、集約は Attempt）を残します。走っている Execution では、`kairo task list`・`task wait`・`project watch` の NOTE に `stream mix repeats: web in epoch 3, 2 sources past their first` と出ます（いちばん周回の多い source と、2 周目以降の source の数）。project status の JSON では `executions[].stream_epochs`（stream → source → epoch。2 周目以降の source だけ）です。
 
 ## Worker SDK
 

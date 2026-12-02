@@ -383,6 +383,7 @@ func testStage() int {
 	if _, err := os.Stat(marker); marker == "" || err == nil {
 		crashAfter = -1
 	}
+	withInfo := os.Getenv("KAIRO_LOADER_TEST_INFO") != ""
 	in := bufioReader(os.Stdin)
 	out := bufioWriter(os.Stdout)
 	defer out.Flush()
@@ -393,6 +394,14 @@ func testStage() int {
 			return 3
 		}
 		var size [4]byte
+		var info []byte
+		if withInfo {
+			if _, err := io.ReadFull(in, size[:]); err != nil {
+				return 0
+			}
+			info = make([]byte, binary.LittleEndian.Uint32(size[:]))
+			io.ReadFull(in, info)
+		}
 		if _, err := io.ReadFull(in, size[:]); err != nil {
 			return 0
 		}
@@ -405,6 +414,8 @@ func testStage() int {
 		}
 		up := bytes.ToUpper(rec)
 		switch {
+		case withInfo:
+			emit(append(append(info, ' '), up...))
 		case bGives >= 0 && bytes.HasPrefix(rec, []byte("b")):
 			for range bGives {
 				emit(up)

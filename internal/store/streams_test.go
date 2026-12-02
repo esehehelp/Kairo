@@ -89,6 +89,49 @@ func TestATaskIsLaunchedWithItsStreams(t *testing.T) {
 	if got := detail.Executions[0].Attempts[0].Streams; len(got) != 1 || got[0].Stream != "mix-1" || got[0].Status.World != 2 || got[0].Status.Ranks[0].Taken != 90 || got[0].ObservedAt == "" {
 		t.Fatalf("streams shown %+v", got)
 	}
+	reading := func(epochs ...int64) loader.Status {
+		st := loader.Status{World: len(epochs)}
+		for r, e := range epochs {
+			st.Ranks = append(st.Ranks, loader.RankStatus{Rank: r, Reading: []loader.SourceAt{{Source: "corpus", Epoch: e}}})
+		}
+		return st
+	}
+	for _, st := range []loader.Status{reading(0, 0), reading(1, 0), reading(1, 1), reading(2, 1), reading(2, 2)} {
+		if err := store.RecordAttemptStreams(ctx, launch.Attempt.ID, []data.AttemptStream{{Stream: "mix-1", Status: st}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	events, err := store.ListEvents(ctx, EventFilter{Limit: 10000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var told []int64
+	for _, e := range events {
+		var p struct {
+			Stream, Source string
+			Epoch          int64
+		}
+		if e.EventType == "stream_epoch" && json.Unmarshal(e.Payload, &p) == nil && e.AggregateID == launch.Attempt.ID && p.Stream == "mix-1" && p.Source == "corpus" {
+			told = append(told, p.Epoch)
+		}
+	}
+	if len(told) != 2 || told[0] != 1 || told[1] != 2 {
+		t.Fatalf("a source going on to another epoch told %v, want once at 1 and once at 2", told)
+	}
+	status, err := store.QueryProjectStatus(ctx, "streamed", TaskFilter{Names: []string{"train"}})
+	if err != nil || len(status.Tasks) != 1 || len(status.Tasks[0].Executions) != 1 || status.Tasks[0].Executions[0].StreamEpochs != nil {
+		t.Fatalf("an execution not started yet: %+v %v", status.Tasks, err)
+	}
+	if _, err := store.testExec(`UPDATE execution_requests SET state='started',started_at='now' WHERE id=$1`, launch.Execution.ID); err != nil {
+		t.Fatal(err)
+	}
+	status, err = store.QueryProjectStatus(ctx, "streamed", TaskFilter{Names: []string{"train"}})
+	if err != nil || len(status.Tasks) != 1 || status.Tasks[0].Executions[0].StreamEpochs["mix-1"]["corpus"] != 2 {
+		t.Fatalf("a running execution whose stream repeats: %+v %v", status.Tasks, err)
+	}
+	if _, err := store.testExec(`UPDATE execution_requests SET state='authorized',started_at=NULL WHERE id=$1`, launch.Execution.ID); err != nil {
+		t.Fatal(err)
+	}
 	s := launch.Streams[0]
 	src := s.Spec.Sources[0]
 	if s.Name != "mix-1" || s.Env != "KAIRO_STREAM_MIX_1" || s.Spec.Seed != 9 || s.Spec.Block != 64 || s.Spec.Epochs != 1 || len(s.Positions) != 0 ||

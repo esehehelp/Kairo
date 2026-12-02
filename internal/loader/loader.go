@@ -275,8 +275,9 @@ func (l *Loader) produceRank(ctx context.Context, gen *generation, r int, positi
 		defer close(orderDone)
 		defer close(groups)
 		var at []SourceAt
+		infos := newInfoCache(&l.Spec)
 		for {
-			g, rec, ok, err := order.next(ctx)
+			g, rec, from, ok, err := order.next(ctx)
 			if err != nil || !ok {
 				orderErr <- err
 				return
@@ -289,7 +290,7 @@ func (l *Loader) produceRank(ctx context.Context, gen *generation, r int, positi
 				continue // another rank's, or taken before
 			}
 			select {
-			case groups <- group{g: g, recs: [][]byte{rec}}:
+			case groups <- group{g: g, info: infos.of(from), recs: [][]byte{rec}}:
 			case <-ctx.Done():
 				orderErr <- ctx.Err()
 				return

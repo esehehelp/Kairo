@@ -96,6 +96,29 @@ urls = [`, "urls or hf"},
 	}
 }
 
+func TestASourceMayEndAfterItsOwnEpochsAndAStageMayBeToldOfEachRecord(t *testing.T) {
+	text := strings.Replace(strings.Replace(streamManifest, `field = "text" }`, `field = "text", epochs = 2 }`, 1), `workers = 4 }`, `workers = 4, info = true }`, 1)
+	parsed, err := parseWithListing(text, webListing())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := parsed.Manifest.Tasks[0].Execution.StreamDecls[0]
+	if d.Stream.Sources[0].Epochs != 0 || d.Stream.Sources[1].Epochs != 2 || !d.Stream.Stages[0].Info {
+		t.Fatalf("decl %+v", d.Stream)
+	}
+	plain, err := parseWithListing(streamManifest, webListing())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed.TaskDigests["train"] == plain.TaskDigests["train"] {
+		t.Fatal("a source's epochs and a stage's info left the task's digest as it was")
+	}
+	bad := strings.Replace(streamManifest, `field = "text" }`, `field = "text", epochs = -1 }`, 1)
+	if _, err := parseWithListing(bad, webListing()); err == nil || !strings.Contains(err.Error(), "epochs -1") {
+		t.Fatalf("a source of -1 epochs: %v", err)
+	}
+}
+
 func parseWithListing(text string, listing map[string][]RawFile) (Validated, error) {
 	v, err := Parse([]byte(text))
 	if err == nil || !strings.Contains(err.Error(), "sent no listing") {

@@ -19,6 +19,12 @@ type SourceSpec struct {
 	Field   string           `json:"field,omitempty"`
 	Files   []File           `json:"files"`
 	Records map[string]int64 `json:"records,omitempty"`
+	Epochs  int64            `json:"epochs,omitempty"`
+}
+
+type recordFrom struct {
+	source int
+	epoch  int64
 }
 
 // sourceStream gives a source's records, epoch after epoch: in each, its

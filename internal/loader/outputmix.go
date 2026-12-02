@@ -105,20 +105,20 @@ func (rs *rankSource) seekTo(ctx context.Context, n int64) error {
 }
 
 // nextOwn is the rank's next record of the source.
-func (rs *rankSource) nextOwn(ctx context.Context) ([]byte, error) {
+func (rs *rankSource) nextOwn(ctx context.Context) ([]byte, int64, error) {
 	if rs.started {
 		for i := int64(1); i < rs.world; i++ {
 			if _, _, err := rs.next(ctx); err != nil {
-				return nil, err
+				return nil, 0, err
 			}
 		}
 	}
-	rec, _, err := rs.next(ctx)
+	rec, epoch, err := rs.next(ctx)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	rs.started = true
-	return rec, nil
+	return rec, epoch, nil
 }
 
 // orderStateFile is where rank r's chunk states are kept.
@@ -227,10 +227,8 @@ func (l *Loader) produceRankByOutput(ctx context.Context, gen *generation, r int
 		if err != nil {
 			return err
 		}
+		s.endEpoch = l.Spec.endEpochOf(i)
 		sources[i] = &rankSource{sourceStream: s, rank: int64(r), world: world}
-	}
-	if l.Spec.Epochs > 0 {
-		sources[0].endEpoch = l.Spec.Epochs
 	}
 	start, err := l.mixStateAt(r, pos.Record, n)
 	if err != nil {
@@ -328,14 +326,15 @@ func (l *Loader) produceRankByOutput(ctx context.Context, gen *generation, r int
 func (l *Loader) chooseByOutput(ctx context.Context, gen *generation, r int, sources []*rankSource, weights []int64, start mixState, pos Position,
 	groups chan<- group, metas chan<- outputMeta, gave <-chan chunkGave) error {
 	first := start.Record / int64(outputChunk)
-	send := func(m outputMeta, rec []byte) error {
+	infos := newInfoCache(&l.Spec)
+	send := func(m outputMeta, rec []byte, epoch int64) error {
 		select {
 		case metas <- m:
 		case <-ctx.Done():
 			return ctx.Err()
 		}
 		select {
-		case groups <- group{g: m.record, recs: [][]byte{rec}}:
+		case groups <- group{g: m.record, info: infos.of(recordFrom{source: m.source, epoch: epoch}), recs: [][]byte{rec}}:
 		case <-ctx.Done():
 			return ctx.Err()
 		}
@@ -366,12 +365,12 @@ func (l *Loader) chooseByOutput(ctx context.Context, gen *generation, r int, sou
 				return err
 			}
 			for i := start.Prev[s]; i < start.Taken[s]; i++ {
-				rec, err := src.nextOwn(ctx)
+				rec, epoch, err := src.nextOwn(ctx)
 				if err != nil {
 					return fmt.Errorf("rank %d: the chunk before its record %d: %w", r, start.Record, err)
 				}
 				status()
-				if err := send(outputMeta{record: -1, source: s, chunk: first - 1}, rec); err != nil {
+				if err := send(outputMeta{record: -1, source: s, chunk: first - 1}, rec, epoch); err != nil {
 					return err
 				}
 			}
@@ -403,11 +402,11 @@ func (l *Loader) chooseByOutput(ctx context.Context, gen *generation, r int, sou
 			return err
 		}
 		picks := st.picks(weights, outputChunk)
-		recs, from := make([][]byte, 0, len(picks)), make([]int, 0, len(picks))
+		recs, from, epochs := make([][]byte, 0, len(picks)), make([]int, 0, len(picks)), make([]int64, 0, len(picks))
 		taken := append([]int64(nil), st.Taken...)
 		ended := false
 		for _, s := range picks {
-			rec, err := sources[s].nextOwn(ctx)
+			rec, epoch, err := sources[s].nextOwn(ctx)
 			if errors.Is(err, errSourceEnded) {
 				ended = true
 				break
@@ -416,7 +415,7 @@ func (l *Loader) chooseByOutput(ctx context.Context, gen *generation, r int, sou
 				return err
 			}
 			status()
-			recs, from = append(recs, rec), append(from, s)
+			recs, from, epochs = append(recs, rec), append(from, s), append(epochs, epoch)
 			taken[s]++
 		}
 		var perm []int
@@ -429,7 +428,7 @@ func (l *Loader) chooseByOutput(ctx context.Context, gen *generation, r int, sou
 				i = perm[t]
 			}
 			k := st.Record + int64(t)
-			if err := send(outputMeta{record: k, source: from[i], chunk: c, hand: k >= pos.Record}, recs[i]); err != nil {
+			if err := send(outputMeta{record: k, source: from[i], chunk: c, hand: k >= pos.Record}, recs[i], epochs[i]); err != nil {
 				return err
 			}
 			recs[i] = nil

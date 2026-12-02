@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"kairo/internal/loader"
 	"kairo/internal/store/data"
 	"kairo/internal/store/dbtx"
 )
@@ -245,7 +246,44 @@ func (s *Store) taskStatuses(ctx context.Context, projectID string, filter TaskF
 	if err != nil {
 		return nil, err
 	}
+	if err := s.runningStreamEpochs(ctx, tasks, index, where, args); err != nil {
+		return nil, err
+	}
 	return tasks, nil
+}
+
+func (s *Store) runningStreamEpochs(ctx context.Context, tasks []TaskStatus, index map[string]int, where string, args []any) error {
+	return eachRow(ctx, s.db, `SELECT o.task_scope_id,e.id,st.stream,st.status_json FROM orchestration_tasks o JOIN orchestration_task_executions te ON te.task_scope_id=o.task_scope_id
+		JOIN execution_requests e ON e.id=te.execution_id AND e.state='started' JOIN attempts a ON a.execution_id=e.id AND a.exited_at IS NULL
+		JOIN attempt_streams st ON st.attempt_id=a.id WHERE o.project_scope_id=$1`+where+` ORDER BY st.stream`, args, func(rows *sql.Rows) error {
+		var scopeID, executionID, stream, body string
+		if err := rows.Scan(&scopeID, &executionID, &stream, &body); err != nil {
+			return err
+		}
+		var status loader.Status
+		if json.Unmarshal([]byte(body), &status) != nil {
+			return nil
+		}
+		past := map[string]int64{}
+		for source, epoch := range data.SourceEpochs(status) {
+			if epoch >= 1 {
+				past[source] = epoch
+			}
+		}
+		i, ok := index[scopeID]
+		if !ok || len(past) == 0 {
+			return nil
+		}
+		for j := range tasks[i].Executions {
+			if e := &tasks[i].Executions[j]; e.ExecutionID == executionID {
+				if e.StreamEpochs == nil {
+					e.StreamEpochs = map[string]map[string]int64{}
+				}
+				e.StreamEpochs[stream] = past
+			}
+		}
+		return nil
+	})
 }
 
 // TaskDetail is one task with its declaration, its neighbours in the DAG, its

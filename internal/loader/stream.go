@@ -43,6 +43,11 @@ func (s Spec) check() error {
 	if s.Epochs < 0 {
 		return fmt.Errorf("epochs %d: 0 (no end) or more", s.Epochs)
 	}
+	for _, src := range s.Sources {
+		if src.Epochs < 0 {
+			return fmt.Errorf("source %s: epochs %d: 0 (no end of its own) or more", src.Name, src.Epochs)
+		}
+	}
 	switch s.WeightBy {
 	case "", "input":
 	case WeightByOutput:
@@ -104,10 +109,18 @@ func newInputs(spec Spec, fetch *Fetcher, learned func(int, File, int64), identi
 		return nil, err
 	}
 	in.mix = mix
-	if spec.Epochs > 0 {
-		in.sources[0].endEpoch = spec.Epochs
+	for i, s := range in.sources {
+		s.endEpoch = spec.endEpochOf(i)
 	}
 	return in, nil
+}
+
+func (s Spec) endEpochOf(i int) int64 {
+	end := s.Sources[i].Epochs
+	if i == 0 && s.Epochs > 0 && (end == 0 || s.Epochs < end) {
+		end = s.Epochs
+	}
+	return end
 }
 
 func (in *inputs) Close() {
@@ -128,21 +141,21 @@ func (in *inputs) seek(ctx context.Context, n int64) error {
 }
 
 // next is the next input; ok false once the stream ended.
-func (in *inputs) next(ctx context.Context) ([]byte, bool, error) {
+func (in *inputs) next(ctx context.Context) ([]byte, recordFrom, bool, error) {
 	if in.ended {
-		return nil, false, nil
+		return nil, recordFrom{}, false, nil
 	}
 	s := in.mix.source(in.n)
-	rec, _, err := in.sources[s].next(ctx)
+	rec, epoch, err := in.sources[s].next(ctx)
 	if errors.Is(err, errSourceEnded) {
 		in.ended = true
-		return nil, false, nil
+		return nil, recordFrom{}, false, nil
 	}
 	if err != nil {
-		return nil, false, err
+		return nil, recordFrom{}, false, err
 	}
 	in.n++
-	return rec, true, nil
+	return rec, recordFrom{source: s, epoch: epoch}, true, nil
 }
 
 // orderer gives the inputs block by block, each block's records permuted by
@@ -154,6 +167,7 @@ type orderer struct {
 	seed  uint64
 	j     int64    // the block being given
 	recs  [][]byte // its records, in input order
+	from  []recordFrom
 	perm  []int
 	t     int // the next of it to give
 	g     int64
@@ -226,9 +240,9 @@ func (o *orderer) fill(ctx context.Context) error {
 // read reads up to n records of block j, keeping those want says (all
 // with want nil).
 func (o *orderer) read(ctx context.Context, n int, want []bool) error {
-	o.recs = o.recs[:0]
+	o.recs, o.from = o.recs[:0], o.from[:0]
 	for len(o.recs) < n {
-		rec, ok, err := o.in.next(ctx)
+		rec, from, ok, err := o.in.next(ctx)
 		if err != nil {
 			return err
 		}
@@ -238,7 +252,7 @@ func (o *orderer) read(ctx context.Context, n int, want []bool) error {
 		if want != nil && !want[len(o.recs)] {
 			rec = nil
 		}
-		o.recs = append(o.recs, rec)
+		o.recs, o.from = append(o.recs, rec), append(o.from, from)
 	}
 	return nil
 }
@@ -260,32 +274,32 @@ func (o *orderer) wanted(n int) []bool {
 }
 
 // next is output g's record; ok false once the stream ended.
-func (o *orderer) next(ctx context.Context) (int64, []byte, bool, error) {
+func (o *orderer) next(ctx context.Context) (int64, []byte, recordFrom, bool, error) {
 	if o.ended {
-		return 0, nil, false, nil
+		return 0, nil, recordFrom{}, false, nil
 	}
 	if o.t >= len(o.recs) {
 		if o.recs != nil && int64(len(o.recs)) < o.block {
 			o.ended = true // the last block was short
-			return 0, nil, false, nil
+			return 0, nil, recordFrom{}, false, nil
 		}
 		o.j++
 		if err := o.fill(ctx); err != nil {
-			return 0, nil, false, err
+			return 0, nil, recordFrom{}, false, err
 		}
 		if len(o.recs) == 0 {
 			o.ended = true
-			return 0, nil, false, nil
+			return 0, nil, recordFrom{}, false, nil
 		}
 	}
 	i := o.t
 	if o.perm != nil {
 		i = o.perm[o.t]
 	}
-	rec := o.recs[i]
+	rec, from := o.recs[i], o.from[i]
 	o.recs[i] = nil
 	g := o.g
 	o.t++
 	o.g++
-	return g, rec, true, nil
+	return g, rec, from, true, nil
 }

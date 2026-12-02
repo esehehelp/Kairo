@@ -62,6 +62,7 @@ type StreamSource struct {
 	Weight int    `toml:"weight" json:"weight"`
 	Format string `toml:"format" json:"format"`
 	Field  string `toml:"field" json:"field,omitempty"`
+	Epochs int64  `toml:"epochs" json:"epochs,omitempty"`
 }
 
 type StreamShuffle struct {
@@ -75,6 +76,7 @@ type StreamShuffle struct {
 type StreamStage struct {
 	Argv    []string `toml:"argv" json:"argv"`
 	Workers int      `toml:"workers" json:"workers,omitempty"`
+	Info    bool     `toml:"info" json:"info,omitempty"`
 }
 
 // StreamDecl is a stream a task reads, with the files of its raws as the
@@ -208,6 +210,9 @@ func normalizeStreams(m *Manifest) error {
 			}
 			if s.Sources[i].Weight < 1 {
 				return fmt.Errorf("stream %q source %d: weight %d", name, i, src.Weight)
+			}
+			if src.Epochs < 0 {
+				return fmt.Errorf("stream %q source %d: epochs %d (0: no end of its own)", name, i, src.Epochs)
 			}
 		}
 		if s.Shuffle.Block < 0 || s.Shuffle.Block > 1<<24 {
