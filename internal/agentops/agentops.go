@@ -275,6 +275,12 @@ type (
 	ObjectReadAnswer struct {
 		Read store.ObjectRead `json:"read"`
 	}
+	DatabaseCheckRequest struct {
+		Check store.DatabaseCheck `json:"check"`
+	}
+	DatabaseCheckAnswer struct {
+		Result store.DatabaseCheckResult `json:"result"`
+	}
 	// RawRecordsRequest is how many records a kept raw file holds.
 	RawRecordsRequest struct {
 		ExecutorID string             `json:"executor_id"`
@@ -486,6 +492,7 @@ var (
 	RawRead          = Op[RawReadRequest, PackReadAnswer]{Name: "raw-read", Observe: Refused}
 	ObjectSources    = Op[RawIdentityRequest, ObjectSourcesAnswer]{Name: "object-sources", Observe: Refused}
 	ObjectRead       = Op[ObjectReadRequest, ObjectReadAnswer]{Name: "object-read", Observe: Refused}
+	DatabaseChecked  = Op[DatabaseCheckRequest, DatabaseCheckAnswer]{Name: "database-check", Observe: Allowed, MaxBody: 16 << 20}
 	RawRecords       = Op[RawRecordsRequest, OK]{Name: "raw-records", Observe: Refused}
 	InventoryDurable = Op[InventoryRequest, store.DurableInventory]{Name: "inventory-durable", Observe: Refused}
 	AdoptCopies      = Op[AdoptCopiesRequest, AdoptedAnswer]{Name: "adopt-copies", Observe: Refused}
@@ -558,7 +565,7 @@ const ServicePathPrefix = "/services/"
 var All = []Named{
 	Register, Observations, ReserveNext, EnsurePreemption, Stores, StoreObservation, AttemptScratch, ScratchToSettle,
 	SettleScratch, RunOutput, PacksToMake, RecordPack, CopiesToMake, RecordDescribed, AbandonPack, PackProblem, InPlaceSources,
-	InputGone, InputIsFile, ClaimShed, KeepIdentity, RecordCoverage, RawPlaced, RawIdentity, RawSources, RawRead, ObjectSources, ObjectRead, RawRecords, InventoryDurable, AdoptCopies, RecordCopy, FetchesToMake, RecordFetch,
+	InputGone, InputIsFile, ClaimShed, KeepIdentity, RecordCoverage, RawPlaced, RawIdentity, RawSources, RawRead, ObjectSources, ObjectRead, DatabaseChecked, RawRecords, InventoryDurable, AdoptCopies, RecordCopy, FetchesToMake, RecordFetch,
 	DeletionsToMake, SettleDeletion, SourcesInUse, EvictionsToMake, SettleEviction, ScrubsToMake, RecordScrub,
 	PackRead, ServiceAuthorize, NetBenches, NetBenchStatus, NetBenchStart, NetBenchPoints, NetBenchKind, NetBenchFinish, NetBenchAuthorize, UnlaunchedLeases, ValidateReservation, MarkLeasePrepared, ReleaseReservation, AuthorizeLaunch,
 	ActivateLaunch, SetLogPaths, LogProblem, MarkProcessExited, RecordTerminal, QuiescenceCandidates,

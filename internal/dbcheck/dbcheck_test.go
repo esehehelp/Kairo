@@ -1,0 +1,29 @@
+package dbcheck
+
+import (
+	"reflect"
+	"testing"
+)
+
+func TestOnlyZeroPagesBeforeAFilesLastDataAreReported(t *testing.T) {
+	for _, c := range []struct {
+		zeros []int64
+		pages int64
+		want  []int64
+	}{
+		{nil, 10, nil},
+		{[]int64{3, 4}, 10, []int64{3, 4}},
+		{[]int64{8, 9}, 10, nil},
+		{[]int64{2, 7, 8, 9}, 10, []int64{2}},
+		{[]int64{0, 1, 2}, 3, nil},
+	} {
+		if got := insidePages(c.zeros, c.pages); !reflect.DeepEqual(got, c.want) {
+			t.Fatalf("%v of %d: %v, want %v", c.zeros, c.pages, got, c.want)
+		}
+	}
+	for name, want := range map[string]bool{"16384": true, "16384.1": true, "16384_fsm": false, "16384_vm": false, "PG_VERSION": false, "16384.x": false, "pg_filenode.map": false} {
+		if relationFile(name) != want {
+			t.Fatalf("%s: %v", name, !want)
+		}
+	}
+}

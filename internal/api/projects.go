@@ -69,6 +69,15 @@ func (s *Server) projectSpecFiles(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"files": files})
 }
 
+func (s *Server) controlAlerts(w http.ResponseWriter, r *http.Request) {
+	alerts, err := s.Store.ControlAlerts(r.Context())
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"alerts": alerts})
+}
+
 func (s *Server) projectObjectFiles(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	list, err := s.Store.ObjectFileList(r.Context(), r.PathValue("project"), q.Get("data"), q.Get("object"))

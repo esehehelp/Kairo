@@ -329,6 +329,7 @@ func TestResourceAndNodeCommandsUseTheAPIRoutes(t *testing.T) {
 		}
 	}
 	want := []string{
+		"GET /api/alerts",
 		"GET /api/resources",
 		`POST /api/resources/gpu-0/quarantine {"reason":"fan noise"}`,
 		"POST /api/resources/gpu-0/enable",

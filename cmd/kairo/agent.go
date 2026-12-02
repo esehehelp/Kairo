@@ -19,6 +19,7 @@ import (
 
 	"kairo/internal/agentclient"
 	"kairo/internal/config"
+	"kairo/internal/dbcheck"
 	"kairo/internal/executor"
 	"kairo/internal/fabric"
 	"kairo/internal/provider"
@@ -322,6 +323,9 @@ func agentCommand(args []string) error {
 	// system's roots); an observe-only agent runs none
 	if !cfg.ObserveOnly {
 		go runNetBenches(ctx, client, cfg.Node.ID, cfg.CAFile, logger)
+	}
+	if check := (dbcheck.Config{Container: cfg.Database.Container, DataDirectory: cfg.Database.DataDirectory, Database: cfg.Database.Name, Bin: cfg.Database.PGBin}); check.Enabled() {
+		go runDatabaseChecks(ctx, client, check, cfg.Node.ID, cfg.Database.Interval(), logger)
 	}
 	select {
 	case <-ctx.Done():

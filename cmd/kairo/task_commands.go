@@ -131,6 +131,9 @@ func taskList(args []string) error {
 	if err != nil {
 		return err
 	}
+	if !*asJSON {
+		printAlerts(client)
+	}
 	var resp *projectResponse
 	if *all || len(q.states) > 0 || q.live || q.since != "" {
 		resp, err = fetchProject(client, project, q)

@@ -265,6 +265,11 @@ func (c *Client) AuthorizeObjectRead(ctx context.Context, nodeID, objectID, path
 	return out.Read, err
 }
 
+func (c *Client) RecordDatabaseCheck(ctx context.Context, check store.DatabaseCheck) (store.DatabaseCheckResult, error) {
+	out, err := do(ctx, c, agentops.DatabaseChecked, agentops.DatabaseCheckRequest{Check: check})
+	return out.Result, err
+}
+
 // RawRecords records how many records a kept raw file holds.
 func (c *Client) RawRecords(ctx context.Context, executorID string, count store.RecordsCount) error {
 	return done(ctx, c, agentops.RawRecords, agentops.RawRecordsRequest{ExecutorID: executorID, Count: count})

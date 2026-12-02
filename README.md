@@ -2625,6 +2625,26 @@ Task は自身の Attempt トークンを用いてデーモンからスナップ
 
 スナップショットは durable store にコピーされるため、機密情報は一切含まれません。サーバの TLS 秘密鍵（`tls_key_file`）と `database_password_file` は決して含まれず、`database_url` 内にパスワードが書かれている場合はデーモンの設定ファイル自体も除外されます（除外した旨がデーモンのログに出力されます。パスワードは `database_password_file` に分離してください）。秘密鍵とパスワードは別途保管するか、環境再構築時に新規作成してください。
 
+### データベースの整合性の検査
+
+ダンプが読めることは、ディスク上のデータが正しいことを保証しません。2026-11-24 に pve1 の thin pool が満杯になったとき、DB のディスクへの書き込みが I/O エラーで失われました。ディスク上は 70 ページがゼロのまま残り、正しい内容は OS のページキャッシュにだけありました。9 日間はそこから読めていましたが、キャッシュから追い出された時点で、行と TOAST の値が黙って消えました。PostgreSQL は、すべてゼロのページを「新しい空のページ」として読み、エラーにしないためです。
+
+DB のコンテナを持つホストの agent に `[database]` を書くと、その agent が定期的に DB を検査し、結果をデーモンに送ります（エージェント操作 `database-check`、テーブル `database_checks`。最新 500 件を残します）。
+
+```toml
+[database]
+container = 114                              # DB の LXC（Proxmox の VMID）
+data_directory = "/var/lib/postgresql/17/main"
+name = "kairo"
+pg_bin = "/usr/lib/postgresql/17/bin"        # pg_amcheck のあるディレクトリ（省略でコンテナの PATH）
+interval_minutes = 60                        # 既定 60
+```
+
+- **ディスク上のゼロのページ**: ページキャッシュを通さずに（`O_DIRECT`、コンテナの init の `/proc/<pid>/root` から）、データディレクトリのすべてのリレーションのファイルを読み、ファイルの途中にあるすべてゼロのページを数えます（末尾に続くゼロのページは、拡張中のものとして数えません）。デーモンは、それが heap か TOAST のページなら、PostgreSQL から見てそのページに行があるかを数えます。行が見えるのにディスク上はゼロのページは、キャッシュにしかない内容です。追い出された時点で消えるので、警告にします。行が見えないゼロのページは、数だけ記録します。
+- **amcheck**: コンテナの中で `pg_amcheck --install-missing --heapallindexed` を実行します。すべてのテーブルを検査し、TOAST の参照先がそろっているかも確かめます。B-tree の索引は、テーブルの各行が索引にあるかまで確かめます。問題があれば警告にします。
+- **警告**: 問題があれば `control_alerts` に `database_integrity` を立て、イベント `database_integrity` を残します。問題のない検査で消え、イベント `database_integrity_cleared` を残します。警告と、ノードの警告（`disk_low_watermark` など。`node_alerts`）は `GET /api/alerts` が返します。CLI の `kairo task list`（`--json` のとき以外）と `kairo resource status` は、標準エラーの先頭に `WARNING <kind> on <ノード> since <時刻>: <内容>` と出します。
+- **チェックサム**: 本番の DB は、2026-12-03 からデータチェックサムを有効にしています（`pg_checksums --enable`）。ゼロのページはチェックサムでは見つかりませんが、ほかの壊れ方は読んだ時点でエラーになります。
+
 ### Durable Store からの環境再構築
 
 Kairo が保持するデータはすべて durable store 上に残ります。各コピーは `<root>/objects/<YYYYMM>/<object id>.tar.zst`（tar + zstd）として保存されており、同じ場所にファイル一覧（`.files.tsv`）とメタデータ記述（`.object.json`: 所有者や内容の説明。`kairo store catalogue ROOT` で確認可能）が置かれているため、Kairo なしでも読み取れます。

@@ -540,8 +540,34 @@ type Agent struct {
 	// same host takes another (executor.ContainerPrefix).
 	ContainerPrefix string `toml:"container_prefix"`
 	// Fabric puts this node on the fabric (issue #47).
-	Fabric  AgentFabric       `toml:"fabric"`
-	Secrets map[string]string `toml:"secrets"`
+	Fabric   AgentFabric       `toml:"fabric"`
+	Secrets  map[string]string `toml:"secrets"`
+	Database AgentDatabase     `toml:"database"`
+}
+
+type AgentDatabase struct {
+	Container       int    `toml:"container"`
+	DataDirectory   string `toml:"data_directory"`
+	Name            string `toml:"name"`
+	PGBin           string `toml:"pg_bin"`
+	IntervalMinutes int    `toml:"interval_minutes"`
+}
+
+func (d AgentDatabase) Interval() time.Duration {
+	if d.IntervalMinutes <= 0 {
+		return time.Hour
+	}
+	return time.Duration(d.IntervalMinutes) * time.Minute
+}
+
+func (d AgentDatabase) check() error {
+	if d.Container == 0 && d.DataDirectory == "" {
+		return nil
+	}
+	if d.Container <= 0 || !strings.HasPrefix(d.DataDirectory, "/") {
+		return fmt.Errorf("database: a container (its id) and its data_directory (an absolute path in it), both")
+	}
+	return nil
 }
 
 func (a Agent) SecretNames() string {
@@ -698,6 +724,9 @@ func LoadAgent(path string) (Agent, error) {
 		return a, err
 	}
 	if err := checkSecrets(a.Secrets); err != nil {
+		return a, err
+	}
+	if err := a.Database.check(); err != nil {
 		return a, err
 	}
 	if err := a.Bench.refuse(); err != nil {

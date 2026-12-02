@@ -255,6 +255,12 @@ func (s *Server) agentOps() []agentOp {
 				read, err := s.Store.AuthorizeObjectRead(ctx, b.NodeID, b.ObjectID, b.Path, b.Token)
 				return agentops.ObjectReadAnswer{Read: read}, err
 			}),
+		handle(s, agentops.DatabaseChecked,
+			func(_ context.Context, b agentops.DatabaseCheckRequest) (string, error) { return b.Check.NodeID, nil },
+			func(ctx context.Context, b agentops.DatabaseCheckRequest) (agentops.DatabaseCheckAnswer, error) {
+				result, err := s.Store.RecordDatabaseCheck(ctx, b.Check)
+				return agentops.DatabaseCheckAnswer{Result: result}, err
+			}),
 		handle(s, agentops.RawRecords,
 			func(ctx context.Context, b agentops.RawRecordsRequest) (string, error) {
 				return s.Store.ExecutorNode(ctx, b.ExecutorID)

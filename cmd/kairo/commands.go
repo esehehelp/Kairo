@@ -347,6 +347,7 @@ func resourceAction(action string, args []string) error {
 		if err != nil {
 			return err
 		}
+		printAlerts(client)
 		return printResources(client, *asJSON, *all)
 	}
 	if len(positional) != 1 {

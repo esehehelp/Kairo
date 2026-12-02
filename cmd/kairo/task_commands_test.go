@@ -69,7 +69,7 @@ func TestTaskListDefaultShowsLiveAndRecentSorted(t *testing.T) {
 	}
 	// The two fetches run at once, in either order.
 	requests := strings.Join(f.seen(), " ")
-	if len(f.seen()) != 2 || !strings.Contains(requests, "live=1") || !strings.Contains(requests, "since=2026-10-12T12%3A00%3A00Z") {
+	if len(f.seen()) != 3 || !strings.Contains(requests, "live=1") || !strings.Contains(requests, "since=2026-10-12T12%3A00%3A00Z") {
 		t.Fatalf("requests: %v", requests)
 	}
 }
