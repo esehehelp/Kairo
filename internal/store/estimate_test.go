@@ -141,6 +141,64 @@ func TestPlannerExpectsAnOverrunningRunToTakeAsLongAgain(t *testing.T) {
 	c.expectReserved("exec-a", eval)
 }
 
+func (c *planCluster) progressed(attemptID string, at time.Time, current, total float64) {
+	c.t.Helper()
+	if _, err := c.store.exec(c.ctx, `INSERT INTO attempt_progress(attempt_id,observed_at,unit,current,total,progress_json) VALUES($1,$2::timestamptz,'step',$3,$4,'{}')`,
+		attemptID, at.Format(time.RFC3339Nano), current, total); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+func TestPlannerExpectsARunReportingProgressToEndAtItsPace(t *testing.T) {
+	c := newPlanCluster(t)
+	c.node("a", 2, 16000, 64, 500)
+	c.ran(planSpec("train-1", "p1", 0, 1000, 1), 10*time.Minute)
+
+	c.submit(planSpec("train-2", "p1", 1, 2000, 8))
+	launch := c.start("exec-a")
+	c.started(launch, time.Hour)
+	now := time.Now().UTC()
+	c.progressed(launch.Attempt.ID, now.Add(-90*time.Minute), 0, 1900)
+	c.progressed(launch.Attempt.ID, now.Add(-40*time.Minute), 300, 1900)
+	c.progressed(launch.Attempt.ID, now.Add(-20*time.Minute), 500, 1900)
+	c.progressed(launch.Attempt.ID, now, 700, 1900)
+	big := c.submit(planSpec("big", "p2", 2, 4000, 8))
+	if r := c.reserve("exec-a"); r != nil {
+		t.Fatalf("reserved %s", r.Execution.ClientRequestID)
+	}
+	if w := c.wait(big.ID); !strings.Contains(w.Message, "expected to start in about 2h00m") {
+		t.Fatalf("big waits for %+v", w)
+	}
+}
+
+func TestPlannerFallsBackToHistoryWhenProgressIsOldOrFlat(t *testing.T) {
+	for name, samples := range map[string][][2]float64{
+		"old":  {{-90, 100}, {-60, 400}},
+		"flat": {{-40, 700}, {0, 700}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newPlanCluster(t)
+			c.node("a", 2, 16000, 64, 500)
+			c.ran(planSpec("train-1", "p1", 0, 1000, 1), 10*time.Minute)
+
+			c.submit(planSpec("train-2", "p1", 1, 2000, 8))
+			launch := c.start("exec-a")
+			c.started(launch, time.Hour)
+			now := time.Now().UTC()
+			for _, s := range samples {
+				c.progressed(launch.Attempt.ID, now.Add(time.Duration(s[0])*time.Minute), s[1], 1900)
+			}
+			big := c.submit(planSpec("big", "p2", 2, 4000, 8))
+			if r := c.reserve("exec-a"); r != nil {
+				t.Fatalf("reserved %s", r.Execution.ClientRequestID)
+			}
+			if w := c.wait(big.ID); !strings.Contains(w.Message, "expected to start in about 1h00m") {
+				t.Fatalf("big waits for %+v", w)
+			}
+		})
+	}
+}
+
 // ranUsing records a run like ran whose attempt was seen to use ram bytes.
 func (c *planCluster) ranUsing(spec ExecutionSpec, d time.Duration, ram int64) {
 	c.t.Helper()

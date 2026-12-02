@@ -56,6 +56,10 @@ const (
 	// from; ramHeadroom is added to the most of them, after half again.
 	ramHistoryMin = 3
 	ramHeadroom   = 512 << 20
+
+	progressWindow  = time.Hour
+	progressMinSpan = 10 * time.Minute
+	progressFresh   = 2 * ProgressIdleInterval
 )
 
 // runHistory is the run time of the runs that succeeded, by estimate key,
@@ -351,6 +355,16 @@ func loadEstimates(ctx context.Context, tx *sql.Tx, m *planModel, candidates []*
 	if err != nil {
 		return err
 	}
+	var paced []string
+	for _, id := range m.leaseIDs {
+		if l := m.leases[id]; l.attemptID != "" && !l.suspending && !l.terminating && !l.persistent && !l.attemptExited {
+			paced = append(paced, l.attemptID)
+		}
+	}
+	byProgress, err := progressEnds(ctx, tx, paced, m.stamp)
+	if err != nil {
+		return err
+	}
 	for _, id := range m.leaseIDs {
 		l := m.leases[id]
 		// going, or a persistent execution's: killed for a finite one when it
@@ -361,6 +375,10 @@ func loadEstimates(ctx context.Context, tx *sql.Tx, m *planModel, candidates []*
 		}
 		if l.attemptExited {
 			// Exited, still holding what it left running: no telling when.
+			continue
+		}
+		if end, ok := byProgress[l.attemptID]; ok {
+			m.leaseEnds[id] = end
 			continue
 		}
 		r := leaseRuns[id]
@@ -386,4 +404,43 @@ func loadEstimates(ctx context.Context, tx *sql.Tx, m *planModel, candidates []*
 		}
 	}
 	return nil
+}
+
+func progressEnds(ctx context.Context, tx *sql.Tx, attempts []string, stamp time.Time) (map[string]time.Time, error) {
+	ends := map[string]time.Time{}
+	if len(attempts) == 0 {
+		return ends, nil
+	}
+	err := eachRow(ctx, tx, `WITH latest AS (
+			SELECT DISTINCT ON (attempt_id) attempt_id,observed_at,unit,current,total FROM attempt_progress
+			WHERE attempt_id=ANY($1::text[]) ORDER BY attempt_id,observed_at DESC
+		)
+		SELECT l.attempt_id,l.observed_at,l.current,l.total,f.observed_at,f.current FROM latest l
+		JOIN LATERAL (SELECT p.observed_at,p.current FROM attempt_progress p
+			WHERE p.attempt_id=l.attempt_id AND p.unit IS NOT DISTINCT FROM l.unit AND p.total=l.total AND p.current IS NOT NULL
+			AND p.observed_at>=l.observed_at-$2::double precision*interval '1 second'
+			ORDER BY p.observed_at LIMIT 1) f ON true
+		WHERE l.current IS NOT NULL AND l.total IS NOT NULL AND l.total>0`, []any{attempts, progressWindow.Seconds()}, func(rows *sql.Rows) error {
+		var attempt string
+		var at, firstAt time.Time
+		var current, total, firstCurrent float64
+		if err := rows.Scan(&attempt, &at, &current, &total, &firstAt, &firstCurrent); err != nil {
+			return err
+		}
+		if stamp.Sub(at) > progressFresh {
+			return nil
+		}
+		if current >= total {
+			ends[attempt] = stamp.Add(overrunFloor)
+			return nil
+		}
+		span := at.Sub(firstAt)
+		if span < progressMinSpan || current <= firstCurrent {
+			return nil
+		}
+		left := time.Duration((total-current)/(current-firstCurrent)*float64(span)) - stamp.Sub(at)
+		ends[attempt] = stamp.Add(max(left, overrunFloor))
+		return nil
+	})
+	return ends, err
 }
