@@ -13,6 +13,7 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"kairo/internal/executor"
 	"kairo/internal/store"
 )
 
@@ -123,13 +124,7 @@ func serviceForward(args []string) error {
 	}
 	transport := client.http.Transport
 	proxy := &httputil.ReverseProxy{
-		Rewrite: func(pr *httputil.ProxyRequest) {
-			pr.Out.URL.Scheme, pr.Out.URL.Host = base.Scheme, base.Host
-			pr.Out.URL.Path = strings.TrimRight(base.Path, "/") + "/" + strings.TrimLeft(pr.In.URL.Path, "/")
-			pr.Out.URL.RawPath = ""
-			pr.Out.Host = base.Host
-			pr.Out.Header.Set("Authorization", "Bearer "+client.token)
-		},
+		Rewrite:       forwardRewrite(base, client.token),
 		Transport:     transport,
 		FlushInterval: -1,
 	}
@@ -145,4 +140,17 @@ func serviceForward(args []string) error {
 		return err
 	}
 	return nil
+}
+
+func forwardRewrite(base *url.URL, token string) func(*httputil.ProxyRequest) {
+	return func(pr *httputil.ProxyRequest) {
+		pr.Out.URL.Scheme, pr.Out.URL.Host = base.Scheme, base.Host
+		pr.Out.URL.Path = strings.TrimRight(base.Path, "/") + "/" + strings.TrimLeft(pr.In.URL.Path, "/")
+		pr.Out.URL.RawPath = ""
+		pr.Out.Host = base.Host
+		if v := pr.In.Header.Get("Authorization"); v != "" {
+			pr.Out.Header.Set(executor.ServiceAuthorizationHeader, v)
+		}
+		pr.Out.Header.Set("Authorization", "Bearer "+token)
+	}
 }

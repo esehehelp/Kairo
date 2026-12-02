@@ -8,6 +8,8 @@ import (
 	"strings"
 )
 
+const ServiceAuthorizationHeader = "Kairo-Service-Authorization"
+
 func (p *PackServer) serveService(w http.ResponseWriter, r *http.Request, rest string) {
 	attemptID, after, ok := strings.Cut(rest, "/")
 	if !ok {
@@ -36,6 +38,10 @@ func (p *PackServer) serveService(w http.ResponseWriter, r *http.Request, rest s
 			pr.Out.URL.Path = "/" + path
 			pr.Out.URL.RawPath = ""
 			pr.Out.Header.Del("Authorization")
+			if v := pr.In.Header.Get(ServiceAuthorizationHeader); v != "" {
+				pr.Out.Header.Set("Authorization", v)
+			}
+			pr.Out.Header.Del(ServiceAuthorizationHeader)
 		},
 		FlushInterval: -1,
 	}

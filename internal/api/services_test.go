@@ -66,11 +66,15 @@ func TestAServiceATaskPublishesIsReachedThroughTheDaemon(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	serviceAuth := ""
 	call := func(method, path, token, body string) (int, string) {
 		t.Helper()
 		req, _ := http.NewRequest(method, daemon.URL+path, strings.NewReader(body))
 		if token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		if serviceAuth != "" {
+			req.Header.Set(executor.ServiceAuthorizationHeader, serviceAuth)
 		}
 		res, err := http.DefaultClient.Do(req)
 		if err != nil {
@@ -86,6 +90,11 @@ func TestAServiceATaskPublishesIsReachedThroughTheDaemon(t *testing.T) {
 			t.Fatalf("call %d: %d %s", i, status, body)
 		}
 	}
+	serviceAuth = "Bearer the-service-key"
+	if status, body := call(http.MethodGet, "/api/services/p/serve/8300/", admin, ""); status != http.StatusOK || body != `GET /   auth="Bearer the-service-key"` {
+		t.Fatalf("the service's own authorization: %d %s", status, body)
+	}
+	serviceAuth = ""
 	if status, _ := call(http.MethodGet, "/api/services/p/serve/8300/", "", ""); status != http.StatusUnauthorized {
 		t.Fatalf("without a token: %d", status)
 	}
