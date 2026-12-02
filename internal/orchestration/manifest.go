@@ -18,6 +18,7 @@ import (
 	"kairo/internal/envspec"
 	"kairo/internal/imageref"
 	"kairo/internal/instant"
+	"kairo/internal/store/selectors"
 )
 
 const (
@@ -193,7 +194,8 @@ type Execution struct {
 	// attempt can still run (its lease released), instead of being blocked
 	// (store/orchestration.go). Checkpointable only, not a gang. Absent from
 	// the JSON when false.
-	ContinueAfterLoss bool `toml:"continue_after_loss" json:"continue_after_loss,omitempty"`
+	ContinueAfterLoss bool     `toml:"continue_after_loss" json:"continue_after_loss,omitempty"`
+	Secrets           []string `toml:"secrets" json:"secrets,omitempty"`
 }
 
 // Gang is [tasks.execution.gang]: size, an optional rendezvous port, and
@@ -654,6 +656,14 @@ func normalizeExecution(value *Execution) error {
 		hosts[p.Host] = true
 	}
 	sort.Slice(value.Ports, func(i, j int) bool { return value.Ports[i].Host < value.Ports[j].Host })
+	secrets, err := selectors.NormalizeSecrets(value.Secrets)
+	if err != nil {
+		return err
+	}
+	value.Secrets = secrets
+	if len(secrets) > 0 && value.Gang != nil {
+		return errors.New("secrets are for a single execution, not a gang")
+	}
 	value.CWD = strings.TrimSpace(value.CWD)
 	if len(value.Argv) == 0 || strings.TrimSpace(value.Argv[0]) == "" || value.CWD == "" {
 		return errors.New("argv and cwd are required")
@@ -682,7 +692,6 @@ func normalizeExecution(value *Execution) error {
 		value.Executor.Labels = map[string]string{}
 	}
 	value.Executor.Node = strings.TrimSpace(value.Executor.Node)
-	var err error
 	if value.Exclusive, err = normalizeExclusive(value.Exclusive); err != nil {
 		return err
 	}

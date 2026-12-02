@@ -1280,6 +1280,7 @@ Kairo が渡した領域以外に Attempt が書き込んだ内容はインス�
 | `/kairo/src` | `KAIRO_SOURCE_DIR`、コードスナップショット（読み取り専用） |
 | `/kairo/stream-src` | stream の stage が動くスナップショット。本体と別のときだけ置きます（読み取り専用。stage の `KAIRO_SOURCE_DIR`） |
 | `/kairo/inputs/<name>` | `KAIRO_INPUT_<NAME>`（読み取り専用） |
+| `/kairo/secrets/<name>` | 宣言した秘密のディレクトリ（読み取り専用。下記 `secrets`） |
 | `/kairo/nvidia` | ノードの NVIDIA ドライバファイル群（GPU 利用時、読み取り専用。wslc では使わない） |
 | `/kairo/raw`, `/kairo/raw-requests` | stream の raw キャッシュの窓口（読み取り専用）と、wslc での依頼の置き場 |
 | `/kairo/run`, `/kairo/log`, `/kairo/bin` | init の spec と終了コード、ログ、バイナリ。`/kairo/run` はコンテナの root のもので（モード 0755）、Attempt のユーザーは書けません（その下の stream のディレクトリだけが Attempt のものです）。init は Attempt を起動する前に `PR_SET_NO_NEW_PRIVS` を立てるので、Attempt とその子は setuid のプログラム（`sudo` など）でコンテナの root になれません |
@@ -1296,6 +1297,12 @@ Kairo が渡した領域以外に Attempt が書き込んだ内容はインス�
   - ホスト側のポートはノードの資源です。同じホストのポートを公開する Execution は、同じノードでは同時に動きません。先の Execution の Lease が生きている間、後の Execution は待ちます（待機理由 `port_in_use`）。別のノードでよければ、そちらに置かれます。Kairo の外のプロセスが使っているポートは見ていないので、その場合はコンテナの起動が失敗します。
   - `kairo task show` の `ports:` に、公開先（`127.0.0.1:<host> -> <container>`）が出ます。
   - **デーモン経由で届ける**: どのノードで動いていても、`/api/services/<project>/<task>/<container>/<path>`（read トークンを Bearer で、Kairo の CA で検証）で届きます。デーモンは、その Task の走っている Attempt と公開先のポートを探し、1 分間・1 回だけ使える許可（`service_grants`、スキーマ 64）を作って、そのノードのエージェントの転送用エンドポイント（`pack_addr`、TLS）へ要求をそのまま（ストリーミングも）中継します。エージェントは許可をデーモンに確かめてから、トークンを外して `127.0.0.1:<host>` へ中継します。`kairo service url PROJECT TASK PORT` が URL を出し、`kairo service forward PROJECT TASK PORT [--listen ADDR]` がこのマシンの `127.0.0.1:PORT`（既定）で待ち受けて中継します（`127.0.0.1:<port>` に向けて作られたクライアントは、これでそのまま使えます）。サービスを使う側のマシンに Task を名指しで置いていたのは、ポートが loopback にしか届かなかったためです。
+- **秘密ファイルの受け渡し（`secrets`、暫定）**: API キーのような秘密を、ホストのディレクトリのままコンテナへ読み取り専用で渡します。
+  - Task には名前だけを書きます（`[tasks.execution]` の `secrets = ["kinf-router"]`。直接投入する Execution では `"secrets": ["kinf-router"]`）。名前は小文字・数字・`.`・`_`・`-` で、image が必要です。gang では使えません。
+  - 中身のありかはノードの agent 設定に書きます（`[secrets]` に `kinf-router = "/etc/kairo/secrets/kinf-router"`。絶対パスのディレクトリ）。その node の Incus executor は、持っている名前を属性 `secrets` として登録します。この属性は agent 設定からだけ作られ、executor のラベルには書けません。wslc はまだ対応していません。
+  - プランナーは、宣言したすべての名前を持つ executor にだけ置きます。どこにもない間は待ちます。
+  - 起動時、ディレクトリは `/kairo/secrets/<name>` に読み取り専用でマウントされます。ホスト側のディレクトリとその中身の所有者は、Attempt のユーザー（コンテナの uid 1000 にあたるホストの id）に変わります。モードは変えないので、0700・0400 にしておきます。
+  - Kairo が記録するのは名前だけです。中身は DB、ログ、コードスナップショット、イメージのどれにも入りません。
 - **現時点の制約**: 実行中コンテナの状態そのものを保持する機能はまだなく、処理の継続はジョブ自身のチェックポイントから再開します。
 
 ### データストア

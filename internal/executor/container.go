@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"kairo/internal/store"
+	"kairo/internal/store/selectors"
 )
 
 // Containers (README: Containers). Every executor runs every attempt in a
@@ -74,6 +75,7 @@ const (
 	// containerStreamSource is where the snapshot of a stream's stages is
 	// when it is not the program's (containerSpec.StreamCWD).
 	containerStreamSource = containerRoot + "/stream-src"
+	containerSecrets      = containerRoot + "/secrets"
 	// containerShm is the size of the container's /dev/shm (a tmpfs: what
 	// is written there is memory; PyTorch's data loader workers share
 	// batches through it).
@@ -187,6 +189,7 @@ type containerMount struct {
 	Source   string `json:"source"`
 	Path     string `json:"path"`
 	ReadOnly bool   `json:"read_only,omitempty"`
+	Secret   bool   `json:"secret,omitempty"`
 }
 
 // containerUID and containerGID are the ordinary user every attempt runs as
@@ -471,6 +474,11 @@ func (e *Local) containerCommand(launch *store.Launch, opts containerOptions) (*
 		spec.Mounts = append(spec.Mounts, containerMount{Source: in.Path, Path: p, ReadOnly: true})
 		paths[in.Path] = p
 	}
+	secrets, err := secretMounts(e.Secrets, launch.Execution.ExecutorSelector, e.NodeID)
+	if err != nil {
+		return nil, err
+	}
+	spec.Mounts = append(spec.Mounts, secrets...)
 	spec.CWD = launch.CWD
 	if launch.Source != nil {
 		src, err := e.storeWork().ensureSource(context.Background(), launch.Source)
@@ -746,4 +754,16 @@ func incusUsage(out []byte) (usageSample, error) {
 		u.cpuNanos = &cpu
 	}
 	return u, nil
+}
+
+func secretMounts(held map[string]string, selector json.RawMessage, node string) ([]containerMount, error) {
+	var mounts []containerMount
+	for _, name := range selectors.Secrets(selector) {
+		dir, ok := held[name]
+		if !ok {
+			return nil, fmt.Errorf("secret %s is not on node %s (the agent's [secrets])", name, node)
+		}
+		mounts = append(mounts, containerMount{Source: dir, Path: containerSecrets + "/" + name, ReadOnly: true, Secret: true})
+	}
+	return mounts, nil
 }

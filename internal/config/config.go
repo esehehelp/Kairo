@@ -9,11 +9,14 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/BurntSushi/toml"
+
+	"kairo/internal/store/selectors"
 )
 
 type Config struct {
@@ -326,6 +329,9 @@ func (e Executor) Attributes() (map[string]string, error) {
 	if _, ok := e.Labels["runtime"]; ok {
 		return nil, fmt.Errorf("executor %s: label runtime is set by its kind, not declared", e.ID)
 	}
+	if _, ok := e.Labels[selectors.SecretsAttribute]; ok {
+		return nil, fmt.Errorf("executor %s: label %s is set from the agent's [secrets], not declared", e.ID, selectors.SecretsAttribute)
+	}
 	if containerKinds[e.Kind] != "" {
 		out["runtime"] = e.Kind
 	}
@@ -534,7 +540,32 @@ type Agent struct {
 	// same host takes another (executor.ContainerPrefix).
 	ContainerPrefix string `toml:"container_prefix"`
 	// Fabric puts this node on the fabric (issue #47).
-	Fabric AgentFabric `toml:"fabric"`
+	Fabric  AgentFabric       `toml:"fabric"`
+	Secrets map[string]string `toml:"secrets"`
+}
+
+func (a Agent) SecretNames() string {
+	names := slices.Sorted(maps.Keys(a.Secrets))
+	return strings.Join(names, ",")
+}
+
+func checkSecrets(secrets map[string]string) error {
+	for name, dir := range secrets {
+		if !selectors.ValidSecretName(name) {
+			return fmt.Errorf("secrets.%s: a secret's name is lowercase letters, digits, '.', '_' or '-', a letter or digit first", name)
+		}
+		if !filepath.IsAbs(dir) {
+			return fmt.Errorf("secrets.%s: %q is no absolute path", name, dir)
+		}
+		st, err := os.Stat(dir)
+		if err != nil {
+			return fmt.Errorf("secrets.%s: %w", name, err)
+		}
+		if !st.IsDir() {
+			return fmt.Errorf("secrets.%s: %s is no directory (a secret is a directory of files)", name, dir)
+		}
+	}
+	return nil
 }
 
 // OwnerUse is an agent's [owner_use]: on unless disabled; a threshold left
@@ -664,6 +695,9 @@ func LoadAgent(path string) (Agent, error) {
 		return a, errors.New("at least one executor is required")
 	}
 	if err := checkExecutors(a.Executors); err != nil {
+		return a, err
+	}
+	if err := checkSecrets(a.Secrets); err != nil {
 		return a, err
 	}
 	if err := a.Bench.refuse(); err != nil {

@@ -8,6 +8,9 @@ package selectors
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
+	"slices"
+	"strings"
 )
 
 // ContainerRuntimeAttribute is the executor attribute naming the container
@@ -25,6 +28,7 @@ func Matches(selectorJSON, nodeID, executorJSON string) bool {
 		Labels    map[string]string `json:"labels"`
 		Node      string            `json:"node"`
 		Container bool              `json:"container"`
+		Secrets   []string          `json:"secrets"`
 	}
 	var attributes map[string]any
 	if json.Unmarshal([]byte(selectorJSON), &selector) != nil || json.Unmarshal([]byte(executorJSON), &attributes) != nil {
@@ -42,7 +46,42 @@ func Matches(selectorJSON, nodeID, executorJSON string) bool {
 			return false
 		}
 	}
+	held, _ := attributes[SecretsAttribute].(string)
+	for _, name := range selector.Secrets {
+		if !slices.Contains(strings.Split(held, ","), name) {
+			return false
+		}
+	}
 	return true
+}
+
+const SecretsAttribute = "secrets"
+
+var secretName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
+
+func ValidSecretName(name string) bool { return secretName.MatchString(name) }
+
+func Secrets(selector json.RawMessage) []string {
+	var sel struct {
+		Secrets []string `json:"secrets"`
+	}
+	_ = json.Unmarshal(selector, &sel)
+	return sel.Secrets
+}
+
+func NormalizeSecrets(names []string) ([]string, error) {
+	var out []string
+	for _, name := range names {
+		name = strings.TrimSpace(name)
+		if !ValidSecretName(name) {
+			return nil, fmt.Errorf("secret %q: lowercase letters, digits, '.', '_' or '-', a letter or digit first, at most 63", name)
+		}
+		if !slices.Contains(out, name) {
+			out = append(out, name)
+		}
+	}
+	slices.Sort(out)
+	return out, nil
 }
 
 // Node is the node an executor selector names ("" for none).

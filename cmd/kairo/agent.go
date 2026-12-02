@@ -23,6 +23,7 @@ import (
 	"kairo/internal/fabric"
 	"kairo/internal/provider"
 	"kairo/internal/store"
+	"kairo/internal/store/selectors"
 	"kairo/internal/tlsutil"
 )
 
@@ -182,6 +183,9 @@ func agentCommand(args []string) error {
 				labels["pack_addr"] = packAddr
 			}
 		}
+		if e.Kind == config.KindIncus && len(cfg.Secrets) > 0 {
+			labels[selectors.SecretsAttribute] = cfg.SecretNames()
+		}
 		attrs, _ := json.Marshal(labels)
 		executors = append(executors, store.Executor{ID: e.ID, NodeID: cfg.Node.ID, Kind: e.Kind, Attributes: attrs, Enabled: e.Enabled == nil || *e.Enabled})
 	}
@@ -269,6 +273,9 @@ func agentCommand(args []string) error {
 		if fab != nil && fab.Routing {
 			// a gang member's container is on its generation's segment
 			exec.Segments = fab.EnsureSegment
+		}
+		if configured.Kind == config.KindIncus {
+			exec.Secrets = cfg.Secrets
 		}
 		// the daemon's API at a fabric address: containers reach it through
 		// their host (one bridged onto the LAN has no route into the fabric)

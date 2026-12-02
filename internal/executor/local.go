@@ -58,6 +58,7 @@ type Local struct {
 	// LAN has no route into the fabric), at the same address, so its URL and
 	// TLS name stay. "" for none.
 	APIProxy string
+	Secrets  map[string]string
 
 	// Attempt logs (logspace.go): the free space the log directory's
 	// filesystem must have for a launch (zero: DefaultMinLogFreeBytes), how

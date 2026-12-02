@@ -17,6 +17,7 @@ import (
 	"kairo/internal/imageref"
 	"kairo/internal/instant"
 	"kairo/internal/orchestration"
+	"kairo/internal/store/selectors"
 )
 
 func normalizeExecutionSpec(spec ExecutionSpec) (ExecutionSpec, []byte, string, error) {
@@ -60,6 +61,7 @@ func normalizeExecutionSpec(spec ExecutionSpec) (ExecutionSpec, []byte, string, 
 	// and only it does (selectorMatches): the selector says which, from the
 	// image, never from the caller.
 	delete(selector, "container")
+	delete(selector, selectors.SecretsAttribute)
 	if spec.Image = strings.TrimSpace(spec.Image); spec.Image != "" {
 		ref, err := imageref.ParsePinned(spec.Image)
 		if err != nil {
@@ -67,6 +69,18 @@ func normalizeExecutionSpec(spec ExecutionSpec) (ExecutionSpec, []byte, string, 
 		}
 		spec.Image = ref.Pinned()
 		selector["container"] = true
+	}
+	if spec.Secrets, err = selectors.NormalizeSecrets(spec.Secrets); err != nil {
+		return ExecutionSpec{}, nil, "", err
+	}
+	if len(spec.Secrets) > 0 {
+		if spec.Image == "" {
+			return ExecutionSpec{}, nil, "", errors.New("secrets are mounted into a container: give the execution an image")
+		}
+		if spec.Gang != nil {
+			return ExecutionSpec{}, nil, "", errors.New("secrets are for a single execution, not a gang")
+		}
+		selector[selectors.SecretsAttribute] = spec.Secrets
 	}
 	canonicalSelector, err := json.Marshal(selector)
 	if err != nil {
@@ -99,6 +113,7 @@ func normalizeExecutionSpec(spec ExecutionSpec) (ExecutionSpec, []byte, string, 
 				return ExecutionSpec{}, nil, "", err
 			}
 			delete(selector, "container")
+			delete(selector, selectors.SecretsAttribute)
 			if spec.Image != "" {
 				selector["container"] = true
 			}
@@ -163,7 +178,8 @@ func normalizeExecutionSpec(spec ExecutionSpec) (ExecutionSpec, []byte, string, 
 		InputCheckpoint      string                     `json:",omitempty"`
 		StreamSnapshot       string                     `json:",omitempty"`
 		Persistent           bool                       `json:",omitempty"`
-	}{spec.Scope, spec.Argv, spec.CWD, spec.ExecutorSelector, spec.Checkpointable, spec.Preemptible, spec.InputContinuationRef, spec.Exclusive, spec.Capacity, spec.Gang, spec.Env, spec.ScratchTmpdir, spec.Ports, spec.NotBefore, spec.StartBy, spec.FinishBy, spec.Inputs, spec.Confine, spec.Store, spec.Regenerable, spec.SourceSnapshot, spec.Image, spec.Streams, spec.InputCheckpointCommand, spec.StreamSnapshot, spec.Persistent}
+		Secrets              []string                   `json:",omitempty"`
+	}{spec.Scope, spec.Argv, spec.CWD, spec.ExecutorSelector, spec.Checkpointable, spec.Preemptible, spec.InputContinuationRef, spec.Exclusive, spec.Capacity, spec.Gang, spec.Env, spec.ScratchTmpdir, spec.Ports, spec.NotBefore, spec.StartBy, spec.FinishBy, spec.Inputs, spec.Confine, spec.Store, spec.Regenerable, spec.SourceSnapshot, spec.Image, spec.Streams, spec.InputCheckpointCommand, spec.StreamSnapshot, spec.Persistent, spec.Secrets}
 	normalized, err := json.Marshal(digestValue)
 	if err != nil {
 		return ExecutionSpec{}, nil, "", err

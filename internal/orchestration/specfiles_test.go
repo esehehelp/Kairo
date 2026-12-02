@@ -106,3 +106,24 @@ func TestPortsOfATask(t *testing.T) {
 		t.Fatalf("a task with no ports names them: %s", body)
 	}
 }
+
+func TestSecretsOfATask(t *testing.T) {
+	base := "schema_version = 1\n[project]\nname = \"p\"\n[[tasks]]\nname = \"svc\"\nqueue = \"q\"\npolicy = \"RunToCompletion@v1\"\ndepends_on = []\n[tasks.execution]\nschema_version = 2\nargv = [\"serve\"]\ncwd = \"/w\"\n"
+	v, err := Parse([]byte(base + "secrets = [\"zeta\", \"alpha\", \"zeta\"]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v.Manifest.Tasks[0].Execution.Secrets; len(got) != 2 || got[0] != "alpha" || got[1] != "zeta" {
+		t.Fatalf("secrets %v", got)
+	}
+	if _, err := Parse([]byte(base + "secrets = [\"../etc\"]\n")); err == nil {
+		t.Fatal("a bad secret name accepted")
+	}
+	none, err := Parse([]byte(base))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body, _ := json.Marshal(none.Manifest.Tasks[0]); strings.Contains(string(body), "secrets") {
+		t.Fatalf("a task with no secrets names them: %s", body)
+	}
+}

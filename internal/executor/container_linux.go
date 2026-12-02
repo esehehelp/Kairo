@@ -200,12 +200,25 @@ func runInstance(ctx context.Context, spec containerSpec, logf func(string, ...a
 		return shimNotStarted, err
 	}
 	made()
+	for _, m := range spec.Mounts {
+		if m.Secret && nested {
+			if err := chownTree(m.Source, toAttemptUserHere); err != nil {
+				return shimNotStarted, fmt.Errorf("hand secret %s to the container: %w", m.Path, err)
+			}
+		}
+	}
 	if !nested {
 		ids, err := instanceIDMap(ctx, spec.Instance)
 		if err != nil {
 			return shimNotStarted, err
 		}
 		for _, m := range spec.Mounts {
+			if m.Secret {
+				if err := chownTree(m.Source, ids.toAttemptUser); err != nil {
+					return shimNotStarted, fmt.Errorf("hand secret %s to the container: %w", m.Path, err)
+				}
+				continue
+			}
 			if !m.ReadOnly {
 				// /kairo/run is the init's (the container's root), the rest
 				// the attempt's user's

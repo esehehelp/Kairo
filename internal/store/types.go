@@ -135,7 +135,8 @@ type ExecutionSpec struct {
 	// its checkpoint was made in (task rerun --from-checkpoint --source)
 	// runs its stages where the checkpoint's ran, as they are part of where
 	// its streams stand. Left out of the digest when empty.
-	StreamSnapshot string `json:"stream_snapshot,omitempty"`
+	StreamSnapshot string   `json:"stream_snapshot,omitempty"`
+	Secrets        []string `json:"secrets,omitempty"`
 }
 
 // GangSpec describes a multi-node execution. Every rank asks for the

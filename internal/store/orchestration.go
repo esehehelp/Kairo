@@ -870,6 +870,7 @@ func taskExecutionSpec(scope ScopePath, template orchestration.Execution, client
 		NotBefore:            string(template.NotBefore),
 		FinishBy:             string(template.FinishBy),
 		Streams:              template.StreamDecls,
+		Secrets:              template.Secrets,
 	}
 	// what each stream's loader holds is the task's too
 	ram, err := template.RAMWithStreams()
