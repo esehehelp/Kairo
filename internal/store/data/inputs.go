@@ -375,6 +375,42 @@ func InputsNodesTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store
 	return out, nil
 }
 
+type InputCost struct {
+	Nodes   map[string]bool
+	Bytes   int64
+	Movable bool
+}
+
+func InputCostsTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, projectScopeID, inputsJSON string) ([]InputCost, bool, error) {
+	inputs, err := decodeInputs(inputsJSON)
+	if err != nil || len(inputs) == 0 {
+		return nil, false, nil
+	}
+	out := make([]InputCost, 0, len(inputs))
+	for _, in := range inputs {
+		src, err := InputSourceTx(ctx, q, declared, projectScopeID, in)
+		if err != nil {
+			return nil, false, err
+		}
+		if src.problem != "" {
+			return nil, false, nil
+		}
+		c := InputCost{Nodes: map[string]bool{}, Movable: src.objectID != "" && (src.packed || src.temporal && len(src.Places) > 0)}
+		for _, p := range src.Places {
+			c.Nodes[p.node] = true
+		}
+		if src.objectID != "" {
+			var bytes sql.NullInt64
+			if err := q.QueryRowContext(ctx, `SELECT COALESCE(content_bytes,pack_bytes) FROM data_objects WHERE id=$1`, src.objectID).Scan(&bytes); err != nil {
+				return nil, false, err
+			}
+			c.Bytes = bytes.Int64
+		}
+		out = append(out, c)
+	}
+	return out, true, nil
+}
+
 // InputsWaitTx says why an execution with inputs is not admitted yet (""
 // when it may be): an input that cannot be had at all, or one not on the
 // node it is planned onto (yet: those that are packed objects are brought

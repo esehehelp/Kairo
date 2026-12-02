@@ -137,6 +137,7 @@ type ExecutionSpec struct {
 	// its streams stand. Left out of the digest when empty.
 	StreamSnapshot string   `json:"stream_snapshot,omitempty"`
 	Secrets        []string `json:"secrets,omitempty"`
+	NodeFromInputs bool     `json:"node_from_inputs,omitempty"`
 }
 
 // GangSpec describes a multi-node execution. Every rank asks for the

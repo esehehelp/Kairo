@@ -111,6 +111,7 @@ func pinInputNodeTx(ctx context.Context, q queryer, project string, spec *Execut
 		return err
 	}
 	spec.ExecutorSelector = body
+	spec.NodeFromInputs = true
 	return nil
 }
 
@@ -119,12 +120,14 @@ func pinInputNodeTx(ctx context.Context, q queryer, project string, spec *Execut
 // 0's, which is not planned onto them: they are not waited for.
 func loadInputsWaits(ctx context.Context, tx *sql.Tx, candidates []*planCandidate, ids []string) error {
 	inputs := map[string]string{}
-	err := eachRow(ctx, tx, `SELECT id,inputs_json FROM execution_requests WHERE id=ANY($1::text[]) AND inputs_json IS NOT NULL`, []any{ids}, func(rows *sql.Rows) error {
+	fromInputs := map[string]bool{}
+	err := eachRow(ctx, tx, `SELECT id,inputs_json,node_from_inputs FROM execution_requests WHERE id=ANY($1::text[]) AND inputs_json IS NOT NULL`, []any{ids}, func(rows *sql.Rows) error {
 		var id, body string
-		if err := rows.Scan(&id, &body); err != nil {
+		var chosen bool
+		if err := rows.Scan(&id, &body, &chosen); err != nil {
 			return err
 		}
-		inputs[id] = body
+		inputs[id], fromInputs[id] = body, chosen
 		return nil
 	})
 	if err != nil || len(inputs) == 0 {
@@ -141,6 +144,11 @@ func loadInputsWaits(ctx context.Context, tx *sql.Tx, candidates []*planCandidat
 		}
 		if c.inputsWait, err = data.InputsWaitTx(ctx, tx, declared, c.execution.ProjectScopeID, c.selectorJSON, body); err != nil {
 			return err
+		}
+		if fromInputs[c.execution.ID] {
+			if c.inputCosts, c.nodeFromInputs, err = data.InputCostsTx(ctx, tx, declared, c.execution.ProjectScopeID, body); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

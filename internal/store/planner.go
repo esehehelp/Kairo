@@ -225,6 +225,9 @@ type planCandidate struct {
 	// output: where its run's output directory is, and its landing
 	// (outputhome.go); nil when it has neither.
 	output *candidateOutput
+
+	nodeFromInputs bool
+	inputCosts     []data.InputCost
 }
 
 type planModel struct {
@@ -1191,7 +1194,8 @@ type planPlacement struct {
 	wait     planWait
 	victims  []*planLease
 	// move: its run's output directory is to be moved first (outputhome.go)
-	move *planMove
+	move   *planMove
+	replan *inputsReplan
 }
 
 type planner struct {
@@ -1403,6 +1407,9 @@ func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 	// Where its run's output directory is (outputhome.go): it waits for it,
 	// has it moved, or goes where it is.
 	if placement, done := p.planOutput(c, ranks, options); done {
+		return placement, time.Time{}
+	}
+	if placement, done := p.planInputsNode(c, ranks); done {
 		return placement, time.Time{}
 	}
 	if c.inputsWait != "" {

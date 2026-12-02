@@ -186,6 +186,11 @@ func (s *Store) ReserveNext(ctx context.Context, executorID string) (*Reservatio
 				placement.wait = planWait{reason: "output_elsewhere", node: mv.home.NodeID, message: "its run's output directory is on " + mv.home.NodeID + "; " + mv.to + " has no volatile store to bring it to"}
 			}
 			waits[c.execution.ID] = placement.wait
+		case placement.replan != nil:
+			if _, err := replanInputsNodeTx(ctx, tx, c, placement.replan); err != nil {
+				return false, err
+			}
+			waits[c.execution.ID] = placement.wait
 		case len(placement.slots) == 0:
 			waits[c.execution.ID] = placement.wait
 		case c.gangID != "":

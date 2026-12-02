@@ -1,0 +1,194 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"kairo/internal/machine"
+	"kairo/internal/store/data"
+	"kairo/internal/store/selectors"
+)
+
+func inputsFixture(t *testing.T) *Store {
+	t.Helper()
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	ctx := context.Background()
+	if err := store.UpsertExecutor(ctx, Executor{ID: "executor", NodeID: "node", Kind: "local", Attributes: json.RawMessage(`{"environment":"wsl2","maker":"yes","pack_addr":"192.0.2.1:7475"}`), Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertNode(ctx, Node{ID: "node2", Name: "node2", OS: "linux", Architecture: "amd64", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertExecutor(ctx, Executor{ID: "exec2", NodeID: "node2", Kind: "local", Attributes: json.RawMessage(`{"environment":"wsl2","pack_addr":"192.0.2.2:7475"}`), Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	addTestDisk(t, store, "node", "D:")
+	addTestDisk(t, store, "node2", "/")
+	applyInputsMachines(t, store, false)
+	if _, err := store.ApplyProject(ctx, projectSpec(t, `schema_version = 1
+[project]
+name = "chain"
+[[tasks]]
+name = "make"
+queue = "q"
+depends_on = []
+policy = "RunToCompletion@v1"
+[tasks.execution]
+schema_version = 2
+argv = ["python", "make.py"]
+cwd = "/work"
+[tasks.execution.executor]
+labels = { environment = "wsl2", maker = "yes" }
+[[tasks]]
+name = "train"
+queue = "q"
+depends_on = ["make"]
+policy = "RunToCompletion@v1"
+[tasks.execution]
+schema_version = 2
+argv = ["python", "train.py"]
+cwd = "/work"
+[tasks.execution.executor]
+labels = { environment = "wsl2" }
+[[tasks.execution.exclusive]]
+kind = "gpu"
+count = 1
+[[tasks.execution.inputs]]
+name = "corpus"
+task = "make"
+`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReconcileProjectTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
+func applyInputsMachines(t *testing.T, store *Store, node2GPU bool) {
+	t.Helper()
+	spec := storesSpec(
+		machine.Store{ID: "a-scratch", Class: machine.StoreVolatile, Node: "node", Root: "D:/kairo", Filesystem: "D:"},
+		machine.Store{ID: "b-scratch", Class: machine.StoreVolatile, Node: "node2", Root: "/srv/kairo-store", Filesystem: "/"},
+		machine.Store{ID: "e-durable", Class: machine.StoreDurable, Node: "node", Root: "D:/kairo-durable", Filesystem: "D:"},
+	)
+	node2 := machine.Node{ID: "node2"}
+	if node2GPU {
+		node2.GPUs = []string{"GPU-1"}
+	}
+	spec.Nodes = append(spec.Nodes, node2)
+	if _, err := store.ApplyMachines(context.Background(), spec, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAnExecutionPlannedWhereItsInputsAreGoesWhereItEndsSooner(t *testing.T) {
+	store := inputsFixture(t)
+	ctx := context.Background()
+	make := reserveOn(t, store, "executor")
+	if make == nil {
+		t.Fatal("make not placed on node")
+	}
+	if err := store.RecordRunOutput(ctx, data.RunOutput{AttemptID: make.Attempt.ID, LeaseID: make.Lease.ID, Epoch: make.Lease.CoordinationEpoch, RunID: make.RunID,
+		StoreID: "a-scratch", ExecutorID: "executor", Root: "D:/kairo", Path: "D:/kairo/outputs/" + make.RunID}); err != nil {
+		t.Fatal(err)
+	}
+	hog := schedulerExecutionSpec("hog")
+	hog.Scope = ScopePath{Project: "hogs", Queue: "q", Task: "hog"}
+	hogExecution, _, err := store.SubmitExecution(ctx, hog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held := reserveOn(t, store, "executor"); held == nil || held.Execution.ID != hogExecution.ID {
+		t.Fatalf("hog not placed on node: %+v", held)
+	}
+	epoch := make.Lease.CoordinationEpoch
+	if err := store.ActivateLaunch(ctx, make.Attempt.ID, make.Lease.ID, epoch, make.AuthorizationToken, 100, "launcher:100"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RecordTerminal(ctx, make.Attempt.ID, make.Lease.ID, epoch, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.FinalizeQuiescence(ctx, make.Attempt.ID, make.Lease.ID, epoch); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReconcileProjectTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	orders, err := store.PacksToMake(ctx, "executor")
+	if err != nil || len(orders) != 1 || orders[0].SourceID != make.RunID {
+		t.Fatalf("pack orders %+v %v", orders, err)
+	}
+	objectID := orders[0].ObjectID
+	sha := strings.Repeat("ab", 32)
+	if err := store.RecordPack(ctx, data.PackMade{ObjectID: objectID, ExecutorID: "executor", PackPath: "D:/kairo/packs/" + objectID + ".tar.zst",
+		ManifestPath: "D:/kairo/packs/" + objectID + ".tar.zst.files.tsv", PackBytes: 100, ContentBytes: 900, Files: 3, PackSHA256: sha, ManifestSHA256: sha}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`INSERT INTO object_copies(object_id,store_id,executor_id,root,month,state,path,manifest_path,created_at,updated_at,verified_at)
+		VALUES($1,'e-durable','executor','D:/kairo-durable','202611','verified','D:/kairo-durable/objects/202611/x.tar.zst','D:/kairo-durable/objects/202611/x.tar.zst.files.tsv',$2,$2,$2)`, objectID, now()); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := store.ReconcileProjectTasks(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lifecycle := "durable"
+	var train, selector string
+	var fromInputs bool
+	if err := store.db.QueryRow(`SELECT e.id,e.executor_selector_json,e.node_from_inputs FROM execution_requests e JOIN orchestration_tasks t ON t.task_scope_id=e.task_scope_id WHERE t.name='train'`).Scan(&train, &selector, &fromInputs); err != nil {
+		t.Fatal(err)
+	}
+	if selectors.Node(selector) != "node" || !fromInputs {
+		t.Fatalf("train planned onto %q (from its inputs: %v), not where its input is", selectors.Node(selector), fromInputs)
+	}
+	if got := reserveOn(t, store, "executor"); got != nil {
+		t.Fatalf("placed on node, whose GPU hog holds: %s", got.Execution.ID)
+	}
+	if reason, _ := waitOf(t, store, train); reason == "replanned" {
+		t.Fatal("moved with nowhere else to go")
+	}
+
+	if err := store.UpsertProvider(ctx, "gpu-provider-2", "node2", "nvidia", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertResourceInstance(ctx, ResourceInstance{ID: "gpu-1", NodeID: "node2", ProviderID: "gpu-provider-2", Kind: "gpu", StableIdentity: "GPU-1", Binding: json.RawMessage(`{"index":0}`), AdminState: "enabled"}); err != nil {
+		t.Fatal(err)
+	}
+	applyInputsMachines(t, store, true)
+	observeGPU(t, store, "gpu-1")
+	if got := reserveOn(t, store, "exec2"); got != nil {
+		t.Fatalf("launched on node2 before its input is there: %s", got.Execution.ID)
+	}
+	if err := store.db.QueryRow(`SELECT executor_selector_json FROM execution_requests WHERE id=$1`, train).Scan(&selector); err != nil || selectors.Node(selector) != "node2" {
+		t.Fatalf("train not planned again onto node2: %s %v", selector, err)
+	}
+	if reason, detail := waitOf(t, store, train); reason != "replanned" || !strings.Contains(detail, "from node onto node2") {
+		t.Fatalf("wait %s %s", reason, detail)
+	}
+	var estimate string
+	if err := store.db.QueryRow(`SELECT payload_json FROM coordination_events WHERE event_type='execution_replanned' AND aggregate_id=$1`, train).Scan(&estimate); err != nil || !strings.Contains(estimate, `"to":"node2"`) || !strings.Contains(estimate, `"from":"node"`) {
+		t.Fatalf("event %s %v", estimate, err)
+	}
+
+	if got := reserveOn(t, store, "exec2"); got != nil {
+		t.Fatalf("launched on node2 before its input is there: %s", got.Execution.ID)
+	}
+	if reason, detail := waitOf(t, store, train); reason != "inputs_not_ready" || !strings.Contains(detail, "node2") {
+		t.Fatalf("wait after the move %s %s", reason, detail)
+	}
+	if err := store.db.QueryRow(`SELECT executor_selector_json FROM execution_requests WHERE id=$1`, train).Scan(&selector); err != nil || selectors.Node(selector) != "node2" {
+		t.Fatalf("train moved again: %s %v", selector, err)
+	}
+	if err := store.OrderInputFetches(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fetches, err := store.FetchesToMake(ctx, "exec2")
+	if err != nil || len(fetches) != 1 || fetches[0].ObjectID != objectID || fetches[0].StoreID != "b-scratch" {
+		t.Fatalf("its input (%s, %s) not brought to node2: %+v %v", objectID, lifecycle, fetches, err)
+	}
+}
