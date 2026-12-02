@@ -332,6 +332,7 @@ func sameAsReadNow(stored, digest string) ([]byte, bool, error) {
 		return nil, false, nil
 	}
 	task.Execution.Priority = nil
+	task.Execution = orchestration.Unplaced(task.Execution)
 	body, err := json.Marshal(task)
 	if err != nil {
 		return nil, false, err

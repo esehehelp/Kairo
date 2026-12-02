@@ -983,6 +983,54 @@ func DiskFields(prefix string, disks []DiskRequest) []string {
 	return out
 }
 
+func Unplaced(e Execution) Execution {
+	e.Executor = ExecutorSelector{Labels: map[string]string{}}
+	e.Store = ""
+	e.Exclusive = unplacedExclusive(e.Exclusive)
+	e.Capacity.Disks = unplacedDisks(e.Capacity.Disks)
+	if e.Gang != nil {
+		gang := *e.Gang
+		gang.Ranks = append([]GangRank(nil), gang.Ranks...)
+		for i := range gang.Ranks {
+			r := &gang.Ranks[i]
+			r.Executor = nil
+			if r.Exclusive != nil {
+				exclusive := unplacedExclusive(*r.Exclusive)
+				r.Exclusive = &exclusive
+			}
+			if r.Capacity != nil {
+				capacity := *r.Capacity
+				capacity.Disks = unplacedDisks(capacity.Disks)
+				r.Capacity = &capacity
+			}
+		}
+		e.Gang = &gang
+	}
+	return e
+}
+
+func unplacedExclusive(requests []ExclusiveRequest) []ExclusiveRequest {
+	if requests == nil {
+		return nil
+	}
+	out := append([]ExclusiveRequest(nil), requests...)
+	for i := range out {
+		out[i].Device = ""
+	}
+	return out
+}
+
+func unplacedDisks(disks []DiskRequest) []DiskRequest {
+	if disks == nil {
+		return nil
+	}
+	out := append([]DiskRequest(nil), disks...)
+	for i := range out {
+		out[i].Filesystem = ""
+	}
+	return out
+}
+
 func PlacementRefused(fields []string) error {
 	if len(fields) == 0 {
 		return nil
