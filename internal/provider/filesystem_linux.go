@@ -41,6 +41,9 @@ func (p *Filesystem) Observe(context.Context) (Snapshot, error) {
 	mounts, mountsErr := mountPoints()
 	var failed error
 	for _, filesystem := range p.Filesystems {
+		resourceID := p.NodeID + "-disk-" + filesystem
+		binding, _ := json.Marshal(map[string]string{"filesystem": filesystem})
+		snap.Resources = append(snap.Resources, store.ResourceInstance{ID: resourceID, NodeID: p.NodeID, ProviderID: p.ProviderID, Kind: "disk", StableIdentity: filesystem, Binding: binding, Attributes: json.RawMessage(`{}`), AdminState: "enabled"})
 		if mountsErr == nil && !mounts[filepath.Clean(filesystem)] {
 			continue
 		}
@@ -49,9 +52,6 @@ func (p *Filesystem) Observe(context.Context) (Snapshot, error) {
 			failed = err
 			continue
 		}
-		resourceID := p.NodeID + "-disk-" + filesystem
-		binding, _ := json.Marshal(map[string]string{"filesystem": filesystem})
-		snap.Resources = append(snap.Resources, store.ResourceInstance{ID: resourceID, NodeID: p.NodeID, ProviderID: p.ProviderID, Kind: "disk", StableIdentity: filesystem, Binding: binding, Attributes: json.RawMessage(`{}`), AdminState: "enabled"})
 		totalI := int64(st.Blocks) * int64(st.Bsize)
 		freeI := int64(st.Bavail) * int64(st.Bsize)
 		// the disks it is on: their temperature (the hottest's), and their
@@ -63,7 +63,7 @@ func (p *Filesystem) Observe(context.Context) (Snapshot, error) {
 		}
 		snap.Observations = append(snap.Observations, store.Observation{ResourceID: resourceID, ObservedAt: t.Format(time.RFC3339Nano), ValidUntil: t.Add(ttl).Format(time.RFC3339Nano), TotalBytes: &totalI, FreeBytes: &freeI, TemperatureC: hottest(disks), Evidence: evidence})
 	}
-	if len(snap.Resources) == 0 && failed != nil {
+	if len(snap.Observations) == 0 && failed != nil {
 		return Snapshot{}, failed
 	}
 	return snap, nil

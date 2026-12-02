@@ -340,6 +340,8 @@ Task の入力（`task`・`data`・`object`）は同じ project の中しか読�
 
 無効になったノード（retire したもの、置き換えたもの）のリソースは、最後に観測された古い値しかないため表に出さず、何件を出さなかったかを 1 行で示します（`--all` で出します。JSON では `node_disabled`）。
 
+ディスクは、エージェントの filesystem Provider の設定（`filesystems`）にあるものだけが報告されます。設定にあってマウントされていないもの（読めないもの）は、リソースとしては報告され続けますが観測値は付かないので、`stale` になって目に見えます。設定から外したディスクは報告されなくなり、次の報告で状態が `retired` になります（イベント `resource_retired`。稼働中の Lease が予約しているあいだは外しません）。`retired` のディスクは配置・ストアの宣言・ベンチの対象から外れ、`GET /api/resources` にも出ません（`--all`、API では `?retired=1` で出します）。再び報告されれば `enabled` に戻ります（イベント `resource_returned`）。2026-11-29 に durable から外した pve0・pve1 の `/srv/_kairo-durable` が、ディスクがなくなったあとも 3 日間 `stale` として残っていたため、この扱いにしました。
+
 表に続けて、根拠（evidence）付きの外部占有（`external_claim`）と、報告されているもののノードに宣言されていない GPU が表示されます（どちらも、無効になったノードのものは `--all` のときだけ）。外部占有の `since` は現在の占有エピソードが最初に観測された時刻であり、一度解消されてから再び発生した場合は新しい時刻からカウントし直されます。
 
 `--json` を指定すると、代わりに `GET /api/resources` のレスポンスがそのまま出力されます。JSON 内の各リソースには `total_bytes`、`free_bytes`、`utilization`、`temperature_c`、`hot_since`、`reserved`、`holders`、および `device`（最新サンプル）も含まれます。なお、`kairo doctor` の末尾にも同じ表が出力されます。

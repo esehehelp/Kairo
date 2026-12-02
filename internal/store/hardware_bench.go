@@ -777,7 +777,7 @@ func planBenchRunTx(ctx context.Context, tx *sql.Tx, req BenchRequest) (BenchRun
 		filesystem := strings.TrimPrefix(req.DeviceID, BenchDiskPrefix)
 		nodes, configs, err = candidates(func(nodeID string, _ NodeBench) (bool, error) {
 			var registered int
-			err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM resource_instances WHERE node_id=$1 AND kind='disk' AND stable_identity=$2`, nodeID, filesystem).Scan(&registered)
+			err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM resource_instances WHERE node_id=$1 AND kind='disk' AND admin_state<>'retired' AND stable_identity=$2`, nodeID, filesystem).Scan(&registered)
 			return registered != 0, err
 		})
 		if err != nil {

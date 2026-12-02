@@ -81,12 +81,12 @@ func CheckStoresTx(ctx context.Context, tx *sql.Tx, stores []machine.Store) erro
 			}
 		}
 		var found int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM resource_instances WHERE node_id=$1 AND kind='disk' AND stable_identity=$2`, store.Node, store.Filesystem).Scan(&found); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM resource_instances WHERE node_id=$1 AND kind='disk' AND admin_state<>'retired' AND stable_identity=$2`, store.Node, store.Filesystem).Scan(&found); err != nil {
 			return err
 		}
 		if found == 0 {
 			var disks []string
-			rows, err := tx.QueryContext(ctx, `SELECT stable_identity FROM resource_instances WHERE node_id=$1 AND kind='disk' ORDER BY stable_identity`, store.Node)
+			rows, err := tx.QueryContext(ctx, `SELECT stable_identity FROM resource_instances WHERE node_id=$1 AND kind='disk' AND admin_state<>'retired' ORDER BY stable_identity`, store.Node)
 			if err != nil {
 				return err
 			}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"kairo/internal/id"
@@ -136,8 +137,8 @@ func (s *Store) ApplyObservationBatch(ctx context.Context, providerID string, re
 		return err
 	}
 	defer tx.Rollback()
-	var providerNode string
-	if err = tx.QueryRowContext(ctx, `SELECT node_id FROM resource_providers WHERE id=$1`, providerID).Scan(&providerNode); errors.Is(err, sql.ErrNoRows) {
+	var providerNode, providerKind string
+	if err = tx.QueryRowContext(ctx, `SELECT node_id,kind FROM resource_providers WHERE id=$1`, providerID).Scan(&providerNode, &providerKind); errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("%w: provider %s", ErrNotFound, providerID)
 	} else if err != nil {
 		return err
@@ -219,6 +220,20 @@ func (s *Store) ApplyObservationBatch(ctx context.Context, providerID string, re
 			if err = recordDeviceSampleTx(ctx, tx, observation.ResourceID, observation.ObservedAt, observation.ValidUntil, *observation.Device); err != nil {
 				return err
 			}
+		}
+	}
+	if providerKind == "filesystem" {
+		reported := []string{}
+		for _, resource := range resources {
+			if resource.Kind == "disk" {
+				reported = append(reported, resource.ID)
+			}
+		}
+		for _, observation := range observations {
+			reported = append(reported, observation.ResourceID)
+		}
+		if err = settleReportedDisksTx(ctx, tx, s.thermalPolicy(), providerID, reported, t); err != nil {
+			return err
 		}
 	}
 	seen := map[string]bool{}
@@ -337,6 +352,63 @@ func (s *Store) ApplyObservationBatch(ctx context.Context, providerID string, re
 		}
 	}
 	return tx.Commit()
+}
+
+type settledDisk struct {
+	id, node, filesystem string
+	hot                  bool
+}
+
+func settleReportedDisksTx(ctx context.Context, tx *sql.Tx, p ThermalPolicy, providerID string, reported []string, t string) error {
+	var returned, retired []settledDisk
+	err := eachRow(ctx, tx, `UPDATE resource_instances SET admin_state='enabled',updated_at=$1
+		WHERE provider_id=$2 AND kind='disk' AND admin_state='retired' AND id=ANY($3::text[]) RETURNING id,node_id,stable_identity`,
+		[]any{t, providerID, reported}, func(rows *sql.Rows) error {
+			var d settledDisk
+			if err := rows.Scan(&d.id, &d.node, &d.filesystem); err != nil {
+				return err
+			}
+			returned = append(returned, d)
+			return nil
+		})
+	if err != nil {
+		return err
+	}
+	err = eachRow(ctx, tx, `UPDATE resource_instances r SET admin_state='retired',hot_since=NULL,updated_at=$1
+		FROM resource_instances old WHERE old.id=r.id AND r.provider_id=$2 AND r.kind='disk' AND r.admin_state='enabled' AND NOT (r.id=ANY($3::text[]))
+		AND NOT EXISTS(SELECT 1 FROM lease_items li JOIN leases l ON l.id=li.lease_id WHERE li.resource_id=r.id AND l.state IN `+liveLeaseStates+`)
+		RETURNING r.id,r.node_id,r.stable_identity,old.hot_since IS NOT NULL`,
+		[]any{t, providerID, reported}, func(rows *sql.Rows) error {
+			var d settledDisk
+			if err := rows.Scan(&d.id, &d.node, &d.filesystem, &d.hot); err != nil {
+				return err
+			}
+			retired = append(retired, d)
+			return nil
+		})
+	if err != nil {
+		return err
+	}
+	var hotNodes []string
+	for _, d := range retired {
+		if d.hot && !slices.Contains(hotNodes, d.node) {
+			hotNodes = append(hotNodes, d.node)
+		}
+		if err = appendCoordinationEventTx(ctx, tx, "resource_retired", nil, "resource", d.id, nil, map[string]any{"node_id": d.node, "filesystem": d.filesystem, "provider_id": providerID, "reason": "its provider no longer reports it"}); err != nil {
+			return err
+		}
+	}
+	for _, d := range returned {
+		if err = appendCoordinationEventTx(ctx, tx, "resource_returned", nil, "resource", d.id, nil, map[string]any{"node_id": d.node, "filesystem": d.filesystem, "provider_id": providerID}); err != nil {
+			return err
+		}
+	}
+	for _, node := range hotNodes {
+		if err = hostThermalTx(ctx, tx, p, node); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // leaseHoldersProcessTx reports whether the process of an external_process

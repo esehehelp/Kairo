@@ -28,7 +28,11 @@ type resourceStatus struct {
 // doctor`): a table (the resources of disabled nodes with all only), or the
 // daemon's response with asJSON.
 func printResources(client *apiClient, asJSON, all bool) error {
-	payload, err := client.call(http.MethodGet, "/api/resources", nil)
+	path := "/api/resources"
+	if all {
+		path += "?retired=1"
+	}
+	payload, err := client.call(http.MethodGet, path, nil)
 	if err != nil {
 		return err
 	}

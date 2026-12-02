@@ -27,8 +27,12 @@ func (s *Server) resourceStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	retired := r.URL.Query().Get("retired") == "1"
 	entries := make([]ResourceStatusEntry, 0, len(resources))
 	for _, resource := range resources {
+		if resource.AdminState == "retired" && !retired {
+			continue
+		}
 		entries = append(entries, ResourceStatusEntry{resource, usage[resource.ID]})
 	}
 	claims, err := s.Store.ListClaims(r.Context())

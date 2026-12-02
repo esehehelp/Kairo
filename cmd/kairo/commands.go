@@ -329,7 +329,7 @@ func resourceAction(action string, args []string) error {
 	switch action {
 	case "status":
 		asJSON = fs.Bool("json", false, "print the daemon's response")
-		all = fs.Bool("all", false, "also the resources of disabled nodes (retired or replaced), as last observed")
+		all = fs.Bool("all", false, "also the resources of disabled nodes (retired or replaced) and the disks their providers no longer report, as last observed")
 	case "quarantine":
 		reason = fs.String("reason", "operator request", "quarantine reason")
 	case "reconcile":
