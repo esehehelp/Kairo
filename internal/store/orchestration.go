@@ -332,13 +332,17 @@ func sameAsReadNow(stored, digest string) ([]byte, bool, error) {
 		return nil, false, nil
 	}
 	task.Execution.Priority = nil
-	task.Execution = orchestration.Unplaced(task.Execution)
-	body, err := json.Marshal(task)
-	if err != nil {
-		return nil, false, err
+	for _, read := range []orchestration.Execution{task.Execution, orchestration.Unplaced(task.Execution)} {
+		task.Execution = read
+		body, err := json.Marshal(task)
+		if err != nil {
+			return nil, false, err
+		}
+		if sum := sha256.Sum256(body); hex.EncodeToString(sum[:]) == digest {
+			return body, true, nil
+		}
 	}
-	sum := sha256.Sum256(body)
-	return body, hex.EncodeToString(sum[:]) == digest, nil
+	return nil, false, nil
 }
 
 // ReconcileProjectTasks plans the executions of project tasks and submits
