@@ -1013,7 +1013,8 @@ func unplacedExclusive(requests []ExclusiveRequest) []ExclusiveRequest {
 	if requests == nil {
 		return nil
 	}
-	out := append([]ExclusiveRequest(nil), requests...)
+	out := make([]ExclusiveRequest, len(requests))
+	copy(out, requests)
 	for i := range out {
 		out[i].Device = ""
 	}
@@ -1024,7 +1025,8 @@ func unplacedDisks(disks []DiskRequest) []DiskRequest {
 	if disks == nil {
 		return nil
 	}
-	out := append([]DiskRequest(nil), disks...)
+	out := make([]DiskRequest, len(disks))
+	copy(out, disks)
 	for i := range out {
 		out[i].Filesystem = ""
 	}

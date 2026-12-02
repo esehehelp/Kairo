@@ -166,3 +166,35 @@ count = 2
 		t.Fatalf("declared with other needs: %v", err)
 	}
 }
+
+func TestATaskWithoutGPUsOrDisksDeclaredWithItsPlacementTakesItsDeclarationWithout(t *testing.T) {
+	s := openCoordinationStore(t)
+	ctx := context.Background()
+	base := `schema_version = 1
+[project]
+name = "proj"
+[[tasks]]
+name = "serve"
+queue = "q"
+depends_on = []
+policy = "Persistent@v1"
+[tasks.execution]
+schema_version = 2
+argv = ["serve"]
+cwd = "/work"
+`
+	capacity := `[tasks.execution.capacity]
+cpu_millis = 4000
+ram_bytes = 8589934592
+`
+	if _, err := s.ApplyProject(ctx, projectSpec(t, base+`store = "windows-f"
+[tasks.execution.executor]
+node = "windows-host-1"
+`+capacity)); err != nil {
+		t.Fatal(err)
+	}
+	applied, err := s.ApplyProject(ctx, projectSpec(t, base+capacity))
+	if err != nil || applied.Unchanged != 1 {
+		t.Fatalf("declared without its placement: %+v %v", applied, err)
+	}
+}
