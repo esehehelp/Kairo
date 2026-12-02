@@ -300,7 +300,7 @@ func ingressRules(names, iface, address string, vxlanPort int, reach []netip.Add
 	var hostIn, hostRouted strings.Builder
 	for _, b := range hostBridges {
 		fmt.Fprintf(&hostIn, "\t\tiifname %q ct state established,related accept\n\t\tiifname %q drop\n", b, b)
-		fmt.Fprintf(&hostRouted, "\t\tiifname %q drop\n\t\toifname %q drop\n", b, b)
+		fmt.Fprintf(&hostRouted, "\t\tiifname %q oifname != %q drop\n\t\toifname %q iifname != %q drop\n", b, b, b, b)
 	}
 	return fmt.Sprintf(`table inet %[1]s {}
 delete table inet %[1]s
