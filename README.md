@@ -235,7 +235,7 @@ Task の `depends_on`（およびそれに伴う `task = "T"` 入力）には、
 - **並び順**: 待っている永続の Execution は、すべての有限の Execution の後に、投入順で並びます。実行時間の推定は使いません。走っている Execution の Lease と、同じ周回で有限の Execution に割り当てた資源は使いませんが、あとで始まる見込みの有限の Execution のために確保（hold）された資源は使えます。今空いていれば起動し、その有限の Execution が始まるときに GPU・RAM・ホストのポートが要れば kill されます（CPU は上記のとおり有限の Execution から見て空きです）。2026-12-01 まではこの確保も使わなかったため、PC の学習が終わるまでの約 44 時間、チャット用のサーバーが起動しませんでした。
 - **宣言できないもの**: `checkpointable`・`preemptible`・`continue_after_loss`（suspend しないため）、`start_by`・`finish_by`・`regenerable`（終わらないため）、Gang。永続タスクに依存する Task も宣言できません（成功しないため）。
 
-宣言フォーマットの詳細は `examples/project-spec.toml` を参照してください。`[tasks.execution.executor]` には `labels` のほか `node` を指定でき、指定するとそのノード上の Executor のみが Task を引き受けます。また、`[[tasks.execution.exclusive]]` には `device`（UUID による単一 GPU 指定、`count = 1`）を指定できます（`kairo hardware bench` の Task と同様の仕組みです）。
+宣言フォーマットの詳細は `examples/project-spec.toml` を参照してください。Task が宣言するのは必要量だけです（`[[tasks.execution.exclusive]]` の GPU の数と `min_total_memory_bytes`、`[tasks.execution.capacity]` の `cpu_millis`・`ram_bytes`、`[[tasks.execution.capacity.disks]]` の `reserve_bytes`）。どこで動かすかは Kairo が決めます。ノード（`[tasks.execution.executor]` の `node`）、Executor のラベル（`labels`）、GPU（`device`）、ストア（`store`）、ディスクのファイルシステム（`filesystem`）を名指しした宣言は、`kairo project validate`・`kairo project apply`・`POST /api/projects`・`POST /api/executions` で、どれを名指ししているかと代わりに書く必要量を示して拒否されます（Gang のランクも同じです）。Kairo 自身の Task（制御スナップショット、`kairo hardware bench`）は自分で配置先を決めます。2026-12-02 までに名指しで宣言された Task は、まだ始まっていないものから名指しが外され（スキーマ 65。そのとき走っていた Task と、Kairo が自分で決めたノードはそのまま）、名指しを外した宣言ファイルを apply し直しても同じ Task として扱われます。
 
 トップレベルの `[defaults]` テーブル（`queue`、`policy`、`execution`）は、バリデーション前に CLI によってすべての Task へマージされます。
 
@@ -811,7 +811,7 @@ Attempt のランチャーは shim です。これは Executor の `kairo` バ�
 入力の読み込み・配置・保護ルールは以下のとおりです。
 
 - **読み込み場所とディレクトリ保証**: 入力は、Attempt が実行されるノード上の既存の場所から読み込まれます。具体的には、volatile store 上にまだ残っている Run の `output` ディレクトリ、インポート元にまだ残っているディレクトリ（未削除、または `--delete-source` なしで保持されているもの）、あるいはそのノードへ持ち込まれたデータオブジェクト（[データストア](#データストア)の持ち込み入力（brought inputs）参照）です。入力は常にディレクトリとして提供されます。単一ファイルをインポートした場合は、元の場所から直接読まれることはなく、元のノード上であっても他ノードと同様に「そのファイルを格納したディレクトリ」として持ち込まれます（これにより、どのノードでも `${KAIRO_INPUT_X}/<name>` で同じように読み込めます）。
-- **配置先ノードの決定**: 入力を持つ Execution（Task または直接 Execution）は、Executor セレクタで `node` 自体を明示指定している場合を除き、次の優先順でノードにプランニングされます。
+- **配置先ノードの決定**: 入力を持つ Execution（Task または直接 Execution）は、Kairo が自分でノードを決めている場合（出力のあるノードでの継続など）を除き、次の優先順でノードにプランニングされます。
   1. すべての入力が揃っている最初のノード
   2. 最初の入力が存在するノード
   3. そのオブジェクトが作成されたノード
@@ -826,7 +826,7 @@ Attempt のランチャーは shim です。これは Executor の `kairo` バ�
 - **コンテナイメージ（`image`）**: Task の `[tasks.execution]` に `image = "NAME"` を指定すると、Task 宣言時点でプロジェクトの `[images.NAME]` の参照が指していたダイジェストのコンテナ内で Attempt を実行します（後述の[コンテナ実行](#コンテナ実行)参照）。実行はコンテナを実行する Executor 上で行われ、その種の Executor はコンテナ以外のジョブを実行しません。設定されている場合のみ Task のダイジェストに含まれますが、イメージのダイジェスト自体は含まれません。
 - **再生成可能出力（`regenerable`）**: Task の `[tasks.execution]` に `regenerable = true` を指定すると、その Run が `output` ディレクトリに書き出す内容は Task の再実行によって再生成できることを宣言します（別所に保管されたソースから構築するデータセットなど）。その出力は一時データ（temporal data。[データストア](#データストア)参照）として扱われて durable store へはコピーされず、参照先のノードで必要になった際に Kairo が Task を再実行して再生成することがあります。設定されている場合のみ Execution のダイジェストに含まれます。
 - **ロスト後の自動継続（`continue_after_loss`）**: チェックポイント可能な Task の `[tasks.execution]` に `continue_after_loss = true` を指定すると、Attempt がロストした場合（ノードの電源断やエージェント消失など、理由 `executor_identity_lost`）に Task をブロックせず続行させます。Task は、ロストした Attempt のプロセスが何も動作し得ない状態になるまで（つまり、コマンド未起動またはノード再起動済みでデーモンが自動解放するか、`kairo resource reconcile` によって `stale` な Lease が解放されるまで）`running` を維持します。その後、公開済みの最新チェックポイント（サスペンド時、オペレータによる実行、または `data_protection` チェックポイントコマンドによるもの）から、同じ Run の継続（continuation、理由 `loss_continuation`）として、その Run の output ディレクトリがあるノード（チェックポイントはその中にあります。ほかのノードへ移していなければ、チェックポイントを公開したノード）上で再開します。チェックポイントが 1 つも公開されていない場合は、この設定がない場合と同様にブロックされます。設定されている場合のみ Task のダイジェストに含まれます。
-- **ストア指定（`store`）**: `[tasks.execution]`（または Execution マニフェスト）に `store = "ID"` を指定すると、Attempt の `scratch`、Run の `output`、`cache` ディレクトリの配置先となる volatile store（[マシン宣言](#マシン宣言)参照）を明示できます。指定しない場合は Executor が担当する最初のストアが使われます（[データストア](#データストア)参照）が、大容量の出力に余裕のあるストアを選びたい場合などに使用します。この Execution は（Executor セレクタで `node` を直接指定していない限り）指定ストアを持つノードにプランニングされます。そのストアを利用可能な volatile store として担当していない Executor 上での起動は拒否されます（`launch_aborted: store ID is not a usable volatile store executor E serves`）。設定されている場合のみ Execution のダイジェストに含まれます。
+- **ストアの選択**: Attempt の `scratch`、Run の `output`、`cache` ディレクトリを置く volatile store（[マシン宣言](#マシン宣言)参照）は、プランニングのパスが配置先のノードで選び、Lease に記録します（`leases.store_id`、スキーマ 63。起動時にエージェントへ渡されます）。選ぶ順は、その Run の `output` ディレクトリがあるストア（そのノードではこれに限ります）、エージェントが使えると報告しているもの、durable store と同じファイルシステムにないもの、その project の `cache` があるもの、空きの多いもの、です。ファイルシステムを書かないディスクの要求（`[[tasks.execution.capacity.disks]]` の `reserve_bytes`）は、選んだストアのファイルシステムで計上され、収まるストアがなければ `insufficient_disk` で待ちます。以前は Executor が担当する最初のストア（id 順）が使われ、windows-host-1 では空きの少ない C: になっていたため、重い Task は `store` を名指ししていました。
 
 #### コンファインメント（`confine`）
 
@@ -1295,6 +1295,7 @@ Kairo が渡した領域以外に Attempt が書き込んだ内容はインス�
   - Incus: proxy device（ホストの `tcp:127.0.0.1:<host>` で待ち受け、コンテナの `127.0.0.1:<container>` へつなぐ）で公開します。Incus のコンテナは LAN のアドレスも持つので、そのアドレスの `<container>` 番にも届きます。
   - ホスト側のポートはノードの資源です。同じホストのポートを公開する Execution は、同じノードでは同時に動きません。先の Execution の Lease が生きている間、後の Execution は待ちます（待機理由 `port_in_use`）。別のノードでよければ、そちらに置かれます。Kairo の外のプロセスが使っているポートは見ていないので、その場合はコンテナの起動が失敗します。
   - `kairo task show` の `ports:` に、公開先（`127.0.0.1:<host> -> <container>`）が出ます。
+  - **デーモン経由で届ける**: どのノードで動いていても、`/api/services/<project>/<task>/<container>/<path>`（read トークンを Bearer で、Kairo の CA で検証）で届きます。デーモンは、その Task の走っている Attempt と公開先のポートを探し、1 分間・1 回だけ使える許可（`service_grants`、スキーマ 64）を作って、そのノードのエージェントの転送用エンドポイント（`pack_addr`、TLS）へ要求をそのまま（ストリーミングも）中継します。エージェントは許可をデーモンに確かめてから、トークンを外して `127.0.0.1:<host>` へ中継します。`kairo service url PROJECT TASK PORT` が URL を出し、`kairo service forward PROJECT TASK PORT [--listen ADDR]` がこのマシンの `127.0.0.1:PORT`（既定）で待ち受けて中継します（`127.0.0.1:<port>` に向けて作られたクライアントは、これでそのまま使えます）。サービスを使う側のマシンに Task を名指しで置いていたのは、ポートが loopback にしか届かなかったためです。
 - **現時点の制約**: 実行中コンテナの状態そのものを保持する機能はまだなく、処理の継続はジョブ自身のチェックポイントから再開します。
 
 ### データストア

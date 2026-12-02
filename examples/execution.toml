@@ -10,9 +10,6 @@ cwd = "/work"
 checkpointable = true
 preemptible = true
 
-[executor]
-labels = { site = "host-a" }
-
 [[exclusive]]
 kind = "gpu"
 count = 1

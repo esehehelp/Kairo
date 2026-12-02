@@ -17,8 +17,6 @@ for arg in "$@"; do
   esac
 done
 # The site's settings (site.env) and the script's files are this operator machine's, outside the checkout (ops/site.sh).
-# CI_LINUX_NODE and CI_LINUX_SITE: the CI node (one with a container executor: the checks run in images) and its site
-# label.
 . ops/site.sh
 sha=$(git rev-parse --short=12 "$rev^{commit}")
 work=$kairo_state/ci
@@ -50,7 +48,7 @@ until mkdir "$lock" 2>/dev/null; do
 done
 trap 'rmdir "$lock" 2>/dev/null || true' EXIT
 generated=$work/kairo-ci-$sha.toml
-sed -e "s/@SHA@/$sha/g" -e "s|@CI_LINUX_NODE@|$CI_LINUX_NODE|g" -e "s|@CI_LINUX_SITE@|$CI_LINUX_SITE|g" -e "s|@TREE@|../tree/$sha|g" -e "s|@PATHS@|$paths|g" ci/tasks.toml.in > "$generated"
+sed -e "s/@SHA@/$sha/g" -e "s|@TREE@|../tree/$sha|g" -e "s|@PATHS@|$paths|g" ci/tasks.toml.in > "$generated"
 awk -v project="$spec/kairo_project.toml" -v tasks="$spec/kairo_task.toml" 'BEGIN { out = project } /^\[\[tasks\]\]/ { out = tasks } { print > out }' "$generated"
 rm -f "$generated"
 kairo project apply "$spec"

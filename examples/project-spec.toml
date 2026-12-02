@@ -27,9 +27,6 @@ cwd = "."
 checkpointable = true
 preemptible = true
 
-[tasks.execution.executor]
-labels = { site = "host-a" }
-
 [[tasks.execution.exclusive]]
 kind = "gpu"
 count = 1
@@ -59,9 +56,6 @@ source = "example-project"
 cwd = "."
 checkpointable = false
 preemptible = false
-
-[tasks.execution.executor]
-labels = { site = "host-a" }
 
 [[tasks.execution.exclusive]]
 kind = "gpu"
@@ -96,9 +90,6 @@ cwd = "."
 
 [[tasks.execution.ports]]
 container = 8080
-
-[tasks.execution.executor]
-labels = { site = "host-a" }
 
 [[tasks.execution.exclusive]]
 kind = "gpu"
