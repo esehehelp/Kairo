@@ -2564,13 +2564,14 @@ CREATE DATABASE kairo OWNER kairo TEMPLATE template0 ENCODING 'UTF8' LOCALE 'C';
 
 - `KAIRO_PVE_HOST`: デーモンおよびデータベースのコンテナが動作する Proxmox ホスト
 - `KAIRO_DAEMON_VMID` / `KAIRO_DB_VMID`: デーモンおよびデータベースの VMID
+- `KAIRO_DB_DUMP_DIR`: `ops/deploy-daemon.sh` のダンプを置く、Proxmox ホスト上のディレクトリ。データベースのコンテナの中には置きません（2026-12-02、そこに溜まったダンプでコンテナのディスクが埋まり、PostgreSQL が書けなくなりました）
 - `KAIRO_NODES`: `ops/` でエージェントを入れ替える各 Linux ノード（`NODE=ssh:USER@HOST` または `NODE=pct:USER@HOST:VMID` 形式）
 - `CI_*`: [Kairo 上の CI](#kairo-上の-ci) で使用する各種設定
 
 主な運用スクリプトは次のとおりです。
 
 - `bash ops/build.sh`: クリーンなチェックアウトの `HEAD` を Windows 向け・Linux 向けにビルドし、`builds/kairo-<sha>.exe` および `kairo-<sha>-linux` を生成します。
-- `bash ops/deploy-daemon.sh SHA NAME`: まず `pg_dump` を実行し、続いてデーモンバイナリを置き換えて（旧バイナリは `kairo.before-NAME` として退避）再起動したのち、`PATH` 上の CLI を更新します。
+- `bash ops/deploy-daemon.sh SHA NAME`: まず `pg_dump` を実行し（ダンプは Proxmox ホストの `KAIRO_DB_DUMP_DIR` へ）、続いてデーモンバイナリを置き換えて（旧バイナリは `kairo.before-NAME` として退避）再起動したのち、`PATH` 上の CLI を更新します。
 - `[ADOPT=1] bash ops/replace-linux-agents.sh SHA NODE...`: 各 Linux ノードのエージェントを入れ替えます（旧バイナリは `bin/kairo.before-SHA` として退避）。Lease を保持しているノードは `ADOPT=1` を指定しない限り拒否されます。各ノードは 2 分以内に報告を返す必要があります。
 - `bash ops/test-instance.sh create | deploy SHA | env`: 本番とは別の試験用のインストール（issue #47 の WAN のファブリックは、ブランチの版をここで試します）。Proxmox のホストに専用のコンテナを作り（DHCP）、PostgreSQL、データベース、試験用の CA とデーモンの証明書、設定、systemd のユニットを用意します（`create`）。`deploy` はビルドを置いてデーモンを起動し直し、初回は operator のトークンを作ります。`env` は、CLI をその試験用のデーモンへ向ける環境変数を出します（`eval "$(bash ops/test-instance.sh env)"`）。CA の鍵とトークンは `<kairo config>/test/` に置き、コンテナには CA の鍵を置きません。場所は `site.env` の `KAIRO_TEST_PVE_HOST`・`KAIRO_TEST_VMID`・`KAIRO_TEST_TEMPLATE`（`KAIRO_TEST_ROOTFS`・`KAIRO_TEST_BRIDGE`）です。
 - **Windows（管理者権限）エージェント導入・更新**: `ops/windows/install-agent.ps1 -New BUILD` は、エージェントを `%LOCALAPPDATA%\Programs\kairo\kairo-agent.exe` に、監視用スクリプト `supervise-agent.ps1` と並べてインストールし（ログは `<state>/logs`、設定は `%APPDATA%\kairo\agent.toml`）、起動時に実行される S4U タスク `kairo-agent` を登録します（ノードが Lease を保持している間は拒否されます。異なるログディレクトリで起動されたエージェントは既存の Attempt を引き継げないためです）。既存エージェントの差し替えには `ops/windows/replace-agent.ps1 -New BUILD [-Adopting]` を使用します。エージェントは対象ユーザー権限で動作するため（Attempt もそのユーザーとして実行されます）、関連ファイルもすべてユーザー所有になります。
