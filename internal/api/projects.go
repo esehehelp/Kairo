@@ -28,6 +28,10 @@ func (s *Server) applyProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	if err := validated.Manifest.PlacementNamed(); err != nil {
+		writeError(w, err)
+		return
+	}
 	// a project is declared from files Kairo remembers (issue #51): an apply
 	// says which it read
 	if len(validated.Manifest.SpecFiles) == 0 {

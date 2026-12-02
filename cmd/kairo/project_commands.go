@@ -88,7 +88,10 @@ func readProjectSpec(in specInput) (orchestration.Validated, error) {
 	for _, w := range validated.Warnings {
 		fmt.Fprintln(os.Stderr, "warning:", w)
 	}
-	return validated, validated.Manifest.EveryTaskInAnImage()
+	if err := validated.Manifest.EveryTaskInAnImage(); err != nil {
+		return validated, err
+	}
+	return validated, validated.Manifest.PlacementNamed()
 }
 
 // shortDigest is the first 12 hex digits of a digest.

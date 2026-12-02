@@ -771,7 +771,7 @@ func normalizeCapacity(capacity *CapacityRequest) error {
 	for i := range capacity.Disks {
 		disk := &capacity.Disks[i]
 		disk.Filesystem = strings.TrimSpace(disk.Filesystem)
-		if disk.Filesystem == "" || disk.ReserveBytes < 0 || disk.MinFreeAfterBytes < 0 {
+		if disk.ReserveBytes < 0 || disk.MinFreeAfterBytes < 0 {
 			return fmt.Errorf("disk request %d is invalid", i)
 		}
 	}
@@ -902,4 +902,90 @@ func (m Manifest) EveryTaskInAnImage() error {
 		return nil
 	}
 	return fmt.Errorf("every task runs in a container, and task(s) %s name no image: give each an image (image = \"NAME\" with an [images.NAME], or [defaults.execution] image)", strings.Join(bare, ", "))
+}
+
+const placementHelp = "Kairo places every task: declare what it needs ([[tasks.execution.exclusive]] count and min_total_memory_bytes, [tasks.execution.capacity] cpu_millis, ram_bytes and [[tasks.execution.capacity.disks]] reserve_bytes), not where it runs"
+
+func (m Manifest) PlacementNamed() error {
+	var named []string
+	for _, t := range m.Tasks {
+		for _, field := range PlacementFields(t.Execution) {
+			named = append(named, fmt.Sprintf("task %q %s", t.Name, field))
+		}
+	}
+	if len(named) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%s: %s", placementHelp, strings.Join(named, "; "))
+}
+
+func PlacementFields(e Execution) []string {
+	out := SelectorFields("", e.Executor)
+	out = append(out, ExclusiveFields("", e.Exclusive)...)
+	if e.Store != "" {
+		out = append(out, fmt.Sprintf("names store %q", e.Store))
+	}
+	out = append(out, DiskFields("", e.Capacity.Disks)...)
+	if e.Gang != nil {
+		for _, r := range e.Gang.Ranks {
+			prefix := fmt.Sprintf("gang rank %d ", r.Rank)
+			if r.Executor != nil {
+				out = append(out, SelectorFields(prefix, *r.Executor)...)
+			}
+			if r.Exclusive != nil {
+				out = append(out, ExclusiveFields(prefix, *r.Exclusive)...)
+			}
+			if r.Capacity != nil {
+				out = append(out, DiskFields(prefix, r.Capacity.Disks)...)
+			}
+		}
+	}
+	return out
+}
+
+func SelectorFields(prefix string, s ExecutorSelector) []string {
+	var out []string
+	if s.Node != "" {
+		out = append(out, fmt.Sprintf("%snames node %q", prefix, s.Node))
+	}
+	if len(s.Labels) != 0 {
+		keys := make([]string, 0, len(s.Labels))
+		for k := range s.Labels {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		pairs := make([]string, len(keys))
+		for i, k := range keys {
+			pairs[i] = k + "=" + s.Labels[k]
+		}
+		out = append(out, fmt.Sprintf("%sselects executors by labels %s", prefix, strings.Join(pairs, ",")))
+	}
+	return out
+}
+
+func ExclusiveFields(prefix string, requests []ExclusiveRequest) []string {
+	var out []string
+	for _, r := range requests {
+		if r.Device != "" {
+			out = append(out, fmt.Sprintf("%snames GPU %s", prefix, r.Device))
+		}
+	}
+	return out
+}
+
+func DiskFields(prefix string, disks []DiskRequest) []string {
+	var out []string
+	for _, d := range disks {
+		if d.Filesystem != "" {
+			out = append(out, fmt.Sprintf("%snames filesystem %q", prefix, d.Filesystem))
+		}
+	}
+	return out
+}
+
+func PlacementRefused(fields []string) error {
+	if len(fields) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%s: %s", placementHelp, strings.Join(fields, "; "))
 }

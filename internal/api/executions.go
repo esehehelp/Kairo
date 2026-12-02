@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"kairo/internal/datainput"
+	"kairo/internal/orchestration"
 	"kairo/internal/store"
 )
 
@@ -69,6 +70,20 @@ func (s *Server) submitExecution(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.Executor.Labels == nil {
 		body.Executor.Labels = map[string]string{}
+	}
+	named := orchestration.SelectorFields("", orchestration.ExecutorSelector{Labels: body.Executor.Labels})
+	for _, x := range body.Exclusive {
+		named = append(named, orchestration.ExclusiveFields("", []orchestration.ExclusiveRequest{{Device: x.Device}})...)
+	}
+	if body.Store != "" {
+		named = append(named, fmt.Sprintf("names store %q", body.Store))
+	}
+	for _, d := range body.Capacity.Disks {
+		named = append(named, orchestration.DiskFields("", []orchestration.DiskRequest{{Filesystem: d.Filesystem}})...)
+	}
+	if err := orchestration.PlacementRefused(named); err != nil {
+		writeError(w, err)
+		return
 	}
 	executor, err := json.Marshal(body.Executor)
 	if err != nil {

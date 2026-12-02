@@ -197,7 +197,7 @@ func submitBody(requestID string) map[string]any {
 		"client_request_id": requestID, "project": "example-train",
 		"queue": "training", "task": "model", "argv": []string{"python", "train.py"},
 		"cwd": "/work", "checkpointable": true, "preemptible": true, "image": testImage,
-		"executor": map[string]any{"labels": map[string]string{"environment": "wsl2"}},
+		"executor": map[string]any{"labels": map[string]string{}},
 	}
 }
 
