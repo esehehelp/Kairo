@@ -65,13 +65,25 @@ func serviceAddressTx(ctx context.Context, tx *sql.Tx, seg FabricSegment, kind, 
 	if err != nil {
 		return "", err
 	}
+	var next int
+	if err := tx.QueryRowContext(ctx, `SELECT next_host FROM fabric_segments WHERE vni=$1 FOR UPDATE`, seg.VNI).Scan(&next); err != nil {
+		return "", err
+	}
+	var hosts []netip.Addr
 	last := lastHost(subnet)
 	for a := subnet.Addr().Next(); a.Less(last) && subnet.Contains(a); a = a.Next() {
-		prefixed := netip.PrefixFrom(a, subnet.Bits()).String()
+		hosts = append(hosts, a)
+	}
+	for i := range hosts {
+		at := (next - 1 + i) % len(hosts)
+		prefixed := netip.PrefixFrom(hosts[at], subnet.Bits()).String()
 		if used[prefixed] {
 			continue
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO fabric_service_addresses(address,vni,kind,owner,node_id,created_at) VALUES($1,$2,$3,$4,$5,$6)`, prefixed, seg.VNI, kind, owner, nodeID, now()); err != nil {
+			return "", err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE fabric_segments SET next_host=$1 WHERE vni=$2`, (at+1)%len(hosts)+1, seg.VNI); err != nil {
 			return "", err
 		}
 		return prefixed, nil

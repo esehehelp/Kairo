@@ -1,0 +1,1 @@
+ALTER TABLE fabric_segments ADD COLUMN next_host INTEGER NOT NULL DEFAULT 1;
