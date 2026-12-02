@@ -73,7 +73,7 @@ func storeMoveWait(ctx context.Context, q dbtx.Queryer, d machine.Store) (string
 	var leased int
 	if err := q.QueryRowContext(ctx, `SELECT COUNT(DISTINCT l.id) FROM leases l JOIN execution_requests e ON e.id=l.execution_id
 		WHERE l.state IN('reserved','prepared','active','releasing','revocation_requested','stale')
-		AND (e.store_id=$1 OR EXISTS(SELECT 1 FROM attempts a JOIN attempt_scratch k ON k.attempt_id=a.id WHERE a.execution_id=e.id AND k.store_id=$1))`, d.ID).Scan(&leased); err != nil {
+		AND (e.store_id=$1 OR l.store_id=$1 OR EXISTS(SELECT 1 FROM attempts a JOIN attempt_scratch k ON k.attempt_id=a.id WHERE a.execution_id=e.id AND k.store_id=$1))`, d.ID).Scan(&leased); err != nil {
 		return "", err
 	}
 	if leased != 0 {

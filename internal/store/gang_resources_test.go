@@ -191,7 +191,7 @@ func TestGangRankResourcesAreValidatedAndLeaveOldDigestsAlone(t *testing.T) {
 		{Rank: 1, Exclusive: &[]ExclusiveRequest{{Kind: "gpu", Count: 0}}},
 		{Rank: 1, Exclusive: &[]ExclusiveRequest{{Kind: "gpu", Count: 1, OnExternalClaim: "maybe"}}},
 		{Rank: 1, Capacity: &CapacityRequest{RAMBytes: -1}},
-		{Rank: 1, Capacity: &CapacityRequest{Disks: []DiskRequest{{Filesystem: " "}}}},
+		{Rank: 1, Capacity: &CapacityRequest{Disks: []DiskRequest{{ReserveBytes: -1}}}},
 	} {
 		spec := base
 		spec.Gang = &GangSpec{Size: 2, Ranks: []GangRank{bad}}

@@ -224,7 +224,7 @@ func normalizeCapacity(c *CapacityRequest) error {
 	for i := range c.Disks {
 		d := &c.Disks[i]
 		d.Filesystem = strings.TrimSpace(d.Filesystem)
-		if d.Filesystem == "" || d.ReserveBytes < 0 || d.MinFreeAfterBytes < 0 {
+		if d.ReserveBytes < 0 || d.MinFreeAfterBytes < 0 {
 			return fmt.Errorf("disk request %d is invalid", i)
 		}
 	}

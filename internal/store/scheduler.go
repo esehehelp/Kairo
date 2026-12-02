@@ -296,7 +296,7 @@ func writeReservationTx(ctx context.Context, tx *sql.Tx, executorID string, cand
 	}
 	leaseID, stamp := id.New("lea"), now()
 	expires := time.Now().UTC().Add(30 * time.Second).Format(time.RFC3339Nano)
-	if _, err = tx.ExecContext(ctx, `INSERT INTO leases(id,execution_id,executor_id,coordination_epoch,state,expires_at,created_at) VALUES($1,$2,$3,$4,'reserved',$5,$6)`, leaseID, candidate.execution.ID, executorID, epoch, expires, stamp); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO leases(id,execution_id,executor_id,coordination_epoch,state,expires_at,created_at,store_id) VALUES($1,$2,$3,$4,'reserved',$5,$6,NULLIF($7,''))`, leaseID, candidate.execution.ID, executorID, epoch, expires, stamp, fit.store); err != nil {
 		return nil, err
 	}
 	gateGenerations := make(map[string]int64, len(gates))
@@ -675,7 +675,7 @@ func (s *Store) AuthorizeLaunch(ctx context.Context, reservation *Reservation) (
 	var leaseEpoch int64
 	var envJSON, inputsJSON, storeID sql.NullString
 	var scratchTmpdir, confine bool
-	err = tx.QueryRowContext(ctx, `SELECT l.execution_id,e.project_scope_id,l.state,e.state,l.executor_id,l.coordination_epoch,e.env_json,e.scratch_tmpdir,e.inputs_json,e.confine,e.store_id FROM leases l JOIN execution_requests e ON e.id=l.execution_id WHERE l.id=$1`, reservation.Lease.ID).Scan(&executionID, &projectID, &leaseState, &executionState, &executorID, &leaseEpoch, &envJSON, &scratchTmpdir, &inputsJSON, &confine, &storeID)
+	err = tx.QueryRowContext(ctx, `SELECT l.execution_id,e.project_scope_id,l.state,e.state,l.executor_id,l.coordination_epoch,e.env_json,e.scratch_tmpdir,e.inputs_json,e.confine,COALESCE(e.store_id,l.store_id) FROM leases l JOIN execution_requests e ON e.id=l.execution_id WHERE l.id=$1`, reservation.Lease.ID).Scan(&executionID, &projectID, &leaseState, &executionState, &executorID, &leaseEpoch, &envJSON, &scratchTmpdir, &inputsJSON, &confine, &storeID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}

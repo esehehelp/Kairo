@@ -1,0 +1,170 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"kairo/internal/machine"
+	"kairo/internal/store/data"
+)
+
+type planStore struct {
+	id, filesystem string
+	lastResort     bool
+	usable         bool
+}
+
+func (m *planModel) loadWorkStores(ctx context.Context, tx *sql.Tx) error {
+	declared, err := data.DeclaredStores(ctx, tx)
+	if err != nil {
+		return err
+	}
+	durable := map[[2]string]bool{}
+	for _, d := range declared {
+		if d.Class == machine.StoreDurable {
+			durable[[2]string{d.Node, d.Filesystem}] = true
+		}
+	}
+	usable := map[string]bool{}
+	err = eachRow(ctx, tx, `SELECT store_id,observed_at FROM store_observations WHERE usable`, nil, func(rows *sql.Rows) error {
+		var id, at string
+		if err := rows.Scan(&id, &at); err != nil {
+			return err
+		}
+		if t, err := time.Parse(time.RFC3339Nano, at); err == nil && m.stamp.Sub(t) <= data.StoreStaleAfter {
+			usable[id] = true
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	m.workStores = map[string][]planStore{}
+	for _, d := range declared {
+		if d.Class != machine.StoreVolatile || d.MovedFrom != "" {
+			continue
+		}
+		m.workStores[d.Node] = append(m.workStores[d.Node], planStore{id: d.ID, filesystem: d.Filesystem, lastResort: durable[[2]string{d.Node, d.Filesystem}], usable: usable[d.ID]})
+	}
+	for node := range m.workStores {
+		sort.Slice(m.workStores[node], func(i, j int) bool { return m.workStores[node][i].id < m.workStores[node][j].id })
+	}
+	m.caches = map[string]map[string]int64{}
+	return eachRow(ctx, tx, `SELECT project_scope_id,store_id,COALESCE(bytes,0) FROM project_caches WHERE state='present'`, nil, func(rows *sql.Rows) error {
+		var project, store string
+		var bytes int64
+		if err := rows.Scan(&project, &store, &bytes); err != nil {
+			return err
+		}
+		if m.caches[project] == nil {
+			m.caches[project] = map[string]int64{}
+		}
+		m.caches[project][store] += bytes
+		return nil
+	})
+}
+
+func storeUnnamedTx(ctx context.Context, tx *sql.Tx, ids []string) (map[string]bool, error) {
+	unnamed := map[string]bool{}
+	err := eachRow(ctx, tx, `SELECT id FROM execution_requests WHERE id=ANY($1::text[]) AND store_id IS NULL`, []any{ids}, func(rows *sql.Rows) error {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		unnamed[id] = true
+		return nil
+	})
+	return unnamed, err
+}
+
+type storeOption struct {
+	store planStore
+	key   capKey
+	row   planCapacity
+	room  int64
+	home  bool
+	cache int64
+}
+
+func (a storeOption) before(b storeOption) bool {
+	switch {
+	case a.home != b.home:
+		return a.home
+	case a.store.usable != b.store.usable:
+		return a.store.usable
+	case a.store.lastResort != b.store.lastResort:
+		return !a.store.lastResort
+	case a.cache != b.cache:
+		return a.cache > b.cache
+	case a.room != b.room:
+		return a.room > b.room
+	}
+	return a.store.id < b.store.id
+}
+
+func (m *planModel) chooseStore(f *planFit, node string, demand planDemand, ov planOverlay, freed func(string) bool) {
+	var need, minFree int64
+	for _, c := range demand.capacity {
+		if c.kind == "disk" && c.filesystem == "" {
+			need += c.quantity
+			minFree = max(minFree, c.minFreeAfter)
+		}
+	}
+	stores := m.workStores[node]
+	if demand.homeNode == node && demand.homeStore != "" {
+		var home []planStore
+		for _, s := range stores {
+			if s.id == demand.homeStore {
+				home = append(home, s)
+			}
+		}
+		stores = home
+	}
+	if len(stores) == 0 {
+		if need > 0 || demand.homeNode == node && demand.homeStore != "" {
+			f.fail("insufficient_disk", fmt.Sprintf("%s: no usable volatile store to hold its scratch and output", node), false)
+		}
+		return
+	}
+	var best *storeOption
+	var short []string
+	for _, s := range stores {
+		key := capKey{node, "disk", s.filesystem}
+		row, registered := m.capacity[key]
+		available, known := int64(0), false
+		if registered {
+			available, known = m.available(key, row, freed, demand.persistent)
+		}
+		if !s.usable && need > 0 {
+			short = append(short, fmt.Sprintf("%s: not reported usable by its executor", s.id))
+			continue
+		}
+		room := int64(-1)
+		if known {
+			room = available - ov.capacity[key] - max(minFree, m.watermark(row)) - row.growth
+		} else if need > 0 {
+			short = append(short, fmt.Sprintf("%s: its filesystem %s is not observed", s.id, s.filesystem))
+			continue
+		}
+		if known && room < need {
+			short = append(short, fmt.Sprintf("%s: %s free on %s, %s needed", s.id, formatBytes(max(0, room)), s.filesystem, formatBytes(need)))
+			continue
+		}
+		o := storeOption{store: s, key: key, row: row, room: room, home: s.id == demand.homeStore && node == demand.homeNode, cache: m.caches[demand.project][s.id]}
+		if best == nil || o.before(*best) {
+			best = &o
+		}
+	}
+	if best == nil {
+		f.fail("insufficient_disk", fmt.Sprintf("%s: no volatile store has room (%s)", node, strings.Join(short, "; ")), false)
+		return
+	}
+	f.store = best.store.id
+	if need > 0 {
+		f.capacity = append(f.capacity, planCapacityChoice{resourceID: best.row.resourceID, key: best.key, quantity: need})
+	}
+}

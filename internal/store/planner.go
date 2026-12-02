@@ -186,10 +186,13 @@ type planDemand struct {
 	// persistent: a persistent execution's demand, which borrows only the
 	// lendable CPU of persistent leases (a finite one borrows the lendable
 	// CPU of finite leases and the CPU of persistent ones)
-	persistent bool
-	gpus       []gpuDemand
-	capacity   []capDemand
-	ports      []int // host ports its container publishes (ports.go)
+	persistent          bool
+	gpus                []gpuDemand
+	capacity            []capDemand
+	ports               []int // host ports its container publishes (ports.go)
+	chooseStore         bool
+	project             string
+	homeNode, homeStore string
 }
 
 type planRank struct {
@@ -237,6 +240,8 @@ type planModel struct {
 	// storeMoving: node -> why nothing is placed there (every volatile store
 	// of it being moved)
 	storeMoving map[string]string
+	workStores  map[string][]planStore
+	caches      map[string]map[string]int64
 	// portHolders: portKey -> the live lease whose execution publishes it
 	portHolders map[string]string
 	labels      map[string]string // scope id -> name
@@ -310,6 +315,7 @@ type planFit struct {
 	reason   string
 	message  string
 	terminal bool
+	store    string
 }
 
 func (f *planFit) fail(reason, message string, terminal bool) {
@@ -367,6 +373,9 @@ func loadPlanModel(ctx context.Context, tx *sql.Tx, policy SchedulingPolicy, cal
 	}
 	m.findLowDisk()
 	if err := m.findMovingStores(ctx, tx); err != nil {
+		return nil, err
+	}
+	if err := m.loadWorkStores(ctx, tx); err != nil {
 		return nil, err
 	}
 	return m, nil
@@ -1059,6 +1068,9 @@ func (m *planModel) fit(node string, demand planDemand, ov planOverlay, freed fu
 		}
 	}
 	for _, c := range demand.capacity {
+		if c.kind == "disk" && c.filesystem == "" {
+			continue
+		}
 		key := capKey{node, c.kind, c.filesystem}
 		row, registered := m.capacity[key]
 		name := c.kind
@@ -1096,6 +1108,9 @@ func (m *planModel) fit(node string, demand planDemand, ov planOverlay, freed fu
 		} else {
 			f.fail("insufficient_"+c.kind, fmt.Sprintf("%s: %s %s needed, %s free", node, formatBytes(c.quantity), name, formatBytes(have)), false)
 		}
+	}
+	if demand.chooseStore {
+		m.chooseStore(&f, node, demand, ov, freed)
 	}
 	return f
 }
@@ -2073,6 +2088,10 @@ func loadPlanCandidates(ctx context.Context, tx *sql.Tx, m *planModel) ([]*planC
 	if err != nil {
 		return nil, err
 	}
+	unnamed, err := storeUnnamedTx(ctx, tx, ids)
+	if err != nil {
+		return nil, err
+	}
 	var scopes []string
 	for _, c := range candidates {
 		scopes = append(scopes, c.execution.ProjectScopeID)
@@ -2091,9 +2110,16 @@ func loadPlanCandidates(ctx context.Context, tx *sql.Tx, m *planModel) ([]*planC
 		c.label = m.labels[c.execution.ProjectScopeID] + "/" + m.labels[task]
 		c.demand = demands[c.execution.ID]
 		c.demand.persistent = c.execution.Persistent
+		c.demand.chooseStore = unnamed[c.execution.ID]
+		c.demand.project = c.execution.ProjectScopeID
+		if c.output != nil && c.output.home != nil {
+			c.demand.homeNode, c.demand.homeStore = c.output.home.NodeID, c.output.home.StoreID
+		}
 		for _, member := range members[c.gangID] {
 			demand := demands[member.candidate.execution.ID]
 			demand.persistent = c.execution.Persistent
+			demand.chooseStore = unnamed[member.candidate.execution.ID]
+			demand.project = c.execution.ProjectScopeID
 			c.ranks = append(c.ranks, planRank{rank: member.rank, candidate: member.candidate, demand: demand})
 		}
 	}
