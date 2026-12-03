@@ -258,7 +258,7 @@ func TestPackAndUnpackReservedWindowsNames(t *testing.T) {
 	defer into.Close()
 	t.Setenv("GODEBUG", "tarinsecurepath=0")
 	var skipped []string
-	n, err := unpackChecked(ctx, packs, filepath.Base(res.packPath), filepath.Base(res.manifestPath), into, false, &skipped)
+	n, err := unpackChecked(ctx, packs, filepath.Base(res.packPath), filepath.Base(res.manifestPath), into, false, false, &skipped)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,7 +295,7 @@ func TestPackAndUnpackReservedWindowsNames(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer other.Close()
-		if _, err := unpackChecked(ctx, packs, filepath.Base(res.packPath), "bad.tsv", other, false, &skipped); !errors.Is(err, errInputMismatch) {
+		if _, err := unpackChecked(ctx, packs, filepath.Base(res.packPath), "bad.tsv", other, false, false, &skipped); !errors.Is(err, errInputMismatch) {
 			t.Fatalf("unpacked a skipped file with the wrong hash: %v", err)
 		}
 	}

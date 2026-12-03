@@ -159,7 +159,7 @@ func (e *storeWorker) fetchOne(ctx context.Context, s servedStore, o store.Fetch
 		return made, err
 	}
 	var skipped []string
-	made.Bytes, err = unpackChecked(ctx, dir, packName+partialSuffix, listName+partialSuffix, into, false, &skipped)
+	made.Bytes, err = unpackChecked(ctx, dir, packName+partialSuffix, listName+partialSuffix, into, false, false, &skipped)
 	into.Close()
 	if err != nil {
 		_ = dir.RemoveAll(unpacking)
@@ -202,7 +202,7 @@ func freeOn(ctx context.Context, s servedStore) int64 {
 // pack made on Windows has no execute bits). Reserved Windows names
 // os.Root cannot create are checked but not written, and symbolic links not
 // made; both are listed in skipped.
-func unpackChecked(ctx context.Context, dir *os.Root, packName, listName string, into *os.Root, execBits bool, skipped *[]string) (int64, error) {
+func unpackChecked(ctx context.Context, dir *os.Root, packName, listName string, into *os.Root, execBits, links bool, skipped *[]string) (int64, error) {
 	listFile, err := dir.Open(listName)
 	if err != nil {
 		return 0, err
@@ -254,6 +254,7 @@ func unpackChecked(ctx context.Context, dir *os.Root, packName, listName string,
 	tr := tar.NewReader(zr)
 	var total int64
 	seen := map[string]bool{}
+	var made [][2]string
 	for {
 		if err := ctx.Err(); err != nil {
 			return total, err
@@ -339,7 +340,15 @@ func unpackChecked(ctx context.Context, dir *os.Root, packName, listName string,
 		case tar.TypeSymlink:
 			// a symbolic link the source had: recorded in the pack, never
 			// made where it is unpacked (it could point anywhere)
-			*skipped = append(*skipped, name)
+			if !links {
+				*skipped = append(*skipped, name)
+				continue
+			}
+			target := strings.ReplaceAll(h.Linkname, "\\", "/")
+			if skip || !linkWithin(name, target) {
+				return total, fmt.Errorf("%w: %s links to %q, outside the directory", errLinkNotMade, name, h.Linkname)
+			}
+			made = append(made, [2]string{local, filepath.FromSlash(target)})
 		default:
 			return total, fmt.Errorf("%w: %s is neither a directory nor a regular file", errInputMismatch, name)
 		}
@@ -349,7 +358,27 @@ func unpackChecked(ctx context.Context, dir *os.Root, packName, listName string,
 			return total, fmt.Errorf("%w: %s is listed but not in the pack", errInputMismatch, name)
 		}
 	}
+	for _, link := range made {
+		if parent := filepath.Dir(link[0]); parent != "." {
+			if err := into.MkdirAll(parent, 0o755); err != nil {
+				return total, err
+			}
+		}
+		if err := into.Symlink(link[1], link[0]); err != nil {
+			return total, fmt.Errorf("%w: %s: %v", errLinkNotMade, filepath.ToSlash(link[0]), err)
+		}
+	}
 	return total, nil
+}
+
+var errLinkNotMade = errors.New("a symbolic link cannot be made here")
+
+func linkWithin(name, target string) bool {
+	if target == "" || path.IsAbs(target) || filepath.VolumeName(target) != "" || strings.Contains(target, ":") {
+		return false
+	}
+	resolved := path.Clean(path.Join(path.Dir(name), target))
+	return resolved != ".." && !strings.HasPrefix(resolved, "../") && resolved != "."
 }
 
 // headWriter keeps the first two bytes written to it.

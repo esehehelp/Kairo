@@ -119,6 +119,7 @@ func copyTree(from, partial string, c *storeCopy) error {
 	type dirTime struct {
 		path  string
 		mtime time.Time
+		info  fs.FileInfo
 	}
 	var dirs []dirTime
 	files := map[string]int64{}
@@ -139,14 +140,20 @@ func copyTree(from, partial string, c *storeCopy) error {
 		}
 		switch {
 		case d.IsDir():
-			if err := os.MkdirAll(longPath(dst), 0o755); err != nil {
+			if err := os.MkdirAll(longPath(dst), 0o700); err != nil {
 				return err
 			}
-			dirs = append(dirs, dirTime{dst, info.ModTime()})
+			dirs = append(dirs, dirTime{dst, info.ModTime(), info})
 		case d.Type()&fs.ModeSymlink != 0:
-			// a link as a link, where one can be made; never followed
-			if target, err := os.Readlink(longPath(p)); err == nil {
-				_ = os.Symlink(target, longPath(dst))
+			target, err := os.Readlink(longPath(p))
+			if err != nil {
+				return fmt.Errorf("%s: %w", rel, err)
+			}
+			if err := os.Symlink(target, longPath(dst)); err != nil {
+				return fmt.Errorf("%s: a symbolic link cannot be made here: %w", rel, err)
+			}
+			if err := keepOwner(longPath(dst), info); err != nil {
+				return fmt.Errorf("%s: %w", rel, err)
 			}
 		case d.Type().IsRegular():
 			key, multi := fileIdentity(p, info)
@@ -159,6 +166,9 @@ func copyTree(from, partial string, c *storeCopy) error {
 				}
 			}
 			if err := copyFile(p, dst, info, c); err != nil {
+				return fmt.Errorf("%s: %w", rel, err)
+			}
+			if err := keepOwner(longPath(dst), info); err != nil {
 				return fmt.Errorf("%s: %w", rel, err)
 			}
 			if multi {
@@ -183,6 +193,12 @@ func copyTree(from, partial string, c *storeCopy) error {
 	// directories' mtimes last, deepest first (their files changed them)
 	sort.Slice(dirs, func(i, j int) bool { return len(dirs[i].path) > len(dirs[j].path) })
 	for _, d := range dirs {
+		if err := keepOwner(longPath(d.path), d.info); err != nil {
+			return err
+		}
+		if err := os.Chmod(longPath(d.path), d.info.Mode().Perm()); err != nil {
+			return err
+		}
 		_ = os.Chtimes(longPath(d.path), d.mtime, d.mtime)
 	}
 	// every regular file is there, with its size

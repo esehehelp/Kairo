@@ -308,7 +308,7 @@ func (e *storeWorker) ensureSource(ctx context.Context, src *store.LaunchSource)
 		return "", err
 	}
 	var skipped []string
-	_, err = unpackChecked(ctx, dir, packName, listName, into, true, &skipped)
+	_, err = unpackChecked(ctx, dir, packName, listName, into, true, false, &skipped)
 	if err == nil {
 		err = makeReadOnly(into)
 	}

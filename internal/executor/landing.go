@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"kairo/internal/machine"
 	"kairo/internal/store"
@@ -99,12 +100,15 @@ func (e *storeWorker) landOne(ctx context.Context, s servedStore, o store.FetchO
 		return made, err
 	}
 	var skipped []string
-	made.Bytes, err = unpackChecked(ctx, dir, packName+partialSuffix, listName+partialSuffix, into, false, &skipped)
+	made.Bytes, err = unpackChecked(ctx, dir, packName+partialSuffix, listName+partialSuffix, into, false, true, &skipped)
 	if err == nil {
 		// the pack leaves the marker out: the directory is the run's here
 		err = writeMarkerOf(into, kindOutput.marker, o.RunID)
 	}
 	into.Close()
+	if err == nil && len(skipped) != 0 {
+		err = fmt.Errorf("%w: %s", errLinkNotMade, strings.Join(skipped, ", "))
+	}
 	if err != nil {
 		_ = dir.RemoveAll(unpacking)
 		return made, err
@@ -114,9 +118,6 @@ func (e *storeWorker) landOne(ctx context.Context, s servedStore, o store.FetchO
 	}
 	_ = dir.Remove(packName + partialSuffix)
 	_ = dir.Remove(listName + partialSuffix)
-	if len(skipped) != 0 {
-		e.Logger.Warn("output entries not made: symbolic links, reserved Windows names", "object_id", o.ObjectID, "run_id", o.RunID, "paths", skipped)
-	}
 	e.forgetOutputSize(o.RunID)
 	return made, nil
 }

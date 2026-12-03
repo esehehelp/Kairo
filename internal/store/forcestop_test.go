@@ -296,7 +296,7 @@ func TestForcePauseRevokesAReservedLease(t *testing.T) {
 
 func TestForceStopNotPickedUpIsReported(t *testing.T) {
 	saved := ForceStopPickupTimeout
-	ForceStopPickupTimeout = 50 * time.Millisecond
+	ForceStopPickupTimeout = 2 * time.Second
 	t.Cleanup(func() { ForceStopPickupTimeout = saved })
 	store := openSerialStore(t)
 	setupSchedulerInventory(t, store)
@@ -309,7 +309,13 @@ func TestForceStopNotPickedUpIsReported(t *testing.T) {
 		t.Fatal(err)
 	}
 	reconcilePauses(t, store)
-	time.Sleep(60 * time.Millisecond)
+	past := time.Now().UTC().Add(-10 * time.Second).Format(time.RFC3339Nano)
+	if _, err := store.testExec(`UPDATE force_stops SET requested_at=$1`, past); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`UPDATE executors SET last_seen_at=$1 WHERE last_seen_at IS NOT NULL`, past); err != nil {
+		t.Fatal(err)
+	}
 	blocker := func() string {
 		t.Helper()
 		reconcilePauses(t, store)

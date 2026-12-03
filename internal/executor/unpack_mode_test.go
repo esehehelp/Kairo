@@ -55,7 +55,7 @@ func TestAnUnpackedFileKeepsItsExecuteBits(t *testing.T) {
 			t.Fatal(err)
 		}
 		var skipped []string
-		if _, err := unpackChecked(ctx, packs, filepath.Base(res.packPath), filepath.Base(res.manifestPath), into, tc.execBits, &skipped); err != nil {
+		if _, err := unpackChecked(ctx, packs, filepath.Base(res.packPath), filepath.Base(res.manifestPath), into, tc.execBits, false, &skipped); err != nil {
 			t.Fatal(err)
 		}
 		into.Close()

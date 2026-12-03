@@ -9,6 +9,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func keepOwner(string, fs.FileInfo) error { return nil }
+
 // fileIdentity names the file at path by its volume and file index, when it
 // has more than one name (a hard link): the copy of a moved store makes the
 // others links to the first again.
