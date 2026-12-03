@@ -275,7 +275,14 @@ type planModel struct {
 	metered map[string]bool
 
 	rootPools map[string]rootPool
+
+	roomMade map[string]time.Time
 }
+
+const (
+	roomGrace = 2 * time.Minute
+	roomFor   = "room for "
+)
 
 type rootPool struct {
 	filesystem string
@@ -340,7 +347,9 @@ func (f *planFit) fail(reason, message string, terminal bool) {
 	f.ok = false
 	if f.reason == "" {
 		f.reason, f.message, f.terminal = reason, message, terminal
+		return
 	}
+	f.message += "; " + strings.TrimPrefix(message, f.node+": ")
 }
 
 // assignedRank holds, in an overlay, what assign gave a rank of the placement
@@ -790,6 +799,25 @@ func (m *planModel) loadLeases(ctx context.Context, tx *sql.Tx) error {
 	if err = terminating.Err(); err != nil {
 		return err
 	}
+	made, err := tx.QueryContext(ctx, `SELECT y.node_id,MAX(y.requested_at::timestamptz) FROM yield_terminations y
+		JOIN execution_requests e ON e.id=substring(y.reason FROM '^`+roomFor+`(\S+)') AND e.state='waiting'
+		WHERE y.requested_at::timestamptz>$1::timestamptz GROUP BY y.node_id`, m.stamp.Add(-roomGrace).Format(time.RFC3339Nano))
+	if err != nil {
+		return err
+	}
+	defer made.Close()
+	m.roomMade = map[string]time.Time{}
+	for made.Next() {
+		var node string
+		var at time.Time
+		if err = made.Scan(&node, &at); err != nil {
+			return err
+		}
+		m.roomMade[node] = at
+	}
+	if err = made.Err(); err != nil {
+		return err
+	}
 	// An attempt that rejected a suspend is not suspended again for room
 	// (that rejection is its answer, and asking again would loop): it is no
 	// victim, so the planner looks for room elsewhere instead of choosing it
@@ -1096,11 +1124,7 @@ func (m *planModel) fit(node string, demand planDemand, ov planOverlay, freed fu
 			f.fail("insufficient_gpu", need, false)
 		}
 	}
-	capacity := demand.capacity
-	if p, ok := m.rootPools[node]; ok && demand.container {
-		capacity = append(append([]capDemand(nil), demand.capacity...), capDemand{kind: "disk", filesystem: p.filesystem, quantity: p.reserve})
-	}
-	for _, c := range capacity {
+	for _, c := range m.capacityDemands(node, demand) {
 		if c.kind == "disk" && c.filesystem == "" {
 			continue
 		}
@@ -1146,6 +1170,13 @@ func (m *planModel) fit(node string, demand planDemand, ov planOverlay, freed fu
 		m.chooseStore(&f, node, demand, ov, freed)
 	}
 	return f
+}
+
+func (m *planModel) capacityDemands(node string, demand planDemand) []capDemand {
+	if p, ok := m.rootPools[node]; ok && demand.container {
+		return append(append([]capDemand(nil), demand.capacity...), capDemand{kind: "disk", filesystem: p.filesystem, quantity: p.reserve})
+	}
+	return demand.capacity
 }
 
 func (m *planModel) leaseLabel(leaseID string) string {
@@ -1434,6 +1465,11 @@ func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 			return planPlacement{wait: planWait{reason: "no_executor", message: rankPrefix(c, r) + message}}, time.Time{}
 		}
 	}
+	if c.execution.Persistent {
+		if wait, kept := p.keepOffRoomMade(options); kept {
+			return planPlacement{wait: wait}, time.Time{}
+		}
+	}
 	// Where its run's output directory is (outputhome.go): it waits for it,
 	// has it moved, or goes where it is.
 	if placement, done := p.planOutput(c, ranks, options); done {
@@ -1550,14 +1586,18 @@ func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 	// Hold what it can use where it is going, from when it is expected to
 	// start there: work expected to end by then may use it meanwhile.
 	all := p.overlayFor(nil)
-	start, known := p.startAt(ranks, target, all)
+	start, gone, known := p.startFreeing(ranks, target, all)
 	if !known {
 		start = p.m.stamp
 	}
 	var wait planWait
 	for i, slot := range target {
 		f := p.m.fit(slot.fit.node, ranks[i].demand, all, noneFreed)
-		p.holds = append(p.holds, planHold{from: start, fit: f, by: c.execution.ID})
+		held := f
+		if known {
+			held = p.heldPart(f, ranks[i].demand, all, gone[i])
+		}
+		p.holds = append(p.holds, planHold{from: start, fit: held, by: c.execution.ID})
 		if wait.reason == "" && !f.ok {
 			wait = planWait{reason: f.reason, node: f.node, message: rankPrefix(c, ranks[i]) + f.message}
 		}
@@ -1579,6 +1619,31 @@ func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 		start = time.Time{}
 	}
 	return planPlacement{wait: wait}, start
+}
+
+func (p *planner) keepOffRoomMade(options [][]planExecutor) (planWait, bool) {
+	for i := range options {
+		var nodes []string
+		options[i] = slices.DeleteFunc(slices.Clone(options[i]), func(e planExecutor) bool {
+			if _, made := p.m.roomMade[e.nodeID]; made {
+				nodes = append(nodes, e.nodeID)
+				return true
+			}
+			return false
+		})
+		if len(options[i]) == 0 {
+			nodes = unique(nodes)
+			sort.Strings(nodes)
+			until := time.Time{}
+			for _, node := range nodes {
+				if at := p.m.roomMade[node].Add(roomGrace); at.After(until) {
+					until = at
+				}
+			}
+			return planWait{reason: "room_made", node: nodes[0], message: strings.Join(nodes, ", ") + ": persistent work there was killed for finite work, which is given the room first; persistent work may start there again from " + formatInstant(until, time.UTC)}, true
+		}
+	}
+	return planWait{}, false
 }
 
 // notYet decides a candidate before its not_before: nothing is placed and
@@ -1763,7 +1828,13 @@ func (p *planner) onlyNotBeforeInTheWay(c *planCandidate, ranks []planRank, opti
 // false when the estimates cannot tell (a lease in the way has none, or all
 // the leases with one ending is not enough).
 func (p *planner) startAt(ranks []planRank, target []planSlot, ov planOverlay) (time.Time, bool) {
+	start, _, known := p.startFreeing(ranks, target, ov)
+	return start, known
+}
+
+func (p *planner) startFreeing(ranks []planRank, target []planSlot, ov planOverlay) (time.Time, []map[string]bool, bool) {
 	start := p.m.stamp
+	gones := make([]map[string]bool, len(target))
 	for i, slot := range target {
 		node := map[string]bool{slot.fit.node: true}
 		var inTheWay []string
@@ -1796,13 +1867,50 @@ func (p *planner) startAt(ranks []planRank, target []planSlot, ov planOverlay) (
 			fits = p.m.fit(slot.fit.node, ranks[i].demand, ov, freed).ok
 		}
 		if !fits {
-			return time.Time{}, false
+			return time.Time{}, nil, false
 		}
 		if at.After(start) {
 			start = at
 		}
+		gones[i] = gone
 	}
-	return start, true
+	return start, gones, true
+}
+
+func (p *planner) heldPart(f planFit, demand planDemand, ov planOverlay, gone map[string]bool) planFit {
+	if len(gone) == 0 {
+		return f
+	}
+	freed := func(id string) bool { return gone[id] }
+	others := ov.clone()
+	for _, d := range f.devices {
+		others.devices[d] = assignedRank
+	}
+	coming := int64(len(p.m.fit(f.node, demand, others, freed).devices))
+	var count int64
+	for _, d := range demand.gpus {
+		count += d.count
+	}
+	keep := int(min(int64(len(f.devices)), max(0, count-coming)))
+	held := f
+	held.devices, held.gpus = f.devices[:keep:keep], f.gpus[:keep:keep]
+	need := map[capKey]int64{}
+	for _, c := range p.m.capacityDemands(f.node, demand) {
+		need[capKey{f.node, c.kind, c.filesystem}] += c.quantity
+	}
+	held.capacity = nil
+	for _, c := range f.capacity {
+		if want, ok := need[c.key]; ok {
+			row := p.m.capacity[c.key]
+			now, _ := p.m.available(c.key, row, noneFreed, demand.persistent)
+			then, _ := p.m.available(c.key, row, freed, demand.persistent)
+			c.quantity = min(c.quantity, max(0, want-(then-now)))
+		}
+		if c.quantity > 0 {
+			held.capacity = append(held.capacity, c)
+		}
+	}
+	return held
 }
 
 // formatAbout is a rough duration: minutes under an hour, else hours and
@@ -1906,12 +2014,11 @@ func (p *planner) makeRoom(c *planCandidate, ranks []planRank, target []planSlot
 		}
 		return x.id < y.id
 	})
-	needs := roomNeeds(ranks)
 	fits := func(chosen map[string]bool) ([]planSlot, bool) {
 		freed := func(leaseID string) bool { return chosen[leaseID] }
 		slots := make([]planSlot, len(target))
 		for i, s := range target {
-			f := p.m.fit(s.fit.node, needs[i], ov, freed)
+			f := p.m.fit(s.fit.node, ranks[i].demand, ov, freed)
 			if !f.ok {
 				return nil, false
 			}
@@ -1970,22 +2077,6 @@ func (p *planner) victimPool(c *planCandidate, target []planSlot) []*planLease {
 	return pool
 }
 
-// roomNeeds is what victims are chosen for: GPUs, RAM and host ports only;
-// CPU and disk the waiting execution waits for, or borrows (a persistent
-// lease's CPU is the finite executions' anyway).
-func roomNeeds(ranks []planRank) []planDemand {
-	needs := make([]planDemand, len(ranks))
-	for i, r := range ranks {
-		needs[i] = planDemand{gpus: r.demand.gpus, ports: r.demand.ports}
-		for _, c := range r.demand.capacity {
-			if c.kind == "ram" {
-				needs[i].capacity = append(needs[i].capacity, c)
-			}
-		}
-	}
-	return needs
-}
-
 // stillShort says, for c that may stop leases to go to target, what would
 // still be short there were all of them stopped (a GPU it could have coming
 // free, but not the RAM others hold, say): stopping them would not make
@@ -2007,9 +2098,8 @@ func (p *planner) stillShort(c *planCandidate, ranks []planRank, target []planSl
 			labels = append(labels, fmt.Sprintf("%d more", len(pool)-3))
 		}
 	}
-	needs := roomNeeds(ranks)
 	for i, s := range target {
-		if f := p.m.fit(s.fit.node, needs[i], ov, func(leaseID string) bool { return all[leaseID] }); !f.ok {
+		if f := p.m.fit(s.fit.node, ranks[i].demand, ov, func(leaseID string) bool { return all[leaseID] }); !f.ok {
 			return planWait{reason: f.reason, node: f.node, message: rankPrefix(c, ranks[i]) + f.message + " even without " + strings.Join(labels, ", ")}
 		}
 	}

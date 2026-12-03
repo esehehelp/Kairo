@@ -230,6 +230,8 @@ Task の `depends_on`（およびそれに伴う `task = "T"` 入力）には、
 
 - **譲る**: 有限の Execution が、永続の Execution の持つ GPU・RAM・ホストのポートを必要とし、ほかに置ける場所がなければ、Kairo はその永続の Execution を kill します（[配置・バックフィル・空きを作る処理](#配置バックフィル空きを作る処理)）。Executor がプロセスツリーを止めます（graceful stop の 10 秒後に残りを kill）。永続の Execution の CPU は、有限の Execution から見ると空いているものとして数えます。
 - **起動し直す**: Execution が終わったら、理由（空きを作るための kill、隔離、ロスト、自分での終了）にかかわらず、資源が解放されしだい Task は次の Execution を投入します（オーケストレーション理由 `persistent_restart`）。起動して 10 分以内に自分で終わることが続く場合は、30 秒から倍々に、最長 30 分まで間を空けます。Kairo が kill した分は数えません。
+- **空けた場所に戻らない**: 有限の Execution のために永続の Execution を kill したノードには、その有限の Execution が待っている間、kill から 2 分は永続の Execution を置きません（待機理由 `room_made`）。kill した直後は、返した RAM や GPU メモリがまだ観測に表れておらず、有限の Execution より先に、小さい永続の Execution が収まってしまうことがあるからです。
+- **誰が止めたか**: `kairo task show` は、Kairo が止めた Attempt に `stopped by` を表示します（例: `Kairo, room for exe_… (ja2en-conv/train-…)`、`Kairo, quarantining its node`）。
 - **止める**: `kairo task pause` は、走っている永続の Execution を kill します（suspend は待ちません）。次の Execution はゲートが開くまで待ちます。`kairo task pause --force` で止めた Task は `stopped` になり、起動し直しません（`kairo task rerun` で再開します）。
 - **持ち主の使用とメモリ不足**: 持ち主の使用（[所有者の使用](#所有者の使用owner-use)）とメモリ不足では、checkpoint できる仕事より先に永続の Execution を kill します。
 - **並び順**: 待っている永続の Execution は、すべての有限の Execution の後に、投入順で並びます。実行時間の推定は使いません。走っている Execution の Lease と、同じ周回で有限の Execution に割り当てた資源は使いませんが、あとで始まる見込みの有限の Execution のために確保（hold）された資源は使えます。今空いていれば起動し、その有限の Execution が始まるときに GPU・RAM・ホストのポートが要れば kill されます（CPU は上記のとおり有限の Execution から見て空きです）。2026-12-01 まではこの確保も使わなかったため、PC の学習が終わるまでの約 44 時間、チャット用のサーバーが起動しませんでした。
@@ -857,6 +859,7 @@ Attempt のランチャーは shim です。これは Executor の `kairo` バ�
 
 - **配置（Placement）**: Execution が収まるノードのうち、配置後に残る空き GPU 数が最も少ないノードを選びます（これにより CPU ジョブは GPU ノードを避け、GPU ジョブは可能な限り少数のノードへ集約されます）。同数の場合は空き CPU が最も多いノードを選びます。
 - **バックフィル（Backfill）**: 現時点でどのノードにも収まらない Execution は、障害となっている Lease 群が終了した際に実行される見込みのノード上で、すでに利用可能なリソースを「開始予定時刻」（必要な数の Lease が終了すると見込まれる時刻。[実行時間の推定](#実行時間の推定)参照）以降について確保（hold）します。
+  - 確保するのは、待っている Lease が終わっても足りない分だけです。待っている Lease が同じノードの GPU・CPU・RAM も返すなら、その分は今から確保しません。たとえば、走っている学習の CPU と RAM を待つ Execution は、その学習が終われば同時に GPU も空くので、今空いているもう 1 枚の GPU を確保しません。その GPU は、今空いている分に収まるほかの仕事が使えます（issue #59: 2026-12-03 に pve0 の GPU が約 45 分、使われないまま確保されていました）。
   - 後続の Execution は、誰も確保していないリソースではそのまま実行でき、誰かが確保しているリソースであっても、その開始予定時刻より前に終了する見込みであれば実行できます。
   - 自身に実行時間の推定値がない Execution や、開始予定時刻を推定できない先行 Execution（妨げとなっている Lease に推定値がない場合）によって確保されているリソースについては、バックフィル実行されません。
   - 待機理由には開始予定時刻が表示されます。
@@ -867,7 +870,7 @@ Attempt のランチャーは shim です。これは Executor の `kairo` バ�
 
   選定順は、すでに止める途中のもの、ベンチマーク（続きから再開できるため）、Gang でないもの、開始時刻が最も新しいもの、の順です。永続の Execution は何も止めません。
 
-  CPU やディスクの不足は待機対象であり、何かを止める理由にはなりません（永続の Execution の CPU は、有限の Execution からは空いているものとして数えます）。また、候補すべてを止めてもなお空きが足りない場合（GPU は空くが有限の仕事が保持する RAM が足りない場合など）は 1 つも止めずに待機し、候補が保持しているリソースではなく止めてもなお不足するリソースを待機理由として示します（例: `insufficient_ram: host-a: 28.0 GiB ram needed, 24.0 GiB free even without infer/serve-r3 (persistent), so none is stopped for it; and host-a: 1 GPU(s) needed, 0 usable; leased by infer/serve-r3 (persistent)`）。
+  CPU やディスクの不足は待機対象であり、何かを止める理由にはなりません（永続の Execution の CPU は、有限の Execution からは空いているものとして数えます）。止めるのは、止めれば CPU・ディスクも含めて要求のすべてが収まるときだけです。候補すべてを止めてもなお足りない場合（GPU は空くが、有限の仕事が保持する RAM や CPU、ほかの Execution が確保した CPU が足りない場合など）は 1 つも止めずに待機し、候補が保持しているリソースではなく、止めてもなお不足するリソースを待機理由として示します（例: `insufficient_ram: host-a: 28.0 GiB ram needed, 24.0 GiB free even without infer/serve-r3 (persistent), so none is stopped for it; and host-a: 1 GPU(s) needed, 0 usable; leased by infer/serve-r3 (persistent)`）。2026-12-03 までは GPU・RAM・ポートだけを見て止めていたため、CPU を待つ有限の Execution のために、pve0 の推論サーバーが 1 日に 63 回 kill されては起動し直していました（issue #59）。
 
 #### Run の output ディレクトリと配置
 
@@ -905,11 +908,11 @@ Run の output ディレクトリ（[`output` ディレクトリ](#output-ディ
 
 #### 待機理由とコード一覧
 
-待機中のすべての Execution について最新の待機理由が保持されます。`task show` では `waiting:` の下に詳細が表示され（例: `gpu_leased: host-a: 1 GPU(s) of >= 11.0 GiB needed, 0 usable; leased by infer/serve-r3 (persistent) (being killed)`）、`task list` ではそのコードが NOTE に付加されます（例: `execution waiting: insufficient_ram`）。
+待機中のすべての Execution について最新の待機理由が保持されます。コードは最初に見つかった不足を表し、詳細には足りないものをすべて並べます（例: `insufficient_cpu: pve0: 16.0 CPU needed, 4.0 free; 15.0 GiB ram needed, 12.1 GiB free`）。`task show` では `waiting:` の下に詳細が表示され（例: `gpu_leased: host-a: 1 GPU(s) of >= 11.0 GiB needed, 0 usable; leased by infer/serve-r3 (persistent) (being killed)`）、`task list` ではそのコードが NOTE に付加されます（例: `execution waiting: insufficient_ram`）。
 
 待機理由コードは以下のとおりです。
 
-`no_executor` / `no_fabric` / `fabric_partitioned` / `fabric_unmeasured` / `fabric_links_short` / `not_before` / `replanned` / `inputs_not_ready` / `store_moving` / `port_in_use` / `output_moving` / `output_elsewhere` / `output_unavailable` / `owner_use` / `awaiting_executor` / `gpu_leased` / `held_for_earlier` / `gpu_memory_low` / `insufficient_gpu` / `insufficient_cpu` / `insufficient_ram` / `insufficient_disk` / `external_claim` / `unattributed_activity` / `stale_observation` / `disk_low_watermark`
+`no_executor` / `no_fabric` / `fabric_partitioned` / `fabric_unmeasured` / `fabric_links_short` / `not_before` / `replanned` / `inputs_not_ready` / `store_moving` / `port_in_use` / `output_moving` / `output_elsewhere` / `output_unavailable` / `owner_use` / `awaiting_executor` / `making_room` / `room_made` / `gpu_leased` / `held_for_earlier` / `gpu_memory_low` / `insufficient_gpu` / `insufficient_cpu` / `insufficient_ram` / `insufficient_disk` / `external_claim` / `unattributed_activity` / `stale_observation` / `disk_low_watermark`
 
 ### 実行時間の推定
 

@@ -1,0 +1,131 @@
+package store
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestPlannerKillsNothingForWorkThatWouldStillWaitForCPU(t *testing.T) {
+	c := newPlanCluster(t)
+	c.node("a", 1, 16000, 64, 500)
+	c.submit(planSpec("train", "p1", 0, 14000, 8))
+	c.start("exec-a")
+	c.submit(persistent(planSpec("serve", "p2", 1, 1000, 4)))
+	serve := c.start("exec-a")
+	waiter := c.submit(planSpec("waiter", "p3", 1, 4000, 8))
+	if asked, err := c.store.EnsureRoom(c.ctx, "exec-a"); err != nil || len(asked) != 0 {
+		t.Fatalf("room: %v %v", asked, err)
+	}
+	if _, kills := stopsAsked(t, c.store, serve.Attempt.ID); kills != 0 {
+		t.Fatalf("serve killed %d times", kills)
+	}
+	if r := c.reserve("exec-a"); r != nil {
+		t.Fatalf("reserved %s", r.Execution.ClientRequestID)
+	}
+	w := c.wait(waiter.ID)
+	if w.Reason != "insufficient_cpu" || !strings.Contains(w.Message, "a: 4.0 CPU needed, 2.0 free even without p2/serve (persistent), so none is stopped for it") {
+		t.Fatalf("waiter waits for %+v", w)
+	}
+}
+
+func TestPlannerKeepsPersistentWorkOffRoomMadeForWorkStillWaiting(t *testing.T) {
+	c := newPlanCluster(t)
+	c.node("a", 1, 16000, 64, 500)
+	c.submit(persistent(planSpec("serve", "p1", 1, 1000, 4)))
+	serve := c.start("exec-a")
+	waiter := c.submit(planSpec("waiter", "p2", 1, 2000, 40))
+	if asked, err := c.store.EnsureRoom(c.ctx, "exec-a"); err != nil || len(asked) != 1 {
+		t.Fatalf("room: %v %v", asked, err)
+	}
+	epoch := serve.Lease.CoordinationEpoch
+	if err := c.store.MarkQuarantineTerminated(c.ctx, serve.Attempt.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.store.RecordTerminal(c.ctx, serve.Attempt.ID, serve.Lease.ID, epoch, 143, ""); err != nil {
+		t.Fatal(err)
+	}
+	c.observe("gpu-GPU-a-0", 24*gib, 23*gib)
+	if err := c.store.FinalizeQuiescence(c.ctx, serve.Attempt.ID, serve.Lease.ID, epoch); err != nil {
+		t.Fatal(err)
+	}
+	c.observe("a-ram", 64*gib, 30*gib)
+	again := c.submit(persistent(planSpec("serve-again", "p1", 1, 1000, 4)))
+	if r := c.reserve("exec-a"); r != nil {
+		t.Fatalf("reserved %s on the room made for waiter", r.Execution.ClientRequestID)
+	}
+	if w := c.wait(again.ID); w.Reason != "room_made" || !strings.Contains(w.Message, "a: persistent work there was killed for finite work") {
+		t.Fatalf("serve-again waits for %+v", w)
+	}
+	if w := c.wait(waiter.ID); w.Reason != "insufficient_ram" {
+		t.Fatalf("waiter waits for %+v", w)
+	}
+	if _, err := c.store.testExec(`UPDATE yield_terminations SET requested_at=$1`, time.Now().UTC().Add(-3*time.Minute).Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	c.expectReserved("exec-a", again)
+}
+
+func TestPlannerHoldsNothingTheLeasesItWaitsForWillFree(t *testing.T) {
+	c := newPlanCluster(t)
+	c.node("a", 2, 20000, 31, 500)
+	c.ran(planSpec("mix-1", "neo", 0, 1000, 1), time.Hour)
+	c.ran(planSpec("teach-1", "ja", 0, 1000, 1), 6*time.Hour)
+	c.submit(planSpec("mix-2", "neo", 1, 16000, 19))
+	c.started(c.start("exec-a"), 15*time.Minute)
+	head := c.submit(planSpec("mix-3", "neo", 1, 16000, 15))
+	teach := c.submit(planSpec("teach-2", "ja", 1, 4000, 12))
+	c.expectReserved("exec-a", teach)
+	w := c.wait(head.ID)
+	if !strings.Contains(w.Message, "16.0 CPU needed, 4.0 free") || !strings.Contains(w.Message, "15.0 GiB ram needed, 12.0 GiB free") || !strings.Contains(w.Message, "expected to start in about 45 min") {
+		t.Fatalf("head waits for %+v", w)
+	}
+}
+
+func TestPlannerStillHoldsWhatTheLeasesItWaitsForLeaveShort(t *testing.T) {
+	c := newPlanCluster(t)
+	c.node("a", 2, 20000, 64, 500)
+	c.ran(planSpec("one-1", "p1", 0, 1000, 1), time.Hour)
+	c.ran(planSpec("teach-1", "ja", 0, 1000, 1), 6*time.Hour)
+	c.submit(planSpec("one-2", "p1", 1, 2000, 4))
+	c.started(c.start("exec-a"), 15*time.Minute)
+	head := c.submit(planSpec("two", "p2", 2, 2000, 4))
+	teach := c.submit(planSpec("teach-2", "ja", 1, 2000, 4))
+	if r := c.reserve("exec-a"); r != nil {
+		t.Fatalf("reserved %s into the GPU two needs beside one-2's", r.Execution.ClientRequestID)
+	}
+	if w := c.wait(teach.ID); w.Reason != "held_for_earlier" {
+		t.Fatalf("teach-2 waits for %+v", w)
+	}
+	if w := c.wait(head.ID); w.Reason != "gpu_leased" {
+		t.Fatalf("two waits for %+v", w)
+	}
+}
+
+func TestATaskSaysWhoStoppedItsAttempt(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	ctx := context.Background()
+	if _, err := store.ApplyProject(ctx, projectSpec(t, persistentManifest)); err != nil {
+		t.Fatal(err)
+	}
+	persistentExecutions(t, store)
+	first := startNextPersistent(t, store)
+	if err := store.killPersistent(ctx, first.Attempt.ID, first.Execution.ID, roomFor+"exe_waiting (p/train)"); err != nil {
+		t.Fatal(err)
+	}
+	detail, err := store.GetTaskDetail(ctx, "infer", "serve")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stopped []string
+	for _, e := range detail.Executions {
+		for _, a := range e.Attempts {
+			stopped = append(stopped, a.StoppedBy)
+		}
+	}
+	if len(stopped) != 1 || stopped[0] != "Kairo, room for exe_waiting (p/train)" {
+		t.Fatalf("stopped by %q", stopped)
+	}
+}

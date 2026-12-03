@@ -371,6 +371,7 @@ type AttemptDetail struct {
 	// RAMPeakBytes is the most RAM its processes were seen to use (sampled by
 	// its executor every 15 s: a short peak between samples is missed).
 	RAMPeakBytes *int64 `json:"ram_peak_bytes,omitempty"`
+	StoppedBy    string `json:"stopped_by,omitempty"`
 	// Checkpoints are the checkpoints it published, oldest first.
 	Checkpoints []CheckpointView `json:"checkpoints,omitempty"`
 	// Streams are what the loaders of its streams said last.
@@ -587,17 +588,18 @@ func (s *Store) taskRefs(ctx context.Context, query, taskScopeID string) ([]Task
 // taskAttemptDetails lists the attempts of a task's executions by execution.
 func (s *Store) taskAttemptDetails(ctx context.Context, taskScopeID string) (map[string][]AttemptDetail, error) {
 	out := map[string][]AttemptDetail{}
-	err := eachRow(ctx, s.db, `SELECT x.node_id,u.ram_bytes,COALESCE(sa.address,''),`+attemptColumns+` FROM orchestration_task_executions te JOIN attempts a ON a.execution_id=te.execution_id LEFT JOIN executors x ON x.id=a.executor_id
+	err := eachRow(ctx, s.db, `SELECT x.node_id,u.ram_bytes,COALESCE(sa.address,''),COALESCE((SELECT 'Kairo, '||y.reason FROM yield_terminations y WHERE y.attempt_id=a.id),
+			(SELECT 'Kairo, for its gang: '||g.reason FROM gang_terminations g WHERE g.attempt_id=a.id),(SELECT 'Kairo, quarantining its node' FROM quarantine_terminations q WHERE q.attempt_id=a.id),''),`+attemptColumns+` FROM orchestration_task_executions te JOIN attempts a ON a.execution_id=te.execution_id LEFT JOIN executors x ON x.id=a.executor_id
 		LEFT JOIN attempt_usage u ON u.attempt_id=a.id LEFT JOIN fabric_service_addresses sa ON sa.kind='attempt' AND sa.owner=a.id
 		WHERE te.task_scope_id=$1 ORDER BY COALESCE(a.authorized_at,a.started_at) NULLS FIRST,a.id`, []any{taskScopeID}, func(rows *sql.Rows) error {
 		var nodeID *string
 		var ram *int64
-		var address string
-		v, err := scanAttempt(rows, &nodeID, &ram, &address)
+		var address, stopped string
+		v, err := scanAttempt(rows, &nodeID, &ram, &address, &stopped)
 		if err != nil {
 			return err
 		}
-		out[v.ExecutionID] = append(out[v.ExecutionID], AttemptDetail{AttemptView: v, NodeID: nodeID, RAMPeakBytes: ram, ServiceAddress: address})
+		out[v.ExecutionID] = append(out[v.ExecutionID], AttemptDetail{AttemptView: v, NodeID: nodeID, RAMPeakBytes: ram, ServiceAddress: address, StoppedBy: stopped})
 		return nil
 	})
 	return out, err

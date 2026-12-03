@@ -57,7 +57,7 @@ func (s *Store) EnsureRoom(ctx context.Context, executorID string) ([]string, er
 		if len(placement.victims) == 0 {
 			return false, nil
 		}
-		reason := "room for " + c.execution.ID + " (" + c.label + ")"
+		reason := roomFor + c.execution.ID + " (" + c.label + ")"
 		suspend := map[string]roomVictim{}
 		for _, l := range placement.victims {
 			v := roomVictim{executionID: l.executionID, projectID: l.projectID, attemptID: l.attemptID, leaseID: l.id, executorID: l.executorID, nodeID: l.nodeID, epoch: l.epoch}
