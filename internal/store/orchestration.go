@@ -404,6 +404,9 @@ func (s *Store) planProjectTasks(ctx context.Context) error {
 	if err := rows.Close(); err != nil {
 		return err
 	}
+	if tasks, err = dependenciesFirst(ctx, tx, tasks); err != nil {
+		return err
+	}
 	// each task on its own: what fails one (a statement refused) is undone
 	// to before it and named, and the pass plans the others
 	var failed []error
@@ -426,6 +429,45 @@ func (s *Store) planProjectTasks(ctx context.Context) error {
 		return err
 	}
 	return errors.Join(failed...)
+}
+
+func dependenciesFirst(ctx context.Context, tx *sql.Tx, tasks []orchestrationTaskRow) ([]orchestrationTaskRow, error) {
+	index := make(map[string]int, len(tasks))
+	ids := make([]string, len(tasks))
+	for i, task := range tasks {
+		index[task.taskScopeID] = i
+		ids[i] = task.taskScopeID
+	}
+	after := map[string][]string{}
+	err := eachRow(ctx, tx, `SELECT task_scope_id,dependency_task_scope_id FROM orchestration_task_dependencies WHERE task_scope_id=ANY($1::text[]) AND dependency_task_scope_id=ANY($1::text[])`, []any{ids}, func(rows *sql.Rows) error {
+		var task, dependency string
+		if err := rows.Scan(&task, &dependency); err != nil {
+			return err
+		}
+		after[task] = append(after[task], dependency)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	ordered := make([]orchestrationTaskRow, 0, len(tasks))
+	state := make(map[string]int, len(tasks))
+	var visit func(string)
+	visit = func(id string) {
+		if state[id] != 0 {
+			return
+		}
+		state[id] = 1
+		for _, dependency := range after[id] {
+			visit(dependency)
+		}
+		state[id] = 2
+		ordered = append(ordered, tasks[index[id]])
+	}
+	for _, task := range tasks {
+		visit(task.taskScopeID)
+	}
+	return ordered, nil
 }
 
 // planProjectTask is the pass of planProjectTasks over one task: its state

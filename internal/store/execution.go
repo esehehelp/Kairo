@@ -520,6 +520,31 @@ func submitExecutionTx(ctx context.Context, tx *sql.Tx, spec ExecutionSpec, dige
 }
 
 func insertExecutionResourcesTx(ctx context.Context, tx *sql.Tx, executionID string, spec ExecutionSpec) error {
+	requests, err := specRequestRows(spec)
+	if err != nil {
+		return err
+	}
+	strength := spec.Capacity.Strength
+	for _, r := range requests {
+		switch {
+		case r.Type == "exclusive":
+			_, err = tx.ExecContext(ctx, `INSERT INTO resource_requests(id,execution_id,request_type,kind,quantity,constraints_json,policy_json) VALUES($1,$2,'exclusive',$3,$4,$5,$6)`, id.New("req"), executionID, r.Kind, r.Quantity, r.Constraints, r.Policy)
+		case r.Kind == "cpu":
+			_, err = tx.ExecContext(ctx, `INSERT INTO resource_requests(id,execution_id,request_type,kind,quantity,strength,constraints_json) VALUES($1,$2,'capacity','cpu',$3,$4,$5)`, id.New("req"), executionID, r.Quantity, strength, r.Constraints)
+		case r.Kind == "ram":
+			_, err = tx.ExecContext(ctx, `INSERT INTO resource_requests(id,execution_id,request_type,kind,quantity,strength) VALUES($1,$2,'capacity','ram',$3,$4)`, id.New("req"), executionID, r.Quantity, strength)
+		default:
+			_, err = tx.ExecContext(ctx, `INSERT INTO resource_requests(id,execution_id,request_type,kind,quantity,filesystem,constraints_json,strength) VALUES($1,$2,'capacity','disk',$3,$4,$5,$6)`, id.New("req"), executionID, r.Quantity, r.Filesystem, r.Constraints, strength)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func specRequestRows(spec ExecutionSpec) ([]requestRow, error) {
+	var rows []requestRow
 	for _, request := range spec.Exclusive {
 		fields := map[string]any{"same_node": request.SameNode, "min_total_memory_bytes": request.MinTotalMemoryBytes, "min_observed_free_memory_bytes": request.MinObservedFreeMemoryBytes}
 		if request.Device != "" {
@@ -527,41 +552,32 @@ func insertExecutionResourcesTx(ctx context.Context, tx *sql.Tx, executionID str
 		}
 		constraints, err := json.Marshal(fields)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		policy, err := json.Marshal(map[string]string{"on_external_claim": request.OnExternalClaim, "on_unattributed_activity": request.OnUnattributedActivity, "on_stale_observation": request.OnStaleObservation})
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO resource_requests(id,execution_id,request_type,kind,quantity,constraints_json,policy_json) VALUES($1,$2,'exclusive',$3,$4,$5,$6)`, id.New("req"), executionID, request.Kind, request.Count, string(constraints), string(policy)); err != nil {
-			return err
-		}
+		rows = append(rows, requestRow{Type: "exclusive", Kind: request.Kind, Quantity: int64(request.Count), Constraints: string(constraints), Policy: string(policy)})
 	}
-	strength := spec.Capacity.Strength
 	if spec.Capacity.CPUMillis > 0 {
 		constraints := "{}"
 		if spec.Capacity.CPUMillisMin > 0 {
 			constraints = fmt.Sprintf(`{"min_quantity":%d}`, spec.Capacity.CPUMillisMin)
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO resource_requests(id,execution_id,request_type,kind,quantity,strength,constraints_json) VALUES($1,$2,'capacity','cpu',$3,$4,$5)`, id.New("req"), executionID, spec.Capacity.CPUMillis, strength, constraints); err != nil {
-			return err
-		}
+		rows = append(rows, requestRow{Type: "capacity", Kind: "cpu", Quantity: spec.Capacity.CPUMillis, Constraints: constraints})
 	}
 	if spec.Capacity.RAMBytes > 0 {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO resource_requests(id,execution_id,request_type,kind,quantity,strength) VALUES($1,$2,'capacity','ram',$3,$4)`, id.New("req"), executionID, spec.Capacity.RAMBytes, strength); err != nil {
-			return err
-		}
+		rows = append(rows, requestRow{Type: "capacity", Kind: "ram", Quantity: spec.Capacity.RAMBytes, Constraints: "{}"})
 	}
 	for _, disk := range spec.Capacity.Disks {
 		constraints, err := json.Marshal(map[string]int64{"min_free_after_bytes": disk.MinFreeAfterBytes})
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO resource_requests(id,execution_id,request_type,kind,quantity,filesystem,constraints_json,strength) VALUES($1,$2,'capacity','disk',$3,$4,$5,$6)`, id.New("req"), executionID, disk.ReserveBytes, disk.Filesystem, string(constraints), strength); err != nil {
-			return err
-		}
+		rows = append(rows, requestRow{Type: "capacity", Kind: "disk", Quantity: disk.ReserveBytes, Filesystem: disk.Filesystem, Constraints: string(constraints)})
 	}
-	return nil
+	return rows, nil
 }
 
 func scanExecution(row interface{ Scan(...any) error }) (ExecutionRequest, error) {

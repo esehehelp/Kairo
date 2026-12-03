@@ -1,0 +1,117 @@
+package store
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+const pendingManifest = `schema_version = 1
+[project]
+name = "p"
+[[tasks]]
+name = "train"
+queue = "q"
+depends_on = []
+policy = "RunToCompletion@v1"
+[tasks.execution]
+schema_version = 2
+argv = ["train", "x"]
+cwd = "/work"
+[tasks.execution.executor]
+labels = { pool = "all" }
+[[tasks.execution.exclusive]]
+kind = "gpu"
+count = 1
+[[tasks]]
+name = "decay"
+queue = "q"
+depends_on = ["train"]
+policy = "RunToCompletion@v1"
+[tasks.execution]
+schema_version = 2
+argv = ["decay", "x"]
+cwd = "/work"
+[tasks.execution.executor]
+labels = { pool = "all" }
+[[tasks.execution.exclusive]]
+kind = "gpu"
+count = 1
+`
+
+func historySpec(name string, argv ...string) ExecutionSpec {
+	spec := planSpec(name, "p", 0, 1000, 1)
+	spec.Argv = argv
+	return spec
+}
+
+func TestWorkADependencyReleasesGoesBeforeLongerWorkWaitingForItsDevice(t *testing.T) {
+	c := newPlanCluster(t)
+	c.node("a", 1, 16000, 64, 500)
+	c.ran(historySpec("train-0", "train", "x"), time.Hour)
+	c.ran(historySpec("decay-0", "decay", "x"), 10*time.Minute)
+	c.ran(historySpec("long-0", "long", "x"), 5*time.Hour)
+	if _, err := c.store.ApplyProject(c.ctx, projectSpec(t, pendingManifest)); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.store.ReconcileProjectTasks(c.ctx); err != nil {
+		t.Fatal(err)
+	}
+	train := c.start("exec-a")
+	c.started(train, 50*time.Minute)
+	long := planSpec("long-1", "p", 1, 1000, 1)
+	long.Argv = []string{"long", "x"}
+	waiting := c.submit(long)
+	if r := c.reserve("exec-a"); r != nil {
+		t.Fatalf("reserved %s beside train", r.Execution.ClientRequestID)
+	}
+	epoch := train.Lease.CoordinationEpoch
+	if err := c.store.RecordTerminal(c.ctx, train.Attempt.ID, train.Lease.ID, epoch, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	c.observe("gpu-GPU-a-0", 24*gib, 23*gib)
+	if err := c.store.FinalizeQuiescence(c.ctx, train.Attempt.ID, train.Lease.ID, epoch); err != nil {
+		t.Fatal(err)
+	}
+	if r := c.reserve("exec-a"); r != nil {
+		t.Fatalf("reserved %s before decay was submitted", r.Execution.ClientRequestID)
+	}
+	if w := c.wait(waiting.ID); w.Reason != "held_for_earlier" {
+		t.Fatalf("long-1 waits for %+v", w)
+	}
+	if err := c.store.ReconcileProjectTasks(c.ctx); err != nil {
+		t.Fatal(err)
+	}
+	r := c.reserve("exec-a")
+	if r == nil || !strings.Contains(r.Execution.ClientRequestID, "orchestration") || r.Execution.ID == waiting.ID {
+		t.Fatalf("reserved %+v, want decay", r)
+	}
+}
+
+func TestLongerWorkADependencyReleasesWaitsBehindShorterWork(t *testing.T) {
+	c := newPlanCluster(t)
+	c.node("a", 1, 16000, 64, 500)
+	c.ran(historySpec("train-0", "train", "x"), time.Hour)
+	c.ran(historySpec("decay-0", "decay", "x"), 5*time.Hour)
+	c.ran(historySpec("short-0", "short", "x"), 10*time.Minute)
+	if _, err := c.store.ApplyProject(c.ctx, projectSpec(t, pendingManifest)); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.store.ReconcileProjectTasks(c.ctx); err != nil {
+		t.Fatal(err)
+	}
+	train := c.start("exec-a")
+	c.started(train, 50*time.Minute)
+	short := planSpec("short-1", "p", 1, 1000, 1)
+	short.Argv = []string{"short", "x"}
+	waiting := c.submit(short)
+	epoch := train.Lease.CoordinationEpoch
+	if err := c.store.RecordTerminal(c.ctx, train.Attempt.ID, train.Lease.ID, epoch, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	c.observe("gpu-GPU-a-0", 24*gib, 23*gib)
+	if err := c.store.FinalizeQuiescence(c.ctx, train.Attempt.ID, train.Lease.ID, epoch); err != nil {
+		t.Fatal(err)
+	}
+	c.expectReserved("exec-a", waiting)
+}

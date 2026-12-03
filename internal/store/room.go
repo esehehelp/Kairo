@@ -49,6 +49,7 @@ func (s *Store) EnsureRoom(ctx context.Context, executorID string) ([]string, er
 	if err = loadEstimates(ctx, tx, m, candidates, history); err != nil {
 		return nil, err
 	}
+	candidates = settlePending(m, candidates)
 	p := newPlanner(m, true)
 	var ids []string
 	changed := false

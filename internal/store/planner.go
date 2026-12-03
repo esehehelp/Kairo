@@ -231,6 +231,11 @@ type planCandidate struct {
 	nodeFromInputs bool
 	inputCosts     []data.InputCost
 	replannedAt    time.Time
+
+	pending      bool
+	pendingOn    []string
+	pendingNodes []string
+	pendingAfter string
 }
 
 type planModel struct {
@@ -1465,6 +1470,9 @@ func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 			return planPlacement{wait: planWait{reason: "no_executor", message: rankPrefix(c, r) + message}}, time.Time{}
 		}
 	}
+	if c.pending {
+		return p.holdForPending(c, ranks, options)
+	}
 	if c.execution.Persistent {
 		if wait, kept := p.keepOffRoomMade(options); kept {
 			return planPlacement{wait: wait}, time.Time{}
@@ -1681,7 +1689,14 @@ func (p *planner) notYet(c *planCandidate, ranks []planRank, options [][]planExe
 	for i, slot := range target {
 		f := p.m.fit(slot.fit.node, ranks[i].demand, all, noneFreed)
 		whole = whole && f.ok
-		p.holds = append(p.holds, planHold{from: start, fit: f, by: c.execution.ID, notBefore: true})
+		node := map[string]bool{slot.fit.node: true}
+		gone := map[string]bool{}
+		for _, id := range p.m.leaseIDs {
+			if end, ends := p.m.leaseEnds[id]; ends && !end.After(start) && p.reaches(p.m.leases[id], node) {
+				gone[id] = true
+			}
+		}
+		p.holds = append(p.holds, planHold{from: start, fit: p.heldPart(f, ranks[i].demand, all, gone), by: c.execution.ID, notBefore: true})
 	}
 	wait.node = target[0].fit.node
 	held := "what it needs on " + wait.node + " is held for it"
@@ -2252,7 +2267,11 @@ func loadPlanCandidates(ctx context.Context, tx *sql.Tx, m *planModel) ([]*planC
 			c.ranks = append(c.ranks, planRank{rank: member.rank, candidate: member.candidate, demand: demand})
 		}
 	}
-	return candidates, nil
+	pending, err := loadPendingCandidates(ctx, tx, m)
+	if err != nil {
+		return nil, err
+	}
+	return append(candidates, pending...), nil
 }
 
 // loadDemandsTx returns the demand of each execution (demandOf), in one

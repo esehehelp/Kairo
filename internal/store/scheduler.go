@@ -164,6 +164,7 @@ func (s *Store) ReserveNext(ctx context.Context, executorID string) (*Reservatio
 	if err = loadEstimates(ctx, tx, m, candidates, history); err != nil {
 		return nil, err
 	}
+	candidates = settlePending(m, candidates)
 	p := newPlanner(m, false)
 	caller, _ := m.executor(executorID)
 	waits := map[string]planWait{}
@@ -171,6 +172,9 @@ func (s *Store) ReserveNext(ctx context.Context, executorID string) (*Reservatio
 	gangPlaced := false
 	err = p.order(candidates, func(c *planCandidate) (bool, error) {
 		placement := p.place(c)
+		if c.pending {
+			return false, nil
+		}
 		switch {
 		case placement.terminal != "":
 			return false, terminalizeAdmissionTx(ctx, tx, c.execution, placement.terminal)
