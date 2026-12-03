@@ -44,3 +44,18 @@ func parseThinUsage(pool, out string) (thinUsage, error) {
 	}
 	return u, nil
 }
+
+func parseThinBacking(out string, major, minor int64) string {
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Fields(line)
+		if len(f) != 4 {
+			continue
+		}
+		ma, err1 := strconv.ParseInt(f[2], 10, 64)
+		mi, err2 := strconv.ParseInt(f[3], 10, 64)
+		if err1 == nil && err2 == nil && ma == major && mi == minor {
+			return f[0] + "/" + f[1]
+		}
+	}
+	return ""
+}

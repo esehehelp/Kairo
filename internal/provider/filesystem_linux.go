@@ -11,8 +11,11 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"kairo/internal/config"
 	"kairo/internal/store"
@@ -61,10 +64,21 @@ func (p *Filesystem) Observe(context.Context) (Snapshot, error) {
 		// the disks it is on: their temperature (the hottest's), and their
 		// health as evidence
 		disks := diskHealth(filesystem)
-		evidence := json.RawMessage(`{}`)
+		facts := map[string]any{}
 		if len(disks) > 0 {
-			evidence, _ = json.Marshal(map[string]any{"disks": disks})
+			facts["disks"] = disks
 		}
+		if pool := thinPoolBehind(filesystem); pool != "" {
+			if usage, err := thinPoolUsage(pool); err == nil {
+				_, room := usage.room()
+				facts["thin_pool"] = pool
+				if room < freeI {
+					facts["free_on_filesystem_bytes"] = freeI
+					freeI = room
+				}
+			}
+		}
+		evidence, _ := json.Marshal(facts)
 		snap.Observations = append(snap.Observations, store.Observation{ResourceID: resourceID, ObservedAt: t.Format(time.RFC3339Nano), ValidUntil: t.Add(ttl).Format(time.RFC3339Nano), TotalBytes: &totalI, FreeBytes: &freeI, TemperatureC: hottest(disks), Evidence: evidence})
 	}
 	for _, pool := range p.ThinPools {
@@ -85,6 +99,31 @@ func (p *Filesystem) Observe(context.Context) (Snapshot, error) {
 		return Snapshot{}, failed
 	}
 	return snap, nil
+}
+
+type thinBacking struct {
+	pool string
+	at   time.Time
+}
+
+var thinBackings sync.Map
+
+func thinPoolBehind(filesystem string) string {
+	if cached, ok := thinBackings.Load(filesystem); ok && time.Since(cached.(thinBacking).at) < 10*time.Minute {
+		return cached.(thinBacking).pool
+	}
+	var st syscall.Stat_t
+	if err := syscall.Stat(filesystem, &st); err != nil {
+		return ""
+	}
+	dev := uint64(st.Dev)
+	out, err := exec.Command("lvs", "--noheadings", "--separator", " ", "-o", "vg_name,pool_lv,lv_kernel_major,lv_kernel_minor").Output()
+	pool := ""
+	if err == nil {
+		pool = parseThinBacking(string(out), int64(unix.Major(dev)), int64(unix.Minor(dev)))
+	}
+	thinBackings.Store(filesystem, thinBacking{pool: pool, at: time.Now()})
+	return pool
 }
 
 func thinPoolUsage(pool string) (thinUsage, error) {

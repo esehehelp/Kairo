@@ -24,3 +24,16 @@ func TestAThinPoolsRoomKeepsATenthAndNothingPastItsMetadata(t *testing.T) {
 		}
 	}
 }
+
+func TestAFilesystemOnAThinVolumeNamesItsPool(t *testing.T) {
+	out := "  pve data 252 9\n  pve  252 5\n  pve data -1 -1\n  pve data 252 6\n  pve  252 1\n"
+	if got := parseThinBacking(out, 252, 6); got != "pve/data" {
+		t.Fatalf("a thin volume: %q", got)
+	}
+	if got := parseThinBacking(out, 252, 1); got != "" {
+		t.Fatalf("a plain volume: %q", got)
+	}
+	if got := parseThinBacking(out, 259, 2); got != "" {
+		t.Fatalf("a partition: %q", got)
+	}
+}
