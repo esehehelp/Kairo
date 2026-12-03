@@ -280,6 +280,7 @@ func agentCommand(args []string) error {
 			// a gang member's container is on its generation's segment
 			exec.Segments = fab.EnsureSegment
 		}
+		exec.HFTokenFile = cfg.HFTokenFile
 		if configured.Kind == config.KindIncus {
 			exec.Secrets = cfg.Secrets
 			if err := executor.SetImageCacheDays(ctx, configured.ImageCache()); err != nil {

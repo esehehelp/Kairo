@@ -9,6 +9,7 @@ import (
 	"hash"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -515,8 +516,14 @@ func (d DirOrigin) String() string { return d.Root }
 // HTTPOrigin reads files from their URL with a range request; a body that
 // sends nothing for Idle (default 2 minutes) while read is given up.
 type HTTPOrigin struct {
-	Client *http.Client
-	Idle   time.Duration
+	Client    *http.Client
+	Idle      time.Duration
+	TokenFile string
+}
+
+func huggingFace(u *url.URL) bool {
+	host := strings.ToLower(u.Hostname())
+	return u.Scheme == "https" && (host == "huggingface.co" || strings.HasSuffix(host, ".huggingface.co"))
 }
 
 func (h HTTPOrigin) ReadFrom(ctx context.Context, f File, offset int64) (_ io.ReadCloser, err error) {
@@ -539,6 +546,15 @@ func (h HTTPOrigin) ReadFrom(ctx context.Context, f File, offset int64) (_ io.Re
 	}
 	if offset > 0 {
 		req.Header.Set("Range", "bytes="+strconv.FormatInt(offset, 10)+"-")
+	}
+	if h.TokenFile != "" && huggingFace(req.URL) {
+		body, err := os.ReadFile(h.TokenFile)
+		if err != nil {
+			return nil, fmt.Errorf("%s: the Hugging Face token: %w", f.URL, err)
+		}
+		if token := strings.TrimSpace(string(body)); token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
 	}
 	client := h.Client
 	if client == nil {

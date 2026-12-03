@@ -60,6 +60,8 @@ type Local struct {
 	APIProxy string
 	Secrets  map[string]string
 
+	HFTokenFile string
+
 	// Attempt logs (logspace.go): the free space the log directory's
 	// filesystem must have for a launch (zero: DefaultMinLogFreeBytes), how
 	// often it is checked while attempts run (zero: defaultLogCheckInterval),

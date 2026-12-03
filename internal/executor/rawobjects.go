@@ -25,7 +25,7 @@ func (o rawOrigin) ReadFrom(ctx context.Context, f loader.File, offset int64) (i
 	if isObjectURL(f.URL) {
 		return o.c.readObjectFile(ctx, f.URL, offset)
 	}
-	return loader.HTTPOrigin{}.ReadFrom(ctx, f, offset)
+	return loader.HTTPOrigin{TokenFile: o.c.w.HFTokenFile}.ReadFrom(ctx, f, offset)
 }
 
 func (o rawOrigin) String() string { return "upstream" }

@@ -2083,10 +2083,7 @@ executor = { node = "node-b" }
 
 データセットは、できるだけネットワークとメモリの中だけで扱います（issue #43）。Corpus/Mix は作り置きせず、学習しながら raw データから作って流します（[データの手放し](#データの手放しdrop)）。Loader はそのための仕組みで、raw データを取り寄せて sha256 で確かめ、決まった順番のレコード列にして、学習プロセス（の各 rank）にソケットで渡します。どこまで渡したか（位置）を指定すれば、そのちょうど次のレコードから同じ順番で続きます。
 
-Task は宣言した stream を読みます（Windows の GPU は wslc のコンテナから使います）。まだないもの（#43）:
-
-- raw キャッシュのメモリでの保持
-- 非公開の Hugging Face ファイルの取得
+Task は宣言した stream を読みます（Windows の GPU は wslc のコンテナから使います）。raw ファイルはノードの volatile store に保持します（後述の raw キャッシュ）。メモリには保持しません。
 
 ### 宣言（`[raws]`・`[streams]`）
 
@@ -2114,7 +2111,7 @@ image = "py"
 streams = ["mix"]           # → KAIRO_STREAM_MIX
 ```
 
-- **Hugging Face**: `revision` はコミット（40 桁の 16 進）に限ります。同じファイルの組を、いつまでも同じに指すためです。`kairo project apply` が、そのコミットのファイル一覧（パスが `files` のどれかに一致するもの。各 LFS ファイルのサイズと sha256 も）を取り、宣言に添えて送ります（環境変数 `HF_TOKEN` があれば使います）。
+- **Hugging Face**: `revision` はコミット（40 桁の 16 進）に限ります。同じファイルの組を、いつまでも同じに指すためです。`kairo project apply` が、そのコミットのファイル一覧（パスが `files` のどれかに一致するもの。各 LFS ファイルのサイズと sha256 も）を取り、宣言に添えて送ります（環境変数 `HF_TOKEN` があれば使います）。非公開のリポジトリは、ファイルを取りに行く各ノードの agent にもトークンが要ります。agent.toml の `hf_token_file`（トークンを書いたファイルの絶対パス。`chmod 600` にして、イメージ・ログ・コミットには入れません）を置くと、agent は `https://huggingface.co` とそのサブドメインへの要求にだけ、そのトークンを付けます（ファイルは要求のたびに読み直すので、差し替えに再起動は要りません）。コンテナの中の loader にはトークンを渡しません。ストアに置けなかったファイルは loader が直接取りに行くので、非公開のファイルは、置ける空きのある volatile store のあるノードで読んでください。
 - **データオブジェクト**: `data`（名前）か `object`（ID）で、プロジェクトの pack 済みの durable なデータオブジェクトのファイルを raw にします。ミラーを立てて URL で配信する必要はありません。
   - **一覧の解決**: `kairo project apply` が、デーモンにオブジェクトのファイル一覧（パス、サイズ、sha256）を尋ねます（`GET /api/projects/<p>/object-files?data=<名前>`）。`data` は、その時点の最新のオブジェクトの ID に解決されます。デーモンがまだ一覧を持っていなければ、durable の写しを持つ Executor に、写しの横の `.files.tsv` を送らせます（`CopyOrder.list_only`、`keep-identity`。pack の記録の sha256 と合うものだけを `data_objects.manifest` に残します）。apply は、それが届くまで最大 3 分待ちます。
   - **照合**: デーモンは apply を受け付けるとき、各ファイルがそのオブジェクトの一覧どおりか（パス・サイズ・sha256）を確かめます。ファイルの URL は `kairo-object:<object id>/<パス>` で、一覧の sha256 とサイズが公開値として扱われます。

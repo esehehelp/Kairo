@@ -584,6 +584,8 @@ type Agent struct {
 	Fabric   AgentFabric       `toml:"fabric"`
 	Secrets  map[string]string `toml:"secrets"`
 	Database AgentDatabase     `toml:"database"`
+
+	HFTokenFile string `toml:"hf_token_file"`
 }
 
 type AgentDatabase struct {
@@ -763,6 +765,9 @@ func LoadAgent(path string) (Agent, error) {
 	}
 	if err := checkExecutors(a.Executors); err != nil {
 		return a, err
+	}
+	if a.HFTokenFile != "" && !filepath.IsAbs(a.HFTokenFile) {
+		return a, fmt.Errorf("hf_token_file %q: an absolute path", a.HFTokenFile)
 	}
 	if err := checkSecrets(a.Secrets); err != nil {
 		return a, err
