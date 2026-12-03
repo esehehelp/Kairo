@@ -10,7 +10,8 @@ import (
 // HandOverRetiredDataTx gives the data work of node's disabled executors to
 // the executor that serves its store now (storeServerTx): what Kairo still
 // has to do with what they wrote (pack it, remove its source once copied,
-// pack it again to bring it, keep or settle a scratch, land an output).
+// pack it again to bring it, keep or settle a scratch, land an output,
+// evict what was brought there, raw files and project caches).
 // That work is found by executor, so data written by an executor retired for
 // another (a host executor for a container one) would wait for it forever.
 // Only records with work left move; finished ones keep their writer. It
@@ -28,6 +29,9 @@ func HandOverRetiredDataTx(ctx context.Context, tx *sql.Tx, nodeID string) (int6
 		`UPDATE attempt_scratch SET executor_id=$2 WHERE store_id=$3 AND executor_id IN ` + retired + `
 			AND settled_at IS NULL AND state IN('active','missing','deleting','kept')`,
 		`UPDATE output_landings SET executor_id=$2 WHERE store_id=$3 AND executor_id IN ` + retired + ` AND state NOT IN('done','failed')`,
+		`UPDATE object_placements SET executor_id=$2 WHERE store_id=$3 AND executor_id IN ` + retired,
+		`UPDATE raw_placements SET executor_id=$2 WHERE store_id=$3 AND executor_id IN ` + retired,
+		`UPDATE project_caches SET executor_id=$2 WHERE store_id=$3 AND executor_id IN ` + retired,
 	}
 	var moved int64
 	for _, s := range declared {

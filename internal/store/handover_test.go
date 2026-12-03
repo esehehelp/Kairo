@@ -17,7 +17,8 @@ import (
 // Temporal data an executor wrote, then retired for another on its node (a
 // host executor for a container one), is packed to be brought by the one
 // that serves its store now: its agent, registering without the old one,
-// hands its data work over. Nothing waits for the retired executor.
+// hands its data work over, what was brought to its store, raw files and
+// project caches too. Nothing waits for the retired executor.
 func TestARetiredExecutorsDataWorkGoesToItsStoresServer(t *testing.T) {
 	store := importFixture(t)
 	ctx := context.Background()
@@ -85,6 +86,20 @@ labels = { environment = "windows" }
 	if err := store.ReconcileProjectTasks(ctx); err != nil {
 		t.Fatal(err)
 	}
+	t0 := now()
+	if _, err := store.testExec(`INSERT INTO object_placements(object_id,store_id,executor_id,root,path,state,bytes,created_at,updated_at) VALUES($1,'d-scratch',$2,'D:/kairo','D:/kairo/inputs/'||$1,'ready',4,$3,$3)`, object, writer, t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`INSERT INTO raw_placements(store_id,root,sha256,executor_id,bytes,state,created_at,last_used_at) VALUES('d-scratch','D:/kairo',$1,$2,4,'ready',$3,$3)`, strings.Repeat("cd", 32), writer, t0); err != nil {
+		t.Fatal(err)
+	}
+	var project string
+	if err := store.db.QueryRowContext(ctx, `SELECT project_scope_id FROM data_objects WHERE id=$1`, object).Scan(&project); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`INSERT INTO project_caches(store_id,project_scope_id,root,executor_id,bytes,state,first_seen_at,measured_at) VALUES('d-scratch',$1,'D:/kairo',$2,4,'present',$3,$3)`, project, writer, t0); err != nil {
+		t.Fatal(err)
+	}
 	// the writer retired for a container executor before it packed the move
 	if err := store.UpsertExecutor(ctx, Executor{ID: "win-wslc", NodeID: "node", Kind: "wslc", Attributes: json.RawMessage(`{"environment":"linux","pack_addr":"192.0.2.12:7475"}`), Enabled: true}); err != nil {
 		t.Fatal(err)
@@ -96,6 +111,12 @@ labels = { environment = "windows" }
 	var owner string
 	if err := store.db.QueryRowContext(ctx, `SELECT executor_id FROM data_objects WHERE id=$1`, object).Scan(&owner); err != nil || owner != "win-wslc" {
 		t.Fatalf("the object's executor: %q %v", owner, err)
+	}
+	for table, where := range map[string]string{"object_placements": "object_id='" + object + "'", "raw_placements": "store_id='d-scratch'", "project_caches": "store_id='d-scratch'"} {
+		var executor string
+		if err := store.db.QueryRowContext(ctx, `SELECT executor_id FROM `+table+` WHERE `+where).Scan(&executor); err != nil || executor != "win-wslc" {
+			t.Fatalf("%s's executor: %q %v (what was brought, raw files and caches go to the store's server too)", table, executor, err)
+		}
 	}
 	orders, err := store.PacksToMake(ctx, "win-wslc")
 	if err != nil || len(orders) != 1 || !orders[0].Transfer || orders[0].ObjectID != object {
