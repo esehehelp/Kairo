@@ -23,7 +23,7 @@ func dataImport(args []string) error {
 	project := fs.String("project", "", "the project the data belongs to (required)")
 	node := fs.String("node", "", "the node the directories are on (required)")
 	name := fs.String("name", "", "the object's name (with several directories, NAME/<directory>; default the directory's name)")
-	deleteSource := fs.Bool("delete-source", false, "delete each directory once its copy on a durable store is verified (only on the volatile store's filesystem)")
+	deleteSource := fs.Bool("delete-source", false, "delete each directory once its copy on a durable store is verified and it is checked against its pack")
 	regenerableBy := fs.String("regenerable-by", "", "the directories are made by this task of the project (declared regenerable): temporal data, not copied to a durable store")
 	asJSON := fs.Bool("json", false, "print the daemon's response")
 	paths, err := parseFlags(fs, args)
@@ -106,7 +106,7 @@ func dataCancel(args []string) error {
 func dataRelease(args []string) error {
 	fs := newFlags("data release")
 	api := apiFlag(fs)
-	all := fs.Bool("all", false, "every kept run output and scratch")
+	all := fs.Bool("all", false, "every kept run output, scratch and directory imported with --delete-source")
 	confirm := fs.Bool("confirm", false, "release them: without it, nothing changes")
 	asJSON := fs.Bool("json", false, "print the daemon's response")
 	objects, err := parseFlags(fs, args)

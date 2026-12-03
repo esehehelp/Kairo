@@ -221,8 +221,8 @@ func (e *storeWorker) deleteDue(ctx context.Context) {
 // retireImport settles an imported directory once its copy is verified.
 // Imported without delete_source, only its pack goes and the directory is
 // kept. With it, the deletion is claimed, the directory checked against the
-// pack's file list (checkPackedDir) and to be on the filesystem of the store
-// the pack was made on, then removed through its parent's handle, then its
+// pack's file list (checkPackedDir; not once an operator released it) and
+// to resolve to itself, then removed through its parent's handle, then its
 // pack; a directory refused for safety is kept, with why, and its pack
 // removed all the same.
 func (e *storeWorker) retireImport(ctx context.Context, o store.DeletionOrder, s servedStore) {
@@ -240,9 +240,11 @@ func (e *storeWorker) retireImport(ctx context.Context, o store.DeletionOrder, s
 			err = settle(state, reason)
 		}
 	} else if err = settle(store.SourceDeleting, ""); err == nil {
-		err = checkPackedDir(ctx, s.decl.Root, o.Path, o.ObjectID)
+		if !o.Released {
+			err = checkPackedDir(ctx, s.decl.Root, o.Path, o.ObjectID)
+		}
 		if err == nil {
-			err = onSameFilesystem(o.Path, s.decl.Root)
+			err = resolvesToItself(o.Path)
 		}
 		if err == nil {
 			err = removeImportedDir(o.Path)
@@ -298,6 +300,13 @@ func checkPackedDir(ctx context.Context, root, dir, objectID string) error {
 	return checkAgainstList(ctx, sr, dir, "", listed, func() (map[string]string, error) { return readPackLinks(root, objectID) })
 }
 
+func resolvesToItself(dir string) error {
+	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return checkResolvesTo(dir)
+}
+
 // errOtherFilesystem: an imported directory not on the filesystem of the
 // store its pack was made on (another disk, a mount, a durable store's).
 var errOtherFilesystem = errors.New("not on the filesystem of the store it was packed on")
@@ -310,7 +319,7 @@ func onSameFilesystem(dir, root string) error {
 	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	if err := checkResolvesTo(dir); err != nil {
+	if err := resolvesToItself(dir); err != nil {
 		return err
 	}
 	if runtime.GOOS == "windows" {

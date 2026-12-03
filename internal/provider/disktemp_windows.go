@@ -107,6 +107,11 @@ func diskHealth(volume string) []DiskHealth {
 		log, err := nvmeQuery(h, nvmeDataTypeLogPage, nvmeLogPageHealthInfo, 512)
 		if err != nil {
 			windows.CloseHandle(h)
+			d := DiskHealth{Disk: "PhysicalDrive" + strconv.Itoa(int(n))}
+			windowsDiskEvents(&d, n)
+			if d.IOErrorsDay+d.StallsDay > 0 {
+				out = append(out, d)
+			}
 			continue
 		}
 		d := nvmeHealth("PhysicalDrive"+strconv.Itoa(int(n)), log)
@@ -118,6 +123,7 @@ func diskHealth(volume string) []DiskHealth {
 			identified.Store(d.Disk, d)
 		}
 		windows.CloseHandle(h)
+		windowsDiskEvents(&d, n)
 		out = append(out, d)
 	}
 	return out

@@ -177,6 +177,12 @@ func checkMove(from, root string) error {
 	return nil
 }
 
+const SystemVolumeAttribute = "system_volume"
+
+func OnVolume(root, volume string) bool {
+	return len(volume) == 2 && volume[1] == ':' && len(root) >= 2 && strings.EqualFold(root[:2], volume)
+}
+
 type Node struct {
 	ID string `toml:"id" json:"id"`
 	// GPUs are NVIDIA UUIDs as nvidia-smi -L prints them (GPU-...).

@@ -82,15 +82,16 @@ func (s *Store) ReleaseSources(ctx context.Context, req ReleaseRequest, actor st
 		ReleasedSource
 		root, state, sourceState, nodeID string
 		executorEnabled, nodeEnabled     bool
+		deleteSource                     bool
 		projectID                        sql.NullString
 	}
 	var rows []row
 	query := `SELECT d.id,d.kind,d.source_id,d.store_id,d.root,d.source_path,COALESCE(d.content_bytes,0),COALESCE(d.source_reason,''),d.state,d.source_state,
-		COALESCE(x.node_id,''),COALESCE(x.enabled,false),COALESCE(n.enabled,false),d.project_scope_id
+		COALESCE(x.node_id,''),COALESCE(x.enabled,false),COALESCE(n.enabled,false),d.project_scope_id,d.delete_source
 		FROM data_objects d LEFT JOIN executors x ON x.id=d.executor_id LEFT JOIN nodes n ON n.id=x.node_id`
 	args := []any{}
 	if req.All {
-		query += ` WHERE d.source_state='kept' AND d.state='packed' AND d.kind IN('output','scratch')`
+		query += ` WHERE d.source_state='kept' AND d.state='packed' AND (d.kind IN('output','scratch') OR d.kind='import' AND d.delete_source)`
 	} else {
 		query += ` WHERE d.id=ANY($1::text[])`
 		args = append(args, req.Objects)
@@ -98,7 +99,7 @@ func (s *Store) ReleaseSources(ctx context.Context, req ReleaseRequest, actor st
 	err = dbtx.EachRow(ctx, tx, query+` ORDER BY d.store_id,d.id FOR UPDATE OF d`, args, func(r *sql.Rows) error {
 		var x row
 		if err := r.Scan(&x.ObjectID, &x.Kind, &x.SourceID, &x.StoreID, &x.root, &x.Path, &x.Bytes, &x.Kept, &x.state, &x.sourceState,
-			&x.nodeID, &x.executorEnabled, &x.nodeEnabled, &x.projectID); err != nil {
+			&x.nodeID, &x.executorEnabled, &x.nodeEnabled, &x.projectID, &x.deleteSource); err != nil {
 			return err
 		}
 		rows = append(rows, x)
@@ -129,8 +130,10 @@ func (s *Store) ReleaseSources(ctx context.Context, req ReleaseRequest, actor st
 		}
 		why := sourceOwnership(declared, x.Kind, x.nodeID, x.StoreID, x.root, x.Path, x.SourceID)
 		switch {
-		case x.Kind != ObjectOutput && x.Kind != ObjectScratch:
-			r.Refused = "only a run's output directory or a scratch is released (an import's directory is its owner's)"
+		case x.Kind == ObjectImport && !x.deleteSource:
+			r.Refused = "an import's directory is its owner's unless it was imported with --delete-source"
+		case x.Kind != ObjectOutput && x.Kind != ObjectScratch && x.Kind != ObjectImport:
+			r.Refused = "only a run's output directory, a scratch or a directory imported with --delete-source is released"
 		case x.state != "packed" || x.sourceState != SourceKept:
 			r.Refused = fmt.Sprintf("its source is %s, not kept", x.sourceState)
 		case !good:

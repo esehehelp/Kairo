@@ -44,6 +44,8 @@ func diskHealth(mount string) []DiskHealth {
 		if model, err := os.ReadFile(filepath.Join(disk, "device", "model")); err == nil {
 			d.Model = strings.TrimSpace(string(model))
 		}
+		smartDisk(&d, name)
+		kernelDiskEvents(&d, name)
 		out = append(out, d)
 	}
 	return out

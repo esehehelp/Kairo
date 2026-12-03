@@ -24,3 +24,17 @@ func TestAnIncusExecutorsRootPoolIsAnAttribute(t *testing.T) {
 		}
 	}
 }
+
+func TestAnIncusExecutorsImageCacheDays(t *testing.T) {
+	if got := (Executor{ID: "ctr", Kind: KindIncus}).ImageCache(); got != 2 {
+		t.Fatalf("default %d", got)
+	}
+	if got := (Executor{ID: "ctr", Kind: KindIncus, ImageCacheDays: 5}).ImageCache(); got != 5 {
+		t.Fatalf("declared %d", got)
+	}
+	for _, bad := range []Executor{{ID: "w", Kind: KindWSLC, ImageCacheDays: 3}, {ID: "n", Kind: KindIncus, ImageCacheDays: -1}} {
+		if _, err := bad.Attributes(); err == nil {
+			t.Fatalf("%+v taken", bad)
+		}
+	}
+}

@@ -118,6 +118,37 @@ func TestAnImportedDirectoryIsDeletedOnlyWhenAskedFor(t *testing.T) {
 	}
 }
 
+func TestAReleasedImportIsDeletedWithoutItsPack(t *testing.T) {
+	ctx := context.Background()
+	base := t.TempDir()
+	root := filepath.Join(base, "volatile")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	released, kept := filepath.Join(base, "elsewhere", "released"), filepath.Join(base, "elsewhere", "kept")
+	importedTree(t, released)
+	importedTree(t, kept)
+	fake := &fakeRetire{fakeCopies: newFakeCopies()}
+	var logs bytes.Buffer
+	e := storesExecutor(t, fake, &logs)
+	e.storeWork().stores = []servedStore{{decl: machine.Store{ID: "c-scratch", Class: machine.StoreVolatile, Root: root}, fs: localStoreFS{}, usable: true}}
+	fake.deletions = []store.DeletionOrder{
+		{ObjectID: "obj_r", Kind: store.ObjectImport, SourceID: "obj_r", StoreID: "c-scratch", Root: root, Path: released, DeleteSource: true, Released: true},
+		{ObjectID: "obj_k", Kind: store.ObjectImport, SourceID: "obj_k", StoreID: "c-scratch", Root: root, Path: kept, DeleteSource: true},
+	}
+	e.storeWork().deleteDue(ctx)
+	var got []string
+	for _, s := range fake.settled {
+		got = append(got, s.ObjectID+":"+s.State)
+	}
+	if strings.Join(got, ",") != "obj_r:deleting,obj_r:deleted,obj_k:deleting,obj_k:kept" {
+		t.Fatalf("settled %v\n%s", got, logs.String())
+	}
+	if exists(released) || !exists(filepath.Join(kept, "meta.json")) || !strings.Contains(fake.settled[3].Reason, "file list is gone") {
+		t.Fatalf("released deleted %v, unreleased kept %v (%q)", !exists(released), exists(kept), fake.settled[3].Reason)
+	}
+}
+
 // An imported directory is deleted through its parent's handle only as a
 // plain directory: a link in its place is refused, never followed.
 func TestRemoveImportedDirRefusesALink(t *testing.T) {

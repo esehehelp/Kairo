@@ -28,6 +28,18 @@ type DiskHealth struct {
 	ThrottleCount       *int64 `json:"throttle_count,omitempty"`
 	MediaErrors         *int64 `json:"media_errors,omitempty"`
 	UnsafeShutdowns     *int64 `json:"unsafe_shutdowns,omitempty"`
+	PercentageUsed      *int64 `json:"percentage_used,omitempty"`
+	AvailableSpare      *int64 `json:"available_spare,omitempty"`
+	SpareThreshold      *int64 `json:"spare_threshold,omitempty"`
+	SmartFailed         bool   `json:"smart_failed,omitempty"`
+	Reallocated         *int64 `json:"reallocated_sectors,omitempty"`
+	Pending             *int64 `json:"pending_sectors,omitempty"`
+	Uncorrectable       *int64 `json:"uncorrectable_sectors,omitempty"`
+	IOErrorsDay         int64  `json:"io_errors_day,omitempty"`
+	StallsDay           int64  `json:"stalls_day,omitempty"`
+	LastProblem         string `json:"last_problem,omitempty"`
+	EventsUnreadable    string `json:"events_unreadable,omitempty"`
+	Watched             bool   `json:"watched,omitempty"`
 }
 
 // nvmeHealth reads an NVMe health log page (log 2, 512 bytes).
@@ -42,6 +54,9 @@ func nvmeHealth(disk string, log []byte) DiskHealth {
 	}
 	i64 := func(v uint64) *int64 { x := int64(v); return &x }
 	d.CriticalWarning = i64(uint64(log[0]))
+	d.AvailableSpare = i64(uint64(log[3]))
+	d.SpareThreshold = i64(uint64(log[4]))
+	d.PercentageUsed = i64(uint64(log[5]))
 	d.UnsafeShutdowns = i64(binary.LittleEndian.Uint64(log[144:]))
 	d.MediaErrors = i64(binary.LittleEndian.Uint64(log[160:]))
 	d.WarningTempMinutes = i64(uint64(binary.LittleEndian.Uint32(log[192:])))

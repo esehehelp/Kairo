@@ -16,8 +16,10 @@ import (
 // released, it goes back to its store's executor to be deleted without being
 // checked against its pack (work of an executor disabled since goes to the
 // one serving the store now); one on a store no longer Kairo's, on a retired
-// node, is settled deleted at once. Without a good copy, kept for nothing
-// but a pack, of an import, or not kept, a source is not released; nothing
+// node, is settled deleted at once. A directory imported with
+// --delete-source and kept is warned of, and released like the rest.
+// Without a good copy, kept for nothing but a pack, of an import made
+// without --delete-source, or not kept, a source is not released; nothing
 // changes without confirm.
 func TestAKeptSourceIsDeletedOnceReleased(t *testing.T) {
 	store := openCoordinationStore(t)
@@ -61,6 +63,26 @@ func TestAKeptSourceIsDeletedOnceReleased(t *testing.T) {
 	kept("obj_gone", "gone-exec", "gone-scratch", "/srv/kairo", data.ObjectOutput, true)
 	kept("obj_nocopy", "executor", "d-scratch", "D:/kairo", data.ObjectOutput, false)
 	kept("obj_import", "executor", "d-scratch", "D:/kairo", data.ObjectImport, true)
+	kept("obj_impdel", "executor", "d-scratch", "D:/kairo", data.ObjectImport, true)
+	if _, err := store.testExec(`UPDATE data_objects SET delete_source=true,source_path='D:/elsewhere/ckpt',source_reason='not deleted: the source holds what its pack does not: D:/elsewhere/ckpt, not on the filesystem of the store it was packed on' WHERE id='obj_impdel'`); err != nil {
+		t.Fatal(err)
+	}
+	importsKept := func() *ControlAlert {
+		t.Helper()
+		alerts, err := store.ControlAlerts(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range alerts {
+			if a.Kind == AlertImportsKept {
+				return &a
+			}
+		}
+		return nil
+	}
+	if a := importsKept(); a == nil || a.NodeID != "node" || !strings.Contains(a.Message, "1 directory imported with --delete-source") || !strings.Contains(a.Message, "D:/elsewhere/ckpt") {
+		t.Fatalf("kept imports not warned of: %+v", a)
+	}
 
 	release := func(confirm bool, objects ...string) map[string]data.ReleasedSource {
 		t.Helper()
@@ -83,7 +105,7 @@ func TestAKeptSourceIsDeletedOnceReleased(t *testing.T) {
 	}
 	// all selects the kept outputs and scratch; said, nothing changes
 	got := release(false)
-	if len(got) != 4 || !got["obj_here"].Released || !got["obj_handed"].Released || !got["obj_gone"].Gone || got["obj_nocopy"].Refused == "" {
+	if len(got) != 5 || !got["obj_here"].Released || !got["obj_handed"].Released || !got["obj_gone"].Gone || got["obj_nocopy"].Refused == "" || !got["obj_impdel"].Released {
 		t.Fatalf("dry run %+v", got)
 	}
 	if s, _, _ := sourceState("obj_here"); s != data.SourceKept {
@@ -117,14 +139,17 @@ func TestAKeptSourceIsDeletedOnceReleased(t *testing.T) {
 	for _, o := range orders {
 		released[o.ObjectID] = o.Released
 	}
-	if len(orders) != 2 || !released["obj_here"] || !released["obj_handed"] {
-		t.Fatalf("deletion orders %+v, want obj_here and obj_handed released", orders)
+	if len(orders) != 3 || !released["obj_here"] || !released["obj_handed"] || !released["obj_impdel"] {
+		t.Fatalf("deletion orders %+v, want obj_here, obj_handed and obj_impdel released", orders)
+	}
+	if a := importsKept(); a != nil {
+		t.Fatalf("a released import still warned of: %+v", a)
 	}
 	// the claim keeps the source released; deleted, it is settled
 	if err := store.SettleDeletion(ctx, data.ObjectDeletion{ObjectID: "obj_here", ExecutorID: "executor", State: data.SourceDeleting}); err != nil {
 		t.Fatal(err)
 	}
-	if orders, err = store.DeletionsToMake(ctx, "executor"); err != nil || len(orders) != 2 || !orders[0].Released || !orders[1].Released {
+	if orders, err = store.DeletionsToMake(ctx, "executor"); err != nil || len(orders) != 3 || !orders[0].Released || !orders[1].Released || !orders[2].Released {
 		t.Fatalf("orders once claimed %+v %v", orders, err)
 	}
 	if err := store.SettleDeletion(ctx, data.ObjectDeletion{ObjectID: "obj_here", ExecutorID: "executor", State: data.SourceDeleted}); err != nil {

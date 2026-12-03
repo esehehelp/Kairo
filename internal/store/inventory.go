@@ -115,6 +115,9 @@ func recordObservationTx(ctx context.Context, tx *sql.Tx, p ThermalPolicy, o Obs
 	if _, err := tx.ExecContext(ctx, `INSERT INTO resource_observations(resource_id,observed_at,valid_until,total_bytes,free_bytes,utilization,temperature_c,evidence_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, o.ResourceID, o.ObservedAt, o.ValidUntil, o.TotalBytes, o.FreeBytes, o.Utilization, o.TemperatureC, validJSON(o.Evidence)); err != nil {
 		return err
 	}
+	if err := diskHealthTx(ctx, tx, o); err != nil {
+		return err
+	}
 	return diskThermalTx(ctx, tx, p, o)
 }
 

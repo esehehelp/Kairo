@@ -48,6 +48,7 @@ type ControlAlert struct {
 
 const (
 	AlertDatabaseIntegrity = "database_integrity"
+	AlertImportsKept       = "imports_kept"
 	segmentPages           = 131072
 )
 
@@ -220,6 +221,22 @@ func (s *Store) ControlAlerts(ctx context.Context) ([]ControlAlert, error) {
 		if a.NodeID == "" && a.Kind == AlertDatabaseIntegrity {
 			a.NodeID = a.Subject
 		}
+		out = append(out, a)
+		return nil
+	})
+	if err != nil {
+		return out, err
+	}
+	err = eachRow(ctx, s.db, `SELECT x.node_id,count(*),COALESCE(sum(d.content_bytes),0),min(d.source_path),min(d.updated_at) FROM data_objects d JOIN executors x ON x.id=d.executor_id
+		WHERE d.kind='import' AND d.delete_source AND d.source_state='kept' AND d.state='packed' GROUP BY x.node_id ORDER BY 1`, nil, func(rows *sql.Rows) error {
+		var a ControlAlert
+		var n, bytes int64
+		var path string
+		if err := rows.Scan(&a.NodeID, &n, &bytes, &path, &a.Since); err != nil {
+			return err
+		}
+		a.Kind, a.Subject = AlertImportsKept, a.NodeID
+		a.Message = fmt.Sprintf("%d director%s imported with --delete-source kept on its disk (%s), %s among them: kairo data list shows why; kairo data release --all --confirm deletes them", n, map[bool]string{true: "y", false: "ies"}[n == 1], formatBytes(bytes), path)
 		out = append(out, a)
 		return nil
 	})

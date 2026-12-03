@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -70,7 +71,25 @@ func (s *Store) NodeStores(ctx context.Context, nodeID string) ([]machine.Store,
 // is one of its node's, and its filesystem is exactly the identity of a disk
 // resource registered on its node (the one its admission accounting uses).
 func CheckStoresTx(ctx context.Context, tx *sql.Tx, stores []machine.Store) error {
+	current, err := DeclaredStores(ctx, tx)
+	if err != nil {
+		return err
+	}
+	declaredAt := map[string]string{}
+	for _, s := range current {
+		declaredAt[s.ID] = machine.StoreRootKey(s.Root)
+	}
 	for _, store := range stores {
+		var attributes string
+		if err := tx.QueryRowContext(ctx, `SELECT attributes_json FROM nodes WHERE id=$1`, store.Node).Scan(&attributes); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		var node map[string]any
+		_ = json.Unmarshal([]byte(attributes), &node)
+		volume, _ := node[machine.SystemVolumeAttribute].(string)
+		if machine.OnVolume(store.Root, volume) && declaredAt[store.ID] != machine.StoreRootKey(store.Root) {
+			return fmt.Errorf("store %s: its root %s is on %s, node %s's system drive (the disk its OS runs from): declare stores on another disk", store.ID, store.Root, volume, store.Node)
+		}
 		if store.Executor != "" {
 			var found int
 			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM executors WHERE id=$1 AND node_id=$2`, store.Executor, store.Node).Scan(&found); err != nil {

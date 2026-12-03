@@ -306,6 +306,16 @@ type Executor struct {
 	Enabled        *bool             `toml:"enabled"`
 	RootPool       string            `toml:"root_pool"`
 	RootReserveMiB int64             `toml:"root_reserve_mib"`
+	ImageCacheDays int               `toml:"image_cache_days"`
+}
+
+const defaultImageCacheDays = 2
+
+func (e Executor) ImageCache() int {
+	if e.ImageCacheDays > 0 {
+		return e.ImageCacheDays
+	}
+	return defaultImageCacheDays
 }
 
 const (
@@ -349,6 +359,9 @@ func (e Executor) Attributes() (map[string]string, error) {
 		if _, ok := e.Labels[reserved]; ok {
 			return nil, fmt.Errorf("executor %s: label %s is set from its root_pool, not declared", e.ID, reserved)
 		}
+	}
+	if e.ImageCacheDays < 0 || e.ImageCacheDays != 0 && e.Kind != KindIncus {
+		return nil, fmt.Errorf("executor %s: image_cache_days is how long an incus executor's host keeps an image no container used (days, 1 or more)", e.ID)
 	}
 	if e.RootPool != "" {
 		vg, lv, ok := strings.Cut(e.RootPool, "/")

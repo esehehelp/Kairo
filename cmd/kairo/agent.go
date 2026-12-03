@@ -22,6 +22,7 @@ import (
 	"kairo/internal/dbcheck"
 	"kairo/internal/executor"
 	"kairo/internal/fabric"
+	"kairo/internal/machine"
 	"kairo/internal/provider"
 	"kairo/internal/store"
 	"kairo/internal/store/selectors"
@@ -190,7 +191,11 @@ func agentCommand(args []string) error {
 		attrs, _ := json.Marshal(labels)
 		executors = append(executors, store.Executor{ID: e.ID, NodeID: cfg.Node.ID, Kind: e.Kind, Attributes: attrs, Enabled: e.Enabled == nil || *e.Enabled})
 	}
-	nodeAttrs, _ := json.Marshal(config.NodeAttributes(cfg.Node.Labels))
+	attributes := config.NodeAttributes(cfg.Node.Labels)
+	if v := systemVolume(); v != "" {
+		attributes[machine.SystemVolumeAttribute] = v
+	}
+	nodeAttrs, _ := json.Marshal(attributes)
 	node := store.Node{ID: cfg.Node.ID, Name: cfg.Node.Name, OS: cfg.Node.OS, Architecture: cfg.Node.Architecture, Attributes: nodeAttrs, Enabled: true}
 
 	// The attempts an earlier run of this agent launched that still run (or
@@ -277,6 +282,9 @@ func agentCommand(args []string) error {
 		}
 		if configured.Kind == config.KindIncus {
 			exec.Secrets = cfg.Secrets
+			if err := executor.SetImageCacheDays(ctx, configured.ImageCache()); err != nil {
+				logger.Warn("incus image cache expiry not set", "executor", configured.ID, "error", err)
+			}
 		}
 		// the daemon's API at a fabric address: containers reach it through
 		// their host (one bridged onto the LAN has no route into the fabric)

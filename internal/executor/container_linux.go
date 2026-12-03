@@ -505,6 +505,15 @@ func instanceState(ctx context.Context, instance string) (incusState, error) {
 	return st, json.Unmarshal(out, &st)
 }
 
+func SetImageCacheDays(ctx context.Context, days int) error {
+	want := strconv.Itoa(days)
+	if out, err := incusCommand(ctx, nil, "config", "get", "images.remote_cache_expiry"); err == nil && strings.TrimSpace(string(out)) == want {
+		return nil
+	}
+	_, err := incusCommand(ctx, nil, "config", "set", "images.remote_cache_expiry", want)
+	return err
+}
+
 // ociRemote is the incus remote of an OCI registry, added when there is
 // none.
 func ociRemote(ctx context.Context, registry string) (string, error) {
