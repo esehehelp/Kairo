@@ -361,6 +361,13 @@ func TestRoomCountsAPersistentExecutionsRAMAsReclaimable(t *testing.T) {
 	if _, _, err := store.SubmitExecution(ctx, waiter); err != nil {
 		t.Fatal(err)
 	}
+	if asked, err := store.EnsureRoom(ctx, "executor"); err != nil || len(asked) != 0 {
+		t.Fatalf("room before what it uses is known: %v %v", asked, err)
+	}
+	used := int64(13 << 30)
+	if err := store.RecordAttemptUsage(ctx, launch.Attempt.ID, AttemptUsage{RAMBytes: &used}); err != nil {
+		t.Fatal(err)
+	}
 	if asked, err := store.EnsureRoom(ctx, "executor"); err != nil || len(asked) != 1 || asked[0] != launch.Attempt.ID {
 		t.Fatalf("room: %v %v", asked, err)
 	}

@@ -150,3 +150,30 @@ func TestWaitersForOneDeviceAreExpectedToStartOneAfterAnother(t *testing.T) {
 		}
 	}
 }
+
+func TestPlannerKillsNothingForRAMAJustStartedServerDoesNotHoldYet(t *testing.T) {
+	c := newPlanCluster(t)
+	c.node("a", 2, 16000, 31, 500)
+	c.submit(planSpec("train", "p1", 1, 4000, 19))
+	train := c.start("exec-a")
+	used := 10 * gib
+	if err := c.store.RecordAttemptUsage(c.ctx, train.Attempt.ID, AttemptUsage{RAMBytes: &used}); err != nil {
+		t.Fatal(err)
+	}
+	c.submit(persistent(planSpec("serve", "p2", 1, 4000, 8)))
+	serve := c.start("exec-a")
+	c.observe("a-ram", 31*gib, 15*gib)
+	waiter := c.submit(planSpec("check", "p3", 0, 4000, 10))
+	if asked, err := c.store.EnsureRoom(c.ctx, "exec-a"); err != nil || len(asked) != 0 {
+		t.Fatalf("room: %v %v", asked, err)
+	}
+	if _, kills := stopsAsked(t, c.store, serve.Attempt.ID); kills != 0 {
+		t.Fatalf("serve killed %d times", kills)
+	}
+	if r := c.reserve("exec-a"); r != nil {
+		t.Fatalf("reserved %s", r.Execution.ClientRequestID)
+	}
+	if w := c.wait(waiter.ID); w.Reason != "insufficient_ram" || !strings.Contains(w.Message, "even without p2/serve (persistent), so none is stopped for it") {
+		t.Fatalf("check waits for %+v", w)
+	}
+}

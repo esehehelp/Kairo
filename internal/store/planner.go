@@ -931,12 +931,8 @@ func (m *planModel) available(key capKey, c planCapacity, freed func(string) boo
 		if freed(leaseID) {
 			// A suspended attempt gives back the RAM it uses; what it wrote
 			// stays on disk.
-			if key.kind == "ram" {
-				if measured {
-					reclaimed += used
-				} else {
-					reclaimed += quantity
-				}
+			if key.kind == "ram" && measured {
+				reclaimed += used
 			}
 			continue
 		}
