@@ -1444,8 +1444,21 @@ func (p *planner) place(c *planCandidate) planPlacement {
 	placement, start := p.decide(c)
 	if len(placement.slots) == 0 && placement.terminal == "" {
 		placement.wait.message += p.deadlineNote(c, start)
+		if c.nodeFromInputs && placement.replan == nil {
+			placement.wait.message += p.pinNote(c)
+		}
 	}
 	return placement
+}
+
+func (p *planner) pinNote(c *planCandidate) string {
+	note := "; on " + selectors.Node(c.selectorJSON) + " for its inputs: other nodes are weighed by when it would end there"
+	if next := c.replannedAt.Add(replanSettle); next.After(p.m.stamp) {
+		note += " again in about " + formatAbout(next.Sub(p.m.stamp))
+	} else {
+		note += " at every pass"
+	}
+	return note
 }
 
 // decide is place without the deadline note; start is when the candidate is

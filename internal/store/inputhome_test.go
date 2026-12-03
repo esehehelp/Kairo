@@ -189,8 +189,12 @@ func TestAnExecutionPlannedWhereItsInputsAreGoesWhereItEndsSooner(t *testing.T) 
 		t.Fatalf("placed on node, whose GPU hog holds: %s", got.Execution.ID)
 	}
 	for id := range nodes() {
-		if reason, _ := waitOf(t, store, id); reason == "replanned" {
+		reason, detail := waitOf(t, store, id)
+		if reason == "replanned" {
 			t.Fatal("moved with nowhere else to go")
+		}
+		if !strings.Contains(detail, "on node for its inputs: other nodes are weighed by when it would end there at every pass") {
+			t.Fatalf("wait %s %s", reason, detail)
 		}
 	}
 
