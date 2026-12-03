@@ -59,7 +59,9 @@ func (e *storeWorker) moveStore(sfs storeFS, decl machine.Store) (moved bool, pr
 	if err != nil {
 		return false, fmt.Sprintf("being moved from %s: %v", from, err)
 	}
-	err = writeRootFile(src, storeMoveMarker, []byte(storeMoveMarkerBody(decl)))
+	if !hasMoveMarker(src, decl) {
+		err = writeRootFile(src, storeMoveMarker, []byte(storeMoveMarkerBody(decl)))
+	}
 	src.Close()
 	if err != nil {
 		return false, fmt.Sprintf("being moved from %s: its marker: %v", from, err)

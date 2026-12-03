@@ -218,6 +218,9 @@ func copyTree(from, partial string, c *storeCopy) error {
 		if err != nil {
 			return err
 		}
+		if rel == storeMoveMarker {
+			return nil
+		}
 		size, copied := files[rel]
 		if !copied || size != info.Size() || !mtimes[rel].Equal(info.ModTime()) {
 			return fmt.Errorf("%s changed while the store was copied", rel)
@@ -228,8 +231,12 @@ func copyTree(from, partial string, c *storeCopy) error {
 	if err != nil {
 		return err
 	}
-	if listed != len(files) {
-		return fmt.Errorf("%d of the %d files copied are gone from %s since", len(files)-listed, len(files), from)
+	expected := len(files)
+	if _, ok := files[storeMoveMarker]; ok {
+		expected--
+	}
+	if listed != expected {
+		return fmt.Errorf("%d of the %d files copied are gone from %s since", expected-listed, expected, from)
 	}
 	// every regular file is there, with its size
 	for rel, size := range files {
