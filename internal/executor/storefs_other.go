@@ -15,6 +15,8 @@ import (
 	"syscall"
 
 	"golang.org/x/sys/unix"
+
+	"kairo/internal/thinpool"
 )
 
 // markerOpenFlags: a marker is opened without waiting, so a FIFO put in its
@@ -105,7 +107,7 @@ func diskUsage(dir string) (int64, int64, error) {
 	if err := unix.Statfs(dir, &st); err != nil {
 		return 0, 0, err
 	}
-	return int64(uint64(st.Blocks) * uint64(st.Bsize)), int64(uint64(st.Bavail) * uint64(st.Bsize)), nil
+	return int64(uint64(st.Blocks) * uint64(st.Bsize)), thinpool.Cap(dir, int64(uint64(st.Bavail)*uint64(st.Bsize))), nil
 }
 
 // mountsUnder is the mount points (bind mounts included) at or under dir,

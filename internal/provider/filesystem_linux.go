@@ -5,20 +5,16 @@ package provider
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
-	"golang.org/x/sys/unix"
-
 	"kairo/internal/config"
 	"kairo/internal/store"
+	"kairo/internal/thinpool"
 )
 
 // Filesystem reports capacity of the configured mount points (for example
@@ -68,9 +64,9 @@ func (p *Filesystem) Observe(context.Context) (Snapshot, error) {
 		if len(disks) > 0 {
 			facts["disks"] = disks
 		}
-		if pool := thinPoolBehind(filesystem); pool != "" {
-			if usage, err := thinPoolUsage(pool); err == nil {
-				_, room := usage.room()
+		if pool := thinpool.Behind(filesystem); pool != "" {
+			if usage, err := thinpool.Read(pool); err == nil {
+				_, room := usage.Room()
 				facts["thin_pool"] = pool
 				if room < freeI {
 					facts["free_on_filesystem_bytes"] = freeI
@@ -86,52 +82,19 @@ func (p *Filesystem) Observe(context.Context) (Snapshot, error) {
 		resourceID := p.NodeID + "-disk-" + identity
 		binding, _ := json.Marshal(map[string]string{"thin_pool": pool})
 		snap.Resources = append(snap.Resources, store.ResourceInstance{ID: resourceID, NodeID: p.NodeID, ProviderID: p.ProviderID, Kind: "disk", StableIdentity: identity, Binding: binding, Attributes: json.RawMessage(`{}`), AdminState: "enabled"})
-		usage, err := thinPoolUsage(pool)
+		usage, err := thinpool.Read(pool)
 		if err != nil {
 			failed = err
 			continue
 		}
-		total, free := usage.room()
-		evidence, _ := json.Marshal(map[string]any{"thin_pool": pool, "size_bytes": usage.size, "data_percent": usage.data, "metadata_percent": usage.metadata, "kept_free_bytes": usage.size - total})
+		total, free := usage.Room()
+		evidence, _ := json.Marshal(map[string]any{"thin_pool": pool, "size_bytes": usage.Size, "data_percent": usage.Data, "metadata_percent": usage.Metadata, "kept_free_bytes": usage.Size - total})
 		snap.Observations = append(snap.Observations, store.Observation{ResourceID: resourceID, ObservedAt: t.Format(time.RFC3339Nano), ValidUntil: t.Add(ttl).Format(time.RFC3339Nano), TotalBytes: &total, FreeBytes: &free, Evidence: evidence})
 	}
 	if len(snap.Observations) == 0 && failed != nil {
 		return Snapshot{}, failed
 	}
 	return snap, nil
-}
-
-type thinBacking struct {
-	pool string
-	at   time.Time
-}
-
-var thinBackings sync.Map
-
-func thinPoolBehind(filesystem string) string {
-	if cached, ok := thinBackings.Load(filesystem); ok && time.Since(cached.(thinBacking).at) < 10*time.Minute {
-		return cached.(thinBacking).pool
-	}
-	var st syscall.Stat_t
-	if err := syscall.Stat(filesystem, &st); err != nil {
-		return ""
-	}
-	dev := uint64(st.Dev)
-	out, err := exec.Command("lvs", "--noheadings", "--separator", " ", "-o", "vg_name,pool_lv,lv_kernel_major,lv_kernel_minor").Output()
-	pool := ""
-	if err == nil {
-		pool = parseThinBacking(string(out), int64(unix.Major(dev)), int64(unix.Minor(dev)))
-	}
-	thinBackings.Store(filesystem, thinBacking{pool: pool, at: time.Now()})
-	return pool
-}
-
-func thinPoolUsage(pool string) (thinUsage, error) {
-	out, err := exec.Command("lvs", "--noheadings", "--nosuffix", "--units", "b", "-o", "lv_size,data_percent,metadata_percent", pool).Output()
-	if err != nil {
-		return thinUsage{}, fmt.Errorf("thin pool %s: %w", pool, err)
-	}
-	return parseThinUsage(pool, string(out))
 }
 
 // mountPoints are the mount points of this mount namespace
