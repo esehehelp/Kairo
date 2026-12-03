@@ -177,3 +177,43 @@ func TestPlannerKillsNothingForRAMAJustStartedServerDoesNotHoldYet(t *testing.T)
 		t.Fatalf("check waits for %+v", w)
 	}
 }
+
+func TestWaitersWithoutEstimatesLeaveAFreeDeviceToWorkThatFits(t *testing.T) {
+	c := newPlanCluster(t)
+	c.node("a", 2, 20000, 31, 500)
+	c.ran(planSpec("mix-0", "neo", 0, 1000, 1), time.Hour)
+	c.submit(planSpec("mix-1", "neo", 1, 16000, 19))
+	c.started(c.start("exec-a"), 20*time.Minute)
+	var arms []ExecutionRequest
+	for _, name := range []string{"arm-2", "arm-3", "arm-4"} {
+		arm := planSpec(name, "fresh", 1, 16000, 19)
+		arm.Argv = []string{"new-kind", name}
+		arms = append(arms, c.submit(arm))
+		time.Sleep(2 * time.Millisecond)
+	}
+	small := planSpec("small", "ja", 1, 3000, 5)
+	small.Argv = []string{"other-kind", "small"}
+	smallRun := c.submit(small)
+	c.expectReserved("exec-a", smallRun)
+	for _, arm := range arms {
+		if w := c.wait(arm.ID); !strings.Contains(w.Message, "expected to start in about") {
+			t.Fatalf("%s waits for %+v", arm.ClientRequestID, w)
+		}
+	}
+}
+
+func TestAWaitNamesWhatHoldsWhatItLacks(t *testing.T) {
+	c := newPlanCluster(t)
+	c.node("a", 1, 16000, 64, 500)
+	c.submit(planSpec("busy", "p1", 0, 14000, 8))
+	c.start("exec-a")
+	big := c.submit(planSpec("big", "p2", 1, 16000, 8))
+	late := c.submit(planSpec("late", "p3", 1, 2000, 1))
+	if r := c.reserve("exec-a"); r != nil {
+		t.Fatalf("reserved %s", r.Execution.ClientRequestID)
+	}
+	w := c.wait(late.ID)
+	if !strings.Contains(w.Message, "held for p2/big, ahead of this one") || !strings.Contains(w.Message, "(2.0 CPU held for p2/big)") {
+		t.Fatalf("late waits for %+v (big %+v)", w, c.wait(big.ID))
+	}
+}

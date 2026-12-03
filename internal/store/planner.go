@@ -282,6 +282,7 @@ type planModel struct {
 	rootPools map[string]rootPool
 
 	roomMade map[string]time.Time
+	waiters  map[string]string
 }
 
 const (
@@ -307,10 +308,11 @@ type planOverlay struct {
 	devices  map[string]string
 	capacity map[capKey]int64
 	ports    map[string]string // portKey -> execution placed now
+	takers   map[capKey][]string
 }
 
 func newOverlay() planOverlay {
-	return planOverlay{devices: map[string]string{}, capacity: map[capKey]int64{}, ports: map[string]string{}}
+	return planOverlay{devices: map[string]string{}, capacity: map[capKey]int64{}, ports: map[string]string{}, takers: map[capKey][]string{}}
 }
 
 func (o planOverlay) clone() planOverlay {
@@ -323,6 +325,9 @@ func (o planOverlay) clone() planOverlay {
 	}
 	for k, v := range o.ports {
 		c.ports[k] = v
+	}
+	for k, v := range o.takers {
+		c.takers[k] = append([]string(nil), v...)
 	}
 	return c
 }
@@ -370,6 +375,9 @@ func (o planOverlay) take(f planFit, executionID string) {
 	}
 	for _, c := range f.capacity {
 		o.capacity[c.key] += c.quantity
+		if c.quantity > 0 && !slices.Contains(o.takers[c.key], executionID) {
+			o.takers[c.key] = append(o.takers[c.key], executionID)
+		}
 	}
 }
 
@@ -1040,7 +1048,7 @@ func (m *planModel) fit(node string, demand planDemand, ov planOverlay, freed fu
 	for _, d := range demand.gpus {
 		var chosen int64
 		var external, unattributed, stale, leased, held, lowMemory, owned bool
-		var holders, evidence []string
+		var holders, evidence, heldFor []string
 		for _, g := range m.gpus[node] {
 			if chosen == d.count {
 				break
@@ -1051,6 +1059,7 @@ func (m *planModel) fit(node string, demand planDemand, ov planOverlay, freed fu
 			device := m.devices[g.device]
 			if by := ov.devices[g.device]; by != "" {
 				held = true
+				heldFor = append(heldFor, m.waiterLabel(by))
 				continue
 			}
 			released := false
@@ -1112,7 +1121,7 @@ func (m *planModel) fit(node string, demand planDemand, ov planOverlay, freed fu
 		case stale:
 			f.fail("stale_observation", need+"; the GPU observation is out of date", d.policy.Stale == "fail")
 		case held:
-			message := need + "; held for an execution ahead of this one"
+			message := need + "; held for " + strings.Join(unique(heldFor), ", ") + ", ahead of this one"
 			if leased {
 				message += ", the rest leased by " + strings.Join(unique(holders), ", ")
 			}
@@ -1145,6 +1154,18 @@ func (m *planModel) fit(node string, demand planDemand, ov planOverlay, freed fu
 			continue
 		}
 		available -= ov.capacity[key]
+		heldNote := ""
+		if held := ov.capacity[key]; held > 0 {
+			amount := formatBytes(held)
+			if c.kind == "cpu" {
+				amount = formatMillis(held) + " CPU"
+			}
+			var by []string
+			for _, id := range ov.takers[key] {
+				by = append(by, m.waiterLabel(id))
+			}
+			heldNote = " (" + amount + " held for " + strings.Join(unique(by), ", ") + ")"
+		}
 		floor := int64(0)
 		if c.kind == "disk" {
 			floor = max(c.minFreeAfter, m.watermark(row)) + row.growth
@@ -1158,13 +1179,13 @@ func (m *planModel) fit(node string, demand planDemand, ov planOverlay, freed fu
 		}
 		have := max(0, available-floor)
 		if c.kind == "cpu" {
-			f.fail("insufficient_cpu", fmt.Sprintf("%s: %s CPU needed, %s free", node, formatMillis(c.quantity), formatMillis(have)), false)
+			f.fail("insufficient_cpu", fmt.Sprintf("%s: %s CPU needed, %s free%s", node, formatMillis(c.quantity), formatMillis(have), heldNote), false)
 		} else if c.kind == "ram" && row.floor > 0 {
-			f.fail("insufficient_ram", fmt.Sprintf("%s: %s ram needed, %s free (%s kept free on the node)", node, formatBytes(c.quantity), formatBytes(have), formatBytes(row.floor)), false)
+			f.fail("insufficient_ram", fmt.Sprintf("%s: %s ram needed, %s free (%s kept free on the node)%s", node, formatBytes(c.quantity), formatBytes(have), formatBytes(row.floor), heldNote), false)
 		} else if c.kind == "disk" && row.growth > 0 {
-			f.fail("insufficient_disk", fmt.Sprintf("%s: %s %s needed, %s free (%s kept free for what runs there: its writes in the last hour)", node, formatBytes(c.quantity), name, formatBytes(have), formatBytes(row.growth)), false)
+			f.fail("insufficient_disk", fmt.Sprintf("%s: %s %s needed, %s free (%s kept free for what runs there: its writes in the last hour)%s", node, formatBytes(c.quantity), name, formatBytes(have), formatBytes(row.growth), heldNote), false)
 		} else {
-			f.fail("insufficient_"+c.kind, fmt.Sprintf("%s: %s %s needed, %s free", node, formatBytes(c.quantity), name, formatBytes(have)), false)
+			f.fail("insufficient_"+c.kind, fmt.Sprintf("%s: %s %s needed, %s free%s", node, formatBytes(c.quantity), name, formatBytes(have), heldNote), false)
 		}
 	}
 	if demand.chooseStore {
@@ -1178,6 +1199,13 @@ func (m *planModel) capacityDemands(node string, demand planDemand) []capDemand 
 		return append(append([]capDemand(nil), demand.capacity...), capDemand{kind: "disk", filesystem: p.filesystem, quantity: p.reserve})
 	}
 	return demand.capacity
+}
+
+func (m *planModel) waiterLabel(executionID string) string {
+	if label := m.waiters[executionID]; label != "" {
+		return label
+	}
+	return executionID
 }
 
 func (m *planModel) leaseLabel(leaseID string) string {
@@ -1916,10 +1944,11 @@ func (p *planner) givesBack(id string) (time.Time, bool) {
 }
 
 func (p *planner) claim(c *planCandidate, start time.Time, gone map[string]bool) {
-	var end time.Time
-	if c.endsIn > 0 {
-		end = start.Add(c.endsIn)
+	run := c.endsIn
+	if run <= 0 {
+		run = unknownRunTime
 	}
+	end := start.Add(run)
 	for id := range gone {
 		p.claimed[id] = end
 	}
@@ -2304,7 +2333,15 @@ func loadPlanCandidates(ctx context.Context, tx *sql.Tx, m *planModel) ([]*planC
 	if err != nil {
 		return nil, err
 	}
-	return append(candidates, pending...), nil
+	candidates = append(candidates, pending...)
+	m.waiters = make(map[string]string, len(candidates))
+	for _, c := range candidates {
+		m.waiters[c.execution.ID] = c.label
+		if c.pending {
+			m.waiters[c.execution.ID] = c.label + " (not submitted yet)"
+		}
+	}
+	return candidates, nil
 }
 
 // loadDemandsTx returns the demand of each execution (demandOf), in one

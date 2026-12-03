@@ -860,7 +860,7 @@ Attempt のランチャーは shim です。これは Executor の `kairo` バ�
 - **配置（Placement）**: Execution が収まるノードのうち、配置後に残る空き GPU 数が最も少ないノードを選びます（これにより CPU ジョブは GPU ノードを避け、GPU ジョブは可能な限り少数のノードへ集約されます）。同数の場合は空き CPU が最も多いノードを選びます。
 - **バックフィル（Backfill）**: 現時点でどのノードにも収まらない Execution は、障害となっている Lease 群が終了した際に実行される見込みのノード上で、すでに利用可能なリソースを「開始予定時刻」（必要な数の Lease が終了すると見込まれる時刻。[実行時間の推定](#実行時間の推定)参照）以降について確保（hold）します。
   - まだ Execution のない Task も、依存先がすべて走っているか成功していれば、並び順に入ります（issue #58）。依存先の終わる見込みの時刻（[実行時間の推定](#実行時間の推定)。依存先が終わったばかりで、まだ成功と記録されていなければ今）を投入の時刻とみなして並べ、その時刻から、置かれる見込みのノードで必要な資源を確保します（`not_before` を待つ Execution と同じです。入力を宣言した Task は、依存先が走っているノードに置かれる見込みとします）。これで、依存先が終わった直後に、すでに待っていたより長い仕事が先にデバイスを取ることはなくなります。依存先のどれかが待っている、推定のない Lease を持つ、または Gang の Task は並び順に入りません。
-  - 待っている Lease は、並び順で先の Execution が予約したものとして扱います。後ろの Execution の開始予定時刻は、その Lease が空く時刻ではなく、予約した Execution が終わる見込みの時刻から数えます（推定がなければ不明）。同じ GPU を待つ Execution は、1 本目が 30 分後、2 本目がその 1 本目が終わった後、という順で見込まれます。
+  - 待っている Lease は、並び順で先の Execution が予約したものとして扱います。後ろの Execution の開始予定時刻は、その Lease が空く時刻ではなく、予約した Execution が終わる見込みの時刻から数えます（予約した Execution に推定がなければ、並び順と同じく 1 時間で終わるものと見ます。不明にすると、後ろの Execution がみな開始予定時刻の分からない待ちになり、今空いているものを今から確保して、空いた GPU を誰も使えなくなるためです。2026-12-03 に pve0 で起きました）。同じ GPU を待つ Execution は、1 本目が 30 分後、2 本目がその 1 本目が終わった後、という順で見込まれます。
   - 確保するのは、待っている Lease が終わっても足りない分だけです。待っている Lease が同じノードの GPU・CPU・RAM も返すなら、その分は今から確保しません。たとえば、走っている学習の CPU と RAM を待つ Execution は、その学習が終われば同時に GPU も空くので、今空いているもう 1 枚の GPU を確保しません。その GPU は、今空いている分に収まるほかの仕事が使えます（issue #59: 2026-12-03 に pve0 の GPU が約 45 分、使われないまま確保されていました）。
   - 後続の Execution は、誰も確保していないリソースではそのまま実行でき、誰かが確保しているリソースであっても、その開始予定時刻より前に終了する見込みであれば実行できます。
   - 自身に実行時間の推定値がない Execution や、開始予定時刻を推定できない先行 Execution（妨げとなっている Lease に推定値がない場合）によって確保されているリソースについては、バックフィル実行されません。
@@ -910,7 +910,7 @@ Run の output ディレクトリ（[`output` ディレクトリ](#output-ディ
 
 #### 待機理由とコード一覧
 
-待機中のすべての Execution について最新の待機理由が保持されます。コードは最初に見つかった不足を表し、詳細には足りないものをすべて並べます（例: `insufficient_cpu: pve0: 16.0 CPU needed, 4.0 free; 15.0 GiB ram needed, 12.1 GiB free`）。`task show` では `waiting:` の下に詳細が表示され（例: `gpu_leased: host-a: 1 GPU(s) of >= 11.0 GiB needed, 0 usable; leased by infer/serve-r3 (persistent) (being killed)`）、`task list` ではそのコードが NOTE に付加されます（例: `execution waiting: insufficient_ram`）。
+待機中のすべての Execution について最新の待機理由が保持されます。コードは最初に見つかった不足を表し、詳細には足りないものをすべて並べます。先の Execution が確保しているものは、その名前を添えます（例: `held for neo-ime/sankayou-v3.0-mix-21-2, ahead of this one`、`3.0 CPU needed, 0.0 free (4.0 CPU held for neo-ime/sankayou-v3.0-mix-21-2)`。まだ投入されていない Task には `(not submitted yet)` が付きます）（例: `insufficient_cpu: pve0: 16.0 CPU needed, 4.0 free; 15.0 GiB ram needed, 12.1 GiB free`）。`task show` では `waiting:` の下に詳細が表示され（例: `gpu_leased: host-a: 1 GPU(s) of >= 11.0 GiB needed, 0 usable; leased by infer/serve-r3 (persistent) (being killed)`）、`task list` ではそのコードが NOTE に付加されます（例: `execution waiting: insufficient_ram`）。
 
 待機理由コードは以下のとおりです。
 
