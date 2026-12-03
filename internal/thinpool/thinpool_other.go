@@ -4,7 +4,9 @@ package thinpool
 
 import "errors"
 
-func Read(pool string) (Usage, error) { return Usage{}, errors.New("thin pool " + pool + ": LVM is Linux's") }
+func Read(pool string) (Usage, error) {
+	return Usage{}, errors.New("thin pool " + pool + ": LVM is Linux's")
+}
 
 func Behind(string) string { return "" }
 
