@@ -44,12 +44,15 @@ var storeCopies sync.Map
 // renameStore renames a store's root (a variable for tests).
 var renameStore = os.Rename
 
+var storeCopied = func(string) {}
+
 // copyStoreAcross is where the move of a store from from to to, which a
 // rename cannot make (crossDevice), stands: done once the copy is at to,
 // else why not yet.
 func copyStoreAcross(storeID, from, to string) (done bool, problem string) {
 	partial := to + movePartialSuffix
-	if v, ok := storeCopies.Load(storeID); ok {
+	fresh := &storeCopy{from: from, to: to, done: make(chan struct{})}
+	if v, loaded := storeCopies.LoadOrStore(storeID, fresh); loaded {
 		c := v.(*storeCopy)
 		select {
 		case <-c.done:
@@ -65,8 +68,7 @@ func copyStoreAcross(storeID, from, to string) (done bool, problem string) {
 			return false, fmt.Sprintf("being copied from %s to %s (another filesystem): %d of %d MiB", from, to, c.written.Load()>>20, c.total.Load()>>20)
 		}
 	}
-	c := &storeCopy{from: from, to: to, done: make(chan struct{})}
-	storeCopies.Store(storeID, c)
+	c := fresh
 	go func() {
 		defer close(c.done)
 		c.err = copyTree(from, partial, c)
@@ -123,6 +125,7 @@ func copyTree(from, partial string, c *storeCopy) error {
 	}
 	var dirs []dirTime
 	files := map[string]int64{}
+	mtimes := map[string]time.Time{}
 	// the copy of each file with other names, by its identity
 	linked := map[string]string{}
 	err = filepath.WalkDir(from, func(p string, d fs.DirEntry, err error) error {
@@ -161,7 +164,7 @@ func copyTree(from, partial string, c *storeCopy) error {
 				// another name of a file copied already: a link to its copy
 				// (a copy of its own where a link cannot be made)
 				if err := os.Link(longPath(first), longPath(dst)); err == nil {
-					files[rel] = info.Size()
+					files[rel], mtimes[rel] = info.Size(), info.ModTime()
 					return nil
 				}
 			}
@@ -176,7 +179,7 @@ func copyTree(from, partial string, c *storeCopy) error {
 					linked[key] = dst
 				}
 			}
-			files[rel] = info.Size()
+			files[rel], mtimes[rel] = info.Size(), info.ModTime()
 		case d.Type()&fs.ModeIrregular != 0:
 			// a WSL symbolic link (Go takes it for an irregular file) as
 			// the same link: a venv without its bin/python is broken
@@ -200,6 +203,33 @@ func copyTree(from, partial string, c *storeCopy) error {
 			return err
 		}
 		_ = os.Chtimes(longPath(d.path), d.mtime, d.mtime)
+	}
+	storeCopied(from)
+	listed := 0
+	err = filepath.WalkDir(from, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return err
+		}
+		rel, err := filepath.Rel(from, p)
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		size, copied := files[rel]
+		if !copied || size != info.Size() || !mtimes[rel].Equal(info.ModTime()) {
+			return fmt.Errorf("%s changed while the store was copied", rel)
+		}
+		listed++
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if listed != len(files) {
+		return fmt.Errorf("%d of the %d files copied are gone from %s since", len(files)-listed, len(files), from)
 	}
 	// every regular file is there, with its size
 	for rel, size := range files {

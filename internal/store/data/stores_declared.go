@@ -61,6 +61,9 @@ func (s *Store) NodeStores(ctx context.Context, nodeID string) ([]machine.Store,
 			if store.MoveWait, err = storeMoveWait(ctx, s.db, store); err != nil {
 				return nil, err
 			}
+			if err = s.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT root_identity FROM store_observations WHERE store_id=$1),'')`, store.ID).Scan(&store.MoveIdentity); err != nil {
+				return nil, err
+			}
 		}
 		out = append(out, store)
 	}

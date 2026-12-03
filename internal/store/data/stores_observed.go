@@ -50,6 +50,8 @@ type StoreObservation struct {
 	// caches.go); CachesScanned says the whole of <root>/cache was read.
 	Caches        map[string]int64 `json:"caches,omitempty"`
 	CachesScanned bool             `json:"caches_scanned,omitempty"`
+
+	RootIdentity string `json:"root_identity,omitempty"`
 }
 
 // StoreStaleAfter is how old a store's latest observation may be before its
@@ -167,12 +169,21 @@ func (s *Store) RecordStoreObservation(ctx context.Context, obs StoreObservation
 	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(bytes),0)::bigint FROM object_placements WHERE store_id=$1 AND state='ready'`, obs.StoreID).Scan(&cache); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO store_observations(store_id,executor_id,observed_at,usable,problem,total_bytes,free_bytes,scratch_active_bytes,scratch_kept_bytes,scratch_unrecorded_bytes,pinned_bytes,cache_bytes,output_bytes)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,0,$12,$11)
+	var unusableAt any
+	if !obs.Usable {
+		unusableAt = t
+	}
+	var identity any
+	if obs.Usable && obs.RootIdentity != "" {
+		identity = obs.RootIdentity
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO store_observations(store_id,executor_id,observed_at,usable,problem,total_bytes,free_bytes,scratch_active_bytes,scratch_kept_bytes,scratch_unrecorded_bytes,pinned_bytes,cache_bytes,output_bytes,last_unusable_at,root_identity)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,0,$12,$11,$13,$14)
 		ON CONFLICT(store_id) DO UPDATE SET executor_id=excluded.executor_id,observed_at=excluded.observed_at,usable=excluded.usable,problem=excluded.problem,
 		total_bytes=excluded.total_bytes,free_bytes=excluded.free_bytes,scratch_active_bytes=excluded.scratch_active_bytes,scratch_kept_bytes=excluded.scratch_kept_bytes,
-		scratch_unrecorded_bytes=excluded.scratch_unrecorded_bytes,pinned_bytes=excluded.pinned_bytes,cache_bytes=excluded.cache_bytes,output_bytes=excluded.output_bytes`,
-		obs.StoreID, obs.ExecutorID, t, obs.Usable, dbtx.Nullable(obs.Problem), obs.TotalBytes, obs.FreeBytes, active, kept, unrecorded, outputs, cache); err != nil {
+		scratch_unrecorded_bytes=excluded.scratch_unrecorded_bytes,pinned_bytes=excluded.pinned_bytes,cache_bytes=excluded.cache_bytes,output_bytes=excluded.output_bytes,
+		last_unusable_at=COALESCE(excluded.last_unusable_at,store_observations.last_unusable_at),root_identity=COALESCE(excluded.root_identity,store_observations.root_identity)`,
+		obs.StoreID, obs.ExecutorID, t, obs.Usable, dbtx.Nullable(obs.Problem), obs.TotalBytes, obs.FreeBytes, active, kept, unrecorded, outputs, cache, unusableAt, identity); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -408,19 +419,23 @@ func (s *Store) ListStoreStatus(ctx context.Context) ([]StoreStatus, error) {
 	if err != nil {
 		return nil, err
 	}
-	err = dbtx.EachRow(ctx, tx, `SELECT store_id,executor_id,observed_at,usable,problem,total_bytes,free_bytes,scratch_unrecorded_bytes,pinned_bytes,cache_bytes,output_bytes FROM store_observations`, nil, func(rows *sql.Rows) error {
+	emptied := map[string]bool{}
+	err = dbtx.EachRow(ctx, tx, `SELECT o.store_id,o.executor_id,o.observed_at,o.usable,o.problem,o.total_bytes,o.free_bytes,o.scratch_unrecorded_bytes,o.pinned_bytes,o.cache_bytes,o.output_bytes,
+		COALESCE(o.listed_copies=0 AND o.listed_at::timestamptz>m.declared_at::timestamptz,false)
+		FROM store_observations o LEFT JOIN machine_stores m ON m.id=o.store_id`, nil, func(rows *sql.Rows) error {
 		var storeID, executorID, observedAt string
-		var usable bool
+		var usable, empty bool
 		var problem sql.NullString
 		var total, free sql.NullInt64
 		var unrecorded, pinned, cache, outputs int64
-		if err := rows.Scan(&storeID, &executorID, &observedAt, &usable, &problem, &total, &free, &unrecorded, &pinned, &cache, &outputs); err != nil {
+		if err := rows.Scan(&storeID, &executorID, &observedAt, &usable, &problem, &total, &free, &unrecorded, &pinned, &cache, &outputs, &empty); err != nil {
 			return err
 		}
 		i, ok := index[storeID]
 		if !ok {
 			return nil
 		}
+		emptied[storeID] = empty
 		st := &out[i]
 		st.ObservedAt, st.ObservedBy = &observedAt, &executorID
 		if problem.Valid {
@@ -523,7 +538,11 @@ func (s *Store) ListStoreStatus(ctx context.Context) ([]StoreStatus, error) {
 	for i := range out {
 		if out[i].Drain && out[i].State == "ready" {
 			out[i].State = "draining"
-			if out[i].Copies == 0 {
+			switch {
+			case out[i].Copies == 0 && out[i].Class == machine.StoreDurable && !emptied[out[i].ID]:
+				why := "no copy is recorded there; drained once an inventory of its directory since the drain was declared finds none"
+				out[i].Problem = &why
+			case out[i].Copies == 0:
 				out[i].State = "drained"
 			}
 		}

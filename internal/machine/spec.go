@@ -82,6 +82,8 @@ type Store struct {
 	// (NodeStores) while the move must wait (what still uses the store where
 	// it is), empty once its executor may move it.
 	MoveWait string `toml:"-" json:"move_wait,omitempty"`
+
+	MoveIdentity string `toml:"-" json:"move_identity,omitempty"`
 }
 
 // Normalized is s with its backend defaulted.

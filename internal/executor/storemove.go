@@ -50,6 +50,11 @@ func (e *storeWorker) moveStore(sfs storeFS, decl machine.Store) (moved bool, pr
 	if decl.MoveWait != "" {
 		return false, fmt.Sprintf("being moved from %s once nothing uses it there: %s", from, decl.MoveWait)
 	}
+	if decl.MoveIdentity != "" {
+		if now, ok := dirIdentity(from); !ok || now != decl.MoveIdentity {
+			return false, fmt.Sprintf("being moved from %s, but the directory there is not the one the store was last seen at (a disk not mounted?): it was %s, it is %q", from, decl.MoveIdentity, now)
+		}
+	}
 	src, err := openDirPath(from, false)
 	if err != nil {
 		return false, fmt.Sprintf("being moved from %s: %v", from, err)

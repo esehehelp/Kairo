@@ -145,6 +145,9 @@ func (s *Store) InventoryDurable(ctx context.Context, l DurableListing) (Durable
 		}
 		out.Missing = len(missing)
 	}
+	if _, err = tx.ExecContext(ctx, `UPDATE store_observations SET listed_at=$1,listed_copies=$2 WHERE store_id=$3`, l.ListedAt, len(l.Copies), l.StoreID); err != nil {
+		return out, err
+	}
 	return out, tx.Commit()
 }
 

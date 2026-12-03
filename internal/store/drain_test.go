@@ -141,8 +141,22 @@ func TestADrainedStoreHandsItsCopiesOverAndEmpties(t *testing.T) {
 	if err := store.ClaimShed(ctx, "durable-exec", "obj_old", "a-old"); err != nil {
 		t.Fatal(err)
 	}
+	if s := status(); s != "draining" {
+		t.Fatalf("a-old without recorded copies, its directory not listed since, is %s", s)
+	}
+	listing := data.DurableListing{ExecutorID: "durable-exec", StoreID: "a-old", Root: "C:/_kairo-durable", ListedAt: now(), Copies: map[string]string{"obj_lost": "202611"}}
+	if _, err := store.InventoryDurable(ctx, listing); err != nil {
+		t.Fatal(err)
+	}
+	if s := status(); s != "draining" {
+		t.Fatalf("a-old with a copy no record knows of is %s", s)
+	}
+	listing.ListedAt, listing.Copies = now(), map[string]string{}
+	if _, err := store.InventoryDurable(ctx, listing); err != nil {
+		t.Fatal(err)
+	}
 	if s := status(); s != "drained" {
-		t.Fatalf("a-old without copies is %s", s)
+		t.Fatalf("a-old listed empty is %s", s)
 	}
 	if copies, shed = orders(); len(shed) != 0 {
 		t.Fatalf("shed from a store not drained, without replicas: %+v", shed)

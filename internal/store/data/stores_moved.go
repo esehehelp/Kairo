@@ -208,7 +208,12 @@ func completeStoreMoveTx(ctx context.Context, tx *sql.Tx, declared machine.Store
 		}
 		rebased += len(changes)
 	}
-	declared.MovedFrom, declared.MoveWait = "", ""
+	if declared.Class == machine.StoreDurable {
+		if _, err := tx.ExecContext(ctx, `UPDATE store_observations SET last_unusable_at=$1 WHERE store_id=$2`, dbtx.Now(), declared.ID); err != nil {
+			return err
+		}
+	}
+	declared.MovedFrom, declared.MoveWait, declared.MoveIdentity = "", "", ""
 	body, err := json.Marshal(declared)
 	if err != nil {
 		return err

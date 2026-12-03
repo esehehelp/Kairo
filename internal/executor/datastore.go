@@ -167,6 +167,7 @@ func (e *storeWorker) observeStore(ctx context.Context, s servedStore) store.Sto
 	if !s.usable {
 		return obs
 	}
+	obs.RootIdentity, _ = dirIdentity(s.decl.Root)
 	e.scanStore(ctx, s, &obs)
 	// Sample after the scan so free space reflects changes made while scanning.
 	if total, free, err := s.fs.Usage(ctx, s.decl.Root); err == nil {

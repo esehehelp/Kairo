@@ -46,7 +46,22 @@ func otherDurableTx(ctx context.Context, q dbtx.Queryer, declared []machine.Stor
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	identities := map[string]string{}
+	err = dbtx.EachRow(ctx, q, `SELECT store_id,root_identity FROM store_observations WHERE root_identity IS NOT NULL`, nil, func(rows *sql.Rows) error {
+		var storeID, identity string
+		if err := rows.Scan(&storeID, &identity); err != nil {
+			return err
+		}
+		identities[storeID] = identity
+		return nil
+	})
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	for _, d := range declared {
+		if same := identities[id]; same != "" && identities[d.ID] == same {
+			continue
+		}
 		if d.Class == machine.StoreDurable && d.ID != id && d.MovedFrom == "" && !d.Drain {
 			ids, roots, hosts = append(ids, d.ID), append(roots, d.Root), append(hosts, hostOf(d.Node))
 		}
@@ -61,8 +76,9 @@ func otherDurableTx(ctx context.Context, q dbtx.Queryer, declared []machine.Stor
 // before) is not one.
 const otherHostsSQL = `(SELECT COUNT(DISTINCT n.host) FROM object_copies o
 	JOIN unnest(%[2]s::text[],%[3]s::text[],%[4]s::text[]) AS n(store_id,root,host) ON n.store_id=o.store_id AND n.root=o.root
-	WHERE o.object_id=%[1]s AND o.state='verified' AND o.check_problem IS NULL
-	AND COALESCE(o.checked_at,o.verified_at)::timestamptz>%[5]s::timestamptz)`
+	LEFT JOIN store_observations so ON so.store_id=o.store_id
+	WHERE o.object_id=%[1]s AND o.state='verified' AND o.check_problem IS NULL AND COALESCE(so.usable,true)
+	AND COALESCE(o.checked_at,o.verified_at)::timestamptz>GREATEST(%[5]s::timestamptz,COALESCE(so.last_unusable_at,'-infinity')::timestamptz))`
 
 // anyTime: a copy counts however long ago it was last read (otherHostsSQL).
 const anyTime = "-infinity"
