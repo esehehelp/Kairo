@@ -129,3 +129,24 @@ func TestATaskSaysWhoStoppedItsAttempt(t *testing.T) {
 		t.Fatalf("stopped by %q", stopped)
 	}
 }
+
+func TestWaitersForOneDeviceAreExpectedToStartOneAfterAnother(t *testing.T) {
+	c := newPlanCluster(t)
+	c.node("a", 1, 16000, 64, 500)
+	c.ran(planSpec("train-0", "p", 0, 1000, 1), time.Hour)
+	c.submit(planSpec("train-1", "p", 1, 1000, 1))
+	c.started(c.start("exec-a"), 30*time.Minute)
+	var waiting []ExecutionRequest
+	for _, name := range []string{"train-2", "train-3", "train-4"} {
+		waiting = append(waiting, c.submit(planSpec(name, "p", 1, 1000, 1)))
+		time.Sleep(2 * time.Millisecond)
+	}
+	if r := c.reserve("exec-a"); r != nil {
+		t.Fatalf("reserved %s", r.Execution.ClientRequestID)
+	}
+	for i, want := range []string{"about 30 min", "about 1h30m", "about 2h30m"} {
+		if w := c.wait(waiting[i].ID); !strings.Contains(w.Message, "expected to start in "+want) {
+			t.Fatalf("%s waits for %+v, want %s", waiting[i].ClientRequestID, w, want)
+		}
+	}
+}

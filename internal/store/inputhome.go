@@ -80,12 +80,18 @@ func (p *planner) holdForInputs(c *planCandidate, ranks []planRank, node string,
 		if n.known && n.start.After(from) {
 			from = n.start
 		}
-		endedBy := func(id string) bool {
-			end, ok := p.m.leaseEnds[id]
-			return ok && !end.After(from)
+		gone := map[string]bool{}
+		for _, id := range p.m.leaseIDs {
+			if end, ok := p.givesBack(id); ok && !end.After(from) && p.reaches(p.m.leases[id], map[string]bool{node: true}) {
+				gone[id] = true
+			}
 		}
+		endedBy := func(id string) bool { return gone[id] }
 		f := p.m.fit(node, ranks[0].demand, p.overlayFor(nil), endedBy)
 		p.holds = append(p.holds, planHold{from: from, fit: f, by: c.execution.ID})
+		if n.known {
+			p.claim(c, from, gone)
+		}
 		return
 	}
 }

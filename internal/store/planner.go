@@ -1283,6 +1283,8 @@ type planner struct {
 	want    *gangLinks
 	missing map[[2]string]bool
 	measure map[[2]string]bool
+
+	claimed map[string]time.Time
 }
 
 // reachesAll reports whether node reaches every node of others on the
@@ -1319,7 +1321,7 @@ func fabricPair(a, b string) [2]string {
 }
 
 func newPlanner(m *planModel, room bool) *planner {
-	return &planner{m: m, ov: newOverlay(), room: room, victims: map[string]bool{}, measure: map[[2]string]bool{}}
+	return &planner{m: m, ov: newOverlay(), room: room, victims: map[string]bool{}, measure: map[[2]string]bool{}, claimed: map[string]time.Time{}}
 }
 
 // unknownRunTime is the run time a finite execution is taken to have, for
@@ -1604,6 +1606,7 @@ func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 		held := f
 		if known {
 			held = p.heldPart(f, ranks[i].demand, all, gone[i])
+			p.claim(c, start, gone[i])
 		}
 		p.holds = append(p.holds, planHold{from: start, fit: held, by: c.execution.ID})
 		if wait.reason == "" && !f.ok {
@@ -1692,11 +1695,14 @@ func (p *planner) notYet(c *planCandidate, ranks []planRank, options [][]planExe
 		node := map[string]bool{slot.fit.node: true}
 		gone := map[string]bool{}
 		for _, id := range p.m.leaseIDs {
-			if end, ends := p.m.leaseEnds[id]; ends && !end.After(start) && p.reaches(p.m.leases[id], node) {
+			if end, ends := p.givesBack(id); ends && !end.After(start) && p.reaches(p.m.leases[id], node) {
 				gone[id] = true
 			}
 		}
 		p.holds = append(p.holds, planHold{from: start, fit: p.heldPart(f, ranks[i].demand, all, gone), by: c.execution.ID, notBefore: true})
+		if known {
+			p.claim(c, start, gone)
+		}
 	}
 	wait.node = target[0].fit.node
 	held := "what it needs on " + wait.node + " is held for it"
@@ -1859,8 +1865,8 @@ func (p *planner) startFreeing(ranks []planRank, target []planSlot, ov planOverl
 			}
 		}
 		sort.SliceStable(inTheWay, func(a, b int) bool {
-			ea, ka := p.m.leaseEnds[inTheWay[a]]
-			eb, kb := p.m.leaseEnds[inTheWay[b]]
+			ea, ka := p.givesBack(inTheWay[a])
+			eb, kb := p.givesBack(inTheWay[b])
 			if ka != kb {
 				return ka
 			}
@@ -1873,7 +1879,7 @@ func (p *planner) startFreeing(ranks []planRank, target []planSlot, ov planOverl
 			if fits {
 				break
 			}
-			end, known := p.m.leaseEnds[id]
+			end, known := p.givesBack(id)
 			if !known {
 				break
 			}
@@ -1890,6 +1896,24 @@ func (p *planner) startFreeing(ranks []planRank, target []planSlot, ov planOverl
 		gones[i] = gone
 	}
 	return start, gones, true
+}
+
+func (p *planner) givesBack(id string) (time.Time, bool) {
+	if at, claimed := p.claimed[id]; claimed {
+		return at, !at.IsZero()
+	}
+	end, known := p.m.leaseEnds[id]
+	return end, known
+}
+
+func (p *planner) claim(c *planCandidate, start time.Time, gone map[string]bool) {
+	var end time.Time
+	if c.endsIn > 0 {
+		end = start.Add(c.endsIn)
+	}
+	for id := range gone {
+		p.claimed[id] = end
+	}
 }
 
 func (p *planner) heldPart(f planFit, demand planDemand, ov planOverlay, gone map[string]bool) planFit {
