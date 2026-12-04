@@ -259,6 +259,18 @@ func agentCommand(args []string) error {
 			}
 		}()
 	}
+	if len(running) == 0 && len(providerSet) > 0 {
+		observer := executor.NewLocal(cfg.Node.ID, client, cfg.LogDirectory, logger)
+		observer.NodeID = cfg.Node.ID
+		observer.ObserveOnly = true
+		observer.ObservationInterval = time.Duration(cfg.ObservationIntervalSeconds) * time.Second
+		observer.Providers = providerSet
+		go func() {
+			if err := observer.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+				errCh <- err
+			}
+		}()
+	}
 	if cfg.Packs.Listen != "" {
 		cert, err := tls.LoadX509KeyPair(cfg.Packs.CertFile, cfg.Packs.KeyFile)
 		if err != nil {
