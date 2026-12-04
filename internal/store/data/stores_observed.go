@@ -29,6 +29,7 @@ type StoreObservation struct {
 	MovedFrom      string           `json:"moved_from,omitempty"`
 	Caches         map[string]int64 `json:"caches,omitempty"`
 	CachesScanned  bool             `json:"caches_scanned,omitempty"`
+	EngineBytes    int64            `json:"engine_bytes,omitempty"`
 
 	RootIdentity string `json:"root_identity,omitempty"`
 }
@@ -136,13 +137,13 @@ func (s *Store) RecordStoreObservation(ctx context.Context, obs StoreObservation
 	if obs.Usable && obs.RootIdentity != "" {
 		identity = obs.RootIdentity
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO store_observations(store_id,executor_id,observed_at,usable,problem,total_bytes,free_bytes,scratch_active_bytes,scratch_kept_bytes,scratch_unrecorded_bytes,pinned_bytes,cache_bytes,output_bytes,last_unusable_at,root_identity)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,0,$12,$11,$13,$14)
+	if _, err = tx.ExecContext(ctx, `INSERT INTO store_observations(store_id,executor_id,observed_at,usable,problem,total_bytes,free_bytes,scratch_active_bytes,scratch_kept_bytes,scratch_unrecorded_bytes,pinned_bytes,cache_bytes,output_bytes,last_unusable_at,root_identity,engine_bytes)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,0,$12,$11,$13,$14,$15)
 		ON CONFLICT(store_id) DO UPDATE SET executor_id=excluded.executor_id,observed_at=excluded.observed_at,usable=excluded.usable,problem=excluded.problem,
 		total_bytes=excluded.total_bytes,free_bytes=excluded.free_bytes,scratch_active_bytes=excluded.scratch_active_bytes,scratch_kept_bytes=excluded.scratch_kept_bytes,
 		scratch_unrecorded_bytes=excluded.scratch_unrecorded_bytes,pinned_bytes=excluded.pinned_bytes,cache_bytes=excluded.cache_bytes,output_bytes=excluded.output_bytes,
-		last_unusable_at=COALESCE(excluded.last_unusable_at,store_observations.last_unusable_at),root_identity=COALESCE(excluded.root_identity,store_observations.root_identity)`,
-		obs.StoreID, obs.ExecutorID, t, obs.Usable, dbtx.Nullable(obs.Problem), obs.TotalBytes, obs.FreeBytes, active, kept, unrecorded, outputs, cache, unusableAt, identity); err != nil {
+		last_unusable_at=COALESCE(excluded.last_unusable_at,store_observations.last_unusable_at),root_identity=COALESCE(excluded.root_identity,store_observations.root_identity),engine_bytes=excluded.engine_bytes`,
+		obs.StoreID, obs.ExecutorID, t, obs.Usable, dbtx.Nullable(obs.Problem), obs.TotalBytes, obs.FreeBytes, active, kept, unrecorded, outputs, cache, unusableAt, identity, max(0, obs.EngineBytes)); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -223,6 +224,7 @@ type StoreStatus struct {
 	RawBytes           int64         `json:"raw_bytes"`
 	Raws               int           `json:"raws"`
 	Copies             int           `json:"copies"`
+	EngineBytes        int64         `json:"engine_bytes"`
 	ExternalBytes      *int64        `json:"external_bytes,omitempty"`
 	TemperatureC       *float64      `json:"temperature_c,omitempty"`
 	HotSince           *string       `json:"hot_since,omitempty"`
@@ -346,15 +348,15 @@ func (s *Store) ListStoreStatus(ctx context.Context) ([]StoreStatus, error) {
 		return nil, err
 	}
 	emptied := map[string]bool{}
-	err = dbtx.EachRow(ctx, tx, `SELECT o.store_id,o.executor_id,o.observed_at,o.usable,o.problem,o.total_bytes,o.free_bytes,o.scratch_unrecorded_bytes,o.pinned_bytes,o.cache_bytes,o.output_bytes,
+	err = dbtx.EachRow(ctx, tx, `SELECT o.store_id,o.executor_id,o.observed_at,o.usable,o.problem,o.total_bytes,o.free_bytes,o.scratch_unrecorded_bytes,o.pinned_bytes,o.cache_bytes,o.output_bytes,o.engine_bytes,
 		COALESCE(o.listed_copies=0 AND o.listed_at::timestamptz>m.declared_at::timestamptz,false)
 		FROM store_observations o LEFT JOIN machine_stores m ON m.id=o.store_id`, nil, func(rows *sql.Rows) error {
 		var storeID, executorID, observedAt string
 		var usable, empty bool
 		var problem sql.NullString
 		var total, free sql.NullInt64
-		var unrecorded, pinned, cache, outputs int64
-		if err := rows.Scan(&storeID, &executorID, &observedAt, &usable, &problem, &total, &free, &unrecorded, &pinned, &cache, &outputs, &empty); err != nil {
+		var unrecorded, pinned, cache, outputs, engine int64
+		if err := rows.Scan(&storeID, &executorID, &observedAt, &usable, &problem, &total, &free, &unrecorded, &pinned, &cache, &outputs, &engine, &empty); err != nil {
 			return err
 		}
 		i, ok := index[storeID]
@@ -374,9 +376,9 @@ func (s *Store) ListStoreStatus(ctx context.Context) ([]StoreStatus, error) {
 			st.FreeBytes = &free.Int64
 		}
 		st.ScratchKeptBytes += unrecorded
-		st.PinnedBytes, st.CacheBytes, st.OutputBytes = pinned, cache, outputs
+		st.PinnedBytes, st.CacheBytes, st.OutputBytes, st.EngineBytes = pinned, cache, outputs, engine
 		if total.Valid && free.Valid {
-			external := max(0, total.Int64-free.Int64-st.ScratchActiveBytes-st.ScratchKeptBytes-pinned-cache-outputs-st.PackBytes-st.CopyBytes-st.RawBytes)
+			external := max(0, total.Int64-free.Int64-st.ScratchActiveBytes-st.ScratchKeptBytes-pinned-cache-outputs-st.PackBytes-st.CopyBytes-st.RawBytes-engine)
 			st.ExternalBytes = &external
 		}
 		switch at, parseErr := time.Parse(time.RFC3339Nano, observedAt); {

@@ -12,8 +12,13 @@ func TestAnIncusExecutorsRootPoolIsAnAttribute(t *testing.T) {
 	if attrs, err = e.Attributes(); err != nil || attrs[RootReserveAttribute] != "536870912" {
 		t.Fatalf("%v %v", attrs, err)
 	}
+	w := Executor{ID: "w", Kind: KindWSLC, RootReserveMiB: 4096}
+	if attrs, err = w.Attributes(); err != nil || attrs[RootReserveAttribute] != "4294967296" || attrs[RootPoolAttribute] != "" {
+		t.Fatalf("wslc: %v %v", attrs, err)
+	}
 	for _, bad := range []Executor{
 		{ID: "w", Kind: KindWSLC, RootPool: "pve/data"},
+		{ID: "w", Kind: KindWSLC, RootReserveMiB: -1},
 		{ID: "a", Kind: KindIncus, RootPool: "data"},
 		{ID: "b", Kind: KindIncus, RootPool: "pve/data/x"},
 		{ID: "c", Kind: KindIncus, RootPool: "pve/data", RootReserveMiB: -1},

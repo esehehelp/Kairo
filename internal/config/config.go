@@ -297,6 +297,11 @@ func (e Executor) Attributes() (map[string]string, error) {
 		}
 		out[RootPoolAttribute] = ThinPoolPrefix + e.RootPool
 		out[RootReserveAttribute] = strconv.FormatInt(reserve<<20, 10)
+	} else if e.Kind == KindWSLC && e.RootReserveMiB != 0 {
+		if e.RootReserveMiB < 0 {
+			return nil, fmt.Errorf("executor %s: root_reserve_mib is what each container's disk is given ahead: on the incus executor's root_pool, or for wslc on the store that holds the node's containers (MiB, 1 or more)", e.ID)
+		}
+		out[RootReserveAttribute] = strconv.FormatInt(e.RootReserveMiB<<20, 10)
 	}
 	return out, nil
 }

@@ -91,6 +91,8 @@ type Local struct {
 	usageSampled time.Time
 	usageSampler func(context.Context, []usageTarget) map[string]usageSample
 
+	engine *wslcEngine
+
 	step        string
 	stepStart   time.Time
 	stepStalled bool
@@ -176,6 +178,7 @@ func (e *Local) tick(ctx context.Context) error {
 	e.endStep()
 	e.beginStep("stores")
 	e.storeWork().refreshStores(ctx)
+	e.keepEngine(ctx)
 	e.storeWork().keepRawCaches()
 	e.storeWork().reportStores()
 	e.storeWork().settleScratch()

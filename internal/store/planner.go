@@ -164,7 +164,8 @@ type planModel struct {
 	links       map[[2]string]linkEvidence
 	metered     map[string]bool
 
-	rootPools map[string]rootPool
+	rootPools   map[string]rootPool
+	engineNodes map[string]int64
 
 	roomMade map[string]time.Time
 	waiters  map[string]string
@@ -183,6 +184,9 @@ type rootPool struct {
 const (
 	rootPoolAttribute    = "root_pool"
 	rootReserveAttribute = "root_reserve_bytes"
+	runtimeAttribute     = "runtime"
+	wslcRuntime          = "wslc"
+	defaultEngineReserve = 2 << 30
 )
 
 type planOverlay struct {
@@ -306,6 +310,12 @@ func (m *planModel) findMovingStores(ctx context.Context, tx *sql.Tx) error {
 	usable := map[string]bool{}
 	moving := map[string][]string{}
 	for _, d := range declared {
+		if reserve, ok := m.engineNodes[d.Node]; ok && d.Containers && d.Class == machine.StoreVolatile && d.MovedFrom == "" && m.rootPools[d.Node].filesystem == "" {
+			if m.rootPools == nil {
+				m.rootPools = map[string]rootPool{}
+			}
+			m.rootPools[d.Node] = rootPool{filesystem: d.Filesystem, reserve: reserve}
+		}
 		if d.Class != machine.StoreVolatile {
 			continue
 		}
@@ -375,6 +385,15 @@ func (m *planModel) loadExecutors(ctx context.Context, tx *sql.Tx, callerID stri
 					m.rootPools = map[string]rootPool{}
 				}
 				m.rootPools[e.nodeID] = rootPool{filesystem: pool, reserve: reserve}
+			}
+			if attrs[runtimeAttribute] == wslcRuntime {
+				if m.engineNodes == nil {
+					m.engineNodes = map[string]int64{}
+				}
+				if reserve <= 0 {
+					reserve = defaultEngineReserve
+				}
+				m.engineNodes[e.nodeID] = reserve
 			}
 		}
 	}

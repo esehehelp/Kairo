@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"kairo/internal/machine"
 )
 
 func TestAContainersRootDiskTakesItsReserveOfTheThinPool(t *testing.T) {
@@ -58,5 +60,63 @@ func TestAContainersRootDiskTakesItsReserveOfTheThinPool(t *testing.T) {
 	observe("pool", "disk", "lvm-thin:pve/data", 50<<30, 20<<30)
 	if r, err := store.ReserveNext(ctx, "ctr"); err != nil || r == nil || r.Execution.ID != second {
 		t.Fatalf("second with room in the pool: %+v %v", r, err)
+	}
+}
+
+func TestAWslcContainerTakesItsReserveOfTheStoreThatHoldsTheNodesContainers(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	ctx := context.Background()
+	if err := store.UpsertExecutor(ctx, Executor{ID: "win", NodeID: "node", Kind: "wslc", Attributes: json.RawMessage(`{"environment":"wsl2","runtime":"wslc"}`), Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	observe := func(id, kind, identity string, total, free int64) {
+		t.Helper()
+		if err := store.UpsertResourceInstance(ctx, ResourceInstance{ID: id, NodeID: "node", ProviderID: "gpu-provider", Kind: kind, StableIdentity: identity, Binding: json.RawMessage(`{}`), AdminState: "enabled"}); err != nil {
+			t.Fatal(err)
+		}
+		at := time.Now().UTC()
+		if err := store.RecordObservation(ctx, Observation{ResourceID: id, ObservedAt: at.Format(time.RFC3339Nano), ValidUntil: at.Add(time.Minute).Format(time.RFC3339Nano), TotalBytes: &total, FreeBytes: &free}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	observe("ram", "ram", "physical-memory", 64<<30, 40<<30)
+	observe("f", "disk", "F:", 50<<30, 6<<30)
+	submit := func(name string) string {
+		t.Helper()
+		spec := schedulerExecutionSpec(name)
+		spec.Image = testImagePin
+		spec.Exclusive, spec.Checkpointable, spec.Preemptible = []ExclusiveRequest{}, false, false
+		spec.ExecutorSelector = json.RawMessage(`{"labels":{"environment":"wsl2"}}`)
+		e, _, err := store.SubmitExecution(ctx, spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e.ID
+	}
+	first := submit("first")
+	reservation, err := store.ReserveNext(ctx, "win")
+	if err != nil || reservation == nil || reservation.Execution.ID != first {
+		t.Fatalf("first not reserved: %+v %v", reservation, err)
+	}
+	var reserved int64
+	if err := store.db.QueryRow(`SELECT COALESCE(SUM(quantity),0) FROM lease_items WHERE lease_id=$1 AND kind='disk' AND filesystem='F:'`, reservation.Lease.ID).Scan(&reserved); err != nil || reserved != 0 {
+		t.Fatalf("reserved on F: with no store holding the containers: %d %v", reserved, err)
+	}
+	declareTestStore(t, store, machine.Store{ID: "f-volatile", Class: machine.StoreVolatile, Node: "node", Root: "F:/_kairo-volatile", Filesystem: "F:", Containers: true})
+	second := submit("second")
+	reservation, err = store.ReserveNext(ctx, "win")
+	if err != nil || reservation == nil || reservation.Execution.ID != second {
+		t.Fatalf("second not reserved: %+v %v", reservation, err)
+	}
+	if err := store.db.QueryRow(`SELECT COALESCE(SUM(quantity),0) FROM lease_items WHERE lease_id=$1 AND kind='disk' AND filesystem='F:'`, reservation.Lease.ID).Scan(&reserved); err != nil || reserved != 2<<30 {
+		t.Fatalf("the container's reserve of the store's disk: %d %v", reserved, err)
+	}
+	third := submit("third")
+	if r, err := store.ReserveNext(ctx, "win"); err != nil || r != nil {
+		t.Fatalf("third placed with F: at its floor: %+v %v", r, err)
+	}
+	if reason, detail := waitOf(t, store, third); reason != "insufficient_disk" || !strings.Contains(detail, "disk F:") {
+		t.Fatalf("wait %s %s", reason, detail)
 	}
 }

@@ -53,6 +53,13 @@ func TestStoreStatusFromObservations(t *testing.T) {
 		scratch.ExternalBytes == nil || *scratch.ExternalBytes != 550 || scratch.ObservedBy == nil || *scratch.ObservedBy != "executor" {
 		t.Fatalf("scratch: %+v", scratch)
 	}
+	if err = store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: "d-scratch", ExecutorID: "executor", Root: "D:/kairo", Usable: true, TotalBytes: &total, FreeBytes: &free,
+		Scratch: map[string]int64{"att_unrecorded": 50}, EngineBytes: 300}); err != nil {
+		t.Fatal(err)
+	}
+	if status, err = store.ListStoreStatus(ctx); err != nil || status[1].EngineBytes != 300 || status[1].ExternalBytes == nil || *status[1].ExternalBytes != 250 {
+		t.Fatalf("the containers' disks on the store: %+v %v", status, err)
+	}
 	if _, err = store.testExec(`UPDATE store_observations SET observed_at='2020-01-01T00:00:00Z' WHERE store_id='d-scratch'`); err != nil {
 		t.Fatal(err)
 	}

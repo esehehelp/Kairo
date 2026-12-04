@@ -81,6 +81,8 @@ func TestStoreValidation(t *testing.T) {
 		{"moved from a POSIX path", store(base + "root = \"D:/_k\"\nmoved_from = \"/srv/k\"\n"), "not paths of one kind"},
 		{"moved into itself", store(base + "root = \"D:/k/inner\"\nmoved_from = \"D:/k\"\n"), "one inside the other"},
 		{"moved from a relative path", store(base + "root = \"D:/_k\"\nmoved_from = \"k\"\n"), "moved_from: root \"k\" is not an absolute path"},
+		{"durable containers", store("id = \"s\"\nclass = \"durable\"\nnode = \"win\"\nfilesystem = \"D:\"\nroot = \"D:/k\"\ncontainers = true\n"), "only a volatile store holds a node's containers"},
+		{"two containers stores", store(base+"root = \"D:/k\"\ncontainers = true\n") + store("id = \"t\"\nclass = \"volatile\"\nnode = \"win\"\nfilesystem = \"F:\"\nroot = \"F:/k\"\ncontainers = true\n"), "stores s and t both hold node win's containers"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			_, err := Parse(nodes + c.stores)
@@ -95,6 +97,9 @@ func TestStoreValidation(t *testing.T) {
 	}
 	if _, err := Parse(nodes + store(base+"root = \"D:/k\"\n") + durable("D:/kept")); err != nil {
 		t.Fatalf("roots side by side: %v", err)
+	}
+	if spec, err := Parse(nodes + store(base+"root = \"D:/k\"\ncontainers = true\n") + other); err != nil || !spec.Stores[0].Containers {
+		t.Fatalf("a store holding containers: %+v %v", spec.Stores, err)
 	}
 	for _, from := range []string{"D:/kairo-store", "d:/_K", "F:/_kairo-volatile"} {
 		spec, err := Parse(nodes + store(base+"root = \"D:/_k\"\nmoved_from = \""+from+"\"\n"))

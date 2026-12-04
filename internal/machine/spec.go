@@ -40,6 +40,7 @@ type Store struct {
 	ReserveFreeBytes int64  `toml:"reserve_free_bytes" json:"reserve_free_bytes,omitempty"`
 	MovedFrom        string `toml:"moved_from" json:"moved_from,omitempty"`
 	Drain            bool   `toml:"drain" json:"drain,omitempty"`
+	Containers       bool   `toml:"containers" json:"containers,omitempty"`
 	MoveWait         string `toml:"-" json:"move_wait,omitempty"`
 
 	MoveIdentity string `toml:"-" json:"move_identity,omitempty"`
@@ -63,6 +64,7 @@ func StoreRootIsAbsolute(root string) bool {
 func (s Spec) validateStores() error {
 	ids := map[string]bool{}
 	roots := map[string][]Store{}
+	engines := map[string]string{}
 	for _, raw := range s.Stores {
 		store := raw.Normalized()
 		switch {
@@ -92,6 +94,15 @@ func (s Spec) validateStores() error {
 			return fmt.Errorf("store %s: only a durable store is drained", store.ID)
 		case store.Drain && store.MovedFrom != "":
 			return fmt.Errorf("store %s: a store being moved is not drained", store.ID)
+		}
+		if store.Containers {
+			if store.Class != StoreVolatile {
+				return fmt.Errorf("store %s: only a volatile store holds a node's containers (their engine's disks can be made again)", store.ID)
+			}
+			if other, taken := engines[store.Node]; taken {
+				return fmt.Errorf("stores %s and %s both hold node %s's containers (one store does)", other, store.ID, store.Node)
+			}
+			engines[store.Node] = store.ID
 		}
 		if store.MovedFrom != "" {
 			if err := checkStoreRoot(store.MovedFrom); err != nil {
