@@ -31,6 +31,8 @@ const maxSocketPath = 107
 const rawViewGrace = 10 * time.Minute
 
 var sha256Name = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+var unitsName = regexp.MustCompile(`^([0-9a-f]{64})\.u[0-9a-f]{16}$`)
 var attemptIDName = regexp.MustCompile(`^att_[0-9a-f]{32}$`)
 
 type rawCache struct {
@@ -47,6 +49,13 @@ type rawCache struct {
 	views    map[string]*rawView
 	counted  map[string]bool
 	swept    time.Time
+	building map[string]*unitsFlight
+}
+
+type unitsFlight struct {
+	done    chan struct{}
+	records int64
+	err     error
 }
 
 type rawFlight struct {
@@ -298,9 +307,9 @@ func (c *rawCache) watchRequests(v *rawView) {
 				body, err := os.ReadFile(taken)
 				_ = os.Remove(taken)
 				status, answer := http.StatusBadRequest, loader.EnsureAnswer{Error: "a request names a file by its URL"}
-				var req ensureRequest
+				var req loader.EnsureRequest
 				if err == nil && json.Unmarshal(body, &req) == nil && req.URL != "" {
-					status, answer = c.ensureFor(ctx, v, req.URL)
+					status, answer = c.answer(ctx, v, req)
 				}
 				out, _ := json.Marshal(loader.FileAnswer{Status: status, Answer: answer})
 				resp := filepath.Join(v.requests, id+".resp")
@@ -362,6 +371,7 @@ func (c *rawCache) sweep() {
 	c.swept = time.Now()
 	c.mu.Unlock()
 	c.restoreViews()
+	c.sweepUnits()
 	c.mu.Lock()
 	views := make([]*rawView, 0, len(c.views))
 	for _, v := range c.views {
@@ -395,22 +405,122 @@ func (c *rawCache) sweep() {
 	}
 }
 
-type ensureRequest struct {
-	URL string `json:"url"`
-}
-
 func (c *rawCache) serve(v *rawView, w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost || r.URL.Path != "/ensure" {
 		http.NotFound(w, r)
 		return
 	}
-	var req ensureRequest
+	var req loader.EnsureRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil || req.URL == "" {
 		writeEnsure(w, http.StatusBadRequest, loader.EnsureAnswer{Error: "a request names a file by its URL"})
 		return
 	}
-	status, answer := c.ensureFor(r.Context(), v, req.URL)
+	status, answer := c.answer(r.Context(), v, req)
 	writeEnsure(w, status, answer)
+}
+
+func (c *rawCache) answer(ctx context.Context, v *rawView, req loader.EnsureRequest) (int, loader.EnsureAnswer) {
+	if req.Units == nil {
+		return c.ensureFor(ctx, v, req.URL)
+	}
+	return c.unitsFor(ctx, v, req.URL, *req.Units)
+}
+
+func (c *rawCache) unitsFor(ctx context.Context, v *rawView, url string, reading loader.UnitsReading) (int, loader.EnsureAnswer) {
+	v.mu.Lock()
+	want, ok := v.wants[url]
+	v.mu.Unlock()
+	if !ok {
+		return http.StatusForbidden, loader.EnsureAnswer{Error: url + " is no file of this attempt's streams"}
+	}
+	read := false
+	for _, r := range want.Readings {
+		read = read || r.Format == reading.Format && r.Field == reading.Field
+	}
+	if !read {
+		return http.StatusForbidden, loader.EnsureAnswer{Error: fmt.Sprintf("this attempt's streams do not read %s as %s (field %q)", url, reading.Format, reading.Field)}
+	}
+	status, answer := c.handOver(ctx, v, want)
+	if status != http.StatusOK || answer.Fallback || !loader.ReadAsUnits(reading.Format, reading.Field, want.File.Name) {
+		return status, answer
+	}
+	name, err := loader.UnitsFileName(answer.File.SHA256, reading.Format, reading.Field, want.File.Name)
+	if err != nil {
+		return http.StatusBadRequest, loader.EnsureAnswer{Error: err.Error()}
+	}
+	records, err := c.units(ctx, answer.File, want.File.Name, reading, name)
+	if errors.Is(err, errNoUnitsRoom) {
+		return status, answer
+	}
+	if err != nil {
+		return http.StatusServiceUnavailable, loader.EnsureAnswer{Error: err.Error()}
+	}
+	rawLinks.Lock()
+	err = os.Link(filepath.Join(c.dir, name), filepath.Join(v.dir, name))
+	rawLinks.Unlock()
+	if err != nil && !errors.Is(err, os.ErrExist) {
+		return http.StatusServiceUnavailable, loader.EnsureAnswer{Error: err.Error()}
+	}
+	answer.Units, answer.Records = name, records
+	return status, answer
+}
+
+var errNoUnitsRoom = errors.New("no room for a units file")
+
+func (c *rawCache) units(ctx context.Context, identity loader.File, name string, reading loader.UnitsReading, units string) (int64, error) {
+	c.mu.Lock()
+	if c.building == nil {
+		c.building = map[string]*unitsFlight{}
+	}
+	f, ok := c.building[units]
+	if !ok {
+		f = &unitsFlight{done: make(chan struct{})}
+		c.building[units] = f
+		go func() {
+			f.records, f.err = c.buildUnits(identity, name, reading, units)
+			c.mu.Lock()
+			delete(c.building, units)
+			c.mu.Unlock()
+			close(f.done)
+		}()
+	}
+	c.mu.Unlock()
+	select {
+	case <-f.done:
+		return f.records, f.err
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+}
+
+func (c *rawCache) buildUnits(identity loader.File, name string, reading loader.UnitsReading, units string) (int64, error) {
+	path := filepath.Join(c.dir, units)
+	if n, err := loader.UnitsRecords(path); err == nil {
+		return n, nil
+	}
+	raw := filepath.Join(c.dir, identity.SHA256)
+	pinRaw(raw)
+	defer unpinRaw(raw)
+	if !c.reserve(identity.Size) {
+		return 0, errNoUnitsRoom
+	}
+	defer c.release(identity.Size)
+	partial := filepath.Join(c.dir, ".partial", units)
+	n, err := loader.BuildUnitsFile(raw, name, reading.Format, reading.Field, partial)
+	if errors.Is(err, syscall.ENOSPC) {
+		os.Remove(partial)
+		return 0, errNoUnitsRoom
+	}
+	if err != nil {
+		os.Remove(partial)
+		return 0, err
+	}
+	if err := os.Rename(partial, path); err != nil {
+		os.Remove(partial)
+		return 0, err
+	}
+	c.w.Logger.Info("raw file cut into units", "sha256", identity.SHA256, "format", reading.Format, "field", reading.Field, "records", n, "store_id", c.storeID)
+	return n, nil
 }
 
 func (c *rawCache) ensureFor(ctx context.Context, v *rawView, url string) (int, loader.EnsureAnswer) {
@@ -1001,9 +1111,44 @@ func removeRaw(root, sha string) error {
 	if links, err := linkCount(filepath.Join(root, rawDirName, sha)); err == nil && links > 1 {
 		return fmt.Errorf("%w: raw file %s is held by %d attempts", errEvictInUse, sha, links-1)
 	}
+	units, _ := filepath.Glob(filepath.Join(root, rawDirName, sha+".u*"))
+	for _, u := range units {
+		if links, err := linkCount(u); err == nil && links > 1 {
+			return fmt.Errorf("%w: raw file %s's units are held by %d attempts", errEvictInUse, sha, links-1)
+		}
+	}
+	for _, u := range units {
+		if unitsName.MatchString(filepath.Base(u)) {
+			if err := os.Remove(u); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+	}
 	err := os.Remove(filepath.Join(root, rawDirName, sha))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	return err
+}
+
+func (c *rawCache) sweepUnits() {
+	entries, err := os.ReadDir(c.dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		m := unitsName.FindStringSubmatch(e.Name())
+		if m == nil {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(c.dir, m[1])); !errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		path := filepath.Join(c.dir, e.Name())
+		rawLinks.Lock()
+		if links, err := linkCount(path); err == nil && links == 1 {
+			_ = os.Remove(path)
+		}
+		rawLinks.Unlock()
+	}
 }

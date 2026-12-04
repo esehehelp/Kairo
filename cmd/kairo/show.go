@@ -292,6 +292,25 @@ func streamText(st store.AttemptStream) []string {
 		}
 		out = append(out, text)
 	}
+	if s.Planned > 0 {
+		out = append(out, fmt.Sprintf("  planned: %d records taken", s.Planned))
+	}
+	for _, src := range s.Sources {
+		text := fmt.Sprintf("  source %s: epoch %d", src.Source, src.Epoch)
+		if src.EpochRecords > 0 {
+			text += fmt.Sprintf(", %.3g epochs read of %d records", src.EpochsRead(), src.EpochRecords)
+		}
+		if src.Given > 0 {
+			text += fmt.Sprintf("; %.3g outputs a record", src.Yield())
+		}
+		if src.Distinct > 0 {
+			text += fmt.Sprintf("; ~%d distinct outputs, each given ~%.3g times", src.Distinct, src.TimesGiven())
+		}
+		if src.PlannedEpochs > 0 {
+			text += fmt.Sprintf("; %.3g epochs by the end", src.PlannedEpochs)
+		}
+		out = append(out, text)
+	}
 	return out
 }
 

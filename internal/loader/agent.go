@@ -24,6 +24,18 @@ type EnsureAnswer struct {
 	Fallback bool   `json:"fallback,omitempty"`
 	Error    string `json:"error,omitempty"`
 	Changed  bool   `json:"changed,omitempty"`
+	Units    string `json:"units,omitempty"`
+	Records  int64  `json:"records,omitempty"`
+}
+
+type EnsureRequest struct {
+	URL   string        `json:"url"`
+	Units *UnitsReading `json:"units,omitempty"`
+}
+
+type UnitsReading struct {
+	Format string `json:"format"`
+	Field  string `json:"field,omitempty"`
 }
 
 type Agent struct {
@@ -45,32 +57,58 @@ func NewAgent(dir string, upstream Origin) *Agent {
 var ErrRefused = errors.New("raw file refused")
 
 func (a *Agent) Resolve(ctx context.Context, f File) (File, Origin, error) {
+	answer, err := a.asking(ctx, f, nil)
+	if err != nil {
+		return File{}, nil, err
+	}
+	if answer.Fallback {
+		return answer.File, a.Upstream, nil
+	}
+	return answer.File, cachedOrigin{path: filepath.Join(a.Dir, answer.Name)}, nil
+}
+
+func (a *Agent) Units(ctx context.Context, f File, format, field string) (File, string, int64, error) {
+	answer, err := a.asking(ctx, f, &UnitsReading{Format: format, Field: field})
+	if err != nil {
+		return File{}, "", 0, err
+	}
+	if answer.Units == "" {
+		return answer.File, "", 0, nil
+	}
+	want, err := UnitsFileName(answer.File.SHA256, format, field, f.Name)
+	if err != nil {
+		return File{}, "", 0, err
+	}
+	if answer.Units != want || answer.Records < 0 {
+		return File{}, "", 0, fmt.Errorf("%w: the node's agent answered %s's units as %q (%d records)", ErrRefused, f.URL, answer.Units, answer.Records)
+	}
+	return answer.File, filepath.Join(a.Dir, answer.Units), answer.Records, nil
+}
+
+func (a *Agent) asking(ctx context.Context, f File, units *UnitsReading) (EnsureAnswer, error) {
 	pause := time.Second
 	for {
-		answer, err := a.ensure(ctx, f)
+		answer, err := a.ensure(ctx, f, units)
 		if err == nil {
-			if answer.Fallback {
-				return answer.File, a.Upstream, nil
-			}
-			return answer.File, cachedOrigin{path: filepath.Join(a.Dir, answer.Name)}, nil
+			return answer, nil
 		}
 		if errors.Is(err, ErrChanged) || errors.Is(err, ErrRefused) || ctx.Err() != nil {
-			return File{}, nil, err
+			return EnsureAnswer{}, err
 		}
 		if a.Problem != nil {
 			a.Problem(f, err)
 		}
 		select {
 		case <-ctx.Done():
-			return File{}, nil, ctx.Err()
+			return EnsureAnswer{}, ctx.Err()
 		case <-time.After(pause):
 		}
 		pause = min(pause*2, time.Minute)
 	}
 }
 
-func (a *Agent) ensure(ctx context.Context, f File) (EnsureAnswer, error) {
-	body, err := json.Marshal(map[string]string{"url": f.URL})
+func (a *Agent) ensure(ctx context.Context, f File, units *UnitsReading) (EnsureAnswer, error) {
+	body, err := json.Marshal(EnsureRequest{URL: f.URL, Units: units})
 	if err != nil {
 		return EnsureAnswer{}, err
 	}

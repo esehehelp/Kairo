@@ -148,7 +148,7 @@ func LaunchStreamsTx(ctx context.Context, q dbtx.Queryer, executionID string) ([
 }
 
 func loaderSpecTx(ctx context.Context, q dbtx.Queryer, d orchestration.StreamDecl) (loader.Spec, error) {
-	spec := loader.Spec{Seed: d.Stream.Shuffle.Seed, Block: d.Stream.Shuffle.Block, ShuffleFiles: d.Stream.Shuffle.Files, MemoryBytes: d.Stream.MemoryBytes, WeightBy: d.Stream.WeightBy}
+	spec := loader.Spec{Seed: d.Stream.Shuffle.Seed, Block: d.Stream.Shuffle.Block, ShuffleFiles: d.Stream.Shuffle.Files, MemoryBytes: d.Stream.MemoryBytes, WeightBy: d.Stream.WeightBy, Order: d.Order, Planned: d.Records}
 	if d.Stream.Epochs != nil {
 		spec.Epochs = *d.Stream.Epochs
 	}

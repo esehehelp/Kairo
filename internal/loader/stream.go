@@ -15,6 +15,8 @@ type Spec struct {
 	Stages       []Stage      `json:"stages,omitempty"`
 	MemoryBytes  int64        `json:"memory_bytes,omitempty"`
 	WeightBy     string       `json:"weight_by,omitempty"`
+	Order        int          `json:"order,omitempty"`
+	Planned      int64        `json:"planned,omitempty"`
 }
 
 const WeightByOutput = "output"
@@ -30,6 +32,12 @@ func (s Spec) check() error {
 	}
 	if s.Epochs < 0 {
 		return fmt.Errorf("epochs %d: 0 (no end) or more", s.Epochs)
+	}
+	if s.Planned < 0 {
+		return fmt.Errorf("planned %d records: 0 (none planned) or more", s.Planned)
+	}
+	if s.Order < 0 || s.Order > LatestOrder {
+		return fmt.Errorf("order %d: %d (files in turn) or %d (each source in a random order of its parts)", s.Order, FileOrder, UnitOrder)
 	}
 	for _, src := range s.Sources {
 		if src.Epochs < 0 {
@@ -73,7 +81,7 @@ type inputs struct {
 	ended   bool
 }
 
-func newInputs(spec Spec, fetch *Fetcher, learned func(int, File, int64), identified func(int, File)) (*inputs, error) {
+func newInputs(spec Spec, fetch *Fetcher, plans *unitPlans, learned func(int, File, int64), identified func(int, File)) (*inputs, error) {
 	weights := make([]int, len(spec.Sources))
 	in := &inputs{epochs: spec.Epochs}
 	for i, src := range spec.Sources {
@@ -86,6 +94,7 @@ func newInputs(spec Spec, fetch *Fetcher, learned func(int, File, int64), identi
 			in.Close()
 			return nil, err
 		}
+		s.byUnits, s.plans = spec.Order == UnitOrder, plans
 		in.sources = append(in.sources, s)
 	}
 	mix, err := newMixer(weights)

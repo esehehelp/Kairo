@@ -42,6 +42,7 @@ type Loader struct {
 	Identified func(source int, f File)
 	StateDir   string
 	OrderState string
+	UnitsDir   string
 
 	mu        sync.Mutex
 	world     int
@@ -53,6 +54,8 @@ type Loader struct {
 	stopped   bool
 	hard      error
 	counters  []rankCounters
+	plans     unitPlans
+	sources   []sourceCounters
 
 	outputs, bytes atomic.Int64
 }
@@ -115,6 +118,17 @@ func (l *Loader) Start(ctx context.Context, world int, positions []Position) err
 		l.delivered[p.Rank] = p
 	}
 	l.floor = append([]Position(nil), l.delivered...)
+	if l.OrderState != "" {
+		l.plans.countsAt = filepath.Join(l.OrderState, unitCountsFile)
+	}
+	if len(l.sources) != len(l.Spec.Sources) {
+		l.sources = newSourceCounters(len(l.Spec.Sources))
+		l.loadDistinct()
+	}
+	l.plans.buildDir = l.UnitsDir
+	if l.plans.buildDir == "" && l.StateDir != "" {
+		l.plans.buildDir = filepath.Join(l.StateDir, "units")
+	}
 	l.startLocked(ctx)
 	return nil
 }
@@ -126,6 +140,7 @@ func (l *Loader) Stop() {
 	if l.gen != nil {
 		l.gen.cancel()
 	}
+	l.plans.removeMade()
 }
 
 func (l *Loader) World() int {
@@ -190,7 +205,7 @@ func (l *Loader) produceRank(ctx context.Context, gen *generation, r int, positi
 	}
 	world := int64(len(positions))
 	pos := positions[r]
-	in, err := newInputs(l.Spec, l.Fetch, l.Learned, l.Identified)
+	in, err := newInputs(l.Spec, l.Fetch, &l.plans, l.Learned, l.Identified)
 	if err != nil {
 		return err
 	}
@@ -235,11 +250,14 @@ func (l *Loader) produceRank(ctx context.Context, gen *generation, r int, positi
 				at = now
 				gen.reading[r].Store(&now)
 			}
+			if src := in.sources[from.source]; from.source < len(l.sources) {
+				l.sources[from.source].reading(src.read, src.epoch)
+			}
 			if int(g%world) != r || g/world < pos.Record {
 				continue
 			}
 			select {
-			case groups <- group{g: g, info: infos.of(from), recs: [][]byte{rec}}:
+			case groups <- group{g: g, from: from, info: infos.of(from), recs: [][]byte{rec}}:
 			case <-ctx.Done():
 				orderErr <- ctx.Err()
 				return
@@ -255,6 +273,9 @@ func (l *Loader) produceRank(ctx context.Context, gen *generation, r int, positi
 				return fmt.Errorf("rank %d stands at output %d of its record %d, which gives %d outputs now: not the stream it was", r, sub, k, len(outs))
 			}
 			outs = outs[sub:]
+		}
+		if grp.from.source < len(l.sources) {
+			l.sources[grp.from.source].gave(grp.recs)
 		}
 		if len(grp.recs) == 0 {
 			if err := l.put(ctx, gen, r, item{record: k, skip: true}); err != nil {

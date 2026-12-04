@@ -195,3 +195,18 @@ func parseWithListing(text string, listing map[string][]RawFile) (Validated, err
 	m.RawFiles = listing
 	return Normalize(m)
 }
+
+func TestATaskSaysHowManyRecordsItTakesFromAStream(t *testing.T) {
+	parsed, err := parseWithListing(streamManifest+"stream_records = { mix = 22000000 }\n", webListing())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := parsed.Manifest.Tasks[0].Execution.StreamDecls[0]; d.Records != 22000000 {
+		t.Fatalf("decl %+v", d)
+	}
+	for _, bad := range []string{"stream_records = { other = 5 }\n", "stream_records = { mix = 0 }\n"} {
+		if _, err := parseWithListing(streamManifest+bad, webListing()); err == nil || !strings.Contains(err.Error(), "stream_records") {
+			t.Fatalf("%s: %v", bad, err)
+		}
+	}
+}

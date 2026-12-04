@@ -8,7 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"kairo/internal/loader"
 	"kairo/internal/orchestration"
+	"kairo/internal/store/data"
 )
 
 func TestARunThatRanToItsEndGoesOnFromItsLastCheckpoint(t *testing.T) {
@@ -53,6 +55,9 @@ func TestARunThatRanToItsEndGoesOnFromItsLastCheckpoint(t *testing.T) {
 	}
 	train := launchOn(t, store, "ctr")
 	l := train
+	if decls, err := data.ExecutionStreamsTx(ctx, store.db, train.Execution.ID); err != nil || len(decls) != 1 || decls[0].Order != loader.LatestOrder {
+		t.Fatalf("a run started now reads its stream in order %+v, not %d: %v", decls, loader.LatestOrder, err)
+	}
 	asked, err := store.RequestCheckpoint(ctx, l.Attempt.ID, l.Lease.ID, l.Lease.CoordinationEpoch, "after the last step")
 	if err != nil || asked.Kind != "checkpoint" || asked.Origin != "worker" || asked.Reason != "after the last step" || asked.State != "pending" || asked.DeliveryCount != 1 {
 		t.Fatalf("asked %+v %v", asked, err)
@@ -88,6 +93,9 @@ func TestARunThatRanToItsEndGoesOnFromItsLastCheckpoint(t *testing.T) {
 		t.Fatalf("asked by an execution that is not checkpointable: %v", err)
 	}
 	finishLaunch(t, store, eval, 0)
+	if _, err := store.testExec(`UPDATE execution_requests SET streams_json=replace(streams_json,',"order":2','') WHERE id=$1`, train.Execution.ID); err != nil {
+		t.Fatal(err)
+	}
 
 	apply(second)
 	out, err := store.RerunTaskWith(ctx, "sumire", "train", "tester", "", RerunOptions{FromCheckpoint: "latest", Source: "current"})
@@ -105,6 +113,9 @@ func TestARunThatRanToItsEndGoesOnFromItsLastCheckpoint(t *testing.T) {
 	}
 	if program != second || stages != first || command != asked.ID {
 		t.Fatalf("the rerun runs %s, its stages %s, from %s; want %s, %s, %s", program, stages, command, second, first, asked.ID)
+	}
+	if streams, err := data.LaunchStreamsTx(ctx, store.db, executionID); err != nil || len(streams) != 1 || streams[0].Spec.Order != loader.FileOrder || len(streams[0].Positions) != 1 {
+		t.Fatalf("a run going on from a checkpoint of files read in turn reads %+v: %v", streams, err)
 	}
 	if src, err := launchStreamSourceTx(ctx, store.db, executionID); err != nil || src == nil || src.ID != first {
 		t.Fatalf("the launch's stream source %+v %v", src, err)

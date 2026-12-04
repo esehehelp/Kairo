@@ -81,6 +81,7 @@ type Fetcher struct {
 	GiveUp          time.Duration
 	reask           func(ctx context.Context) (File, Origin, error)
 	Resolve         func(ctx context.Context, f File) (File, Origin, error)
+	Units           func(ctx context.Context, f File, format, field string) (File, string, int64, error)
 }
 
 func (x *Fetcher) Open(ctx context.Context, f File, chunk int) (io.ReadCloser, error) {

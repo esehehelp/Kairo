@@ -33,7 +33,7 @@ func TestATaskIsLaunchedWithItsStreams(t *testing.T) {
 	body := "schema_version = 1\n[project]\nname = \"streamed\"\n[images.py]\nref = \"python:3.12\"\n" +
 		"[raws.corpus]\nurls = [\"" + url + "\"]\n" +
 		"[streams.mix-1]\nsources = [ { raw = \"corpus\", format = \"jsonl.zst\", field = \"text\" } ]\nshuffle = { seed = 9, block = 64 }\nmemory_bytes = 268435456\n" +
-		"[[tasks]]\nname = \"train\"\nqueue = \"q\"\ndepends_on = []\npolicy = \"RunToCompletion@v1\"\n[tasks.execution]\nschema_version = 2\nargv = [\"python\", \"-V\"]\ncwd = \"/\"\nimage = \"py\"\nstreams = [\"mix-1\"]\n" +
+		"[[tasks]]\nname = \"train\"\nqueue = \"q\"\ndepends_on = []\npolicy = \"RunToCompletion@v1\"\n[tasks.execution]\nschema_version = 2\nargv = [\"python\", \"-V\"]\ncwd = \"/\"\nimage = \"py\"\nstreams = [\"mix-1\"]\nstream_records = { mix-1 = 1000 }\n" +
 		"[tasks.execution.capacity]\nram_bytes = 1073741824\n[tasks.execution.executor]\nlabels = { environment = \"wsl2\" }\n"
 	v := projectSpec(t, body)
 	v.Manifest.ImagePins = map[string]string{"py": testImagePin}
@@ -121,11 +121,23 @@ func TestATaskIsLaunchedWithItsStreams(t *testing.T) {
 	if err != nil || len(status.Tasks) != 1 || status.Tasks[0].Executions[0].StreamEpochs["mix-1"]["corpus"] != 2 {
 		t.Fatalf("a running execution whose stream repeats: %+v %v", status.Tasks, err)
 	}
+	withSources := reading(2, 2)
+	withSources.Sources = []loader.SourceStatus{{Source: "corpus", Epoch: 2, Read: 90, EpochRecords: 42, Given: 9, Outputs: 9, Distinct: 42, PlannedEpochs: 23.8}}
+	if err := store.RecordAttemptStreams(ctx, launch.Attempt.ID, []data.AttemptStream{{Stream: "mix-1", Status: withSources}}); err != nil {
+		t.Fatal(err)
+	}
+	status, err = store.QueryProjectStatus(ctx, "streamed", TaskFilter{Names: []string{"train"}})
+	if err != nil || len(status.Tasks[0].Executions[0].StreamSources["mix-1"]) != 1 || status.Tasks[0].Executions[0].StreamSources["mix-1"][0].PlannedEpochs != 23.8 {
+		t.Fatalf("a running execution's sources: %+v %v", status.Tasks[0].Executions, err)
+	}
 	if _, err := store.testExec(`UPDATE execution_requests SET state='authorized',started_at=NULL WHERE id=$1`, launch.Execution.ID); err != nil {
 		t.Fatal(err)
 	}
 	s := launch.Streams[0]
 	src := s.Spec.Sources[0]
+	if s.Spec.Planned != 1000 || s.Spec.Order != loader.LatestOrder {
+		t.Fatalf("a run planned to take 1000 records reads %+v", s.Spec)
+	}
 	if s.Name != "mix-1" || s.Env != "KAIRO_STREAM_MIX_1" || s.Spec.Seed != 9 || s.Spec.Block != 64 || s.Spec.Epochs != 1 || len(s.Positions) != 0 ||
 		src.Name != "corpus" || src.Format != "jsonl.zst" || src.Field != "text" || len(src.Files) != 1 || src.Files[0].URL != url || src.Files[0].Identified() {
 		t.Fatalf("stream %+v", s)
@@ -157,6 +169,13 @@ func TestATaskIsLaunchedWithItsStreams(t *testing.T) {
 	count := data.RecordsCount{URL: url, SHA256: f.SHA256, Format: "jsonl.zst", Field: "text", Records: 42}
 	if err := store.RawRecords(ctx, "ctr", count); err != nil {
 		t.Fatal(err)
+	}
+	plans, err := store.StreamPlans(ctx, v.Manifest)
+	if err != nil || len(plans) != 1 || plans[0].Records != 1000 || len(plans[0].Sources) != 1 {
+		t.Fatalf("plans %+v %v", plans, err)
+	}
+	if p := plans[0].Sources[0]; p.Source != "corpus" || p.Files != 1 || p.Counted != 1 || p.EpochRecords != 42 || p.Read != 1000 || p.Epochs < 23.8 || p.Epochs > 23.81 {
+		t.Fatalf("the corpus planned %+v", p)
 	}
 	wrong := count
 	wrong.Records = 41

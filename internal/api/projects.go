@@ -43,14 +43,18 @@ func (s *Server) applyProject(w http.ResponseWriter, r *http.Request) {
 	if applied.Idempotent {
 		code = http.StatusOK
 	}
-	writeJSON(w, code, map[string]any{
+	body := map[string]any{
 		"project":          validated.Manifest.Project.Name,
 		"spec_digest":      validated.Digest,
 		"idempotent":       applied.Idempotent,
 		"created":          applied.Created,
 		"unchanged":        applied.Unchanged,
 		"kept_as_declared": applied.KeptDeclared,
-	})
+	}
+	if plans, err := s.Store.StreamPlans(r.Context(), validated.Manifest); err == nil && len(plans) > 0 {
+		body["stream_plans"] = plans
+	}
+	writeJSON(w, code, body)
 }
 
 func (s *Server) projectSpecFiles(w http.ResponseWriter, r *http.Request) {

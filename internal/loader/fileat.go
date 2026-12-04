@@ -97,6 +97,17 @@ func (a *fileAt) chunk(i int) ([]byte, error) {
 	return data, nil
 }
 
+func (a *fileAt) drop() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.body != nil {
+		a.body.Close()
+		a.body = nil
+	}
+	clear(a.cached)
+	a.order = a.order[:0]
+}
+
 func (a *fileAt) Close() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()

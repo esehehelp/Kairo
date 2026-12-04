@@ -244,15 +244,25 @@ func (s *Store) runningStreamEpochs(ctx context.Context, tasks []TaskStatus, ind
 			}
 		}
 		i, ok := index[scopeID]
-		if !ok || len(past) == 0 {
+		if !ok || len(past) == 0 && len(status.Sources) == 0 {
 			return nil
 		}
 		for j := range tasks[i].Executions {
-			if e := &tasks[i].Executions[j]; e.ExecutionID == executionID {
+			e := &tasks[i].Executions[j]
+			if e.ExecutionID != executionID {
+				continue
+			}
+			if len(past) > 0 {
 				if e.StreamEpochs == nil {
 					e.StreamEpochs = map[string]map[string]int64{}
 				}
 				e.StreamEpochs[stream] = past
+			}
+			if len(status.Sources) > 0 {
+				if e.StreamSources == nil {
+					e.StreamSources = map[string][]loader.SourceStatus{}
+				}
+				e.StreamSources[stream] = status.Sources
 			}
 		}
 		return nil

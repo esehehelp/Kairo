@@ -9,11 +9,13 @@ import (
 )
 
 type Status struct {
-	At            time.Time    `json:"at"`
-	World         int          `json:"world"`
-	Ranks         []RankStatus `json:"ranks,omitempty"`
-	Error         string       `json:"error,omitempty"`
-	WindowSeconds float64      `json:"window_seconds,omitempty"`
+	At            time.Time      `json:"at"`
+	World         int            `json:"world"`
+	Ranks         []RankStatus   `json:"ranks,omitempty"`
+	Error         string         `json:"error,omitempty"`
+	WindowSeconds float64        `json:"window_seconds,omitempty"`
+	Planned       int64          `json:"planned,omitempty"`
+	Sources       []SourceStatus `json:"sources,omitempty"`
 }
 
 type RankStatus struct {
@@ -63,6 +65,9 @@ func (in *inputs) reading(prev []SourceAt) []SourceAt {
 }
 
 func (s *sourceStream) fileName() string {
+	if s.byUnits {
+		return s.unitFileName()
+	}
 	if s.file < 0 || s.file >= len(s.order) {
 		return ""
 	}
@@ -72,7 +77,7 @@ func (s *sourceStream) fileName() string {
 func (l *Loader) Status() Status {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	st := Status{At: time.Now().UTC(), World: l.world}
+	st := Status{At: time.Now().UTC(), World: l.world, Planned: l.Spec.Planned, Sources: l.sourceStatus()}
 	if l.hard != nil {
 		st.Error = l.hard.Error()
 	}
@@ -113,6 +118,7 @@ func (l *Loader) WriteStatus(ctx context.Context, path string, every, window tim
 		st := l.Status()
 		history = recent(history, st, window)
 		withRates(&st, history[0])
+		l.keepDistinct()
 		if body, err := json.Marshal(st); err == nil {
 			tmp := path + ".tmp"
 			if os.WriteFile(tmp, body, 0o644) == nil {

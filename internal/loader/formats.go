@@ -442,12 +442,21 @@ func (j *jsonlReader) next() ([]byte, error) {
 	if err != nil || j.field == "" {
 		return line, err
 	}
-	var object map[string]json.RawMessage
-	if err := json.Unmarshal(line, &object); err != nil {
+	value, err := jsonStringField(line, j.field)
+	if err != nil {
 		return nil, fmt.Errorf("%s line %d: %w", j.lines.name, j.lines.line, err)
 	}
-	raw, ok := object[j.field]
+	return value, nil
+}
+
+func jsonStringField(line []byte, field string) ([]byte, error) {
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(line, &object); err != nil {
+		return nil, err
+	}
+	raw, ok := object[field]
 	var value string
+	var err error
 	if ok {
 		if raw = bytes.TrimSpace(raw); len(raw) == 0 || raw[0] != '"' {
 			ok = false
@@ -456,7 +465,7 @@ func (j *jsonlReader) next() ([]byte, error) {
 		}
 	}
 	if !ok || err != nil {
-		return nil, fmt.Errorf("%s line %d: no string field %q", j.lines.name, j.lines.line, j.field)
+		return nil, fmt.Errorf("no string field %q", field)
 	}
 	return []byte(value), nil
 }

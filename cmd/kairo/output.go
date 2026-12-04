@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"kairo/internal/instant"
+	"kairo/internal/loader"
 	"kairo/internal/orchestration"
 	"kairo/internal/store"
 )
@@ -40,28 +41,29 @@ type taskStatus struct {
 }
 
 type taskExecution struct {
-	Ordinal          int                         `json:"ordinal"`
-	ExecutionID      string                      `json:"execution_id"`
-	Reason           string                      `json:"reason"`
-	State            string                      `json:"state"`
-	ExitCode         *int                        `json:"exit_code"`
-	ExitSignal       *string                     `json:"exit_signal"`
-	TerminalCause    *string                     `json:"terminal_cause"`
-	AttemptID        *string                     `json:"attempt_id"`
-	ExecutorID       *string                     `json:"executor_id"`
-	SubmittedAt      *string                     `json:"submitted_at"`
-	StartedAt        *string                     `json:"started_at"`
-	TerminalAt       *string                     `json:"terminal_at"`
-	AttemptStartedAt *string                     `json:"attempt_started_at"`
-	ExitedAt         *string                     `json:"exited_at"`
-	Progress         json.RawMessage             `json:"progress"`
-	AdmissionWait    *string                     `json:"admission_wait"`
-	StreamEpochs     map[string]map[string]int64 `json:"stream_epochs"`
-	Attempts         []attemptInfo               `json:"attempts"`
-	Gang             []store.TaskGangRank        `json:"gang"`
-	Waiting          []map[string]any            `json:"waiting"`
-	Outputs          []store.TaskOutput          `json:"outputs"`
-	FromCheckpoint   *store.CheckpointView       `json:"from_checkpoint"`
+	Ordinal          int                              `json:"ordinal"`
+	ExecutionID      string                           `json:"execution_id"`
+	Reason           string                           `json:"reason"`
+	State            string                           `json:"state"`
+	ExitCode         *int                             `json:"exit_code"`
+	ExitSignal       *string                          `json:"exit_signal"`
+	TerminalCause    *string                          `json:"terminal_cause"`
+	AttemptID        *string                          `json:"attempt_id"`
+	ExecutorID       *string                          `json:"executor_id"`
+	SubmittedAt      *string                          `json:"submitted_at"`
+	StartedAt        *string                          `json:"started_at"`
+	TerminalAt       *string                          `json:"terminal_at"`
+	AttemptStartedAt *string                          `json:"attempt_started_at"`
+	ExitedAt         *string                          `json:"exited_at"`
+	Progress         json.RawMessage                  `json:"progress"`
+	AdmissionWait    *string                          `json:"admission_wait"`
+	StreamEpochs     map[string]map[string]int64      `json:"stream_epochs"`
+	StreamSources    map[string][]loader.SourceStatus `json:"stream_sources"`
+	Attempts         []attemptInfo                    `json:"attempts"`
+	Gang             []store.TaskGangRank             `json:"gang"`
+	Waiting          []map[string]any                 `json:"waiting"`
+	Outputs          []store.TaskOutput               `json:"outputs"`
+	FromCheckpoint   *store.CheckpointView            `json:"from_checkpoint"`
 }
 
 type attemptInfo struct {
@@ -488,23 +490,48 @@ func progressText(raw json.RawMessage) string {
 
 func number(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
 
-func streamEpochsText(byStream map[string]map[string]int64) string {
+func streamEpochsText(byStream map[string]map[string]int64, sources map[string][]loader.SourceStatus) string {
+	streams := map[string]bool{}
+	for s := range byStream {
+		streams[s] = true
+	}
+	for s := range sources {
+		streams[s] = true
+	}
 	var parts []string
-	for _, stream := range slices.Sorted(maps.Keys(byStream)) {
+	for _, stream := range slices.Sorted(maps.Keys(streams)) {
+		var notes []string
 		top, at := "", int64(0)
 		for _, source := range slices.Sorted(maps.Keys(byStream[stream])) {
 			if e := byStream[stream][source]; e > at {
 				top, at = source, e
 			}
 		}
-		if top == "" {
-			continue
+		if top != "" {
+			text := fmt.Sprintf("repeats: %s in epoch %d", top, at)
+			if n := len(byStream[stream]); n > 1 {
+				text += fmt.Sprintf(", %d sources past their first", n)
+			}
+			notes = append(notes, text)
 		}
-		text := fmt.Sprintf("stream %s repeats: %s in epoch %d", stream, top, at)
-		if n := len(byStream[stream]); n > 1 {
-			text += fmt.Sprintf(", %d sources past their first", n)
+		var planned, given loader.SourceStatus
+		for _, s := range sources[stream] {
+			if s.PlannedEpochs > planned.PlannedEpochs {
+				planned = s
+			}
+			if s.TimesGiven() > given.TimesGiven() {
+				given = s
+			}
 		}
-		parts = append(parts, text)
+		if planned.PlannedEpochs > 0 {
+			notes = append(notes, fmt.Sprintf("%s %.3g epochs by the end", planned.Source, planned.PlannedEpochs))
+		}
+		if given.TimesGiven() >= 2 {
+			notes = append(notes, fmt.Sprintf("each output of %s given ~%.3g times", given.Source, given.TimesGiven()))
+		}
+		if len(notes) > 0 {
+			parts = append(parts, "stream "+stream+" "+strings.Join(notes, ", "))
+		}
 	}
 	return strings.Join(parts, "; ")
 }
@@ -537,7 +564,7 @@ func taskNote(t taskStatus) string {
 	switch {
 	case t.State == "running":
 		if e != nil {
-			repeats := streamEpochsText(e.StreamEpochs)
+			repeats := streamEpochsText(e.StreamEpochs, e.StreamSources)
 			if p := progressText(e.Progress); p != "" {
 				return joinNotes(p, repeats)
 			}

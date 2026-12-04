@@ -260,7 +260,7 @@ func collectKeeping(t *testing.T, spec Spec, dir string, world int, positions []
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := &Server{Loader: &Loader{Spec: spec, Fetch: &Fetcher{Origin: DirOrigin{dir}}, OrderState: orderState}, Positions: positions, World: world}
+	srv := &Server{Loader: &Loader{Spec: spec, Fetch: &Fetcher{Origin: DirOrigin{dir}}, OrderState: orderState, UnitsDir: t.TempDir()}, Positions: positions, World: world}
 	go srv.Serve(ctx, ln)
 	out := make([][]string, world)
 	var wg sync.WaitGroup
@@ -977,7 +977,7 @@ func TestEachRankHasItsShareOfTheOneOrder(t *testing.T) {
 			}
 		}
 	}
-	in, err := newInputs(spec, &Fetcher{Origin: DirOrigin{dir}}, nil, nil)
+	in, err := newInputs(spec, &Fetcher{Origin: DirOrigin{dir}}, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

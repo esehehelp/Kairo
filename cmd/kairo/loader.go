@@ -81,6 +81,7 @@ func loaderServe(args []string) error {
 			fmt.Fprintf(os.Stderr, "kairo loader: %s: %v\n", f.Name, err)
 		}
 		fetch.Resolve = agent.Resolve
+		fetch.Units = agent.Units
 	}
 	l := &loader.Loader{Spec: spec, Fetch: fetch, StateDir: *state, OrderState: *orderState, Identified: func(_ int, f loader.File) {
 		fmt.Fprintf(os.Stderr, "kairo loader: %s identified: %d bytes, sha256 %s\n", f.Name, f.Size, f.SHA256)

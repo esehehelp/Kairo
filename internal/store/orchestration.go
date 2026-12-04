@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strings"
 
+	"kairo/internal/loader"
 	"kairo/internal/orchestration"
 	"kairo/internal/store/data"
 )
@@ -36,23 +37,24 @@ type TaskStatus struct {
 }
 
 type TaskExecution struct {
-	Ordinal          int                         `json:"ordinal"`
-	ExecutionID      string                      `json:"execution_id"`
-	Reason           string                      `json:"reason"`
-	State            string                      `json:"state"`
-	ExitCode         *int                        `json:"exit_code,omitempty"`
-	ExitSignal       *string                     `json:"exit_signal,omitempty"`
-	TerminalCause    *string                     `json:"terminal_cause,omitempty"`
-	AttemptID        *string                     `json:"attempt_id,omitempty"`
-	ExecutorID       *string                     `json:"executor_id,omitempty"`
-	SubmittedAt      string                      `json:"submitted_at,omitempty"`
-	StartedAt        *string                     `json:"started_at,omitempty"`
-	TerminalAt       *string                     `json:"terminal_at,omitempty"`
-	AttemptStartedAt *string                     `json:"attempt_started_at,omitempty"`
-	ExitedAt         *string                     `json:"exited_at,omitempty"`
-	Progress         json.RawMessage             `json:"progress,omitempty"`
-	AdmissionWait    *string                     `json:"admission_wait,omitempty"`
-	StreamEpochs     map[string]map[string]int64 `json:"stream_epochs,omitempty"`
+	Ordinal          int                              `json:"ordinal"`
+	ExecutionID      string                           `json:"execution_id"`
+	Reason           string                           `json:"reason"`
+	State            string                           `json:"state"`
+	ExitCode         *int                             `json:"exit_code,omitempty"`
+	ExitSignal       *string                          `json:"exit_signal,omitempty"`
+	TerminalCause    *string                          `json:"terminal_cause,omitempty"`
+	AttemptID        *string                          `json:"attempt_id,omitempty"`
+	ExecutorID       *string                          `json:"executor_id,omitempty"`
+	SubmittedAt      string                           `json:"submitted_at,omitempty"`
+	StartedAt        *string                          `json:"started_at,omitempty"`
+	TerminalAt       *string                          `json:"terminal_at,omitempty"`
+	AttemptStartedAt *string                          `json:"attempt_started_at,omitempty"`
+	ExitedAt         *string                          `json:"exited_at,omitempty"`
+	Progress         json.RawMessage                  `json:"progress,omitempty"`
+	AdmissionWait    *string                          `json:"admission_wait,omitempty"`
+	StreamEpochs     map[string]map[string]int64      `json:"stream_epochs,omitempty"`
+	StreamSources    map[string][]loader.SourceStatus `json:"stream_sources,omitempty"`
 }
 
 type plannedOrchestrationDecision struct {
@@ -682,6 +684,11 @@ func planTaskExecutionDecision(ctx context.Context, tx *sql.Tx, task orchestrati
 	}
 	stages := ""
 	if len(spec.Streams) > 0 && spec.InputCheckpointCommand != "" {
+		kept, err := checkpointStreamOrdersTx(ctx, tx, spec.InputCheckpointCommand)
+		if err != nil {
+			return plannedOrchestrationDecision{}, err
+		}
+		spec.Streams = streamsInOrder(spec.Streams, kept)
 		var snapshot, streamSnapshot, image sql.NullString
 		if err := tx.QueryRowContext(ctx, `SELECT e.source_snapshot_id,e.stream_snapshot_id,e.image_ref FROM commands c JOIN execution_requests e ON e.id=c.execution_id WHERE c.id=$1`,
 			spec.InputCheckpointCommand).Scan(&snapshot, &streamSnapshot, &image); err != nil {
@@ -774,6 +781,40 @@ func planOrBlock(ctx context.Context, tx *sql.Tx, task orchestrationTaskRow, ord
 	return err
 }
 
+func streamsInOrder(decls []orchestration.StreamDecl, kept map[string]int) []orchestration.StreamDecl {
+	if len(decls) == 0 {
+		return nil
+	}
+	out := make([]orchestration.StreamDecl, len(decls))
+	for i, d := range decls {
+		d.Order = loader.LatestOrder
+		if order, ok := kept[d.Name]; ok {
+			d.Order = order
+		}
+		out[i] = d
+	}
+	return out
+}
+
+func checkpointStreamOrdersTx(ctx context.Context, tx *sql.Tx, commandID string) (map[string]int, error) {
+	var body sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT e.streams_json FROM commands c JOIN execution_requests e ON e.id=c.execution_id WHERE c.id=$1`, commandID).Scan(&body); err != nil {
+		return nil, err
+	}
+	kept := map[string]int{}
+	if !body.Valid {
+		return kept, nil
+	}
+	var decls []orchestration.StreamDecl
+	if err := json.Unmarshal([]byte(body.String), &decls); err != nil {
+		return nil, fmt.Errorf("streams of the execution checkpoint %s is of: %w", commandID, err)
+	}
+	for _, d := range decls {
+		kept[d.Name] = max(d.Order, loader.FileOrder)
+	}
+	return kept, nil
+}
+
 func taskExecutionSpec(scope ScopePath, template orchestration.Execution, clientRequestID string, continuation *string) (ExecutionSpec, error) {
 	executor, err := json.Marshal(template.Executor)
 	if err != nil {
@@ -799,7 +840,7 @@ func taskExecutionSpec(scope ScopePath, template orchestration.Execution, client
 		Regenerable:          template.Regenerable,
 		NotBefore:            string(template.NotBefore),
 		FinishBy:             string(template.FinishBy),
-		Streams:              template.StreamDecls,
+		Streams:              streamsInOrder(template.StreamDecls, nil),
 		Secrets:              template.Secrets,
 	}
 	ram, err := template.RAMWithStreams()

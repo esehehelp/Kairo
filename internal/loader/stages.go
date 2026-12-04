@@ -67,6 +67,7 @@ const stageRestarts = 3
 
 type group struct {
 	g    int64
+	from recordFrom
 	info []byte
 	recs [][]byte
 }
@@ -219,7 +220,7 @@ func (w *stageWorker) runProcess(ctx context.Context) (answered int, err error) 
 		w.pending = w.pending[1:]
 		w.mu.Unlock()
 		select {
-		case w.out <- group{g: g.g, info: g.info, recs: outs}:
+		case w.out <- group{g: g.g, from: g.from, info: g.info, recs: outs}:
 		case <-ctx.Done():
 			cancel()
 			cmd.Wait()

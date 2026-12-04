@@ -42,6 +42,17 @@ type sourceStream struct {
 	body    io.Closer
 	inFile  int64
 	read    int64
+
+	byUnits  bool
+	plans    *unitPlans
+	plan     *unitPlan
+	units    []int
+	unitAt   int
+	loaded   bool
+	held     [][]byte
+	heldNext int
+	epochHas bool
+	opened   []*openUnitFile
 }
 
 func newSourceStream(spec SourceSpec, index int, fetch *Fetcher, shuffle bool, seed uint64, learned func(int, File, int64), identified func(int, File)) (*sourceStream, error) {
@@ -108,10 +119,17 @@ func (s *sourceStream) closeFile() {
 	s.reader = nil
 }
 
-func (s *sourceStream) Close() { s.closeFile() }
+func (s *sourceStream) Close() {
+	s.closeFile()
+	s.closeOpened()
+}
 
 func (s *sourceStream) openFile(ctx context.Context) error {
-	f := s.spec.Files[s.order[s.file]]
+	return s.openIndex(ctx, s.order[s.file])
+}
+
+func (s *sourceStream) openIndex(ctx context.Context, i int) error {
+	f := s.spec.Files[i]
 	if RandomAccess(s.format.framing) {
 		at, err := s.fetch.openAt(ctx, f)
 		if err != nil {
@@ -139,6 +157,9 @@ func (s *sourceStream) openFile(ctx context.Context) error {
 }
 
 func (s *sourceStream) seek(ctx context.Context, n int64) error {
+	if s.byUnits {
+		return s.seekByUnit(ctx, n)
+	}
 	s.closeFile()
 	s.epoch, s.file, s.read = 0, 0, 0
 	known, perEpoch := true, int64(0)
@@ -198,17 +219,22 @@ func (s *sourceStream) seek(ctx context.Context, n int64) error {
 var errSourceEnded = errors.New("source ended")
 
 func (s *sourceStream) endFile() {
+	s.finishIndex(s.order[s.file])
+	s.file++
+}
+
+func (s *sourceStream) finishIndex(i int) {
 	if r, ok := s.body.(interface{ Identity() (File, bool) }); ok {
 		if f, done := r.Identity(); done {
-			was := s.spec.Files[s.order[s.file]]
-			s.spec.Files[s.order[s.file]] = f
+			was := s.spec.Files[i]
+			s.spec.Files[i] = f
 			if s.identified != nil && !was.Identified() {
 				s.identified(s.index, f)
 			}
 		}
 	}
-	f := s.spec.Files[s.order[s.file]]
-	if _, ok := s.count(s.order[s.file]); !ok && s.learned != nil {
+	f := s.spec.Files[i]
+	if _, ok := s.count(i); !ok && s.learned != nil {
 		s.learned(s.index, f, s.inFile)
 	}
 	if s.spec.Records == nil {
@@ -216,10 +242,12 @@ func (s *sourceStream) endFile() {
 	}
 	s.spec.Records[s.recordsKey(f)] = s.inFile
 	s.closeFile()
-	s.file++
 }
 
 func (s *sourceStream) next(ctx context.Context) ([]byte, int64, error) {
+	if s.byUnits {
+		return s.nextByUnit(ctx)
+	}
 	if s.order == nil {
 		s.order = s.orderOf(s.epoch)
 	}

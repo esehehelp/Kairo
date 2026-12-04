@@ -178,9 +178,13 @@ func newParquetReader(r io.ReaderAt, size int64, name, field string) (*parquetRe
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
+	return newParquetReaderOf(f, name, field)
+}
+
+func newParquetReaderOf(f *parquet.File, name, field string) (*parquetReader, error) {
 	p := &parquetReader{name: name, file: f, field: field}
 	if field == "" {
-		p.rows = parquet.NewGenericReader[any](r, f.Schema())
+		p.rows = parquet.NewGenericReader[any](f, f.Schema())
 		return p, nil
 	}
 	leaf, ok := f.Schema().Lookup(field)
@@ -263,6 +267,35 @@ func (p *parquetReader) next() ([]byte, error) {
 		p.pages = groups[p.group].ColumnChunks()[p.leaf.ColumnIndex].Pages()
 		p.group++
 	}
+}
+
+func (p *parquetReader) seekRow(row int64) error {
+	p.row = row
+	if p.rows != nil {
+		return p.rows.SeekToRow(row)
+	}
+	p.vals, p.values = nil, nil
+	if p.page != nil {
+		parquet.Release(p.page)
+		p.page = nil
+	}
+	if p.pages != nil {
+		p.pages.Close()
+		p.pages = nil
+	}
+	groups := p.file.RowGroups()
+	start := int64(0)
+	for g, rg := range groups {
+		n := rg.NumRows()
+		if row < start+n {
+			p.group = g + 1
+			p.pages = rg.ColumnChunks()[p.leaf.ColumnIndex].Pages()
+			return p.pages.SeekToRow(row - start)
+		}
+		start += n
+	}
+	p.group = len(groups)
+	return nil
 }
 
 func (p *parquetReader) close() {

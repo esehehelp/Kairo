@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
+	"text/tabwriter"
 
 	"kairo/internal/orchestration"
+	"kairo/internal/store/data"
 )
 
 func projectValidate(args []string) error {
@@ -150,12 +153,13 @@ func projectApply(args []string) error {
 		return err
 	}
 	var applied struct {
-		Project    json.RawMessage `json:"project"`
-		SpecDigest string          `json:"spec_digest"`
-		Idempotent bool            `json:"idempotent"`
-		Created    *[]string       `json:"created"`
-		Unchanged  int             `json:"unchanged"`
-		Kept       []string        `json:"kept_as_declared"`
+		Project    json.RawMessage   `json:"project"`
+		SpecDigest string            `json:"spec_digest"`
+		Idempotent bool              `json:"idempotent"`
+		Created    *[]string         `json:"created"`
+		Unchanged  int               `json:"unchanged"`
+		Kept       []string          `json:"kept_as_declared"`
+		Plans      []data.StreamPlan `json:"stream_plans"`
 	}
 	if err := json.Unmarshal(payload, &applied); err != nil {
 		return fmt.Errorf("decode apply response: %w", err)
@@ -183,6 +187,7 @@ func projectApply(args []string) error {
 	if len(applied.Kept) > 0 {
 		fmt.Printf("%d task(s) written the same as declared but expanded otherwise now (what the project declares for its tasks, such as its defaults, changed since) keep what they were declared with: %s\n", len(applied.Kept), strings.Join(applied.Kept, ", "))
 	}
+	fmt.Print(streamPlansText(applied.Plans))
 	return nil
 }
 
@@ -221,4 +226,31 @@ func splitList(value string) []string {
 		}
 	}
 	return out
+}
+
+func streamPlansText(plans []data.StreamPlan) string {
+	var b strings.Builder
+	for _, p := range plans {
+		fmt.Fprintf(&b, "stream %s, read by task %s for %d records:\n", p.Stream, p.Task, p.Records)
+		w := tabwriter.NewWriter(&b, 0, 0, 2, ' ', tabwriter.AlignRight)
+		fmt.Fprintln(w, "  SOURCE\tSHARE\tREAD\tEPOCH\tEPOCHS\t")
+		for _, s := range p.Sources {
+			epoch, epochs := "?", "?"
+			if s.EpochRecords > 0 {
+				epoch, epochs = strconv.FormatInt(s.EpochRecords, 10), strconv.FormatFloat(s.Epochs, 'f', 2, 64)
+			} else if s.Files > 0 {
+				epoch = fmt.Sprintf("%d of %d files counted", s.Counted, s.Files)
+			}
+			fmt.Fprintf(w, "  %s\t%.1f%%\t%d\t%s\t%s\t\n", s.Source, s.Share*100, s.Read, epoch, epochs)
+		}
+		w.Flush()
+		if p.Stages {
+			if p.WeightBy == "output" {
+				fmt.Fprintln(&b, "  (shares are of what the stages give; each record read is taken to give one: a stage giving fewer reads more)")
+			} else {
+				fmt.Fprintln(&b, "  (each record read is taken to give one: a stage giving fewer reads more of every source)")
+			}
+		}
+	}
+	return b.String()
 }

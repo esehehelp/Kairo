@@ -93,6 +93,7 @@ type Execution struct {
 	Source            string             `toml:"source" json:"source,omitempty"`
 	Image             string             `toml:"image" json:"image,omitempty"`
 	Streams           []string           `toml:"streams" json:"streams,omitempty"`
+	StreamRecords     map[string]int64   `toml:"stream_records" json:"stream_records,omitempty"`
 	StreamDecls       []StreamDecl       `toml:"-" json:"stream_decls,omitempty"`
 	ContinueAfterLoss bool               `toml:"continue_after_loss" json:"continue_after_loss,omitempty"`
 	Secrets           []string           `toml:"secrets" json:"secrets,omitempty"`

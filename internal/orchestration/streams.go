@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -94,9 +95,11 @@ type StreamStage struct {
 }
 
 type StreamDecl struct {
-	Name   string               `json:"name"`
-	Stream Stream               `json:"stream"`
-	Files  map[string][]RawFile `json:"files"`
+	Name    string               `json:"name"`
+	Stream  Stream               `json:"stream"`
+	Files   map[string][]RawFile `json:"files"`
+	Order   int                  `json:"order,omitempty"`
+	Records int64                `json:"records,omitempty"`
 }
 
 var (
@@ -311,6 +314,14 @@ func normalizeStreams(m *Manifest) error {
 	for i := range m.Tasks {
 		ex := &m.Tasks[i].Execution
 		ex.StreamDecls = nil
+		for name, n := range ex.StreamRecords {
+			if !slices.Contains(ex.Streams, name) {
+				return fmt.Errorf("task %q: stream_records names stream %q, which the task does not read", m.Tasks[i].Name, name)
+			}
+			if n < 1 {
+				return fmt.Errorf("task %q: stream_records of %q: %d (the records the task takes from it, 1 or more)", m.Tasks[i].Name, name, n)
+			}
+		}
 		names := append([]string(nil), ex.Streams...)
 		sort.Strings(names)
 		envs := map[string]string{}
@@ -332,7 +343,7 @@ func normalizeStreams(m *Manifest) error {
 			if ex.Gang != nil {
 				return fmt.Errorf("task %q: a gang does not read streams yet", m.Tasks[i].Name)
 			}
-			decl := StreamDecl{Name: name, Stream: s, Files: map[string][]RawFile{}}
+			decl := StreamDecl{Name: name, Stream: s, Files: map[string][]RawFile{}, Records: ex.StreamRecords[name]}
 			for _, src := range s.Sources {
 				decl.Files[src.Raw] = files[src.Raw]
 			}

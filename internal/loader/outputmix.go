@@ -179,6 +179,7 @@ func (l *Loader) produceRankByOutput(ctx context.Context, gen *generation, r int
 		if err != nil {
 			return err
 		}
+		s.byUnits, s.plans = l.Spec.Order == UnitOrder, &l.plans
 		s.endEpoch = l.Spec.endEpochOf(i)
 		sources[i] = &rankSource{sourceStream: s, rank: int64(r), world: world}
 	}
@@ -233,6 +234,9 @@ func (l *Loader) produceRankByOutput(ctx context.Context, gen *generation, r int
 		if !m.hand {
 			continue
 		}
+		if m.source < len(l.sources) {
+			l.sources[m.source].gave(grp.recs)
+		}
 		outs, sub := grp.recs, int64(0)
 		if m.record == pos.Record && pos.Sub > 0 {
 			sub = pos.Sub
@@ -280,7 +284,7 @@ func (l *Loader) chooseByOutput(ctx context.Context, gen *generation, r int, sou
 			return ctx.Err()
 		}
 		select {
-		case groups <- group{g: m.record, info: infos.of(recordFrom{source: m.source, epoch: epoch}), recs: [][]byte{rec}}:
+		case groups <- group{g: m.record, from: recordFrom{source: m.source, epoch: epoch}, info: infos.of(recordFrom{source: m.source, epoch: epoch}), recs: [][]byte{rec}}:
 		case <-ctx.Done():
 			return ctx.Err()
 		}
@@ -298,10 +302,13 @@ func (l *Loader) chooseByOutput(ctx context.Context, gen *generation, r int, sou
 		}
 	}
 	var at []SourceAt
-	status := func() {
+	status := func(s int) {
 		if now := readingOf(sources, at); now != nil {
 			at = now
 			gen.reading[r].Store(&now)
+		}
+		if s < len(l.sources) {
+			l.sources[s].reading(sources[s].read, sources[s].epoch)
 		}
 	}
 	if first > 0 {
@@ -314,7 +321,7 @@ func (l *Loader) chooseByOutput(ctx context.Context, gen *generation, r int, sou
 				if err != nil {
 					return fmt.Errorf("rank %d: the chunk before its record %d: %w", r, start.Record, err)
 				}
-				status()
+				status(s)
 				if err := send(outputMeta{record: -1, source: s, chunk: first - 1}, rec, epoch); err != nil {
 					return err
 				}
@@ -358,7 +365,7 @@ func (l *Loader) chooseByOutput(ctx context.Context, gen *generation, r int, sou
 			if err != nil {
 				return err
 			}
-			status()
+			status(s)
 			recs, from, epochs = append(recs, rec), append(from, s), append(epochs, epoch)
 			taken[s]++
 		}
