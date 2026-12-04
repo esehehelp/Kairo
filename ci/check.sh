@@ -18,7 +18,7 @@ pg_version=17.12.0
 pg_sha256=7a8951dc117490f2d4161600836c8b1055306aff86e0a472aad55457651e5cbd
 start_pg() {
   pg_reachable && return 0
-  local cache=${KAIRO_CACHE_DIR:?start-pg needs KAIRO_CACHE_DIR} scratch=${KAIRO_SCRATCH:?start-pg needs KAIRO_SCRATCH}
+  local cache=${KAIRO_CACHE_DIR:?start-pg needs KAIRO_CACHE_DIR}
   local pg=$cache/pg-$pg_version
   if [ ! -e "$pg/.complete" ]; then
     step "fetch PostgreSQL $pg_version"
@@ -41,7 +41,7 @@ PY
     mv -T "$tmp" "$pg" 2>/dev/null || rm -rf "$tmp"
   fi
   step "start PostgreSQL $pg_version"
-  local data=$scratch/pgdata
+  local data=/tmp/kairo-ci-pgdata
   mkdir -p "$data"
   if [ "$(id -u)" = 0 ]; then
     chown 65534:65534 "$data"
