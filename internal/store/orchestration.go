@@ -590,10 +590,50 @@ func planProjectTask(ctx context.Context, tx *sql.Tx, task orchestrationTaskRow)
 		}
 		return nil
 	}
+	if !gang.gang {
+		continued, err := continueAfterFailureTx(ctx, tx, task, current)
+		if err != nil || continued {
+			return err
+		}
+	}
 	if err := updateTaskState(ctx, tx, task.taskScopeID, "failed", map[string]any{"reason": "nonzero or signaled exit", "execution_id": current.ExecutionID, "attempt_id": *current.AttemptID, "exit_code": current.ExitCode, "exit_signal": current.ExitSignal}); err != nil {
 		return err
 	}
 	return nil
+}
+
+func continueAfterFailureTx(ctx context.Context, tx *sql.Tx, task orchestrationTaskRow, current currentTaskExecution) (bool, error) {
+	var template orchestration.Execution
+	if err := json.Unmarshal([]byte(task.template), &template); err != nil || template.ContinueAfterFailure <= 0 {
+		return false, nil
+	}
+	checkpoint, found, err := taskCheckpointTx(ctx, tx, task.taskScopeID, "")
+	if err != nil || !found {
+		return false, err
+	}
+	stuck, counting := 0, true
+	err = eachRow(ctx, tx, `SELECT o.reason,COALESCE(d.trigger_json::jsonb->>'continuation_ref','') FROM orchestration_task_executions o
+		LEFT JOIN orchestration_decisions d ON d.task_scope_id=o.task_scope_id AND d.execution_ordinal=o.execution_ordinal
+		WHERE o.task_scope_id=$1 AND o.execution_ordinal<=$2 ORDER BY o.execution_ordinal DESC`, []any{task.taskScopeID, current.Ordinal}, func(rows *sql.Rows) error {
+		var reason, ref string
+		if err := rows.Scan(&reason, &ref); err != nil {
+			return err
+		}
+		counting = counting && reason == "failure_continuation" && ref == checkpoint.ref
+		if counting {
+			stuck++
+		}
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	if stuck >= template.ContinueAfterFailure {
+		return false, nil
+	}
+	trigger := map[string]any{"predecessor_execution_id": current.ExecutionID, "attempt_id": *current.AttemptID, "origin": "attempt_failed", "command_id": checkpoint.commandID,
+		"continuation_ref": checkpoint.ref, "node": checkpoint.node, "exit_code": current.ExitCode, "exit_signal": current.ExitSignal, "failures_without_progress": stuck + 1}
+	return true, planOrBlock(ctx, tx, task, current.Ordinal+1, "failure_continuation", trigger, &checkpoint.ref)
 }
 
 func taskDependenciesReady(ctx context.Context, tx *sql.Tx, taskScopeID string) (bool, bool, error) {
@@ -699,7 +739,7 @@ func planTaskExecutionDecision(ctx context.Context, tx *sql.Tx, task orchestrati
 		if streamSnapshot.Valid {
 			stages = streamSnapshot.String
 		}
-	} else if pred, _ := trigger["predecessor_execution_id"].(string); pred != "" && (reason == "continuation" || reason == "loss_continuation") {
+	} else if pred, _ := trigger["predecessor_execution_id"].(string); pred != "" && (reason == "continuation" || reason == "loss_continuation" || reason == "failure_continuation") {
 		var snapshot, image sql.NullString
 		if err := tx.QueryRowContext(ctx, `SELECT source_snapshot_id,image_ref FROM execution_requests WHERE id=$1`, pred).Scan(&snapshot, &image); err != nil {
 			return plannedOrchestrationDecision{}, err
@@ -728,7 +768,7 @@ func planTaskExecutionDecision(ctx context.Context, tx *sql.Tx, task orchestrati
 			}
 		}
 	}
-	if reason == "loss_continuation" {
+	if reason == "loss_continuation" || reason == "failure_continuation" {
 		node, _ := trigger["node"].(string)
 		if pred, _ := trigger["predecessor_execution_id"].(string); pred != "" {
 			runID, err := data.RunIDTx(ctx, tx, pred)

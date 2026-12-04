@@ -88,7 +88,7 @@ func RunEndedTx(ctx context.Context, q dbtx.Queryer, runID string) (bool, error)
 	}
 	var later bool
 	err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM orchestration_task_executions o JOIN orchestration_task_executions b ON b.task_scope_id=o.task_scope_id
-		WHERE b.execution_id=$1 AND o.execution_ordinal>b.execution_ordinal AND o.reason NOT IN('continuation','loss_continuation'))`, base).Scan(&later)
+		WHERE b.execution_id=$1 AND o.execution_ordinal>b.execution_ordinal AND o.reason NOT IN('continuation','loss_continuation','failure_continuation'))`, base).Scan(&later)
 	return later, err
 }
 

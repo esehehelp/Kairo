@@ -29,7 +29,7 @@ const ExecutionRunJoins = `
 const TaskRunStartJoin = `
 	LEFT JOIN LATERAL (
 		SELECT s.execution_id FROM orchestration_task_executions s
-		WHERE s.task_scope_id=o.task_scope_id AND s.execution_ordinal<=o.execution_ordinal AND s.reason NOT IN('continuation','loss_continuation')
+		WHERE s.task_scope_id=o.task_scope_id AND s.execution_ordinal<=o.execution_ordinal AND s.reason NOT IN('continuation','loss_continuation','failure_continuation')
 		ORDER BY s.execution_ordinal DESC LIMIT 1
 	) run_start ON true`
 

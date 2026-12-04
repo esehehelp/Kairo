@@ -70,33 +70,34 @@ type Task struct {
 }
 
 type Execution struct {
-	SchemaVersion     int                `toml:"schema_version" json:"schema_version"`
-	Argv              []string           `toml:"argv" json:"argv"`
-	CWD               string             `toml:"cwd" json:"cwd"`
-	Priority          *int               `toml:"priority" json:"priority,omitempty"`
-	Checkpointable    bool               `toml:"checkpointable" json:"checkpointable"`
-	Preemptible       bool               `toml:"preemptible" json:"preemptible"`
-	Executor          ExecutorSelector   `toml:"executor" json:"executor"`
-	Exclusive         []ExclusiveRequest `toml:"exclusive" json:"exclusive"`
-	Capacity          CapacityRequest    `toml:"capacity" json:"capacity"`
-	Gang              *Gang              `toml:"gang" json:"gang,omitempty"`
-	Env               map[string]string  `toml:"env" json:"env,omitempty"`
-	ScratchTmpdir     bool               `toml:"scratch_tmpdir" json:"scratch_tmpdir,omitempty"`
-	Ports             []Port             `toml:"ports" json:"ports,omitempty"`
-	NotBefore         instant.Instant    `toml:"not_before" json:"not_before,omitempty"`
-	StartBy           instant.Instant    `toml:"start_by" json:"start_by,omitempty"`
-	FinishBy          instant.Instant    `toml:"finish_by" json:"finish_by,omitempty"`
-	Inputs            []datainput.Input  `toml:"inputs" json:"inputs,omitempty"`
-	Confine           bool               `toml:"confine" json:"confine,omitempty"`
-	Store             string             `toml:"store" json:"store,omitempty"`
-	Regenerable       bool               `toml:"regenerable" json:"regenerable,omitempty"`
-	Source            string             `toml:"source" json:"source,omitempty"`
-	Image             string             `toml:"image" json:"image,omitempty"`
-	Streams           []string           `toml:"streams" json:"streams,omitempty"`
-	StreamRecords     map[string]int64   `toml:"stream_records" json:"stream_records,omitempty"`
-	StreamDecls       []StreamDecl       `toml:"-" json:"stream_decls,omitempty"`
-	ContinueAfterLoss bool               `toml:"continue_after_loss" json:"continue_after_loss,omitempty"`
-	Secrets           []string           `toml:"secrets" json:"secrets,omitempty"`
+	SchemaVersion        int                `toml:"schema_version" json:"schema_version"`
+	Argv                 []string           `toml:"argv" json:"argv"`
+	CWD                  string             `toml:"cwd" json:"cwd"`
+	Priority             *int               `toml:"priority" json:"priority,omitempty"`
+	Checkpointable       bool               `toml:"checkpointable" json:"checkpointable"`
+	Preemptible          bool               `toml:"preemptible" json:"preemptible"`
+	Executor             ExecutorSelector   `toml:"executor" json:"executor"`
+	Exclusive            []ExclusiveRequest `toml:"exclusive" json:"exclusive"`
+	Capacity             CapacityRequest    `toml:"capacity" json:"capacity"`
+	Gang                 *Gang              `toml:"gang" json:"gang,omitempty"`
+	Env                  map[string]string  `toml:"env" json:"env,omitempty"`
+	ScratchTmpdir        bool               `toml:"scratch_tmpdir" json:"scratch_tmpdir,omitempty"`
+	Ports                []Port             `toml:"ports" json:"ports,omitempty"`
+	NotBefore            instant.Instant    `toml:"not_before" json:"not_before,omitempty"`
+	StartBy              instant.Instant    `toml:"start_by" json:"start_by,omitempty"`
+	FinishBy             instant.Instant    `toml:"finish_by" json:"finish_by,omitempty"`
+	Inputs               []datainput.Input  `toml:"inputs" json:"inputs,omitempty"`
+	Confine              bool               `toml:"confine" json:"confine,omitempty"`
+	Store                string             `toml:"store" json:"store,omitempty"`
+	Regenerable          bool               `toml:"regenerable" json:"regenerable,omitempty"`
+	Source               string             `toml:"source" json:"source,omitempty"`
+	Image                string             `toml:"image" json:"image,omitempty"`
+	Streams              []string           `toml:"streams" json:"streams,omitempty"`
+	StreamRecords        map[string]int64   `toml:"stream_records" json:"stream_records,omitempty"`
+	StreamDecls          []StreamDecl       `toml:"-" json:"stream_decls,omitempty"`
+	ContinueAfterLoss    bool               `toml:"continue_after_loss" json:"continue_after_loss,omitempty"`
+	ContinueAfterFailure int                `toml:"continue_after_failure" json:"continue_after_failure,omitempty"`
+	Secrets              []string           `toml:"secrets" json:"secrets,omitempty"`
 }
 
 type Gang struct {
@@ -400,6 +401,8 @@ func persistentExecution(value Execution) error {
 		return errors.New("a persistent task is killed and started again, never suspended: not checkpointable or preemptible")
 	case value.ContinueAfterLoss:
 		return errors.New("a persistent task is started again after a loss anyway: not continue_after_loss")
+	case value.ContinueAfterFailure != 0:
+		return errors.New("a persistent task is started again after it ends anyway: not continue_after_failure")
 	case value.StartBy != "" || value.FinishBy != "":
 		return errors.New("a persistent task does not end: no start_by or finish_by")
 	case value.Regenerable:
@@ -529,6 +532,14 @@ func normalizeExecution(value *Execution) error {
 	}
 	if value.ContinueAfterLoss && !value.Checkpointable {
 		return errors.New("continue_after_loss is for a checkpointable execution (it goes on from a checkpoint)")
+	}
+	switch {
+	case value.ContinueAfterFailure < 0 || value.ContinueAfterFailure > 100:
+		return fmt.Errorf("continue_after_failure %d: the failures in a row without a newer checkpoint after which it ends failed, 1 to 100 (0: it ends failed at its first)", value.ContinueAfterFailure)
+	case value.ContinueAfterFailure > 0 && !value.Checkpointable:
+		return errors.New("continue_after_failure is for a checkpointable execution (it goes on from a checkpoint)")
+	case value.ContinueAfterFailure > 0 && value.Gang != nil:
+		return errors.New("continue_after_failure is for a single execution, not a gang")
 	}
 
 	if value.Executor.Labels == nil {
