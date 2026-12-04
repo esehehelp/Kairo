@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/zeebo/xxh3"
 )
@@ -508,8 +509,35 @@ func TestCountedUnitsAreKeptWithTheRun(t *testing.T) {
 	}
 }
 
+func quiesce(t *testing.T, l *Loader) {
+	t.Helper()
+	l.Stop()
+	l.mu.Lock()
+	gen := l.gen
+	l.mu.Unlock()
+	var done []chan struct{}
+	if gen != nil {
+		done = append(done, gen.done...)
+	}
+	l.plans.mu.Lock()
+	for _, b := range l.plans.builds {
+		done = append(done, b.done)
+	}
+	l.plans.mu.Unlock()
+	deadline := time.After(time.Minute)
+	for _, d := range done {
+		select {
+		case <-d:
+		case <-deadline:
+			t.Error("the loader still works a minute after it was stopped")
+			return
+		}
+	}
+}
+
 func takeAll(t *testing.T, l *Loader, world int) int {
 	t.Helper()
+	t.Cleanup(func() { quiesce(t, l) })
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -577,7 +605,7 @@ func TestALoaderTellsHowEachSourceIsRead(t *testing.T) {
 	if err := again.Start(context.Background(), 1, nil); err != nil {
 		t.Fatal(err)
 	}
-	again.Stop()
+	quiesce(t, again)
 	if got := again.Status().Sources[0].Distinct; got != 216 {
 		t.Fatalf("distinct outputs kept with the run: %d", got)
 	}
