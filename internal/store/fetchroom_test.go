@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"kairo/internal/machine"
 	"kairo/internal/store/data"
@@ -146,5 +147,33 @@ func TestInputsFitCountsWhatMustBeBrought(t *testing.T) {
 	c.inputRooms = nil
 	if !inputsFit(c, "small") {
 		t.Fatal("rooms not read: every node fits")
+	}
+}
+
+func TestAnInputsNodeThatCanNeverHoldTheWorkIsLeft(t *testing.T) {
+	now := time.Date(2026, 12, 4, 21, 0, 0, 0, time.UTC)
+	unknown := func(name string, transfer float64) nodeEstimate {
+		return nodeEstimate{Node: name, TransferSeconds: transfer}
+	}
+	known := func(name string, start time.Duration) nodeEstimate {
+		return nodeEstimate{Node: name, start: now.Add(start), finish: now.Add(start + time.Hour), known: true}
+	}
+	for _, c := range []struct {
+		name     string
+		nodes    []nodeEstimate
+		replaned time.Time
+		want     string
+	}{
+		{"home cannot hold it, the others' starts unknown", []nodeEstimate{unknown("far", 300), unknown("near", 40)}, time.Time{}, "near"},
+		{"home cannot hold it, one start known", []nodeEstimate{unknown("near", 40), known("b", 22*time.Hour)}, time.Time{}, "b"},
+		{"home cannot hold it, replanned a minute ago", []nodeEstimate{unknown("near", 40)}, now.Add(-time.Minute), "near"},
+		{"home can, nothing known", []nodeEstimate{unknown("home", 0), unknown("near", 40)}, time.Time{}, ""},
+		{"home can, replanned a minute ago", []nodeEstimate{unknown("home", 0), known("b", 0)}, now.Add(-time.Minute), ""},
+		{"no node can", nil, time.Time{}, ""},
+	} {
+		got, ok := inputsMove(c.nodes, "home", now, c.replaned)
+		if ok != (c.want != "") || ok && got != c.want {
+			t.Errorf("%s: %q %v, want %q", c.name, got, ok, c.want)
+		}
 	}
 }

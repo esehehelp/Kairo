@@ -51,10 +51,7 @@ func (p *planner) planInputsNode(c *planCandidate, ranks []planRank) (planPlacem
 		}
 		est.Nodes = append(est.Nodes, n)
 	}
-	to, ok := bestMove(est.Nodes, here, p.m.stamp)
-	if ok && !c.replannedAt.IsZero() && p.m.stamp.Sub(c.replannedAt) < replanSettle {
-		ok = false
-	}
+	to, ok := inputsMove(est.Nodes, here, p.m.stamp, c.replannedAt)
 	if !ok {
 		if c.inputsWait != "" {
 			p.holdForInputs(c, ranks, here, est.Nodes)
@@ -94,6 +91,37 @@ func (p *planner) holdForInputs(c *planCandidate, ranks []planRank, node string,
 		}
 		return
 	}
+}
+
+func inputsMove(nodes []nodeEstimate, here string, now, replannedAt time.Time) (string, bool) {
+	to, ok := bestMove(nodes, here, now)
+	homePossible := hasEstimate(nodes, here)
+	if !ok && !homePossible && len(nodes) > 0 {
+		to, ok = nearestPossible(nodes), true
+	}
+	if ok && homePossible && !replannedAt.IsZero() && now.Sub(replannedAt) < replanSettle {
+		ok = false
+	}
+	return to, ok
+}
+
+func hasEstimate(nodes []nodeEstimate, node string) bool {
+	for _, n := range nodes {
+		if n.Node == node {
+			return true
+		}
+	}
+	return false
+}
+
+func nearestPossible(nodes []nodeEstimate) string {
+	best := nodes[0]
+	for _, n := range nodes[1:] {
+		if n.TransferSeconds < best.TransferSeconds || n.TransferSeconds == best.TransferSeconds && n.Node < best.Node {
+			best = n
+		}
+	}
+	return best.Node
 }
 
 func inputsFit(c *planCandidate, node string) bool {
