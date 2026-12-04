@@ -61,6 +61,27 @@ need_pg() {
     exit 2
   fi
 }
+go_modules() {
+  local cache
+  cache=$(go env GOMODCACHE)
+  local mark=$cache/.kairo-ci-$(sha256sum go.sum | cut -c1-16) lock=$cache/.kairo-ci-download waited=0 status=0
+  [ -e "$mark" ] && return 0
+  mkdir -p "$cache"
+  until mkdir "$lock" 2>/dev/null; do
+    [ -e "$mark" ] && return 0
+    if [ "$waited" -ge 900 ]; then
+      echo "kairo-ci: $lock held for 15 minutes: taken over" >&2
+      break
+    fi
+    sleep 2
+    waited=$((waited + 2))
+  done
+  step "go mod download"
+  go mod download || status=$?
+  [ "$status" = 0 ] && touch "$mark"
+  rmdir "$lock" 2>/dev/null || true
+  return "$status"
+}
 step "kairo-ci $check on $(hostname) ($( (go version 2>/dev/null || echo no-go) | cut -d' ' -f3-))"
 case "$check" in
 start-pg)
@@ -74,6 +95,7 @@ linux)
     echo "$unformatted" >&2
     exit 1
   fi
+  go_modules
   step "go vet (linux)"
   go vet ./...
   step "go vet (windows)"
@@ -84,15 +106,18 @@ linux)
   ;;
 linux-race)
   need_pg
+  go_modules
   step "go test -race"
   go test -race -count=1 -p 2 ./...
   ;;
 linux-root)
   [ "$(id -u)" = 0 ] || { echo "linux-root runs as root" >&2; exit 2; }
+  go_modules
   step "go test as root (executor, process identity, provider, fabric)"
   go test -count=1 ./internal/executor/ ./internal/processidentity/ ./internal/provider/ ./internal/fabric/
   ;;
 windows)
+  go_modules
   step "go vet"
   go vet ./...
   need_pg
