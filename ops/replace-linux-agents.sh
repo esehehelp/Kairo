@@ -12,11 +12,15 @@ holders() {
 import json, sys
 n = sys.argv[1]
 ids = set()
+seen = False
 for r in json.load(sys.stdin)["resources"]:
     if r.get("node_id") == n:
+        seen = True
         for h in r.get("holders") or []:
             if h:
                 ids.add(h.get("execution_id") or str(h))
+if not seen:
+    sys.exit("no resources of node " + n)
 print("\n".join(sorted(ids)))' "$1"
 }
 fresh() {
@@ -29,7 +33,11 @@ print(any(r.get("node_id") == n and (r.get("observation_age_seconds") or 1e9) < 
 for n in "$@"; do
   send "$n" "$binary"
   on "$n" "test \"\$(sha256sum bin/kairo.new | cut -d' ' -f1)\" = $want && chmod 755 bin/kairo.new && bin/kairo.new version | head -1"
-  held=$(holders "$n")
+  if ! held=$(holders "$n"); then
+    if [ "${ADOPT:-}" != 1 ]; then say "refused: the leases of $n not read"; exit 1; fi
+    say "the leases of $n not read; the new agent adopts whatever runs there"
+    held=
+  fi
   if [ -n "$held" ] && [ "${ADOPT:-}" != 1 ]; then say "refused: $n holds leases ($(echo $held))"; exit 1; fi
   if [ -n "$held" ]; then say "$n holds leases ($(echo $held)); adopted by the new agent"; fi
   start=$(date +%s)
