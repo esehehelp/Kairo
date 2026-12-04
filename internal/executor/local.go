@@ -92,6 +92,7 @@ type Local struct {
 	usageSampler func(context.Context, []usageTarget) map[string]usageSample
 
 	engine *wslcEngine
+	health engineHealth
 
 	step        string
 	stepStart   time.Time
@@ -194,6 +195,12 @@ func (e *Local) tick(ctx context.Context) error {
 		e.storeWork().startRound(&e.storeWork().containerSweeps, containerSweepInterval, containerSweepTimeout, s.sweep)
 	}
 	e.endStep()
+	e.beginStep("engine")
+	e.checkEngine(ctx)
+	e.endStep()
+	if e.engineFails() {
+		return nil
+	}
 	for {
 		reservation, err := e.reserveNext(ctx)
 		if err != nil || reservation == nil {
@@ -853,8 +860,16 @@ func (e *Local) finishAttempt(r AttemptRecord, exit int, closeLogs func()) {
 		}
 		cancel()
 	}
+	signal := ""
+	if exit == shimNotStarted {
+		if why, ok := readNotStarted(e.containerDir(r.AttemptID)); ok {
+			signal = store.NotStartedSignal
+			e.Logger.Warn("the attempt's container never started", "attempt_id", r.AttemptID, "error", why)
+			e.engineCheckSoon()
+		}
+	}
 	for delay := time.Second; ; delay = min(2*delay, time.Minute) {
-		err := e.Store.RecordTerminal(context.Background(), r.AttemptID, r.LeaseID, r.Epoch, exit, "")
+		err := e.Store.RecordTerminal(context.Background(), r.AttemptID, r.LeaseID, r.Epoch, exit, signal)
 		if err == nil {
 			break
 		}

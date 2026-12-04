@@ -22,7 +22,7 @@ const (
 	engineDirName       = "engine"
 	engineSessionFile   = "kairo-session"
 	engineCheckInterval = time.Minute
-	engineRetryAfter    = time.Hour
+	engineRetryAfter    = 10 * time.Minute
 	engineRoundTimeout  = 5 * time.Minute
 	engineRemoveTries   = 10
 	engineRemoveWait    = 3 * time.Second

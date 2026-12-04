@@ -27,6 +27,7 @@ type ociRuntime interface {
 	remove(ctx context.Context, handle string) error
 	containers(ctx context.Context) ([]ociContainer, error)
 	stats(ctx context.Context, handle string) (usageSample, error)
+	probe(ctx context.Context) error
 }
 
 type ociContainer struct {
@@ -243,6 +244,9 @@ func ociRun(specPath string) int {
 	signal.Stop(sigs)
 	if err != nil {
 		logf("%v", err)
+		if exit == shimNotStarted {
+			writeNotStarted(spec.RunDir, err)
+		}
 	}
 	if handle != "" {
 		rmCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)

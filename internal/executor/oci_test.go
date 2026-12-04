@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -12,14 +13,19 @@ import (
 )
 
 type fakeRuntime struct {
-	list    []ociContainer
-	removed []string
-	exit    int
-	ran     bool
+	list     []ociContainer
+	removed  []string
+	exit     int
+	ran      bool
+	runErr   string
+	probeErr string
 }
 
 func (f *fakeRuntime) run(_ context.Context, spec containerSpec, _ func(string, ...any), starting func(string) bool) (string, int, error) {
 	f.ran = true
+	if f.runErr != "" {
+		return "", shimNotStarted, errors.New(f.runErr)
+	}
 	if !starting("ctr-" + spec.Instance) {
 		return "ctr-" + spec.Instance, exitStoppedBeforeStart, nil
 	}
@@ -38,6 +44,12 @@ func (f *fakeRuntime) remove(_ context.Context, h string) error {
 	return nil
 }
 func (f *fakeRuntime) containers(context.Context) ([]ociContainer, error) { return f.list, nil }
+func (f *fakeRuntime) probe(context.Context) error {
+	if f.probeErr != "" {
+		return errors.New(f.probeErr)
+	}
+	return nil
+}
 
 func TestTheSweepRemovesContainersOfAttemptsNoLongerRunning(t *testing.T) {
 	f := &fakeRuntime{list: []ociContainer{

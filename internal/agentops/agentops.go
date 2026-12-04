@@ -275,6 +275,10 @@ type (
 		ObjectID   string `json:"object_id"`
 		Reason     string `json:"reason"`
 	}
+	EngineHealthRequest struct {
+		ExecutorID string `json:"executor_id"`
+		Problem    string `json:"problem,omitempty"`
+	}
 	PackProblemRequest struct {
 		ExecutorID string `json:"executor_id"`
 		ObjectID   string `json:"object_id"`
@@ -440,6 +444,7 @@ var (
 	RecordDescribed      = Op[ObjectStoreRequest, OK]{Name: "record-described", Observe: Refused}
 	AbandonPack          = Op[AbandonPackRequest, OK]{Name: "abandon-pack", Observe: Refused}
 	PackProblem          = Op[PackProblemRequest, OK]{Name: "pack-problem", Observe: Allowed}
+	EngineHealth         = Op[EngineHealthRequest, OK]{Name: "engine-health", Observe: Allowed}
 	InPlaceSources       = Op[ExecutorRequest, InPlaceSourcesAnswer]{Name: "in-place-sources", Observe: Empty, Empty: InPlaceSourcesAnswer{Sources: []store.InPlaceSource{}}}
 	InputGone            = Op[InputPathRequest, OK]{Name: "input-gone", Observe: Refused}
 	InputIsFile          = Op[InputPathRequest, OK]{Name: "input-is-file", Observe: Refused}
@@ -514,7 +519,7 @@ const ServicePathPrefix = "/services/"
 
 var All = []Named{
 	Register, Observations, ReserveNext, EnsurePreemption, Stores, StoreObservation, AttemptScratch, ScratchToSettle,
-	SettleScratch, RunOutput, PacksToMake, RecordPack, CopiesToMake, RecordDescribed, AbandonPack, PackProblem, InPlaceSources,
+	SettleScratch, RunOutput, PacksToMake, RecordPack, CopiesToMake, RecordDescribed, AbandonPack, PackProblem, EngineHealth, InPlaceSources,
 	InputGone, InputIsFile, ClaimShed, KeepIdentity, RecordCoverage, RecordSupersession, RemovalsToMake, SettleRemoval, RawPlaced, RawIdentity, RawSources, RawRead, ObjectSources, ObjectRead, DatabaseChecked, RawRecords, InventoryDurable, AdoptCopies, RecordCopy, FetchesToMake, RecordFetch, RefuseFetch,
 	DeletionsToMake, SettleDeletion, SourcesInUse, EvictionsToMake, SettleEviction, ScrubsToMake, RecordScrub,
 	PackRead, ServiceAuthorize, NetBenches, NetBenchStatus, NetBenchStart, NetBenchPoints, NetBenchKind, NetBenchFinish, NetBenchAuthorize, UnlaunchedLeases, ValidateReservation, MarkLeasePrepared, ReleaseReservation, AuthorizeLaunch,

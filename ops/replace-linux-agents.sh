@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.."
 sha=${1:?usage: ops/replace-linux-agents.sh SHA NODE...}
 shift
 binary=$(build_of "$sha" linux)
+[ -f "$binary" ] || { echo "$binary is missing (bash ops/build.sh at $sha)" >&2; exit 1; }
 want=$(sha256sum "$binary" | cut -d' ' -f1)
 
 holders() {

@@ -1,0 +1,103 @@
+package store
+
+import (
+	"context"
+	"strings"
+	"testing"
+)
+
+func startedNowhere(t *testing.T, store *Store, launch *Launch) string {
+	t.Helper()
+	ctx := context.Background()
+	epoch := launch.Lease.CoordinationEpoch
+	if err := store.RecordTerminal(ctx, launch.Attempt.ID, launch.Lease.ID, epoch, 127, NotStartedSignal); err != nil {
+		t.Fatal(err)
+	}
+	refreshSchedulerGPU(t, store)
+	if err := store.FinalizeQuiescence(ctx, launch.Attempt.ID, launch.Lease.ID, epoch); err != nil {
+		t.Fatal(err)
+	}
+	return projectTasks(t, store, "orchestrated")["train"].State
+}
+
+func TestATaskWhoseContainerNeverStartedRunsAgainTwiceInARow(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	train := failureProject(t, store, "")
+	for i := 1; i <= launchRestartsInARow; i++ {
+		if state := startedNowhere(t, store, train); state == "failed" {
+			t.Fatalf("failed when its container did not start (%d)", i)
+		}
+		if got := trainExecutions(t, store); got[0].reason != "launch_restart" || len(got) != i+1 {
+			t.Fatalf("executions %+v", got)
+		}
+		train = launchNext(t, store)
+	}
+	if state := startedNowhere(t, store, train); state != "failed" {
+		t.Fatalf("train %s after its container did not start %d times in a row", state, launchRestartsInARow+1)
+	}
+}
+
+func TestAContinuationWhoseContainerNeverStartedContinuesFromTheSameCheckpoint(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	train := failureProject(t, store, "2")
+	run := train.RunID
+	publishCheckpoint(t, store, train, "/srv/ckpt/step-200")
+	finishLaunch(t, store, train, 1)
+	if state := projectTasks(t, store, "orchestrated")["train"].State; state == "failed" {
+		t.Fatal("failed past a checkpoint")
+	}
+	second := launchNext(t, store)
+	if state := startedNowhere(t, store, second); state == "failed" {
+		t.Fatal("failed when its container did not start")
+	}
+	got := trainExecutions(t, store)
+	if got[0].reason != "failure_continuation" || got[0].continuation != "/srv/ckpt/step-200" {
+		t.Fatalf("executions %+v", got)
+	}
+	third := launchNext(t, store)
+	if third.Execution.InputContinuationRef == nil || *third.Execution.InputContinuationRef != "/srv/ckpt/step-200" || third.RunID != run {
+		t.Fatalf("continuation %v in run %s, want the checkpoint in run %s", third.Execution.InputContinuationRef, third.RunID, run)
+	}
+}
+
+func TestAFailingContainerEngineKeepsWorkOffItsNodeAndSaysSo(t *testing.T) {
+	c := newPlanCluster(t)
+	c.node("a", 1, 16000, 64, 500)
+	c.node("b", 1, 16000, 64, 500)
+	c.submit(planSpec("long", "p1", 1, 1000, 1))
+	c.start("exec-a")
+	if err := c.store.RecordEngineHealth(c.ctx, "exec-b", "wslc volume: read-only file system"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.store.RecordEngineHealth(c.ctx, "exec-b", "wslc volume: read-only file system"); err != nil {
+		t.Fatal(err)
+	}
+	job := c.submit(planSpec("job", "p2", 1, 1000, 1))
+	if r := c.reserve("exec-b"); r != nil {
+		t.Fatalf("reserved %s where the engine fails", r.Execution.ClientRequestID)
+	}
+	if w := c.wait(job.ID); w.Reason != "gpu_leased" || !strings.Contains(w.Message, "; b is passed over (its container engine fails: wslc volume: read-only file system)") {
+		t.Fatalf("job waits for %+v", w)
+	}
+	alerts, err := c.store.ControlAlerts(c.ctx)
+	if err != nil || len(alerts) != 1 || alerts[0].Kind != AlertContainerEngine || alerts[0].NodeID != "b" || !strings.Contains(alerts[0].Message, "executor exec-b fails") {
+		t.Fatalf("alerts %+v %v", alerts, err)
+	}
+	var events int
+	_ = c.store.db.QueryRow(`SELECT COUNT(*) FROM coordination_events WHERE event_type='container_engine_failing'`).Scan(&events)
+	if events != 1 {
+		t.Fatalf("failing events %d", events)
+	}
+	if err := c.store.RecordEngineHealth(c.ctx, "exec-b", ""); err != nil {
+		t.Fatal(err)
+	}
+	if alerts, _ = c.store.ControlAlerts(c.ctx); len(alerts) != 0 {
+		t.Fatalf("alerts after it works again %+v", alerts)
+	}
+	c.expectReserved("exec-b", job)
+	if err := c.store.RecordEngineHealth(c.ctx, "nowhere", "x"); err != ErrNotFound {
+		t.Fatalf("an unknown executor: %v", err)
+	}
+}

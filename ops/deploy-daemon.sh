@@ -7,7 +7,10 @@ name=${2:?usage: ops/deploy-daemon.sh SHA NAME}
 case $name in *[!a-z0-9-]* | "") echo "NAME is letters, digits and -" >&2; exit 1 ;; esac
 win=$(build_of "$sha" windows)
 linux=$(build_of "$sha" linux)
-version=$("$win" version 2>/dev/null | head -1 | awk '{print $3}')
+for built in "$win" "$linux"; do
+  [ -f "$built" ] || { echo "$built is missing (bash ops/build.sh at $sha)" >&2; exit 1; }
+done
+version=$("$win" version 2>/dev/null | head -1 | awk '{print $3}' || true)
 case $version in "$sha"*) ;; *) echo "$win is $version, not $sha (bash ops/build.sh)" >&2; exit 1 ;; esac
 scp -q -o BatchMode=yes "$linux" "$KAIRO_PVE_HOST:/tmp/kairo-$name"
 dumps=${KAIRO_DB_DUMP_DIR:?site.env: KAIRO_DB_DUMP_DIR, a directory on $KAIRO_PVE_HOST for the dumps (not in the database container)}

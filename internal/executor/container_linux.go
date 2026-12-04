@@ -65,6 +65,11 @@ func (incusRuntime) run(ctx context.Context, spec containerSpec, logf func(strin
 	return handle, exit, err
 }
 
+func (incusRuntime) probe(ctx context.Context) error {
+	_, err := incusCommand(ctx, nil, "query", "/1.0")
+	return err
+}
+
 func (incusRuntime) stop(ctx context.Context, name string) error {
 	_, err := incusCommand(ctx, nil, "stop", name, "--timeout", strconv.Itoa(wslcStopSeconds))
 	return err

@@ -591,6 +591,10 @@ func planProjectTask(ctx context.Context, tx *sql.Tx, task orchestrationTaskRow)
 		return nil
 	}
 	if !gang.gang {
+		restarted, err := restartNotStartedTx(ctx, tx, task, current)
+		if err != nil || restarted {
+			return err
+		}
 		continued, err := continueAfterFailureTx(ctx, tx, task, current)
 		if err != nil || continued {
 			return err

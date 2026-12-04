@@ -181,6 +181,15 @@ func wslcGPUsWhole(ctx context.Context, leased []string) error {
 	return nil
 }
 
+func (wslcRuntime) probe(ctx context.Context) error {
+	volume := ContainerPrefix + "probe"
+	if _, err := wslcCommand(ctx, "volume", "create", volume); err != nil {
+		return err
+	}
+	_, err := wslcCommand(ctx, "volume", "remove", volume)
+	return err
+}
+
 func (wslcRuntime) stop(ctx context.Context, name string) error {
 	_, err := wslcCommand(ctx, "stop", "--time", fmt.Sprint(wslcStopSeconds), name)
 	return err

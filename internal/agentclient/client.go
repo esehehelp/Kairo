@@ -180,6 +180,10 @@ func (c *Client) AbandonPack(ctx context.Context, executorID, objectID, reason s
 	return done(ctx, c, agentops.AbandonPack, agentops.AbandonPackRequest{ExecutorID: executorID, ObjectID: objectID, Reason: reason})
 }
 
+func (c *Client) RecordEngineHealth(ctx context.Context, executorID, problem string) error {
+	return done(ctx, c, agentops.EngineHealth, agentops.EngineHealthRequest{ExecutorID: executorID, Problem: problem})
+}
+
 func (c *Client) RecordPackProblem(ctx context.Context, executorID, objectID, problem string) error {
 	return done(ctx, c, agentops.PackProblem, agentops.PackProblemRequest{ExecutorID: executorID, ObjectID: objectID, Problem: problem})
 }

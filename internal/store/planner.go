@@ -164,8 +164,9 @@ type planModel struct {
 	links       map[[2]string]linkEvidence
 	metered     map[string]bool
 
-	rootPools   map[string]rootPool
-	engineNodes map[string]int64
+	rootPools     map[string]rootPool
+	engineNodes   map[string]int64
+	engineFailing map[string]string
 
 	roomMade map[string]time.Time
 	waiters  map[string]string
@@ -293,6 +294,9 @@ func loadPlanModel(ctx context.Context, tx *sql.Tx, policy SchedulingPolicy, cal
 		l.label = m.labels[l.label]
 	}
 	m.findLowDisk()
+	if m.engineFailing, err = failingEnginesTx(ctx, tx); err != nil {
+		return nil, err
+	}
 	if err := m.findMovingStores(ctx, tx); err != nil {
 		return nil, err
 	}
@@ -861,6 +865,10 @@ func (m *planModel) fit(node string, demand planDemand, ov planOverlay, freed fu
 	}
 	if moving := m.storeMoving[node]; moving != "" {
 		f.fail("store_moving", moving, false)
+		return f
+	}
+	if problem := m.engineFailing[node]; problem != "" {
+		f.fail("container_engine_failing", node+": its container engine fails: "+problem, false)
 		return f
 	}
 	for _, host := range demand.ports {

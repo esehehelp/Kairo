@@ -49,6 +49,7 @@ type Coordinator interface {
 	SettleCheckpointRemoval(ctx context.Context, settled store.RemovalSettled) error
 	AbandonPack(ctx context.Context, executorID, objectID, reason string) error
 	RecordPackProblem(ctx context.Context, executorID, objectID, problem string) error
+	RecordEngineHealth(ctx context.Context, executorID, problem string) error
 	ClaimShed(ctx context.Context, executorID, objectID, storeID string) error
 	KeepIdentity(ctx context.Context, executorID, objectID, storeID, list string) error
 	RawPlaced(ctx context.Context, executorID, storeID, root string, f loader.File) error
