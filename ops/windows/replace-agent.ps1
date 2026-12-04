@@ -1,5 +1,10 @@
 param([Parameter(Mandatory)][string]$New, [switch]$Adopting)
 $ErrorActionPreference = 'Stop'
+$principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+  Write-Error "refused: not elevated; the agent's process cannot be read or stopped from here, so it would keep running the old build (Start-Process pwsh -Verb RunAs)"
+  exit 1
+}
 $bin = Join-Path $env:LOCALAPPDATA 'Programs\kairo'
 $state = Join-Path $env:LOCALAPPDATA 'kairo'
 $exe = Join-Path $bin 'kairo-agent.exe'
