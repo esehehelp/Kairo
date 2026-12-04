@@ -62,30 +62,39 @@ need_pg() {
   fi
 }
 go_modules() {
-  local cache
-  cache=$(go env GOMODCACHE)
-  local mark=$cache/.kairo-ci-verified-$(sha256sum go.sum | cut -c1-16) lock=$cache/.kairo-ci-download waited=0 status=0
-  [ -e "$mark" ] && return 0
-  mkdir -p "$cache"
-  until mkdir "$lock" 2>/dev/null; do
-    [ -e "$mark" ] && return 0
-    if [ "$waited" -ge 900 ]; then
-      echo "kairo-ci: $lock held for 15 minutes: taken over" >&2
-      break
+  local keep sum
+  keep=$(go env GOMODCACHE)
+  sum=$(sha256sum go.sum | cut -c1-16)
+  local mark=$keep/.kairo-ci-zips-$sum lock=$keep/.kairo-ci-download waited=0 status=0
+  if [ ! -e "$mark" ]; then
+    mkdir -p "$keep"
+    until mkdir "$lock" 2>/dev/null; do
+      [ -e "$mark" ] && break
+      if [ "$waited" -ge 900 ]; then
+        echo "kairo-ci: $lock held for 15 minutes: taken over" >&2
+        break
+      fi
+      sleep 2
+      waited=$((waited + 2))
+    done
+    if [ ! -e "$mark" ]; then
+      step "go mod download (the zips kept in $keep)"
+      local fetched=/tmp/kairo-ci-gomod-fetch.$$
+      rm -rf "$fetched"
+      GOMODCACHE=$fetched GOFLAGS=-modcacherw go mod download || status=$?
+      if [ "$status" = 0 ]; then
+        mkdir -p "$keep/cache/download"
+        cp -Rn "$fetched/cache/download/." "$keep/cache/download/" || status=$?
+      fi
+      rm -rf "$fetched"
+      [ "$status" = 0 ] && touch "$mark"
     fi
-    sleep 2
-    waited=$((waited + 2))
-  done
-  step "go mod download"
-  go mod download || status=$?
-  if [ "$status" = 0 ] && ! go mod verify >/dev/null; then
-    step "empty the module cache (go mod verify failed), go mod download"
-    find "$cache" -mindepth 1 -maxdepth 1 ! -name .kairo-ci-download -exec chmod -R u+w {} + -exec rm -rf {} + || status=$?
-    [ "$status" = 0 ] && { go mod download && go mod verify >/dev/null || status=$?; }
+    rmdir "$lock" 2>/dev/null || true
+    [ "$status" = 0 ] || return "$status"
   fi
-  [ "$status" = 0 ] && touch "$mark"
-  rmdir "$lock" 2>/dev/null || true
-  return "$status"
+  export GOMODCACHE=/tmp/kairo-ci-gomod GOPROXY="file://$keep/cache/download" GOFLAGS="${GOFLAGS:+$GOFLAGS }-modcacherw"
+  step "go mod download (from the zips kept in $keep into $GOMODCACHE)"
+  go mod download
 }
 step "kairo-ci $check on $(hostname) ($( (go version 2>/dev/null || echo no-go) | cut -d' ' -f3-))"
 case "$check" in
@@ -122,7 +131,6 @@ linux-root)
   go test -count=1 ./internal/executor/ ./internal/processidentity/ ./internal/provider/ ./internal/fabric/
   ;;
 windows)
-  go_modules
   step "go vet"
   go vet ./...
   need_pg
