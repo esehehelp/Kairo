@@ -64,7 +64,7 @@ need_pg() {
 go_modules() {
   local cache
   cache=$(go env GOMODCACHE)
-  local mark=$cache/.kairo-ci-$(sha256sum go.sum | cut -c1-16) lock=$cache/.kairo-ci-download waited=0 status=0
+  local mark=$cache/.kairo-ci-verified-$(sha256sum go.sum | cut -c1-16) lock=$cache/.kairo-ci-download waited=0 status=0
   [ -e "$mark" ] && return 0
   mkdir -p "$cache"
   until mkdir "$lock" 2>/dev/null; do
@@ -78,6 +78,11 @@ go_modules() {
   done
   step "go mod download"
   go mod download || status=$?
+  if [ "$status" = 0 ] && ! go mod verify >/dev/null; then
+    step "empty the module cache (go mod verify failed), go mod download"
+    find "$cache" -mindepth 1 -maxdepth 1 ! -name .kairo-ci-download -exec chmod -R u+w {} + -exec rm -rf {} + || status=$?
+    [ "$status" = 0 ] && { go mod download && go mod verify >/dev/null || status=$?; }
+  fi
   [ "$status" = 0 ] && touch "$mark"
   rmdir "$lock" 2>/dev/null || true
   return "$status"
