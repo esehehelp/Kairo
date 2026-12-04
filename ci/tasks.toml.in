@@ -31,7 +31,7 @@ name = "@SHA@-linux"
 image = "go"
 source = "kairo"
 cwd = "."
-argv = ["bash", "-c", "set -e; d=$KAIRO_SCRATCH/src; t=$KAIRO_SCRATCH/tmp-ci; c=$KAIRO_CACHE_DIR; mkdir -p \"$d\" \"$t\" \"$c/ci-build\" \"$c/ci-mod\"; cp -a /kairo/src/. \"$d\"; chmod -R u+w \"$d\"; as=; if [ \"$(id -u)\" = 0 ]; then chown -R 65534:65534 \"$d\" \"$t\" \"$c/ci-build\" \"$c/ci-mod\"; as=\"setpriv --reuid=65534 --regid=65534 --clear-groups\"; fi; cd \"$d\"; bash ci/check.sh start-pg; $as env HOME=\"$t\" TMPDIR=\"$t\" GOCACHE=\"$c/ci-build\" GOMODCACHE=\"$c/ci-mod\" bash ci/check.sh linux"]
+argv = ["bash", "-c", "set -e; d=$KAIRO_SCRATCH/src; t=$KAIRO_SCRATCH/tmp-ci; c=$KAIRO_CACHE_DIR; mkdir -p \"$d\" \"$t\" \"$c/ci-build\" \"$c/ci-mod\"; cp -dR --preserve=timestamps,links /kairo/src/. \"$d\"; chmod -R u+w \"$d\"; as=; if [ \"$(id -u)\" = 0 ]; then chown -R 65534:65534 \"$d\" \"$t\" \"$c/ci-build\" \"$c/ci-mod\"; as=\"setpriv --reuid=65534 --regid=65534 --clear-groups\"; fi; cd \"$d\"; bash ci/check.sh start-pg; $as env HOME=\"$t\" TMPDIR=\"$t\" GOCACHE=\"$c/ci-build\" GOMODCACHE=\"$c/ci-mod\" bash ci/check.sh linux"]
 [tasks.execution.capacity]
 cpu_millis = 6000
 ram_bytes = 3221225472
@@ -43,7 +43,7 @@ name = "@SHA@-linux-race"
 image = "go"
 source = "kairo"
 cwd = "."
-argv = ["bash", "-c", "set -e; d=$KAIRO_SCRATCH/src; t=$KAIRO_SCRATCH/tmp-ci; c=$KAIRO_CACHE_DIR; mkdir -p \"$d\" \"$t\" \"$c/ci-build\" \"$c/ci-mod\"; cp -a /kairo/src/. \"$d\"; chmod -R u+w \"$d\"; as=; if [ \"$(id -u)\" = 0 ]; then chown -R 65534:65534 \"$d\" \"$t\" \"$c/ci-build\" \"$c/ci-mod\"; as=\"setpriv --reuid=65534 --regid=65534 --clear-groups\"; fi; cd \"$d\"; bash ci/check.sh start-pg; $as env HOME=\"$t\" TMPDIR=\"$t\" GOCACHE=\"$c/ci-build\" GOMODCACHE=\"$c/ci-mod\" bash ci/check.sh linux-race"]
+argv = ["bash", "-c", "set -e; d=$KAIRO_SCRATCH/src; t=$KAIRO_SCRATCH/tmp-ci; c=$KAIRO_CACHE_DIR; mkdir -p \"$d\" \"$t\" \"$c/ci-build\" \"$c/ci-mod\"; cp -dR --preserve=timestamps,links /kairo/src/. \"$d\"; chmod -R u+w \"$d\"; as=; if [ \"$(id -u)\" = 0 ]; then chown -R 65534:65534 \"$d\" \"$t\" \"$c/ci-build\" \"$c/ci-mod\"; as=\"setpriv --reuid=65534 --regid=65534 --clear-groups\"; fi; cd \"$d\"; bash ci/check.sh start-pg; $as env HOME=\"$t\" TMPDIR=\"$t\" GOCACHE=\"$c/ci-build\" GOMODCACHE=\"$c/ci-mod\" bash ci/check.sh linux-race"]
 [tasks.execution.capacity]
 cpu_millis = 6000
 ram_bytes = 3221225472
@@ -55,7 +55,7 @@ name = "@SHA@-sdk-python"
 image = "uv"
 source = "kairo"
 cwd = "."
-argv = ["bash", "-c", "set -e; d=$KAIRO_SCRATCH/src; mkdir -p \"$d\"; cp -a /kairo/src/. \"$d\"; chmod -R u+w \"$d\"; cd \"$d\"; UV_CACHE_DIR=\"$KAIRO_CACHE_DIR/uv\" bash ci/check.sh sdk-python"]
+argv = ["bash", "-c", "set -e; d=$KAIRO_SCRATCH/src; mkdir -p \"$d\"; cp -dR --preserve=timestamps,links /kairo/src/. \"$d\"; chmod -R u+w \"$d\"; cd \"$d\"; UV_CACHE_DIR=\"$KAIRO_CACHE_DIR/uv\" bash ci/check.sh sdk-python"]
 [tasks.execution.capacity]
 cpu_millis = 2000
 ram_bytes = 1073741824
@@ -67,7 +67,7 @@ name = "@SHA@-sdk-rust"
 image = "rust"
 source = "kairo"
 cwd = "."
-argv = ["bash", "-c", "set -e; d=$KAIRO_SCRATCH/src; mkdir -p \"$d\"; cp -a /kairo/src/. \"$d\"; chmod -R u+w \"$d\"; cd \"$d\"; CARGO_HOME=\"$KAIRO_CACHE_DIR/cargo-home\" CARGO_TARGET_DIR=\"$KAIRO_CACHE_DIR/cargo-target\" PATH=\"/usr/local/cargo/bin:$PATH\" bash ci/check.sh sdk-rust"]
+argv = ["bash", "-c", "set -e; d=$KAIRO_SCRATCH/src; mkdir -p \"$d\"; cp -dR --preserve=timestamps,links /kairo/src/. \"$d\"; chmod -R u+w \"$d\"; cd \"$d\"; CARGO_HOME=\"$KAIRO_CACHE_DIR/cargo-home\" CARGO_TARGET_DIR=\"$KAIRO_CACHE_DIR/cargo-target\" PATH=\"/usr/local/cargo/bin:$PATH\" bash ci/check.sh sdk-rust"]
 [tasks.execution.capacity]
 cpu_millis = 4000
 ram_bytes = 2147483648
