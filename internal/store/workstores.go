@@ -88,6 +88,7 @@ type storeOption struct {
 	room  int64
 	home  bool
 	cache int64
+	need  int64
 }
 
 func (a storeOption) before(b storeOption) bool {
@@ -98,7 +99,7 @@ func (a storeOption) before(b storeOption) bool {
 		return a.store.usable
 	case a.store.lastResort != b.store.lastResort:
 		return !a.store.lastResort
-	case a.cache != b.cache:
+	case a.cache != b.cache && max(a.cache, b.cache) >= a.need:
 		return a.cache > b.cache
 	case a.room != b.room:
 		return a.room > b.room
@@ -154,7 +155,7 @@ func (m *planModel) chooseStore(f *planFit, node string, demand planDemand, ov p
 			short = append(short, fmt.Sprintf("%s: %s free on %s, %s needed", s.id, formatBytes(max(0, room)), s.filesystem, formatBytes(need)))
 			continue
 		}
-		o := storeOption{store: s, key: key, row: row, room: room, home: s.id == demand.homeStore && node == demand.homeNode, cache: m.caches[demand.project][s.id]}
+		o := storeOption{store: s, key: key, row: row, room: room, home: s.id == demand.homeStore && node == demand.homeNode, cache: m.caches[demand.project][s.id], need: need}
 		if best == nil || o.before(*best) {
 			best = &o
 		}
