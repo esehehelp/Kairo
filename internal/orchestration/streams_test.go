@@ -210,3 +210,24 @@ func TestATaskSaysHowManyRecordsItTakesFromAStream(t *testing.T) {
 		}
 	}
 }
+
+func TestInputWeightsOverTheMixersLimitsAreRefusedWhenApplied(t *testing.T) {
+	for _, c := range []struct{ wiki, web, want string }{
+		{"258896", "741102", "source 0 has weight 258896: a weight is from 1 to 65536"},
+		{"40000", "30000", "the weights add up to 70000: at most 65536"},
+		{"60000", "1", ""},
+	} {
+		src := `sources = [ { raw = "wiki", weight = ` + c.wiki + `, format = "text.bz2" }, { raw = "web", weight = ` + c.web + `, format = "jsonl", field = "text" } ]`
+		manifest := strings.Replace(streamManifest, `sources = [ { raw = "wiki", weight = 3, format = "text.bz2" }, { raw = "web", format = "jsonl", field = "text" } ]`, src, 1)
+		_, err := parseWithListing(manifest, webListing())
+		if c.want == "" {
+			if err != nil {
+				t.Fatalf("%s, %s: %v", c.wiki, c.web, err)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), `stream "mix" (weight_by = "input")`) || !strings.Contains(err.Error(), c.want) {
+			t.Fatalf("%s, %s: %v", c.wiki, c.web, err)
+		}
+	}
+}

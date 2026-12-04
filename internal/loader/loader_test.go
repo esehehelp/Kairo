@@ -68,6 +68,17 @@ func TestMixerInterleavesByWeight(t *testing.T) {
 			t.Fatalf("weights %v taken", bad)
 		}
 	}
+	many := make([]int, 34)
+	for i := range many {
+		many[i] = 1764
+	}
+	many[0] += 25
+	if err := CheckMix(many); err == nil || !strings.Contains(err.Error(), "34 sources whose weights add up to 60001: the total times the number of sources is at most 1048576") {
+		t.Fatalf("34 sources adding up to 60001: %v", err)
+	}
+	if err := CheckMix([]int{258896, 1}); err == nil || !strings.Contains(err.Error(), "source 0 has weight 258896: a weight is from 1 to 65536") {
+		t.Fatalf("a weight over the period: %v", err)
+	}
 }
 
 func readAll(t *testing.T, data []byte, name, f, field string) []string {

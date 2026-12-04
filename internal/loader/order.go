@@ -66,22 +66,33 @@ type mixer struct {
 	weights []int64
 }
 
-func newMixer(weights []int) (*mixer, error) {
+func CheckMix(weights []int) error {
 	if len(weights) == 0 {
-		return nil, fmt.Errorf("a stream has at least one source")
+		return fmt.Errorf("a stream has at least one source")
 	}
 	total := 0
 	for i, w := range weights {
 		if w < 1 || w > maxMixPeriod {
-			return nil, fmt.Errorf("source %d has weight %d: weights are whole numbers from 1", i, w)
+			return fmt.Errorf("source %d has weight %d: a weight is from 1 to %d", i, w, maxMixPeriod)
 		}
 		total += w
 	}
 	if total > maxMixPeriod {
-		return nil, fmt.Errorf("the weights add up to %d, more than %d", total, maxMixPeriod)
+		return fmt.Errorf("the weights add up to %d: at most %d (scale them down)", total, maxMixPeriod)
 	}
 	if total*len(weights) > maxMixTable {
-		return nil, fmt.Errorf("%d sources whose weights add up to %d: more than %d counts to keep (smaller weights, or fewer sources)", len(weights), total, maxMixTable)
+		return fmt.Errorf("%d sources whose weights add up to %d: the total times the number of sources is at most %d (smaller weights, or fewer sources)", len(weights), total, maxMixTable)
+	}
+	return nil
+}
+
+func newMixer(weights []int) (*mixer, error) {
+	if err := CheckMix(weights); err != nil {
+		return nil, err
+	}
+	total := 0
+	for _, w := range weights {
+		total += w
 	}
 	m := &mixer{pattern: make([]int, total), counts: make([][]int64, total+1), weights: make([]int64, len(weights))}
 	credit := make([]int, len(weights))

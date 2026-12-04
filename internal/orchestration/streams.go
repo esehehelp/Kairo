@@ -283,6 +283,13 @@ func normalizeStreams(m *Manifest) error {
 		switch s.WeightBy {
 		case "", "input":
 			s.WeightBy = ""
+			weights := make([]int, len(s.Sources))
+			for i, src := range s.Sources {
+				weights[i] = src.Weight
+			}
+			if err := loader.CheckMix(weights); err != nil {
+				return fmt.Errorf("stream %q (weight_by = \"input\"): %w", name, err)
+			}
 		case "output":
 			if len(s.Stages) == 0 {
 				return fmt.Errorf("stream %q: weight_by = \"output\" weighs what the stages give, and it has none", name)
