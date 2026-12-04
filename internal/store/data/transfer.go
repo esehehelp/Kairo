@@ -23,7 +23,13 @@ func bringTemporalTx(ctx context.Context, tx *sql.Tx, declared []machine.Store, 
 	if err != nil {
 		return false, err
 	}
-	if lifecycle != LifecycleTemporal || state != "packed" || sourceState != "present" {
+	if lifecycle != LifecycleTemporal || sourceState != "present" {
+		return false, nil
+	}
+	if state == "packing" {
+		return packingOnDeclaredTx(ctx, tx, declared, objectID)
+	}
+	if state != "packed" {
 		return false, nil
 	}
 	switch transfer.String {
@@ -134,14 +140,40 @@ func recordTransferTx(ctx context.Context, tx *sql.Tx, made PackMade, root strin
 	return tx.Commit()
 }
 
+func packingOnDeclaredTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, objectID string) (bool, error) {
+	var storeID, problem sql.NullString
+	if err := q.QueryRowContext(ctx, `SELECT store_id,pack_problem FROM data_objects WHERE id=$1`, objectID).Scan(&storeID, &problem); err != nil {
+		return false, err
+	}
+	if problem.Valid || !storeID.Valid {
+		return false, nil
+	}
+	for _, d := range declared {
+		if d.ID == storeID.String {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func transferWaitTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, objectID, node string) (string, bool, error) {
 	var state, sourceState string
 	var transfer sql.NullString
 	var from sql.NullString
 	err := q.QueryRowContext(ctx, `SELECT d.state,d.source_state,d.transfer_state,x.node_id FROM data_objects d LEFT JOIN executors x ON x.id=d.executor_id WHERE d.id=$1`, objectID).
 		Scan(&state, &sourceState, &transfer, &from)
-	if err != nil || state != "packed" || sourceState != "present" {
+	if err != nil || sourceState != "present" {
 		return "", false, err
+	}
+	if state == "packing" {
+		waits, err := packingOnDeclaredTx(ctx, q, declared, objectID)
+		if err != nil || !waits {
+			return "", false, err
+		}
+		return "temporal data, being identified on " + from.String + " before it is brought to " + node, true, nil
+	}
+	if state != "packed" {
+		return "", false, nil
 	}
 	switch transfer.String {
 	case transferPacked:

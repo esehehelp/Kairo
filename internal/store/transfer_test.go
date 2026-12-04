@@ -13,7 +13,14 @@ import (
 	"kairo/internal/store/data"
 )
 
-func TestTemporalDataIsBroughtFromWhereItIs(t *testing.T) {
+type temporalSetup struct {
+	store  *Store
+	object string
+	wait   func() string
+}
+
+func temporalFixture(t *testing.T) temporalSetup {
+	t.Helper()
 	store := importFixture(t)
 	ctx := context.Background()
 	if err := store.UpsertNode(ctx, Node{ID: "node2", Name: "node2", OS: "linux", Architecture: "amd64", Enabled: true}); err != nil {
@@ -58,13 +65,6 @@ labels = { environment = "windows" }
 		t.Fatal(err)
 	}
 	object := imported[0].ObjectID
-	list := "path\tbytes\tsha256\tmtime_ns\nshard-0.bin\t4\t" + strings.Repeat("ab", 32) + "\t1\n"
-	sum := sha256.Sum256([]byte(list))
-	listSHA := hex.EncodeToString(sum[:])
-	if err = store.RecordPack(ctx, data.PackMade{ObjectID: object, ExecutorID: "win-exec", ManifestPath: "D:/kairo/packs/" + object + ".tar.zst.files.tsv",
-		ContentBytes: 4, Files: 1, ManifestSHA256: listSHA, Identity: true, Manifest: list}); err != nil {
-		t.Fatal(err)
-	}
 	reader := schedulerExecutionSpec("reader")
 	reader.Scope.Project = "imp"
 	reader.ExecutorSelector = json.RawMessage(`{"labels":{"environment":"linux"},"node":"node2"}`)
@@ -86,6 +86,59 @@ labels = { environment = "windows" }
 		}
 		return why
 	}
+	return temporalSetup{store: store, object: object, wait: wait}
+}
+
+func temporalIdentity(t *testing.T, store *Store, object string) string {
+	t.Helper()
+	list := "path\tbytes\tsha256\tmtime_ns\nshard-0.bin\t4\t" + strings.Repeat("ab", 32) + "\t1\n"
+	sum := sha256.Sum256([]byte(list))
+	listSHA := hex.EncodeToString(sum[:])
+	if err := store.RecordPack(context.Background(), data.PackMade{ObjectID: object, ExecutorID: "win-exec", ManifestPath: "D:/kairo/packs/" + object + ".tar.zst.files.tsv",
+		ContentBytes: 4, Files: 1, ManifestSHA256: listSHA, Identity: true, Manifest: list}); err != nil {
+		t.Fatal(err)
+	}
+	return listSHA
+}
+
+func TestTemporalDataBeingIdentifiedIsWaitedForNotMadeAgain(t *testing.T) {
+	fx := temporalFixture(t)
+	store, object, ctx := fx.store, fx.object, context.Background()
+	regeneration := func() *int64 {
+		t.Helper()
+		var ordered *int64
+		if err := store.db.QueryRowContext(ctx, `SELECT regeneration_ordinal FROM data_objects WHERE id=$1`, object).Scan(&ordered); err != nil {
+			t.Fatal(err)
+		}
+		return ordered
+	}
+	if err := store.ReconcileProjectTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ordered := regeneration(); ordered != nil {
+		t.Fatalf("made again while its identity is being made on node: ordinal %d", *ordered)
+	}
+	if why := fx.wait(); !strings.Contains(why, "being identified on node before it is brought to node2") {
+		t.Fatalf("wait: %q", why)
+	}
+	listSHA := temporalIdentity(t, store, object)
+	if err := store.ReconcileProjectTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	orders, err := store.PacksToMake(ctx, "win-exec")
+	if err != nil || len(orders) != 1 || !orders[0].Transfer || orders[0].ManifestSHA256 != listSHA {
+		t.Fatalf("once identified it is packed to be brought: %+v %v", orders, err)
+	}
+	if ordered := regeneration(); ordered != nil {
+		t.Fatalf("made again: ordinal %d", *ordered)
+	}
+}
+
+func TestTemporalDataIsBroughtFromWhereItIs(t *testing.T) {
+	fx := temporalFixture(t)
+	store, object, wait, ctx := fx.store, fx.object, fx.wait, context.Background()
+	listSHA := temporalIdentity(t, store, object)
+	var err error
 	reconcile := func() {
 		t.Helper()
 		if err := store.ReconcileProjectTasks(ctx); err != nil {
