@@ -432,6 +432,26 @@ func TestPlannerStopsAdmissionUnderTheDiskWatermark(t *testing.T) {
 	}
 }
 
+func TestAWaitNamesANodePassedOverForItsFullDisk(t *testing.T) {
+	c := newPlanCluster(t)
+	c.node("a", 1, 16000, 64, 500)
+	c.node("b", 1, 16000, 64, 100)
+	c.observe("b-disk", 100*gib, 3*gib)
+	c.submit(planSpec("long", "p1", 1, 1000, 1))
+	c.start("exec-a")
+	job := c.submit(planSpec("job", "p2", 1, 1000, 1))
+	if r := c.reserve("exec-b"); r != nil {
+		t.Fatalf("reserved %s on a full disk", r.Execution.ClientRequestID)
+	}
+	w := c.wait(job.ID)
+	if w.Reason != "gpu_leased" || !strings.HasPrefix(w.Message, "a: 1 GPU(s) needed, 0 usable; leased by p1/long") ||
+		!strings.Contains(w.Message, "; b is passed over (/ has 3.0 GiB free, under the 5.0 GiB watermark)") {
+		t.Fatalf("job waits for %+v", w)
+	}
+	c.observe("b-disk", 100*gib, 50*gib)
+	c.expectReserved("exec-b", job)
+}
+
 func TestPlannerRecordsThatNoExecutorMatches(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 0, 16000, 64, 500)

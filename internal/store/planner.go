@@ -1365,6 +1365,7 @@ func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 		if f.ok || f.reason == "" {
 			message = "no node can hold every rank at once"
 		}
+		message += p.passedOver(ranks[0].demand, options[0], map[string]bool{f.node: true})
 		return planPlacement{wait: planWait{reason: f.reason, node: f.node, message: rankPrefix(c, ranks[0]) + message}}, time.Time{}
 	}
 	var stuck planWait
@@ -1422,6 +1423,13 @@ func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 		}
 		wait = planWait{reason: stuck.reason, node: stuck.node, message: message}
 	}
+	if len(target) > 0 {
+		used := map[string]bool{}
+		for _, slot := range target {
+			used[slot.fit.node] = true
+		}
+		wait.message += p.passedOver(ranks[0].demand, options[0], used)
+	}
 	if start.After(p.m.stamp) {
 		wait.message += "; expected to start in about " + formatAbout(start.Sub(p.m.stamp)) +
 			" by estimated run times, and work expected to end before then may use what it holds"
@@ -1430,6 +1438,27 @@ func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 		start = time.Time{}
 	}
 	return planPlacement{wait: wait}, start
+}
+
+func (p *planner) passedOver(demand planDemand, slots []planExecutor, used map[string]bool) string {
+	seen := map[string]bool{}
+	var notes []string
+	for _, e := range slots {
+		if used[e.nodeID] || seen[e.nodeID] {
+			continue
+		}
+		seen[e.nodeID] = true
+		f := p.m.fit(e.nodeID, demand, newOverlay(), allFreed)
+		switch {
+		case f.ok, f.reason == "insufficient_gpu", f.reason == "insufficient_cpu", f.reason == "insufficient_ram":
+			continue
+		}
+		notes = append(notes, fmt.Sprintf("%s is passed over (%s)", e.nodeID, strings.TrimPrefix(f.message, e.nodeID+": ")))
+	}
+	if len(notes) == 0 {
+		return ""
+	}
+	return "; " + strings.Join(notes, "; ")
 }
 
 func (p *planner) keepOffRoomMade(options [][]planExecutor) (planWait, bool) {
