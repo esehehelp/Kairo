@@ -11,6 +11,8 @@ MIB = 1 << 20
 SECONDS_UNKNOWN = 3600.0
 OVERRUN_FLOOR = 60.0
 HISTORY_DEPTH = 5
+CPU_HISTORY_MIN = 3
+CPU_HEADROOM = 250
 SERVICE_QUEUES = {"serve", "router"}
 
 RUNNERS = {"uv", "uv.exe", "run", "--no-sync", "python", "python.exe", "python3", "-m", "pwsh.exe", "pwsh",
@@ -409,11 +411,12 @@ def build(raw, gpu_speed=None):
             p.succs.append(j)
 
     history = defaultdict(list)
-    runs = defaultdict(lambda: {"seconds": 0.0, "end": 0.0, "last": None})
+    runs = defaultdict(lambda: {"seconds": 0.0, "end": 0.0, "last": None, "cpu": 0})
     for j in jobs:
         unit = j.tscope or j.id
         r = runs[unit]
         r["seconds"] += j.work
+        r["cpu"] = max(r["cpu"], j.cpu_used or 0)
         if j.end and j.end >= r["end"]:
             r["end"], r["last"] = j.end, j
     ordered = sorted((r for r in runs.values() if r["last"] is not None and r["last"].success and r["seconds"] > 0),
@@ -425,6 +428,7 @@ def build(raw, gpu_speed=None):
         events.append((j.submitted, 0, j))
     events.sort(key=lambda x: (x[0], x[1]))
     est_hits = defaultdict(int)
+    cpu_history = defaultdict(list)
     for t, kind, item in events:
         if kind == 1:
             for k in item["last"].keys:
@@ -432,7 +436,18 @@ def build(raw, gpu_speed=None):
                 h.append(item["seconds"])
                 if len(h) > HISTORY_DEPTH:
                     del h[0]
+                if item["cpu"] > 0:
+                    c = cpu_history[k]
+                    c.append(item["cpu"])
+                    if len(c) > HISTORY_DEPTH:
+                        del c[0]
         else:
+            item.cpu_hist = None
+            for k in item.keys[:3]:
+                if len(cpu_history.get(k, [])) >= CPU_HISTORY_MIN:
+                    most = max(cpu_history[k])
+                    item.cpu_hist = most + most // 4 + CPU_HEADROOM
+                    break
             item.est_total, item.est_level = None, None
             for k in item.keys:
                 if history.get(k):
@@ -483,7 +498,7 @@ def infer_gpu_speed(jobs, device_model):
     return speed
 
 
-ACCOUNTING = ("reserved", "current", "used", "ram-free", "cpu-free", "gpu-only")
+ACCOUNTING = ("reserved", "current", "history", "used", "ram-free", "cpu-free", "gpu-only")
 
 
 def apply_accounting(m, mode):
@@ -497,6 +512,9 @@ def apply_accounting(m, mode):
             rres = j.ram_res if i == 0 else p.ram
             if mode == "reserved":
                 p.cpu, p.ram = cres, rres
+            elif mode == "history":
+                if i == 0 and not j.cpu_used and j.cpu_hist:
+                    p.cpu = min(cres, j.cpu_hist)
             elif mode == "used":
                 p.cpu = min(cres, j.cpu_used) if j.cpu_used else cres
                 p.ram = min(rres, j.ram_used) if j.ram_used else rres

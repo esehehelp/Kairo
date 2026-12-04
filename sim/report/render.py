@@ -267,13 +267,13 @@ def energy_note(d):
     return f"省電力配置にすると実績より {num(a - e, 1)} kWh 少ない。"
 
 
-ACCT_LABELS = {"reserved": "予約どおり", "current": "今の Kairo", "used": "実使用ちょうど", "ram-free": "RAM を制約から外す",
+ACCT_LABELS = {"reserved": "予約どおり", "current": "今の Kairo", "history": "実測がなければ同種の Run の履歴で数える", "used": "実使用ちょうど", "ram-free": "RAM を制約から外す",
                "cpu-free": "CPU を制約から外す", "gpu-only": "GPU だけが制約"}
 
 
 def acct_rows(d):
     rows = []
-    for k in ("reserved", "current", "used", "ram-free", "cpu-free", "gpu-only"):
+    for k in ("reserved", "current", "history", "used", "ram-free", "cpu-free", "gpu-only"):
         v = d.get("accounting", {}).get(k)
         if not v:
             continue
