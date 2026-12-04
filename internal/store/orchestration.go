@@ -322,7 +322,7 @@ func (s *Store) ReconcileProjectTasks(ctx context.Context) error {
 	for _, step := range []struct {
 		name string
 		run  func(context.Context) error
-	}{{"ordering input fetches", s.OrderInputFetches}, {"reconciling output landings", s.ReconcileOutputLandings}, {"ordering regenerations", s.OrderRegenerations}} {
+	}{{"ordering input fetches", s.OrderInputFetches}, {"reconciling output landings", s.ReconcileOutputLandings}, {"ordering regenerations", s.OrderRegenerations}, {"dropping checkpoints", s.DropCheckpoints}} {
 		if err := step.run(ctx); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", step.name, err))
 		}
@@ -671,11 +671,12 @@ func latestAttemptCommand(ctx context.Context, tx *sql.Tx, attemptID string) (st
 }
 
 type taskCheckpoint struct {
-	commandID, ref, node string
+	commandID, ref, node  string
+	droppedAt, dropReason sql.NullString
 }
 
 func taskCheckpointTx(ctx context.Context, q queryer, taskScopeID, commandID string) (taskCheckpoint, bool, error) {
-	query := `SELECT c.id,c.payload_json::jsonb->>'continuation_ref',x.node_id FROM commands c
+	query := `SELECT c.id,c.payload_json::jsonb->>'continuation_ref',x.node_id,c.dropped_at,c.drop_reason FROM commands c
 		JOIN orchestration_task_executions te ON te.execution_id=c.execution_id
 		JOIN attempts a ON a.id=c.attempt_id JOIN executors x ON x.id=a.executor_id
 		WHERE te.task_scope_id=$1 AND c.state='checkpointed' AND COALESCE(c.payload_json::jsonb->>'continuation_ref','')<>''`
@@ -683,10 +684,12 @@ func taskCheckpointTx(ctx context.Context, q queryer, taskScopeID, commandID str
 	if commandID != "" {
 		query += ` AND c.id=$2`
 		args = append(args, commandID)
+	} else {
+		query += ` AND c.dropped_at IS NULL`
 	}
 	query += ` ORDER BY c.updated_at::timestamptz DESC,c.id DESC LIMIT 1`
 	var cp taskCheckpoint
-	err := q.QueryRowContext(ctx, query, args...).Scan(&cp.commandID, &cp.ref, &cp.node)
+	err := q.QueryRowContext(ctx, query, args...).Scan(&cp.commandID, &cp.ref, &cp.node, &cp.droppedAt, &cp.dropReason)
 	if errors.Is(err, sql.ErrNoRows) {
 		return taskCheckpoint{}, false, nil
 	}

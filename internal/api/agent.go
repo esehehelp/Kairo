@@ -268,7 +268,26 @@ func (s *Server) agentOps() []agentOp {
 				return s.Store.ExecutorNode(ctx, b.ExecutorID)
 			},
 			func(ctx context.Context, b agentops.CoverageRequest) (agentops.OK, error) {
-				return recorded(s.Store.RecordCoverage(ctx, b.ExecutorID, b.ObjectID, b.StoreID, b.OutputID, b.Covered))
+				return recorded(s.Store.RecordCoverage(ctx, b.ExecutorID, b.ObjectID, b.StoreID, b.OutputID, b.Dropped, b.Covered))
+			}),
+		handle(s, agentops.RecordSupersession,
+			func(ctx context.Context, b agentops.SupersessionRequest) (string, error) {
+				return s.Store.ExecutorNode(ctx, b.ExecutorID)
+			},
+			func(ctx context.Context, b agentops.SupersessionRequest) (agentops.OK, error) {
+				return recorded(s.Store.RecordSupersession(ctx, b.ExecutorID, b.ObjectID, b.StoreID, b.Later, b.Dropped, b.Covered))
+			}),
+		handle(s, agentops.RemovalsToMake, byExecutor,
+			func(ctx context.Context, b agentops.ExecutorRequest) (agentops.RemovalsAnswer, error) {
+				removals, err := s.Store.CheckpointRemovalsToMake(ctx, b.ExecutorID)
+				return agentops.RemovalsAnswer{Removals: removals}, err
+			}),
+		handle(s, agentops.SettleRemoval,
+			func(ctx context.Context, b agentops.SettleRemovalRequest) (string, error) {
+				return s.Store.ExecutorNode(ctx, b.Settled.ExecutorID)
+			},
+			func(ctx context.Context, b agentops.SettleRemovalRequest) (agentops.OK, error) {
+				return recorded(s.Store.SettleCheckpointRemoval(ctx, b.Settled))
 			}),
 		handle(s, agentops.InventoryDurable,
 			func(ctx context.Context, b agentops.InventoryRequest) (string, error) {

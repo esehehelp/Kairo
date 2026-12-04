@@ -253,6 +253,9 @@ func (s *Store) RerunTaskWith(ctx context.Context, project, name, actor, request
 			}
 			return RerunResult{}, taskConflict{fmt.Sprintf("%s is not a checkpoint task %s published (a command acknowledged checkpointed)", commandID, name)}
 		}
+		if cp.droppedAt.Valid {
+			return RerunResult{}, taskConflict{fmt.Sprintf("checkpoint %s of task %s was dropped at %s (%s); a task goes on only from a checkpoint it keeps", commandID, name, cp.droppedAt.String, cp.dropReason.String)}
+		}
 		checkpoint = &RerunCheckpoint{CommandID: cp.commandID, ContinuationRef: cp.ref, Node: cp.node}
 	}
 	ordinal, err := markTaskRerunTx(ctx, tx, task.scopeID, requestID, actor, checkpoint, snapshot)

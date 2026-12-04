@@ -307,6 +307,8 @@ type CheckpointView struct {
 	ContinuationRef string          `json:"continuation_ref,omitempty"`
 	Streams         json.RawMessage `json:"streams,omitempty"`
 	At              string          `json:"at"`
+	DroppedAt       string          `json:"dropped_at,omitempty"`
+	DropReason      string          `json:"drop_reason,omitempty"`
 }
 
 type TaskOutput struct {
@@ -460,11 +462,11 @@ func (s *Store) GetTaskDetail(ctx context.Context, project, name string) (TaskDe
 
 func (s *Store) taskCheckpoints(ctx context.Context, taskScopeID string) (map[string][]CheckpointView, map[string]CheckpointView, map[string]string, error) {
 	byAttempt, byCommand, startsFrom := map[string][]CheckpointView{}, map[string]CheckpointView{}, map[string]string{}
-	err := eachRow(ctx, s.db, `SELECT c.id,c.kind,c.origin,c.attempt_id,c.payload_json,c.updated_at FROM commands c JOIN execution_requests e ON e.id=c.execution_id
+	err := eachRow(ctx, s.db, `SELECT c.id,c.kind,c.origin,c.attempt_id,c.payload_json,c.updated_at,COALESCE(c.dropped_at,''),COALESCE(c.drop_reason,'') FROM commands c JOIN execution_requests e ON e.id=c.execution_id
 		WHERE e.task_scope_id=$1 AND c.state='checkpointed' ORDER BY c.updated_at,c.id`, []any{taskScopeID}, func(rows *sql.Rows) error {
 		var cp CheckpointView
 		var attemptID, payload string
-		if err := rows.Scan(&cp.CommandID, &cp.Kind, &cp.Origin, &attemptID, &payload, &cp.At); err != nil {
+		if err := rows.Scan(&cp.CommandID, &cp.Kind, &cp.Origin, &attemptID, &payload, &cp.At, &cp.DroppedAt, &cp.DropReason); err != nil {
 			return err
 		}
 		var body struct {

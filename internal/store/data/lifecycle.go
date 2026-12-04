@@ -16,6 +16,7 @@ const (
 	recPlacement lifecycleRecord = "placement"
 	recScratch   lifecycleRecord = "scratch"
 	recRunOutput lifecycleRecord = "run output"
+	recRemoval   lifecycleRecord = "checkpoint removal"
 )
 
 const noRecord = ""
@@ -68,6 +69,12 @@ var lifecycle = map[lifecycleRecord]map[string][]string{
 		"missing": {"active", "deleted"},
 		"moved":   {"active"},
 		"deleted": {},
+	},
+	recRemoval: {
+		noRecord:        {RemovalRemoving},
+		RemovalRemoving: {RemovalRemoved, RemovalKept},
+		RemovalRemoved:  {},
+		RemovalKept:     {},
 	},
 }
 

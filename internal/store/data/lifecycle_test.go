@@ -15,6 +15,7 @@ func TestTheDataLifecycleWalks(t *testing.T) {
 		recPlacement: {"fetching", "ready", "evicting"},
 		recScratch:   {"active", "kept", "deleted", "missing", "deleting"},
 		recRunOutput: {"active", "missing", "deleted", "moved"},
+		recRemoval:   {"removing", "removed", "kept"},
 	}
 	for r, states := range lifecycle {
 		want, ok := allowed[r]

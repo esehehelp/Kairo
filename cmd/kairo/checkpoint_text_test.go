@@ -21,6 +21,11 @@ func TestCheckpointTextShowsWhereStreamsStood(t *testing.T) {
 	if got := checkpointText(store.CheckpointView{CommandID: "cmd_2", Kind: "checkpoint", Origin: "data_protection"}); !strings.HasPrefix(got, "(no reference)  checkpoint cmd_2") {
 		t.Fatalf("no reference: %q", got)
 	}
+	dropped := store.CheckpointView{CommandID: "cmd_3", Kind: "checkpoint", Origin: "data_protection", ContinuationRef: "/kairo/output/step_10.pt", At: "2026-11-26T06:00:00Z",
+		DroppedAt: "2026-11-26T08:00:00Z", DropReason: "checkpoint_keep_last = 2: the newer checkpoints are kept"}
+	if got := checkpointText(dropped); !strings.Contains(got, "  dropped ") || !strings.Contains(got, "(checkpoint_keep_last = 2: the newer checkpoints are kept)") {
+		t.Fatalf("dropped: %q", got)
+	}
 }
 
 func TestStreamTextShowsEachRank(t *testing.T) {

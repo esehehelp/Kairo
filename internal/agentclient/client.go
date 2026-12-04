@@ -155,8 +155,21 @@ func (c *Client) CopiesToMake(ctx context.Context, executorID string) ([]store.C
 	return out.Copies, err
 }
 
-func (c *Client) RecordCoverage(ctx context.Context, executorID, objectID, storeID, outputID string, covered bool) error {
-	return done(ctx, c, agentops.RecordCoverage, agentops.CoverageRequest{ExecutorID: executorID, ObjectID: objectID, StoreID: storeID, OutputID: outputID, Covered: covered})
+func (c *Client) RecordCoverage(ctx context.Context, executorID, objectID, storeID, outputID string, dropped int, covered bool) error {
+	return done(ctx, c, agentops.RecordCoverage, agentops.CoverageRequest{ExecutorID: executorID, ObjectID: objectID, StoreID: storeID, OutputID: outputID, Dropped: dropped, Covered: covered})
+}
+
+func (c *Client) RecordSupersession(ctx context.Context, executorID, objectID, storeID string, later []string, dropped int, covered bool) error {
+	return done(ctx, c, agentops.RecordSupersession, agentops.SupersessionRequest{ExecutorID: executorID, ObjectID: objectID, StoreID: storeID, Later: later, Dropped: dropped, Covered: covered})
+}
+
+func (c *Client) CheckpointRemovalsToMake(ctx context.Context, executorID string) ([]store.CheckpointRemoval, error) {
+	out, err := do(ctx, c, agentops.RemovalsToMake, agentops.ExecutorRequest{ExecutorID: executorID})
+	return out.Removals, err
+}
+
+func (c *Client) SettleCheckpointRemoval(ctx context.Context, settled store.RemovalSettled) error {
+	return done(ctx, c, agentops.SettleRemoval, agentops.SettleRemovalRequest{Settled: settled})
 }
 
 func (c *Client) RecordDescribed(ctx context.Context, executorID, objectID, storeID string) error {

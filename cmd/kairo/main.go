@@ -266,7 +266,7 @@ func serve(args []string) error {
 	if err != nil {
 		return err
 	}
-	if checkpointEvery > 0 && !daemonConfig.ObserveOnly {
+	if !daemonConfig.ObserveOnly {
 		go func() {
 			ticker := time.NewTicker(time.Minute)
 			defer ticker.Stop()

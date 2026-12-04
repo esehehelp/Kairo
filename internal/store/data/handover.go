@@ -23,6 +23,7 @@ func HandOverRetiredDataTx(ctx context.Context, tx *sql.Tx, nodeID string) (int6
 		`UPDATE object_placements SET executor_id=$2 WHERE store_id=$3 AND executor_id IN ` + retired,
 		`UPDATE raw_placements SET executor_id=$2 WHERE store_id=$3 AND executor_id IN ` + retired,
 		`UPDATE project_caches SET executor_id=$2 WHERE store_id=$3 AND executor_id IN ` + retired,
+		`UPDATE checkpoint_removals SET executor_id=$2 WHERE store_id=$3 AND executor_id IN ` + retired + ` AND state='removing'`,
 	}
 	var moved int64
 	for _, s := range declared {

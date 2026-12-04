@@ -157,6 +157,13 @@ func (s *Store) PacksToMake(ctx context.Context, executorID string) ([]PackOrder
 			if !ended {
 				continue
 			}
+			removing, err := settleRemovalsBeforePackTx(ctx, tx, d.sourceID, d.storeID, d.projectID)
+			if err != nil {
+				return nil, err
+			}
+			if removing {
+				continue
+			}
 		}
 		lifecycle, producer := LifecycleDurable, any(nil)
 		if d.kind == ObjectOutput {

@@ -102,7 +102,10 @@ func (e *storeWorker) due(r *round, objectID string) bool {
 }
 
 func (e *storeWorker) makeDeletions() {
-	e.startRound(&e.deletions, deleteInterval, deleteRoundTimeout, e.deleteDue)
+	e.startRound(&e.deletions, deleteInterval, deleteRoundTimeout, func(ctx context.Context) {
+		e.deleteDue(ctx)
+		e.removeCheckpoints(ctx)
+	})
 }
 
 func (e *storeWorker) makeScrubs() {

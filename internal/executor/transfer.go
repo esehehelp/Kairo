@@ -159,17 +159,48 @@ func (e *storeWorker) shedCopy(ctx context.Context, s servedStore, o store.CopyO
 }
 
 func (e *storeWorker) checkCoverage(ctx context.Context, s servedStore, o store.CopyOrder) {
+	by := o.CoveredBy
+	if by.OutputID == "" {
+		e.checkSupersession(ctx, s, o)
+		return
+	}
 	snapshot, err := readCopyList(s.decl.Root, o.Month, o.ObjectID)
 	var output string
 	if err == nil {
-		output, err = readCopyList(s.decl.Root, o.CoveredBy.OutputMonth, o.CoveredBy.OutputID)
+		output, err = readCopyList(s.decl.Root, by.OutputMonth, by.OutputID)
 	}
 	if err == nil {
-		covered := listSHA(snapshot) == o.CoveredBy.ManifestSHA256 && listSHA(output) == o.CoveredBy.OutputManifestSHA256 && listCovers(output, snapshot)
-		err = e.Store.RecordCoverage(ctx, e.ID, o.ObjectID, o.StoreID, o.CoveredBy.OutputID, covered)
+		covered := listSHA(snapshot) == by.ManifestSHA256 && listSHA(output) == by.OutputManifestSHA256 && listCovers(output, snapshot, by.Dropped)
+		err = e.Store.RecordCoverage(ctx, e.ID, o.ObjectID, o.StoreID, by.OutputID, len(by.Dropped), covered)
 	}
 	if err != nil {
 		e.copyProblem(o.ObjectID, "run snapshot not checked against its run's output", err)
+		return
+	}
+	e.copyProblem(o.ObjectID, "", nil)
+}
+
+func (e *storeWorker) checkSupersession(ctx context.Context, s servedStore, o store.CopyOrder) {
+	by := o.CoveredBy
+	snapshot, err := readCopyList(s.decl.Root, o.Month, o.ObjectID)
+	covered := err == nil && listSHA(snapshot) == by.ManifestSHA256
+	var later, lists []string
+	for _, l := range by.Later {
+		if err != nil || !covered {
+			break
+		}
+		var list string
+		if list, err = readCopyList(s.decl.Root, l.Month, l.ObjectID); err == nil {
+			covered = listSHA(list) == l.ManifestSHA256
+			later, lists = append(later, l.ObjectID), append(lists, list)
+		}
+	}
+	if err == nil {
+		covered = covered && listSuperseded(snapshot, lists, by.Dropped)
+		err = e.Store.RecordSupersession(ctx, e.ID, o.ObjectID, o.StoreID, later, len(by.Dropped), covered)
+	}
+	if err != nil {
+		e.copyProblem(o.ObjectID, "run snapshot not checked against its run's later snapshots", err)
 		return
 	}
 	e.copyProblem(o.ObjectID, "", nil)
@@ -180,7 +211,7 @@ func listSHA(list string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func listCovers(outer, inner string) bool {
+func listCovers(outer, inner string, dropped []string) bool {
 	key := func(line string) (string, bool) {
 		fields := strings.Split(line, "\t")
 		if len(fields) < 3 {
@@ -199,12 +230,47 @@ func listCovers(outer, inner string) bool {
 		if i == 0 || line == "" {
 			continue
 		}
-		if k, ok := key(line); !ok || !have[k] {
+		k, ok := key(line)
+		if !ok || !have[k] && !underDropped(listedPath(line), dropped) {
 			return false
 		}
 		files++
 	}
 	return files > 0
+}
+
+func listSuperseded(snapshot string, later []string, dropped []string) bool {
+	newer := map[string]bool{}
+	for _, list := range later {
+		for i, line := range strings.Split(strings.TrimSuffix(list, "\n"), "\n") {
+			if i > 0 && line != "" {
+				newer[listedPath(line)] = true
+			}
+		}
+	}
+	for i, line := range strings.Split(strings.TrimSuffix(snapshot, "\n"), "\n") {
+		if i == 0 || line == "" {
+			continue
+		}
+		if p := listedPath(line); !newer[p] && !underDropped(p, dropped) {
+			return false
+		}
+	}
+	return len(later) > 0 || len(dropped) > 0
+}
+
+func listedPath(line string) string {
+	p, _, _ := strings.Cut(line, "\t")
+	return unescapeListPath(p)
+}
+
+func underDropped(p string, dropped []string) bool {
+	for _, d := range dropped {
+		if d != "" && (p == d || strings.HasPrefix(p, d+"/")) {
+			return true
+		}
+	}
+	return false
 }
 
 func readCopyList(root, month, id string) (string, error) {

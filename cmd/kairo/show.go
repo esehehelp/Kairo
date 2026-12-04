@@ -239,7 +239,16 @@ func renderAttempt(w io.Writer, a attemptInfo) {
 	}
 	if n := len(a.Checkpoints); n > 0 {
 		text := checkpointText(a.Checkpoints[n-1])
-		if n > 1 {
+		dropped := 0
+		for _, cp := range a.Checkpoints {
+			if cp.DroppedAt != "" {
+				dropped++
+			}
+		}
+		switch {
+		case n > 1 && dropped > 0:
+			text += fmt.Sprintf("  (latest of %d, %d of them dropped)", n, dropped)
+		case n > 1:
 			text += fmt.Sprintf("  (latest of %d)", n)
 		}
 		line("checkpoint", "%s", text)
@@ -322,6 +331,15 @@ func checkpointText(cp store.CheckpointView) string {
 	text += fmt.Sprintf("  %s %s %s", cp.Kind, cp.CommandID, cp.Origin)
 	if t, err := time.Parse(time.RFC3339Nano, cp.At); err == nil {
 		text += " " + longTime(t)
+	}
+	if cp.DroppedAt != "" {
+		text += "  dropped"
+		if t, err := time.Parse(time.RFC3339Nano, cp.DroppedAt); err == nil {
+			text += " " + longTime(t)
+		}
+		if cp.DropReason != "" {
+			text += " (" + cp.DropReason + ")"
+		}
 	}
 	var streams map[string]struct {
 		World     int `json:"world"`

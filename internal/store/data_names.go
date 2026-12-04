@@ -4,8 +4,12 @@ import "kairo/internal/store/data"
 
 type (
 	AdoptedCopy       = data.AdoptedCopy
+	RemovalSettled    = data.CheckpointRemovalSettled
 	AttemptScratch    = data.AttemptScratch
 	AttemptStream     = data.AttemptStream
+	CheckpointRemoval = data.CheckpointRemoval
+	CoverCheck        = data.CoverCheck
+	LaterSnapshot     = data.LaterSnapshot
 	CopyMade          = data.CopyMade
 	CopyOrder         = data.CopyOrder
 	CopySource        = data.CopySource
@@ -69,6 +73,9 @@ const (
 	ObjectOutputMove  = data.ObjectOutputMove
 	ObjectRunSnapshot = data.ObjectRunSnapshot
 	ObjectScratch     = data.ObjectScratch
+	RemovalKept       = data.RemovalKept
+	RemovalRemoved    = data.RemovalRemoved
+	RemovalRemoving   = data.RemovalRemoving
 	ScratchDelete     = data.ScratchDelete
 	ScratchDeleting   = data.ScratchDeleting
 	ScratchKeep       = data.ScratchKeep
@@ -83,6 +90,7 @@ var (
 	ErrRawChanged          = data.ErrRawChanged
 	ErrRawEvicting         = data.ErrRawEvicting
 	ErrReleaseRefused      = data.ErrReleaseRefused
+	ErrRemovalRefused      = data.ErrRemovalRefused
 	ErrStreamPositions     = data.ErrStreamPositions
 	ErrStreamReportRefused = data.ErrStreamReportRefused
 )

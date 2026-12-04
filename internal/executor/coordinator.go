@@ -43,7 +43,10 @@ type Coordinator interface {
 	CopiesToMake(ctx context.Context, executorID string) ([]store.CopyOrder, error)
 	RecordCopy(ctx context.Context, made store.CopyMade) error
 	RecordDescribed(ctx context.Context, executorID, objectID, storeID string) error
-	RecordCoverage(ctx context.Context, executorID, objectID, storeID, outputID string, covered bool) error
+	RecordCoverage(ctx context.Context, executorID, objectID, storeID, outputID string, dropped int, covered bool) error
+	RecordSupersession(ctx context.Context, executorID, objectID, storeID string, later []string, dropped int, covered bool) error
+	CheckpointRemovalsToMake(ctx context.Context, executorID string) ([]store.CheckpointRemoval, error)
+	SettleCheckpointRemoval(ctx context.Context, settled store.RemovalSettled) error
 	AbandonPack(ctx context.Context, executorID, objectID, reason string) error
 	RecordPackProblem(ctx context.Context, executorID, objectID, problem string) error
 	ClaimShed(ctx context.Context, executorID, objectID, storeID string) error

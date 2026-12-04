@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
 
@@ -19,6 +20,11 @@ import (
 	"kairo/internal/imageref"
 	"kairo/internal/instant"
 	"kairo/internal/store/selectors"
+)
+
+const (
+	MaxCheckpointKeepLast = 10000
+	MinCheckpointInterval = time.Minute
 )
 
 const (
@@ -97,6 +103,8 @@ type Execution struct {
 	StreamDecls          []StreamDecl       `toml:"-" json:"stream_decls,omitempty"`
 	ContinueAfterLoss    bool               `toml:"continue_after_loss" json:"continue_after_loss,omitempty"`
 	ContinueAfterFailure int                `toml:"continue_after_failure" json:"continue_after_failure,omitempty"`
+	CheckpointKeepLast   int                `toml:"checkpoint_keep_last" json:"checkpoint_keep_last,omitempty"`
+	CheckpointInterval   string             `toml:"checkpoint_interval" json:"checkpoint_interval,omitempty"`
 	Secrets              []string           `toml:"secrets" json:"secrets,omitempty"`
 }
 
@@ -540,6 +548,22 @@ func normalizeExecution(value *Execution) error {
 		return errors.New("continue_after_failure is for a checkpointable execution (it goes on from a checkpoint)")
 	case value.ContinueAfterFailure > 0 && value.Gang != nil:
 		return errors.New("continue_after_failure is for a single execution, not a gang")
+	case value.CheckpointKeepLast < 0 || value.CheckpointKeepLast > MaxCheckpointKeepLast:
+		return fmt.Errorf("checkpoint_keep_last %d: how many of its latest published checkpoints a task keeps, 1 to %d (0: all of them)", value.CheckpointKeepLast, MaxCheckpointKeepLast)
+	case value.CheckpointKeepLast > 0 && !value.Checkpointable:
+		return errors.New("checkpoint_keep_last is for a checkpointable execution (it publishes checkpoints)")
+	case value.CheckpointKeepLast > 0 && value.Gang != nil:
+		return errors.New("checkpoint_keep_last is for a single execution, not a gang (a gang goes on from its members' checkpoints together)")
+	}
+	if value.CheckpointInterval = strings.TrimSpace(value.CheckpointInterval); value.CheckpointInterval != "" {
+		every, err := time.ParseDuration(value.CheckpointInterval)
+		switch {
+		case err != nil || every < MinCheckpointInterval:
+			return fmt.Errorf("checkpoint_interval %q: how often Kairo asks a running execution for a checkpoint, a duration such as \"30m\", at least %s", value.CheckpointInterval, MinCheckpointInterval)
+		case !value.Checkpointable:
+			return errors.New("checkpoint_interval is for a checkpointable execution (it is asked for checkpoints)")
+		}
+		value.CheckpointInterval = every.String()
 	}
 
 	if value.Executor.Labels == nil {
