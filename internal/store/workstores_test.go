@@ -64,7 +64,7 @@ func TestAnExecutionThatNamesNoStoreGetsTheStoreWithTheMostRoom(t *testing.T) {
 	if r := c.reserve("exec-a"); r != nil {
 		t.Fatalf("reserved %s", r.Execution.ClientRequestID)
 	}
-	if w := c.wait(huge.ID); w.Reason != "insufficient_disk" || !strings.Contains(w.Message, "no volatile store has room") {
+	if w := c.wait(huge.ID); w.Reason != "insufficient_disk" || !strings.Contains(w.Message, "no volatile store has room") || !strings.Contains(w.Message, "kept free there (0.0 GiB of it for the last hour's writes)") {
 		t.Fatalf("huge waits for %+v", w)
 	}
 }

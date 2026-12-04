@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"strings"
@@ -143,6 +144,13 @@ labels = { environment = "wsl2" }
 	if why := wait(byID); !strings.Contains(why, "being made again on node by task build") {
 		t.Fatalf("wait: %q", why)
 	}
+	byTask := datainput.Input{Name: "data", Task: "build"}
+	if why := wait(byTask); !strings.Contains(why, "being made again on node by task build") {
+		t.Fatalf("a reader of task build while it is made again: %q", why)
+	}
+	if why, err := data.InputsUnendedTx(ctx, store.db, reader.ProjectScopeID, sql.NullString{String: inputs(byTask), Valid: true}); err != nil || why != "" {
+		t.Fatalf("a rerun only to make data again holds back the task's readers: %q %v", why, err)
+	}
 	var selector string
 	if err := store.db.QueryRowContext(ctx, `SELECT e.executor_selector_json FROM execution_requests e JOIN orchestration_task_executions o ON o.execution_id=e.id WHERE o.execution_ordinal=1`).Scan(&selector); err != nil || selectors.Node(selector) != "node" {
 		t.Fatalf("rerun %s %v", selector, err)
@@ -157,6 +165,17 @@ labels = { environment = "wsl2" }
 			t.Fatalf("%+v read at %+v %v", in, src.Places, err)
 		}
 	}
+	if _, err := store.testExec(`UPDATE data_objects SET source_state='present' WHERE id=$1`, first); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`UPDATE run_outputs SET state='active' WHERE run_id=$1`, firstRun); err != nil {
+		t.Fatal(err)
+	}
+	src, err := data.InputSourceTx(ctx, store.db, declared, reader.ProjectScopeID, byTask)
+	if err != nil || len(src.Places) != 2 || src.Places[0].Object != second || src.Places[1].Object != first || src.Places[1].Path != "/var/kairo/outputs/"+firstRun {
+		t.Fatalf("the copy it was made again from is not read: %+v %v", src.Places, err)
+	}
+	evict(first, firstRun)
 	if why, err := data.PinnedSourceTx(ctx, store.db, second); err != nil || !strings.Contains(why, "reads it") {
 		t.Fatalf("what stands for an object read is not pinned: %q %v", why, err)
 	}

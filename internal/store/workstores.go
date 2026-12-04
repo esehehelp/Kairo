@@ -144,15 +144,16 @@ func (m *planModel) chooseStore(f *planFit, node string, demand planDemand, ov p
 			short = append(short, fmt.Sprintf("%s: not reported usable by its executor", s.id))
 			continue
 		}
-		room := int64(-1)
+		room, kept := int64(-1), int64(0)
 		if known {
-			room = available - ov.capacity[key] - max(minFree, m.watermark(row)) - row.growth
+			kept = max(minFree, m.watermark(row)) + row.growth
+			room = available - ov.capacity[key] - kept
 		} else if need > 0 {
 			short = append(short, fmt.Sprintf("%s: its filesystem %s is not observed", s.id, s.filesystem))
 			continue
 		}
 		if known && room < need {
-			short = append(short, fmt.Sprintf("%s: %s free on %s, %s needed", s.id, formatBytes(max(0, room)), s.filesystem, formatBytes(need)))
+			short = append(short, fmt.Sprintf("%s: %s free on %s after the %s kept free there (%s of it for the last hour's writes), %s needed", s.id, formatBytes(max(0, room)), s.filesystem, formatBytes(kept), formatBytes(row.growth), formatBytes(need)))
 			continue
 		}
 		o := storeOption{store: s, key: key, row: row, room: room, home: s.id == demand.homeStore && node == demand.homeNode, cache: m.caches[demand.project][s.id], need: need}

@@ -55,7 +55,7 @@ func decodeInputs(body string) ([]datainput.Input, error) {
 func latestRunTx(ctx context.Context, q dbtx.Queryer, projectScopeID, task string) (string, error) {
 	var runID string
 	err := q.QueryRowContext(ctx, `SELECT o.execution_id FROM orchestration_task_executions o JOIN orchestration_tasks t ON t.task_scope_id=o.task_scope_id
-		WHERE t.project_scope_id=$1 AND t.name=$2 AND o.reason NOT IN('continuation','loss_continuation') ORDER BY o.execution_ordinal DESC LIMIT 1`, projectScopeID, task).Scan(&runID)
+		WHERE t.project_scope_id=$1 AND t.name=$2 AND o.reason NOT IN('continuation','loss_continuation','failure_continuation') ORDER BY o.execution_ordinal DESC LIMIT 1`, projectScopeID, task).Scan(&runID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", dbtx.ErrNotFound
 	}
@@ -87,14 +87,52 @@ func InputsUnendedTx(ctx context.Context, q dbtx.Queryer, projectScopeID string,
 		if err != nil {
 			return "", err
 		}
-		if state != "" {
+		if state == "" {
+			continue
+		}
+		if _, regenerating, err := regeneratingTx(ctx, q, projectScopeID, in.Task); err != nil {
+			return "", err
+		} else if !regenerating {
 			return "input " + in.Name + ": the latest run of task " + in.Task + " has not ended (the task is " + state + ")", nil
 		}
 	}
 	return "", nil
 }
 
+func regeneratingTx(ctx context.Context, q dbtx.Queryer, projectScopeID, task string) (string, bool, error) {
+	var objectID string
+	err := q.QueryRowContext(ctx, `SELECT d.id FROM data_objects d JOIN orchestration_tasks t ON t.task_scope_id=d.producer_task_scope_id
+		WHERE t.project_scope_id=$1 AND t.name=$2 AND d.regenerated_as IS NULL
+		AND d.regeneration_ordinal=(SELECT MAX(o.execution_ordinal) FROM orchestration_task_executions o WHERE o.task_scope_id=t.task_scope_id AND o.reason NOT IN('continuation','loss_continuation','failure_continuation'))
+		ORDER BY d.created_at DESC,d.id DESC LIMIT 1`, projectScopeID, task).Scan(&objectID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return objectID, err == nil, err
+}
+
 func InputSourceTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, projectScopeID string, in datainput.Input) (inputSource, error) {
+	src, err := inputSourceTx(ctx, q, declared, projectScopeID, in, true)
+	if err == nil {
+		src.Places = distinctPlaces(src.Places)
+	}
+	return src, err
+}
+
+func distinctPlaces(places []inputPlace) []inputPlace {
+	seen := map[[2]string]bool{}
+	out := places[:0]
+	for _, p := range places {
+		key := [2]string{p.node, p.Path}
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func inputSourceTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, projectScopeID string, in datainput.Input, follow bool) (inputSource, error) {
 	var src inputSource
 	what := ""
 	runID := ""
@@ -113,7 +151,14 @@ func InputSourceTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store
 		if state, err := taskUnendedTx(ctx, q, projectScopeID, in.Task); err != nil {
 			return src, err
 		} else if state != "" {
-			return inputSource{problem: what + " has not ended (the task is " + state + ")"}, nil
+			again, regenerating, err := regeneratingTx(ctx, q, projectScopeID, in.Task)
+			if err != nil {
+				return src, err
+			}
+			if !regenerating {
+				return inputSource{problem: what + " has not ended (the task is " + state + ")"}, nil
+			}
+			return inputSourceTx(ctx, q, declared, projectScopeID, datainput.Input{Name: in.Name, Object: again}, follow)
 		}
 		var state, lifecycle, sourceState string
 		err = q.QueryRowContext(ctx, `SELECT id,state,lifecycle,source_state FROM data_objects WHERE kind='output' AND source_id=$1 ORDER BY created_at DESC LIMIT 1`, runID).Scan(&src.objectID, &state, &lifecycle, &sourceState)
@@ -199,8 +244,8 @@ func InputSourceTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store
 		if err := q.QueryRowContext(ctx, `SELECT regenerated_as FROM data_objects WHERE id=$1`, src.objectID).Scan(&again); err != nil {
 			return src, err
 		}
-		if again.Valid {
-			next, err := InputSourceTx(ctx, q, declared, projectScopeID, datainput.Input{Name: in.Name, Object: again.String})
+		if again.Valid && follow {
+			next, err := inputSourceTx(ctx, q, declared, projectScopeID, datainput.Input{Name: in.Name, Object: again.String}, true)
 			if err != nil {
 				return src, err
 			}
@@ -208,6 +253,30 @@ func InputSourceTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store
 				return next, nil
 			}
 			src.Places = append(src.Places, next.Places...)
+		}
+		if !again.Valid && follow {
+			var earlier []string
+			err := dbtx.EachRow(ctx, q, `WITH RECURSIVE before(id) AS (SELECT id FROM data_objects WHERE regenerated_as=$1
+				UNION SELECT d.id FROM data_objects d JOIN before b ON d.regenerated_as=b.id) SELECT id FROM before ORDER BY id`, []any{src.objectID}, func(rows *sql.Rows) error {
+				var id string
+				if err := rows.Scan(&id); err != nil {
+					return err
+				}
+				earlier = append(earlier, id)
+				return nil
+			})
+			if err != nil {
+				return src, err
+			}
+			for _, id := range earlier {
+				was, err := inputSourceTx(ctx, q, declared, projectScopeID, datainput.Input{Name: in.Name, Object: id}, false)
+				if err != nil {
+					return src, err
+				}
+				if was.problem == "" {
+					src.Places = append(src.Places, was.Places...)
+				}
+			}
 		}
 	}
 	if len(src.Places) == 0 && src.objectID == "" {
