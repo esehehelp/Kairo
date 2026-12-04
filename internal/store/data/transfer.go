@@ -134,7 +134,7 @@ func recordTransferTx(ctx context.Context, tx *sql.Tx, made PackMade, root strin
 	return tx.Commit()
 }
 
-func transferWaitTx(ctx context.Context, q dbtx.Queryer, objectID, node string) (string, bool, error) {
+func transferWaitTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, objectID, node string) (string, bool, error) {
 	var state, sourceState string
 	var transfer sql.NullString
 	var from sql.NullString
@@ -145,6 +145,23 @@ func transferWaitTx(ctx context.Context, q dbtx.Queryer, objectID, node string) 
 	}
 	switch transfer.String {
 	case transferPacked:
+		var fetching bool
+		if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM object_placements p JOIN executors x ON x.id=p.executor_id WHERE p.object_id=$1 AND x.node_id=$2 AND p.state='fetching')`, objectID, node).Scan(&fetching); err != nil {
+			return "", false, err
+		}
+		if !fetching {
+			_, _, room, fits, err := fetchStoreTx(ctx, q, declared, node, objectID)
+			if err != nil {
+				return "", false, err
+			}
+			if !fits && room.StoreID != "" {
+				need, err := FetchNeedTx(ctx, q, objectID)
+				if err != nil {
+					return "", false, err
+				}
+				return fmt.Sprintf("temporal data on %s, which %s cannot hold: %d bytes to bring; %s", from.String, node, need, room), true, nil
+			}
+		}
 		return "temporal data, being brought to " + node + " from " + from.String, true, nil
 	case transferDropping:
 		return "temporal data, to be packed again on " + from.String + " and brought to " + node, true, nil

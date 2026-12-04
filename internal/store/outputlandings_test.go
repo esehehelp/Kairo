@@ -457,7 +457,10 @@ func TestARerunFromACheckpointStartsWithTheOutputHoldingIt(t *testing.T) {
 func TestBestMoveNeedsAGain(t *testing.T) {
 	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 	node := func(name string, after time.Duration, known bool) nodeEstimate {
-		return nodeEstimate{Node: name, finish: now.Add(after), known: known}
+		return nodeEstimate{Node: name, start: now, finish: now.Add(after), known: known}
+	}
+	later := func(name string, start, after time.Duration) nodeEstimate {
+		return nodeEstimate{Node: name, start: now.Add(start), finish: now.Add(after), known: true}
 	}
 	for _, c := range []struct {
 		name  string
@@ -469,6 +472,9 @@ func TestBestMoveNeedsAGain(t *testing.T) {
 		{"less than a tenth", []nodeEstimate{node("home", 10*time.Hour, true), node("b", 9*time.Hour+30*time.Minute, true)}, ""},
 		{"enough sooner", []nodeEstimate{node("home", 5*time.Hour, true), node("b", 4*time.Hour, true), node("c", 4*time.Hour+30*time.Minute, true)}, "b"},
 		{"home not known", []nodeEstimate{node("home", 0, false), node("b", 3*time.Hour, true)}, "b"},
+		{"home not known, b starts within the hour", []nodeEstimate{node("home", 0, false), later("b", 50*time.Minute, 2*time.Hour)}, "b"},
+		{"home not known, b starts in 22 hours", []nodeEstimate{node("home", 0, false), later("b", 22*time.Hour+46*time.Minute, 22*time.Hour+47*time.Minute)}, ""},
+		{"home cannot run it, b starts in 22 hours", []nodeEstimate{later("b", 22*time.Hour, 23*time.Hour)}, "b"},
 		{"home cannot run it", []nodeEstimate{node("b", 3*time.Hour, true)}, "b"},
 		{"none known", []nodeEstimate{node("home", 0, false), node("b", 0, false)}, ""},
 	} {

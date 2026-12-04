@@ -175,6 +175,8 @@ func decodeArgv(argvJSON string) []string {
 	return argv
 }
 
+var valueFlags = map[string]bool{"-X": true, "-W": true}
+
 var runners = map[string]bool{
 	"uv": true, "uv.exe": true, "run": true, "--no-sync": true, "python": true, "python.exe": true, "python3": true, "-m": true,
 	"pwsh.exe": true, "pwsh": true, "-noprofile": true, "-command": true, "-c": true, "cmd": true, "/c": true,
@@ -224,6 +226,12 @@ func estimateKeys(project, queue, task string, argv []string) []string {
 		}
 		words = append(words, a)
 	}
+	for len(words) != 0 && strings.HasPrefix(words[0], "-") {
+		if valueFlags[words[0]] && len(words) > 1 {
+			words = words[1:]
+		}
+		words = words[1:]
+	}
 	program, sub, config := "", "", ""
 	if len(words) != 0 {
 		program = commandBase(words[0])
@@ -233,6 +241,9 @@ func estimateKeys(project, queue, task string, argv []string) []string {
 		if strings.HasPrefix(w, "-") {
 			if (w == "--config" || w == "-c") && i+1 < len(words) {
 				config = maskNumbers(commandBase(words[i+1]))
+			}
+			if valueFlags[w] {
+				i++
 			}
 			continue
 		}

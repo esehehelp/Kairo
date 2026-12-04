@@ -1,0 +1,217 @@
+package data
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"slices"
+
+	"kairo/internal/machine"
+	"kairo/internal/store/dbtx"
+)
+
+type StoreRoom struct {
+	StoreID   string `json:"store_id"`
+	Free      int64  `json:"free"`
+	Evictable int64  `json:"evictable"`
+	Known     bool   `json:"known"`
+}
+
+func (r StoreRoom) Holds(bytes int64) bool { return !r.Known || r.Free+r.Evictable >= bytes }
+
+func (r StoreRoom) roomy(than StoreRoom) bool {
+	switch {
+	case !r.Known || !than.Known:
+		return !r.Known && than.Known
+	default:
+		return r.Free+r.Evictable > than.Free+than.Evictable
+	}
+}
+
+func (r StoreRoom) String() string {
+	if !r.Known {
+		return "store " + r.StoreID + ": room not observed"
+	}
+	return fmt.Sprintf("store %s: %d bytes free after what it leaves free and its other fetches, %d it could evict", r.StoreID, r.Free, r.Evictable)
+}
+
+func bringBytes(content, pack sql.NullInt64) int64 {
+	if !pack.Valid {
+		return 2 * content.Int64
+	}
+	return content.Int64 + pack.Int64
+}
+
+func FetchNeedTx(ctx context.Context, q dbtx.Queryer, objectID string) (int64, error) {
+	var content, pack sql.NullInt64
+	if err := q.QueryRowContext(ctx, `SELECT content_bytes,pack_bytes FROM data_objects WHERE id=$1`, objectID).Scan(&content, &pack); err != nil {
+		return 0, err
+	}
+	return bringBytes(content, pack), nil
+}
+
+func storeRoomTx(ctx context.Context, q dbtx.Queryer, d machine.Store, executorID, objectID string) (StoreRoom, error) {
+	room, err := fetchRoomTx(ctx, q, []machine.Store{d}, objectID)
+	if err != nil {
+		return StoreRoom{}, err
+	}
+	r := StoreRoom{StoreID: d.ID, Free: room[d.ID]}
+	if r.Free == unknownRoom {
+		r.Free = 0
+		return r, nil
+	}
+	r.Known = true
+	evictable, err := evictionsOnStoreTx(ctx, q, d, executorID, false)
+	if err != nil {
+		return r, err
+	}
+	for _, o := range evictable {
+		if o.ObjectID != objectID {
+			r.Evictable += o.Bytes
+		}
+	}
+	return r, nil
+}
+
+func NodeRoomTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, nodeID string) (StoreRoom, bool, error) {
+	stores, err := placementStoresTx(ctx, q, declared, nodeID)
+	if err != nil || len(stores) == 0 {
+		return StoreRoom{}, false, err
+	}
+	var best StoreRoom
+	for i, s := range stores {
+		r, err := storeRoomTx(ctx, q, s.store, s.executor, "")
+		if err != nil {
+			return StoreRoom{}, false, err
+		}
+		if i == 0 || r.roomy(best) {
+			best = r
+		}
+	}
+	return best, true, nil
+}
+
+func fetchStoreTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, nodeID, objectID string) (machine.Store, string, StoreRoom, bool, error) {
+	stores, err := placementStoresTx(ctx, q, declared, nodeID)
+	if err != nil || len(stores) == 0 {
+		return machine.Store{}, "", StoreRoom{}, false, err
+	}
+	need, err := FetchNeedTx(ctx, q, objectID)
+	if err != nil {
+		return machine.Store{}, "", StoreRoom{}, false, err
+	}
+	pick, fits := -1, false
+	var room StoreRoom
+	for i, s := range stores {
+		r, err := storeRoomTx(ctx, q, s.store, s.executor, objectID)
+		if err != nil {
+			return machine.Store{}, "", StoreRoom{}, false, err
+		}
+		holds := r.Holds(need)
+		if pick < 0 || holds && !fits || holds == fits && r.roomy(room) {
+			pick, fits, room = i, holds, r
+		}
+	}
+	return stores[pick].store, stores[pick].executor, room, fits, nil
+}
+
+func fetchesItCanHoldTx(ctx context.Context, tx *sql.Tx, d machine.Store, executorID string) (int64, error) {
+	var needs []int64
+	err := dbtx.EachRow(ctx, tx, `SELECT COALESCE(d.pack_bytes,0)+COALESCE(d.content_bytes,0) FROM object_placements p JOIN data_objects d ON d.id=p.object_id
+		WHERE p.store_id=$1 AND p.root=$2 AND p.state='fetching'`, []any{d.ID, d.Root}, func(rows *sql.Rows) error {
+		var n int64
+		if err := rows.Scan(&n); err != nil {
+			return err
+		}
+		needs = append(needs, n)
+		return nil
+	})
+	if err != nil || len(needs) == 0 {
+		return 0, err
+	}
+	room, err := storeRoomTx(ctx, tx, d, executorID, "")
+	if err != nil {
+		return 0, err
+	}
+	var total, avail int64
+	for _, n := range needs {
+		avail += n
+	}
+	if !room.Known {
+		return avail, nil
+	}
+	avail += room.Free + room.Evictable
+	slices.Sort(needs)
+	for _, n := range needs {
+		if n <= avail {
+			total += n
+			avail -= n
+		}
+	}
+	return total, nil
+}
+
+type FetchRefused struct {
+	ObjectID   string `json:"object_id"`
+	StoreID    string `json:"store_id"`
+	ExecutorID string `json:"executor_id"`
+	FreeBytes  int64  `json:"free_bytes"`
+	NeedBytes  int64  `json:"need_bytes"`
+	LeaveBytes int64  `json:"leave_bytes"`
+}
+
+func (s *Store) RefuseFetch(ctx context.Context, refused FetchRefused) error {
+	tx, err := s.beginWrite(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	declared, err := DeclaredStores(ctx, tx)
+	if err != nil {
+		return err
+	}
+	var d *machine.Store
+	for i := range declared {
+		if declared[i].ID == refused.StoreID {
+			d = &declared[i]
+		}
+	}
+	if d == nil {
+		return fmt.Errorf("%w: store %s", dbtx.ErrNotFound, refused.StoreID)
+	}
+	var projectID sql.NullString
+	err = tx.QueryRowContext(ctx, `SELECT d.project_scope_id FROM object_placements p JOIN data_objects d ON d.id=p.object_id
+		WHERE p.object_id=$1 AND p.store_id=$2 AND p.executor_id=$3 AND p.state='fetching' FOR UPDATE OF p`, refused.ObjectID, refused.StoreID, refused.ExecutorID).Scan(&projectID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return tx.Commit()
+	}
+	if err != nil {
+		return err
+	}
+	need, err := FetchNeedTx(ctx, tx, refused.ObjectID)
+	if err != nil {
+		return err
+	}
+	room, err := storeRoomTx(ctx, tx, *d, refused.ExecutorID, refused.ObjectID)
+	if err != nil {
+		return err
+	}
+	if room.Holds(need) {
+		return tx.Commit()
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM object_placements WHERE object_id=$1 AND store_id=$2 AND executor_id=$3 AND state='fetching'`, refused.ObjectID, refused.StoreID, refused.ExecutorID); err != nil {
+		return err
+	}
+	var project *string
+	if projectID.Valid {
+		project = &projectID.String
+	}
+	if err = dbtx.AppendEvent(ctx, tx, "fetch_dropped", project, "object", refused.ObjectID, nil, map[string]any{
+		"store_id": refused.StoreID, "executor_id": refused.ExecutorID, "bytes": need, "free": room.Free, "evictable": room.Evictable,
+		"observed_free": refused.FreeBytes, "leave_free": refused.LeaveBytes,
+		"reason": fmt.Sprintf("the store cannot hold it: %d bytes to bring; %s", need, room)}); err != nil {
+		return err
+	}
+	return tx.Commit()
+}

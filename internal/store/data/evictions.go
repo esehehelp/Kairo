@@ -96,9 +96,8 @@ func (s *Store) EvictionsToMake(ctx context.Context, executorID string) ([]Evict
 		if err != nil {
 			return nil, err
 		}
-		var fetching int64
-		if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(COALESCE(d.pack_bytes,0)+COALESCE(d.content_bytes,0)),0)::bigint FROM object_placements p JOIN data_objects d ON d.id=p.object_id
-			WHERE p.store_id=$1 AND p.root=$2 AND p.state='fetching'`, d.ID, d.Root).Scan(&fetching); err != nil {
+		fetching, err := fetchesItCanHoldTx(ctx, tx, d, executorID)
+		if err != nil {
 			return nil, err
 		}
 		need := evictionFloor(d, total.Int64) + growth + fetching - free.Int64
@@ -190,7 +189,7 @@ func (s *Store) EvictionsToMake(ctx context.Context, executorID string) ([]Evict
 	return out, tx.Commit()
 }
 
-func evictionsOnStoreTx(ctx context.Context, tx *sql.Tx, d machine.Store, executorID string, claimed bool) ([]EvictionOrder, error) {
+func evictionsOnStoreTx(ctx context.Context, tx dbtx.Queryer, d machine.Store, executorID string, claimed bool) ([]EvictionOrder, error) {
 	placementState, sourceState := "ready", "present"
 	if claimed {
 		placementState, sourceState = "evicting", "evicting"

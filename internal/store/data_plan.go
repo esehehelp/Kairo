@@ -137,7 +137,54 @@ func loadInputsWaits(ctx context.Context, tx *sql.Tx, candidates []*planCandidat
 			c.replannedAt = replanned[c.execution.ID]
 		}
 	}
+	var rooms map[string]data.StoreRoom
+	for _, c := range candidates {
+		if !c.nodeFromInputs || !bringsInputs(c.inputCosts) {
+			continue
+		}
+		if rooms == nil {
+			if rooms, err = inputRoomsTx(ctx, tx, declared); err != nil {
+				return err
+			}
+		}
+		c.inputRooms = rooms
+	}
 	return nil
+}
+
+func bringsInputs(costs []data.InputCost) bool {
+	for _, in := range costs {
+		if in.Movable && in.Bring > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func inputRoomsTx(ctx context.Context, tx *sql.Tx, declared []machine.Store) (map[string]data.StoreRoom, error) {
+	var nodes []string
+	err := eachRow(ctx, tx, `SELECT DISTINCT node_id FROM executors WHERE enabled ORDER BY node_id`, nil, func(rows *sql.Rows) error {
+		var node string
+		if err := rows.Scan(&node); err != nil {
+			return err
+		}
+		nodes = append(nodes, node)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	rooms := map[string]data.StoreRoom{}
+	for _, node := range nodes {
+		room, ok, err := data.NodeRoomTx(ctx, tx, declared, node)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			rooms[node] = room
+		}
+	}
+	return rooms, nil
 }
 
 func loadStoreMoveWaits(ctx context.Context, tx *sql.Tx, candidates []*planCandidate, ids []string) error {

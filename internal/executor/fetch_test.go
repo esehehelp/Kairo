@@ -19,8 +19,16 @@ import (
 type fakeFetches struct {
 	Coordinator
 	fmu    sync.Mutex
-	orders []store.FetchOrder
-	made   []store.FetchMade
+	orders  []store.FetchOrder
+	made    []store.FetchMade
+	refused []store.FetchRefused
+}
+
+func (f *fakeFetches) RefuseFetch(_ context.Context, refused store.FetchRefused) error {
+	f.fmu.Lock()
+	defer f.fmu.Unlock()
+	f.refused = append(f.refused, refused)
+	return nil
 }
 
 func (f *fakeFetches) FetchesToMake(context.Context, string) ([]store.FetchOrder, error) {
@@ -118,6 +126,25 @@ func TestAnObjectIsBroughtFromItsDurableCopy(t *testing.T) {
 	e.storeWork().fetchDue(ctx)
 	if len(fake.made) != 1 || fake.made[0].Bytes != res.contentBytes {
 		t.Fatalf("again: %+v", fake.made)
+	}
+}
+
+func TestAFetchRefusedForRoomIsToldToTheDaemon(t *testing.T) {
+	volatile := t.TempDir()
+	fake := &fakeFetches{}
+	var logs bytes.Buffer
+	e := storesExecutor(t, fake, &logs)
+	e.storeWork().stores = []servedStore{
+		{decl: machine.Store{ID: "c-scratch", Class: machine.StoreVolatile, Root: volatile, ReserveFreeBytes: math.MaxInt64}, fs: localStoreFS{}, usable: true},
+	}
+	fake.orders = []store.FetchOrder{{ObjectID: "obj_d", StoreID: "c-scratch", Root: volatile, PackBytes: 100, ContentBytes: 900}}
+	e.storeWork().fetchDue(context.Background())
+	if len(fake.made) != 0 || len(fake.refused) != 1 {
+		t.Fatalf("made %+v, refused %+v\n%s", fake.made, fake.refused, logs.String())
+	}
+	r := fake.refused[0]
+	if r.ObjectID != "obj_d" || r.StoreID != "c-scratch" || r.ExecutorID != e.ID || r.NeedBytes != 1000 || r.LeaveBytes != math.MaxInt64 || r.FreeBytes <= 0 {
+		t.Fatalf("refused %+v", r)
 	}
 }
 

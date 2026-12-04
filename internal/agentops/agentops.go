@@ -291,6 +291,9 @@ type (
 	RecordFetchRequest struct {
 		Made store.FetchMade `json:"made"`
 	}
+	RefuseFetchRequest struct {
+		Refused store.FetchRefused `json:"refused"`
+	}
 	DeletionsAnswer struct {
 		Deletions []store.DeletionOrder `json:"deletions"`
 	}
@@ -441,6 +444,7 @@ var (
 	RecordCopy           = Op[RecordCopyRequest, OK]{Name: "record-copy", Observe: Refused}
 	FetchesToMake        = Op[ExecutorRequest, FetchesAnswer]{Name: "fetches-to-make", Observe: Empty, Empty: FetchesAnswer{Fetches: []store.FetchOrder{}}}
 	RecordFetch          = Op[RecordFetchRequest, OK]{Name: "record-fetch", Observe: Refused}
+	RefuseFetch          = Op[RefuseFetchRequest, OK]{Name: "refuse-fetch", Observe: Refused}
 	DeletionsToMake      = Op[ExecutorRequest, DeletionsAnswer]{Name: "deletions-to-make", Observe: Empty, Empty: DeletionsAnswer{Deletions: []store.DeletionOrder{}}}
 	SettleDeletion       = Op[SettleDeletionRequest, OK]{Name: "settle-deletion", Observe: Refused}
 	SourcesInUse         = Op[ExecutorRequest, SourceIDsAnswer]{Name: "sources-in-use", Observe: Allowed}
@@ -493,7 +497,7 @@ const ServicePathPrefix = "/services/"
 var All = []Named{
 	Register, Observations, ReserveNext, EnsurePreemption, Stores, StoreObservation, AttemptScratch, ScratchToSettle,
 	SettleScratch, RunOutput, PacksToMake, RecordPack, CopiesToMake, RecordDescribed, AbandonPack, PackProblem, InPlaceSources,
-	InputGone, InputIsFile, ClaimShed, KeepIdentity, RecordCoverage, RawPlaced, RawIdentity, RawSources, RawRead, ObjectSources, ObjectRead, DatabaseChecked, RawRecords, InventoryDurable, AdoptCopies, RecordCopy, FetchesToMake, RecordFetch,
+	InputGone, InputIsFile, ClaimShed, KeepIdentity, RecordCoverage, RawPlaced, RawIdentity, RawSources, RawRead, ObjectSources, ObjectRead, DatabaseChecked, RawRecords, InventoryDurable, AdoptCopies, RecordCopy, FetchesToMake, RecordFetch, RefuseFetch,
 	DeletionsToMake, SettleDeletion, SourcesInUse, EvictionsToMake, SettleEviction, ScrubsToMake, RecordScrub,
 	PackRead, ServiceAuthorize, NetBenches, NetBenchStatus, NetBenchStart, NetBenchPoints, NetBenchKind, NetBenchFinish, NetBenchAuthorize, UnlaunchedLeases, ValidateReservation, MarkLeasePrepared, ReleaseReservation, AuthorizeLaunch,
 	ActivateLaunch, SetLogPaths, LogProblem, MarkProcessExited, RecordTerminal, QuiescenceCandidates,

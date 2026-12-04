@@ -21,6 +21,7 @@ type (
 	EvictionOrder     = data.EvictionOrder
 	EvictionSettled   = data.EvictionSettled
 	FetchMade         = data.FetchMade
+	FetchRefused      = data.FetchRefused
 	FetchOrder        = data.FetchOrder
 	FetchRequest      = data.FetchRequest
 	FetchedObject     = data.FetchedObject

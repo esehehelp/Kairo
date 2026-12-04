@@ -62,6 +62,7 @@ type Coordinator interface {
 	AdoptCopies(ctx context.Context, executorID, storeID, root string, copies []store.AdoptedCopy) (int, error)
 	FetchesToMake(ctx context.Context, executorID string) ([]store.FetchOrder, error)
 	RecordFetch(ctx context.Context, made store.FetchMade) error
+	RefuseFetch(ctx context.Context, refused store.FetchRefused) error
 	AuthorizePackRead(ctx context.Context, nodeID, objectID, token string) (store.PackRead, error)
 	AuthorizeService(ctx context.Context, nodeID, attemptID string, hostPort int, token string) (string, error)
 	AuthorizeBenchNet(ctx context.Context, nodeID, runID, token string) error

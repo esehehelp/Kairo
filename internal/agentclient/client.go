@@ -252,6 +252,10 @@ func (c *Client) RecordFetch(ctx context.Context, made store.FetchMade) error {
 	return done(ctx, c, agentops.RecordFetch, agentops.RecordFetchRequest{Made: made})
 }
 
+func (c *Client) RefuseFetch(ctx context.Context, refused store.FetchRefused) error {
+	return done(ctx, c, agentops.RefuseFetch, agentops.RefuseFetchRequest{Refused: refused})
+}
+
 func (c *Client) AuthorizePackRead(ctx context.Context, nodeID, objectID, token string) (store.PackRead, error) {
 	out, err := do(ctx, c, agentops.PackRead, agentops.PackReadRequest{NodeID: nodeID, ObjectID: objectID, Token: token})
 	return out.Read, err

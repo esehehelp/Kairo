@@ -31,6 +31,15 @@ const (
 
 var errInputMismatch = errors.New("the object does not unpack as its file list says")
 
+type fetchNoRoom struct {
+	store             string
+	free, need, leave int64
+}
+
+func (e *fetchNoRoom) Error() string {
+	return fmt.Sprintf("%d bytes free on %s, %d to bring, %d to leave free", e.free, e.store, e.need, e.leave)
+}
+
 func (e *storeWorker) makeFetches() {
 	e.startRound(&e.fetches, fetchInterval, fetchRoundTimeout, e.fetchDue)
 }
@@ -65,6 +74,13 @@ func (e *storeWorker) fetchDue(ctx context.Context) {
 		}
 		if err == nil {
 			err = e.Store.RecordFetch(ctx, made)
+		}
+		var noRoom *fetchNoRoom
+		if errors.As(err, &noRoom) {
+			refused := store.FetchRefused{ObjectID: o.ObjectID, StoreID: o.StoreID, ExecutorID: e.ID, FreeBytes: noRoom.free, NeedBytes: noRoom.need, LeaveBytes: noRoom.leave}
+			if rerr := e.Store.RefuseFetch(ctx, refused); rerr != nil {
+				err = errors.Join(err, fmt.Errorf("refusal not told: %w", rerr))
+			}
 		}
 		if err != nil {
 			e.roundProblem(&e.fetches, key, what+" not brought here", err)
@@ -101,7 +117,7 @@ func (e *storeWorker) fetchOne(ctx context.Context, s servedStore, o store.Fetch
 	packName := o.ObjectID + packSuffix
 	needed := fetchBytesNeeded(dir, packName, o)
 	if free := freeOn(ctx, s); free >= 0 && free-needed < headroom(s, o.LeaveFree) {
-		return made, fmt.Errorf("%d bytes free on %s, %d to bring, %d to leave free", free, s.decl.ID, needed, headroom(s, o.LeaveFree))
+		return made, &fetchNoRoom{store: s.decl.ID, free: free, need: needed, leave: headroom(s, o.LeaveFree)}
 	}
 	listName := packName + manifestSuffix
 	copyOrder := store.CopyOrder{ObjectID: o.ObjectID, PackBytes: o.PackBytes, PackSHA256: o.PackSHA256, ManifestSHA256: o.ManifestSHA256, Source: o.Source}

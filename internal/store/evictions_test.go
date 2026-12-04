@@ -122,6 +122,13 @@ regenerable = true
 	if got := evictions(); len(got) != 0 {
 		t.Fatalf("evicted with room for the growth: %v", got)
 	}
+	big, roomy := int64(10*data.MinFetchHeadroom), int64(data.MinFetchHeadroom+520)
+	if err := store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: "d-scratch", ExecutorID: "win-exec", Root: "D:/kairo", Usable: true, TotalBytes: &big, FreeBytes: &roomy}); err != nil {
+		t.Fatal(err)
+	}
+	if got := evictions(); len(got) != 0 {
+		t.Fatalf("evicted with room for the floor and the growth: %v", got)
+	}
 	if _, err := store.testExec(`INSERT INTO object_placements(object_id,store_id,executor_id,root,path,state,created_at,updated_at) VALUES($1,'d-scratch','win-exec','D:/kairo',$2,'fetching',$3,$3)`,
 		ids["t1"], "D:/kairo/inputs/"+ids["t1"], now()); err != nil {
 		t.Fatal(err)

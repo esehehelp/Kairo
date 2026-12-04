@@ -33,6 +33,13 @@ func TestEstimateKeysMaskWhatChangesBetweenRunsOfOneKind(t *testing.T) {
 	if !strings.Contains(pwsh[0], "\x00collect\x00") {
 		t.Fatalf("a -Command line has key %q", pwsh[0])
 	}
+	served := func(script string) []string {
+		return estimateKeys("p", "quantize", "", []string{"python3", "-I", "-X", "utf8", "runtime/serve.py", "--", "python3", "-I", "-X", "utf8", script, "--model", "/kairo/inputs/model"})
+	}
+	calib, stats := served("quantize/calib.py"), served("quantize/stats.py")
+	if calib[1] == stats[1] || !strings.Contains(stats[1], "\x00serve\x00stats") {
+		t.Fatalf("interpreter flags taken for the program: keys %q and %q", calib[1], stats[1])
+	}
 }
 
 func TestRemainingExpectsAnOverrunToTakeAsLongAgain(t *testing.T) {

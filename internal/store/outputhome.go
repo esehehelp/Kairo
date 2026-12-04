@@ -12,6 +12,8 @@ import (
 
 const moveMinGain = 10 * time.Minute
 
+const moveFromUnknownWithin = time.Hour
+
 type candidateOutput struct {
 	runID   string
 	reason  string
@@ -281,7 +283,7 @@ func (p *planner) chooseNode(c *planCandidate, ranks []planRank, options [][]pla
 			if s := p.m.speed(e.nodeID, ranks[0].demand); s > 0 && homeSpeed > 0 {
 				n.SpeedRatio = s / homeSpeed
 			}
-			n.finish, n.known = expectedEnd(p.m.stamp, start, transfer, c.endsIn, n.SpeedRatio), true
+			n.start, n.finish, n.known = start, expectedEnd(p.m.stamp, start, transfer, c.endsIn, n.SpeedRatio), true
 			n.Start, n.Finish = instantString(start), instantString(n.finish)
 		}
 		est.Nodes = append(est.Nodes, n)
@@ -321,6 +323,9 @@ func bestMove(nodes []nodeEstimate, home string, now time.Time) (string, bool) {
 		if !best.finish.Add(margin).Before(at.finish) {
 			return "", false
 		}
+	}
+	if at != nil && !at.known && best.start.After(now.Add(moveFromUnknownWithin)) {
+		return "", false
 	}
 	return best.Node, true
 }

@@ -34,7 +34,7 @@ func (p *planner) planInputsNode(c *planCandidate, ranks []planRank) (planPlacem
 	hereSpeed := p.m.speed(here, ranks[0].demand)
 	for _, e := range p.slotsFor(string(free), false) {
 		transfer, ok := p.inputsTransfer(c.inputCosts, e.nodeID)
-		if !ok {
+		if !ok || !inputsFit(c, e.nodeID) {
 			continue
 		}
 		start, known, possible := p.expectedStart(c, ranks, e)
@@ -94,6 +94,20 @@ func (p *planner) holdForInputs(c *planCandidate, ranks []planRank, node string,
 		}
 		return
 	}
+}
+
+func inputsFit(c *planCandidate, node string) bool {
+	var need int64
+	for _, in := range c.inputCosts {
+		if !in.Nodes[node] {
+			need += in.Bring
+		}
+	}
+	if need == 0 || c.inputRooms == nil {
+		return true
+	}
+	room, ok := c.inputRooms[node]
+	return ok && room.Holds(need)
 }
 
 func (p *planner) inputsTransfer(costs []data.InputCost, node string) (time.Duration, bool) {

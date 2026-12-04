@@ -304,6 +304,13 @@ func (s *Server) agentOps() []agentOp {
 			func(ctx context.Context, b agentops.RecordFetchRequest) (agentops.OK, error) {
 				return recorded(s.Store.RecordFetch(ctx, b.Made))
 			}),
+		handle(s, agentops.RefuseFetch,
+			func(ctx context.Context, b agentops.RefuseFetchRequest) (string, error) {
+				return s.Store.ExecutorNode(ctx, b.Refused.ExecutorID)
+			},
+			func(ctx context.Context, b agentops.RefuseFetchRequest) (agentops.OK, error) {
+				return recorded(s.Store.RefuseFetch(ctx, b.Refused))
+			}),
 		handle(s, agentops.DeletionsToMake, byExecutor,
 			func(ctx context.Context, b agentops.ExecutorRequest) (agentops.DeletionsAnswer, error) {
 				deletions, err := s.Store.DeletionsToMake(ctx, b.ExecutorID)

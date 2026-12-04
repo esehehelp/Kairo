@@ -263,7 +263,7 @@ func orderFetchTx(ctx context.Context, tx *sql.Tx, declared []machine.Store, obj
 	if err != nil || there {
 		return false, err
 	}
-	s, executorID, ok, err := placementStoreWithRoomTx(ctx, tx, declared, nodeID, objectID)
+	s, executorID, _, ok, err := fetchStoreTx(ctx, tx, declared, nodeID, objectID)
 	if err != nil || !ok {
 		return false, err
 	}

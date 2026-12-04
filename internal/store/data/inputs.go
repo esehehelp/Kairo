@@ -350,6 +350,7 @@ func InputsNodesTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store
 type InputCost struct {
 	Nodes   map[string]bool
 	Bytes   int64
+	Bring   int64
 	Movable bool
 }
 
@@ -372,11 +373,15 @@ func InputCostsTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store,
 			c.Nodes[p.node] = true
 		}
 		if src.objectID != "" {
-			var bytes sql.NullInt64
-			if err := q.QueryRowContext(ctx, `SELECT COALESCE(content_bytes,pack_bytes) FROM data_objects WHERE id=$1`, src.objectID).Scan(&bytes); err != nil {
+			var content, pack sql.NullInt64
+			if err := q.QueryRowContext(ctx, `SELECT content_bytes,pack_bytes FROM data_objects WHERE id=$1`, src.objectID).Scan(&content, &pack); err != nil {
 				return nil, false, err
 			}
-			c.Bytes = bytes.Int64
+			c.Bytes = content.Int64
+			if !content.Valid {
+				c.Bytes = pack.Int64
+			}
+			c.Bring = bringBytes(content, pack)
 		}
 		out = append(out, c)
 	}
@@ -401,7 +406,7 @@ func InputsWaitTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store,
 		case node == "" && len(src.Places) == 0:
 			missing = append(missing, in.Name+" (on no node: name one in its executor selector)")
 		case node != "" && !src.On(node) && src.temporal && src.objectID != "":
-			if why, brought, err := transferWaitTx(ctx, q, src.objectID, node); err != nil {
+			if why, brought, err := transferWaitTx(ctx, q, declared, src.objectID, node); err != nil {
 				return "", err
 			} else if brought {
 				if problem, err := packProblemTx(ctx, q, src.objectID); err != nil {
