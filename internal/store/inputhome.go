@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"sort"
+	"strings"
 	"time"
 
 	"kairo/internal/store/data"
@@ -32,7 +34,8 @@ func (p *planner) planInputsNode(c *planCandidate, ranks []planRank) (planPlacem
 	}
 	est := inputsReplan{From: here, RemainingSeconds: c.endsIn.Seconds()}
 	hereSpeed := p.m.speed(here, ranks[0].demand)
-	for _, e := range p.slotsFor(string(free), false) {
+	slots := p.slotsFor(string(free), false)
+	for _, e := range slots {
 		transfer, ok := p.inputsTransfer(c.inputCosts, e.nodeID)
 		if !ok || !inputsFit(c, e.nodeID) {
 			continue
@@ -50,6 +53,11 @@ func (p *planner) planInputsNode(c *planCandidate, ranks []planRank) (planPlacem
 			n.Start, n.Finish = instantString(start), instantString(n.finish)
 		}
 		est.Nodes = append(est.Nodes, n)
+	}
+	if len(est.Nodes) == 0 {
+		if w, never := p.neverHeld(ranks[0].demand, slots); never {
+			return planPlacement{wait: w}, true
+		}
 	}
 	to, ok := inputsMove(est.Nodes, here, p.m.stamp, c.replannedAt)
 	if !ok {
@@ -171,4 +179,48 @@ func replanInputsNodeTx(ctx context.Context, tx *sql.Tx, c *planCandidate, r *in
 	}
 	c.selectorJSON = r.selector
 	return true, appendCoordinationEventTx(ctx, tx, "execution_replanned", &c.execution.ProjectScopeID, "execution", c.execution.ID, nil, r)
+}
+
+func (p *planner) neverHeld(demand planDemand, slots []planExecutor) (planWait, bool) {
+	seen := map[string]bool{}
+	var shorts []string
+	var first planFit
+	for _, e := range slots {
+		if seen[e.nodeID] {
+			continue
+		}
+		seen[e.nodeID] = true
+		f := p.m.fit(e.nodeID, demand, newOverlay(), allFreed)
+		if f.ok || f.reason != "insufficient_gpu" && f.reason != "insufficient_cpu" {
+			return planWait{}, false
+		}
+		if first.reason == "" {
+			first = f
+		}
+		shorts = append(shorts, f.message)
+	}
+	if len(shorts) == 0 {
+		return planWait{}, false
+	}
+	message := "no node can ever hold it, even with all its work gone: " + strings.Join(shorts, "; ")
+	if first.reason == "insufficient_gpu" {
+		var largest int64
+		var on []string
+		for node := range seen {
+			for _, g := range p.m.gpus[node] {
+				switch {
+				case !g.total.Valid:
+				case g.total.Int64 > largest:
+					largest, on = g.total.Int64, []string{node}
+				case g.total.Int64 == largest:
+					on = append(on, node)
+				}
+			}
+		}
+		if largest > 0 {
+			sort.Strings(on)
+			message += fmt.Sprintf("; the largest GPU is %s (%s)", formatBytes(largest), strings.Join(unique(on), ", "))
+		}
+	}
+	return planWait{reason: first.reason, node: first.node, message: message}, true
 }

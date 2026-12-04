@@ -81,16 +81,11 @@ func pinInputNodeTx(ctx context.Context, q queryer, project string, spec *Execut
 	if err != nil {
 		return err
 	}
-	node := best[0]
-	if len(matching) > 0 {
-		node = matching[0]
-		for _, n := range best {
-			if match[n] {
-				node = n
-				break
-			}
-		}
+	may, err := nodesThatMayHoldTx(ctx, q, spec)
+	if err != nil {
+		return err
 	}
+	node := pinChoice(best, matching, match, may)
 	selector["node"] = node
 	body, err := json.Marshal(selector)
 	if err != nil {
@@ -239,4 +234,94 @@ func (dataCallbacks) RerunTask(ctx context.Context, tx *sql.Tx, taskScopeID, req
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE orchestration_task_reruns SET node_id=$1 WHERE task_scope_id=$2 AND execution_ordinal=$3`, node, taskScopeID, ordinal)
 	return ordinal, err
+}
+
+func pinChoice(best, matching []string, match, may map[string]bool) string {
+	can := func(n string) bool {
+		v, known := may[n]
+		return !known || v
+	}
+	if len(matching) == 0 {
+		for _, n := range best {
+			if can(n) {
+				return n
+			}
+		}
+		return best[0]
+	}
+	for _, n := range best {
+		if match[n] && can(n) {
+			return n
+		}
+	}
+	for _, n := range matching {
+		if can(n) {
+			return n
+		}
+	}
+	for _, n := range best {
+		if match[n] {
+			return n
+		}
+	}
+	return matching[0]
+}
+
+func nodesThatMayHoldTx(ctx context.Context, q queryer, spec *ExecutionSpec) (map[string]bool, error) {
+	type gpu struct {
+		device string
+		total  sql.NullInt64
+	}
+	gpus := map[string][]gpu{}
+	cpus := map[string]sql.NullInt64{}
+	err := eachRow(ctx, q, `SELECT ri.node_id,ri.kind,ri.stable_identity,o.total_bytes FROM resource_instances ri
+		LEFT JOIN resource_observations o ON o.id=(SELECT id FROM resource_observations WHERE resource_id=ri.id ORDER BY id DESC LIMIT 1)
+		WHERE ri.admin_state='enabled' AND (ri.kind='cpu' OR ri.kind='gpu' AND `+declaredGPUFilter+`) ORDER BY ri.node_id,ri.id`, nil, func(rows *sql.Rows) error {
+		var node, kind, identity string
+		var total sql.NullInt64
+		if err := rows.Scan(&node, &kind, &identity, &total); err != nil {
+			return err
+		}
+		if kind == "gpu" {
+			gpus[node] = append(gpus[node], gpu{identity, total})
+		} else if _, seen := cpus[node]; !seen {
+			cpus[node] = total
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	nodes := map[string]bool{}
+	for n := range gpus {
+		nodes[n] = true
+	}
+	for n := range cpus {
+		nodes[n] = true
+	}
+	cpu := spec.Capacity.CPUMillis
+	if spec.Capacity.CPUMillisMin > 0 {
+		cpu = spec.Capacity.CPUMillisMin
+	}
+	may := map[string]bool{}
+	for n := range nodes {
+		ok := true
+		if total, seen := cpus[n]; seen && total.Valid && cpu > total.Int64 {
+			ok = false
+		}
+		for _, r := range spec.Exclusive {
+			if r.Kind != "gpu" || r.Count <= 0 {
+				continue
+			}
+			usable := 0
+			for _, g := range gpus[n] {
+				if (r.Device == "" || g.device == r.Device) && (!g.total.Valid || g.total.Int64 >= r.MinTotalMemoryBytes) {
+					usable++
+				}
+			}
+			ok = ok && usable >= r.Count
+		}
+		may[n] = ok
+	}
+	return may, nil
 }

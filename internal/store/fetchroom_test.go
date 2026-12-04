@@ -177,3 +177,86 @@ func TestAnInputsNodeThatCanNeverHoldTheWorkIsLeft(t *testing.T) {
 		}
 	}
 }
+
+func TestARequestNoNodeCanEverHoldSaysSo(t *testing.T) {
+	c := newPlanCluster(t)
+	c.node("a", 1, 16000, 64, 500)
+	c.node("b", 2, 16000, 64, 500)
+	c.observe("gpu-GPU-b-1", 12*gib, 12*gib)
+	waitFor := func(spec ExecutionSpec) AdmissionWait {
+		t.Helper()
+		id := c.submit(spec).ID
+		for _, e := range []string{"exec-a", "exec-b"} {
+			if r := c.reserve(e); r != nil {
+				t.Fatalf("%s reserved on %s", r.Execution.ClientRequestID, e)
+			}
+		}
+		return c.wait(id)
+	}
+	big := planSpec("big", "p1", 1, 1000, 1)
+	big.Exclusive[0].MinTotalMemoryBytes = 30 * gib
+	w := waitFor(big)
+	for _, want := range []string{"no node can ever hold it, even with all its work gone", "a: 1 GPU(s) of >= 30.0 GiB needed, 0 usable", "b: 1 GPU(s) of >= 30.0 GiB needed, 0 usable", "the largest GPU is 24.0 GiB (a, b)"} {
+		if w.Reason != "insufficient_gpu" || !strings.Contains(w.Message, want) {
+			t.Fatalf("wait %+v lacks %q", w, want)
+		}
+	}
+	pair := planSpec("pair", "p1", 2, 1000, 1)
+	pair.Exclusive[0].MinTotalMemoryBytes = 20 * gib
+	if w := waitFor(pair); w.Reason != "insufficient_gpu" || !strings.Contains(w.Message, "no node can ever hold it") || !strings.Contains(w.Message, "b: 2 GPU(s) of >= 20.0 GiB needed, 1 usable") {
+		t.Fatalf("two GPUs of 20 GiB: %+v", w)
+	}
+	cpu := planSpec("cpu", "p1", 0, 64000, 1)
+	if w := waitFor(cpu); w.Reason != "insufficient_cpu" || !strings.Contains(w.Message, "no node can ever hold it") {
+		t.Fatalf("cpu wait %+v", w)
+	}
+	pinned := planSpec("pinned", "p1", 1, 1000, 1)
+	pinned.Exclusive[0].MinTotalMemoryBytes = 30 * gib
+	pinned.ExecutorSelector = json.RawMessage(`{"labels":{"pool":"all"},"node":"a"}`)
+	if w := waitFor(pinned); strings.Contains(w.Message, "no node can") || !strings.Contains(w.Message, "a: 1 GPU(s) of >= 30.0 GiB needed") {
+		t.Fatalf("a request pinned to a node: %+v", w)
+	}
+	may, err := nodesThatMayHoldTx(c.ctx, c.store.db, &big)
+	if err != nil || may["a"] || may["b"] {
+		t.Fatalf("may hold a 30 GiB GPU request: %v %v", may, err)
+	}
+	mid := planSpec("mid", "p1", 1, 1000, 1)
+	mid.Exclusive[0].MinTotalMemoryBytes = 20 * gib
+	if may, err = nodesThatMayHoldTx(c.ctx, c.store.db, &mid); err != nil || !may["a"] || !may["b"] {
+		t.Fatalf("may hold a 20 GiB GPU request: %v %v", may, err)
+	}
+	two := planSpec("two", "p1", 2, 1000, 1)
+	two.Exclusive[0].MinTotalMemoryBytes = 20 * gib
+	if may, err = nodesThatMayHoldTx(c.ctx, c.store.db, &two); err != nil || may["a"] || may["b"] {
+		t.Fatalf("may hold two 20 GiB GPUs: %v %v", may, err)
+	}
+	if may, err = nodesThatMayHoldTx(c.ctx, c.store.db, &cpu); err != nil || may["a"] || may["b"] {
+		t.Fatalf("may hold 64 CPUs: %v %v", may, err)
+	}
+}
+
+func TestAnExecutionIsPinnedToAnInputsNodeThatCanHoldIt(t *testing.T) {
+	yes := map[string]bool{"a": true, "b": true, "c": true}
+	for _, c := range []struct {
+		name           string
+		best, matching []string
+		may            map[string]bool
+		want           string
+	}{
+		{"the first inputs' node", []string{"a", "b"}, []string{"a", "b", "c"}, map[string]bool{"a": true, "b": true}, "a"},
+		{"the first inputs' node that can", []string{"a", "b"}, []string{"a", "b", "c"}, map[string]bool{"a": false, "b": true}, "b"},
+		{"no inputs' node can: the first that can", []string{"a"}, []string{"a", "b", "c"}, map[string]bool{"a": false, "b": false, "c": true}, "c"},
+		{"none can: the inputs' node", []string{"b"}, []string{"a", "b"}, map[string]bool{"a": false, "b": false}, "b"},
+		{"an inputs' node the selector leaves out", []string{"x", "b"}, []string{"a", "b"}, yes, "b"},
+		{"unknown nodes may", []string{"a"}, []string{"a"}, nil, "a"},
+		{"no executor matches", []string{"a", "b"}, nil, map[string]bool{"a": false}, "b"},
+	} {
+		match := map[string]bool{}
+		for _, n := range c.matching {
+			match[n] = true
+		}
+		if got := pinChoice(c.best, c.matching, match, c.may); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}

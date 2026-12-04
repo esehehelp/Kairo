@@ -1351,6 +1351,11 @@ func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 			return planPlacement{wait: planWait{reason: "fabric_partitioned", message: "the nodes that could hold its members do not all reach each other on the fabric now (no fresh handshake both ways)"}}, time.Time{}
 		}
 	}
+	if !transient && len(ranks) == 1 && selectors.Node(c.selectorJSON) == "" {
+		if w, never := p.neverHeld(ranks[0].demand, options[0]); never {
+			return planPlacement{wait: w}, time.Time{}
+		}
+	}
 	if !transient {
 		f := p.m.fit(options[0][0].nodeID, ranks[0].demand, ov, noneFreed)
 		if f.ok || f.reason == "held_for_earlier" || f.reason == "gpu_leased" {
