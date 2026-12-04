@@ -15,8 +15,6 @@ import (
 	"kairo/internal/store"
 )
 
-// dataImport: kairo data import --project P --node N [--name NAME]
-// [--delete-source] [--json] PATH...
 func dataImport(args []string) error {
 	fs := newFlags("data import")
 	api := apiFlag(fs)
@@ -78,7 +76,6 @@ func dataImport(args []string) error {
 	return nil
 }
 
-// dataCancel: kairo data cancel OBJECT...: abandon imports not packed yet.
 func dataCancel(args []string) error {
 	fs := newFlags("data cancel")
 	api := apiFlag(fs)
@@ -102,7 +99,6 @@ func dataCancel(args []string) error {
 	return nil
 }
 
-// dataRelease: kairo data release [--all] [--confirm] [--json] [OBJECT...].
 func dataRelease(args []string) error {
 	fs := newFlags("data release")
 	api := apiFlag(fs)
@@ -170,8 +166,6 @@ func dataRelease(args []string) error {
 	return nil
 }
 
-// dataDrop: kairo data drop --project P [--match NAME_PREFIX] [--task-match
-// TASK_PREFIX] [--reason TEXT] [--confirm] [--json] [OBJECT|NAME...].
 func dataDrop(args []string) error {
 	fs := newFlags("data drop")
 	api := apiFlag(fs)
@@ -244,7 +238,6 @@ func dataDrop(args []string) error {
 	return nil
 }
 
-// dataList lists data objects, optionally narrowed to a task or execution's outputs.
 func dataList(args []string) error {
 	fs := newFlags("data list")
 	api := apiFlag(fs)
@@ -299,8 +292,6 @@ func dataList(args []string) error {
 	return nil
 }
 
-// formatDataObjects is one line an object: what it was made from, its pack,
-// its verified copies and what became of its source.
 func formatDataObjects(objects []store.DataObject) string {
 	if len(objects) == 0 {
 		return "no data objects\n"
@@ -338,7 +329,6 @@ func formatDataObjects(objects []store.DataObject) string {
 	return b.String()
 }
 
-// valueOr is *p, or "" for nil.
 func valueOr(p *string) string {
 	if p == nil {
 		return ""
@@ -346,7 +336,6 @@ func valueOr(p *string) string {
 	return *p
 }
 
-// dataFetch orders objects brought to a node and can wait for their paths.
 func dataFetch(args []string) error {
 	fs := newFlags("data fetch")
 	api := apiFlag(fs)
@@ -452,9 +441,6 @@ func waitForFetches(client *apiClient, node string, timeout time.Duration, pendi
 	return nil
 }
 
-// msysRewritten reports whether p is a POSIX path (/srv/x) that Git Bash
-// (MSYS) turned into a path under its own install directory
-// (C:/Program Files/Git/srv/x) before the CLI saw it.
 func msysRewritten(p string) bool {
 	if os.Getenv("MSYSTEM") == "" {
 		return false

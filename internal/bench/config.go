@@ -12,39 +12,32 @@ import (
 	"time"
 )
 
-// Config is one run: a workload and its parameters. Defaults gives a
-// workload's defaults; RegisterFlags exposes the parameters it takes.
 type Config struct {
 	Workload string
-	Seconds  float64 // run length; 0 runs until the context ends
-	Interval float64 // seconds between interval records
+	Seconds  float64
+	Interval float64
 
-	Threads int   // cpu-compute, cpu-stream; 0 = every logical CPU
-	CPU     int   // cpu-single: the logical CPU to pin to
-	Bytes   int64 // cpu-stream: bytes per array
+	Threads int
+	CPU     int
+	Bytes   int64
 
-	Path          string // storage: directory on the filesystem under test
-	Mode          string // storage: read|write
-	QD            int    // storage: requests in flight
-	FileSize      int64  // storage: test file size
-	KeepFree      int64  // storage: free space the run must leave
-	MaxWriteBytes int64  // storage: bytes the whole run may write
-	Seed          uint64 // disk-rand offsets
+	Path          string
+	Mode          string
+	QD            int
+	FileSize      int64
+	KeepFree      int64
+	MaxWriteBytes int64
+	Seed          uint64
 
-	Peer    string // network: host:port of kairo bench serve
-	Streams int    // net-bandwidth: connections
-	// network through an agent's transfer endpoint (instead of Peer): its
-	// address (pack_addr), the bench run it is for, the CA its certificate
-	// chains to; the token is in TokenEnv
+	Peer                      string
+	Streams                   int
 	PackPeer, PackRun, PackCA string
-	Dir                       string // net-bandwidth: send|recv
+	Dir                       string
 
-	// Tests replace the system probes.
 	freeSpace    func(dir string) (int64, error)
 	availableRAM func() (int64, error)
 }
 
-// Workload is a workload kairo bench run runs.
 type Workload struct {
 	Name    string
 	Summary string
@@ -80,7 +73,6 @@ var workloads = []Workload{
 		[]string{"peer", "pack-peer", "pack-run", "pack-ca", "streams", "dir"}, func(c *Config) { c.Dir = "send" }},
 }
 
-// Workloads lists the workloads of kairo bench run.
 func Workloads() []Workload { return workloads }
 
 func findWorkload(name string) *Workload {
@@ -92,7 +84,6 @@ func findWorkload(name string) *Workload {
 	return nil
 }
 
-// Defaults is the configuration of workload name with every default set.
 func Defaults(name string) (Config, error) {
 	w := findWorkload(name)
 	if w == nil {
@@ -107,8 +98,6 @@ func Defaults(name string) (Config, error) {
 	return c, nil
 }
 
-// RegisterFlags adds the common flags and those of c's workload to fs, with
-// c's values as defaults; parsing fs sets c.
 func (c *Config) RegisterFlags(fs *flag.FlagSet) {
 	fs.Float64Var(&c.Seconds, "seconds", c.Seconds, "run length in seconds; 0 runs until SIGTERM or Ctrl-C")
 	fs.Float64Var(&c.Interval, "interval", c.Interval, "seconds between interval records (at least 0.05)")
@@ -154,8 +143,6 @@ func (c *Config) RegisterFlags(fs *flag.FlagSet) {
 	}
 }
 
-// Validate checks what can be checked without touching the machine; the
-// checks against free space and memory come when the run starts.
 func (c *Config) Validate() error {
 	w := findWorkload(c.Workload)
 	if w == nil {
@@ -235,7 +222,6 @@ func (c *Config) validateStorage() error {
 	return nil
 }
 
-// blockSize is the request size of a storage workload.
 func (c *Config) blockSize() int64 {
 	switch c.Workload {
 	case "disk-rand", "disk-fsync":
@@ -247,7 +233,6 @@ func (c *Config) blockSize() int64 {
 func (c *Config) duration() time.Duration { return time.Duration(c.Seconds * float64(time.Second)) }
 func (c *Config) interval() time.Duration { return time.Duration(c.Interval * float64(time.Second)) }
 
-// threads is --threads with 0 resolved to every logical CPU.
 func (c *Config) threads() int {
 	if c.Threads == 0 {
 		return runtime.NumCPU()
@@ -255,8 +240,6 @@ func (c *Config) threads() int {
 	return c.Threads
 }
 
-// byteSize is a flag of a byte count: an integer with an optional binary
-// suffix (K, KiB, M, MiB, G, GiB, T, TiB) or decimal one (KB, MB, GB, TB).
 type byteSize int64
 
 func (b *byteSize) String() string {
@@ -300,7 +283,6 @@ func parseBytes(s string) (int64, error) {
 	return n * scale, nil
 }
 
-// formatBytes is n with the largest binary suffix that divides it.
 func formatBytes(n int64) string {
 	for _, x := range []struct {
 		suffix string

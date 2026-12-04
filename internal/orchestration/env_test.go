@@ -5,7 +5,6 @@ import (
 	"testing"
 )
 
-// gangDigestManifest is a gang task without env.
 const gangDigestManifest = `schema_version = 1
 [project]
 name = "gangs"
@@ -30,10 +29,6 @@ cwd = "/srv/work"
 executor = { labels = { environment = "linux" } }
 `
 
-// The digests were computed before env existed (and again once priority was
-// no longer read, issue #57: a task declared before is the same once read as
-// now, store.sameAsReadNow): a spec without env must keep them, or every
-// applied project would conflict with its own declaration.
 func TestSpecWithoutEnvKeepsItsDigests(t *testing.T) {
 	for _, c := range []struct {
 		source, spec string

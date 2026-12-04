@@ -1,5 +1,3 @@
-"""Idempotent checkpoints for at-least-once suspend commands."""
-
 from __future__ import annotations
 
 import hashlib
@@ -14,23 +12,6 @@ from .runtime import SuspendResult, normalize_suspend_result
 
 
 class CommandJournal:
-    """Remember the checkpoint published for each command id.
-
-    Kairo may deliver the same suspend again (a lost acknowledgement, a
-    restarted daemon). A checkpoint callback that looks the command up first
-    publishes the same continuation instead of writing a second checkpoint::
-
-        journal = CommandJournal(run_dir / "kairo-commands")
-
-        def checkpoint(command):
-            if (done := journal.result(command.command_id)) is not None:
-                return done
-            path = save_checkpoint(...)
-            return journal.record(command.command_id, SuspendResult(str(path)))
-
-    Each record is one small JSON file, written atomically and fsynced, so a
-    crash leaves either the whole record or none.
-    """
 
     def __init__(self, directory: str | Path) -> None:
         self.directory = Path(directory)
@@ -40,7 +21,6 @@ class CommandJournal:
         return self.directory / f"{digest}.json"
 
     def result(self, command_id: str) -> SuspendResult | None:
-        """The result recorded for ``command_id``, or ``None``."""
         path = self._path(command_id)
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
@@ -56,7 +36,6 @@ class CommandJournal:
     def record(
         self, command_id: str, result: SuspendResult | str | Path
     ) -> SuspendResult:
-        """Durably record ``result`` for ``command_id`` and return it normalized."""
         normalized = normalize_suspend_result(result)
         if not normalized.continuation_ref:
             raise NoContinuationError("a journaled checkpoint needs a continuation_ref")

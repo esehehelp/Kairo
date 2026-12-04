@@ -1,18 +1,9 @@
-//! Process identity strings: what the daemon compares, byte for byte, with
-//! what it reads itself to tell a live registered process from a reused PID.
-
 use std::io;
 
-/// The identity of process `pid`: `proc:PID:starttime:T`, from
-/// `/proc/PID/stat` (an attempt runs in a Linux container; elsewhere it is
-/// an error).
 pub fn process_identity(pid: u32) -> io::Result<String> {
     identity_from_stat(pid, &std::fs::read_to_string(format!("/proc/{pid}/stat"))?)
 }
 
-/// `proc:PID:starttime:T` from the text of `/proc/PID/stat`: T is field 22,
-/// index 19 of the whitespace-split text after the last `)` (the command
-/// name may hold spaces and parentheses), and must be a positive integer.
 pub fn identity_from_stat(pid: u32, stat: &str) -> io::Result<String> {
     let invalid = |why: &str| io::Error::new(io::ErrorKind::InvalidData, format!("/proc/{pid}/stat: {why}"));
     let after = stat.rfind(')').map(|i| &stat[i + 1..]).ok_or_else(|| invalid("no command name terminator"))?;

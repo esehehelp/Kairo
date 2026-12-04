@@ -8,8 +8,6 @@ import (
 	"kairo/internal/store"
 )
 
-// The daemon serves every agent operation declared in agentops, each once,
-// and none that is not declared there.
 func TestEveryAgentOperationIsServed(t *testing.T) {
 	s := &Server{}
 	served := map[string]bool{}
@@ -37,10 +35,6 @@ func TestEveryAgentOperationIsServed(t *testing.T) {
 	}
 }
 
-// The requests are the wire format between an agent and a daemon of other
-// versions: an optional field is left out when unset, as agents sent it
-// before the operations were declared, and an observe-only poll answers an
-// empty list, not null.
 func TestAgentRequestsKeepTheirWireFormat(t *testing.T) {
 	for _, c := range []struct {
 		value any

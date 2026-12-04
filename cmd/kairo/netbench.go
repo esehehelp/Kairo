@@ -14,16 +14,8 @@ import (
 	"kairo/internal/store"
 )
 
-// netBenchPoll is how often an agent asks for the network benches it is to
-// measure.
 const netBenchPoll = 15 * time.Second
 
-// runNetBenches measures the network benches this node's agent is asked to
-// (store.NetBenches), each with a driver of its own as a bench task's runs
-// (hwbench.Driver): the workloads run as this binary, against the transfer
-// endpoint of the node measured, with the run's token; the results go
-// through the agent API. A run whose driver ended is asked for again while
-// it is live (the daemon fails it after its deadline).
 func runNetBenches(ctx context.Context, client *agentclient.Client, nodeID, caFile string, logger *slog.Logger) {
 	self, err := os.Executable()
 	if err != nil {
@@ -71,9 +63,6 @@ func runNetBenches(ctx context.Context, client *agentclient.Client, nodeID, caFi
 	}
 }
 
-// netBenchDaemon is hwbench.Daemon for a network bench's agent: the agent
-// API's network bench calls. A network bench sets no device and takes no
-// commands.
 type netBenchDaemon struct {
 	client    *agentclient.Client
 	node, run string

@@ -12,17 +12,12 @@ import (
 	"kairo/internal/store/data"
 )
 
-// retireFixture: a direct execution's run whose output directory on
-// d-scratch was packed as obj_out by "executor" and copied to e-durable,
-// not yet verified.
 func retireFixture(t *testing.T) (*Store, *Launch, string) {
 	t.Helper()
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
 	addTestDisk(t, store, "node", "D:")
 	ctx := context.Background()
-	// "executor" packs on d-scratch; durable-exec, which also serves both
-	// stores, copies
 	if err := store.UpsertExecutor(ctx, Executor{ID: "durable-exec", NodeID: "node", Kind: "windows", Attributes: json.RawMessage(`{"environment":"windows"}`), Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -71,10 +66,6 @@ func verifyCopy(t *testing.T, store *Store, objectID string) data.CopyOrder {
 	return c
 }
 
-// A source is deleted only once its copy is verified: claimed first (and
-// the declaration cannot then change under it), then deleted, which marks
-// the output directory deleted and asks for the node to be trimmed; a
-// deletion refused for safety keeps it.
 func TestASourceIsDeletedOnlyOnceItsCopyIsVerified(t *testing.T) {
 	store, launch, objectID := retireFixture(t)
 	ctx := context.Background()
@@ -104,8 +95,6 @@ func TestASourceIsDeletedOnlyOnceItsCopyIsVerified(t *testing.T) {
 	if err := settle(data.SourceDeleting, ""); err != nil {
 		t.Fatalf("claimed again: %v", err)
 	}
-	// while it is being deleted, a declaration under which the directory is
-	// no longer Kairo's is refused
 	moved := []machine.Store{
 		{ID: "d-scratch", Class: machine.StoreVolatile, Node: "node", Root: "D:/elsewhere", Filesystem: "D:"},
 		{ID: "e-durable", Class: machine.StoreDurable, Node: "node", Root: "E:/kairo", Filesystem: "D:"},
@@ -166,9 +155,6 @@ func TestADeletionRefusedForSafetyKeepsTheSource(t *testing.T) {
 	}
 }
 
-// Verified copies are read back once ScrubInterval has passed since they
-// were last read (or verified), oldest first, within a store's bytes a day;
-// one that does not read back as its pack is damaged and listed.
 func TestCopiesAreReadBackWithinTheDailyBudget(t *testing.T) {
 	store, _, objectID := retireFixture(t)
 	ctx := context.Background()
@@ -219,8 +205,6 @@ func TestCopiesAreReadBackWithinTheDailyBudget(t *testing.T) {
 	}
 }
 
-// A host's controller trims the containers of its host that had something
-// deleted since their last trim, at most hourly, and reports how it went.
 func TestDeletionsAreTrimmedByTheHostsController(t *testing.T) {
 	store, _, objectID := retireFixture(t)
 	ctx := context.Background()
@@ -260,7 +244,6 @@ func TestDeletionsAreTrimmedByTheHostsController(t *testing.T) {
 	if trims, err := store.TrimsToMake(ctx, "host-a-host"); err != nil || len(trims) != 0 {
 		t.Fatalf("trimmed again at once: %+v %v", trims, err)
 	}
-	// deleted again within the hour: trimmed once the hour has passed
 	if _, err := store.testExec(`UPDATE node_trims SET requested_at=$1`, time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano)); err != nil {
 		t.Fatal(err)
 	}

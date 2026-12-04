@@ -13,8 +13,6 @@ import (
 	"kairo/internal/machine"
 )
 
-// benchNode makes node's executor (exec-<node>) one that runs containers,
-// where benches run.
 func benchNode(t *testing.T, store *Store, node string) {
 	t.Helper()
 	if err := store.UpsertExecutor(context.Background(), Executor{ID: "exec-" + node, NodeID: node, Kind: "incus", Attributes: json.RawMessage(`{"site":"` + node + `","runtime":"incus"}`), Enabled: true}); err != nil {
@@ -22,7 +20,6 @@ func benchNode(t *testing.T, store *Store, node string) {
 	}
 }
 
-// cpuPoll: node's host provider reports its CPU (millis) and RAM.
 func cpuPoll(t *testing.T, store *Store, node string, millis int64) {
 	t.Helper()
 	ctx := context.Background()
@@ -43,8 +40,6 @@ func cpuPoll(t *testing.T, store *Store, node string, millis int64) {
 	}
 }
 
-// launchOn reserves, prepares and activates the next execution placed on
-// executor.
 func launchOn(t *testing.T, store *Store, executor string) *Launch {
 	t.Helper()
 	ctx := context.Background()
@@ -70,11 +65,10 @@ func TestGPUBenchIsAnExclusiveLowestPriorityExecutionOfItsOwnRun(t *testing.T) {
 	setupHost(t, store)
 	ctx := context.Background()
 	req := BenchRequest{HostID: "h", DeviceID: "GPU-S", Kinds: []string{"gemm", "pcie"}, Actor: "operator"}
-	// Neither node runs containers yet.
 	if _, err := store.CreateBenchRun(ctx, req); err == nil || !strings.Contains(err.Error(), "runs containers") {
 		t.Fatalf("no node running containers: %v", err)
 	}
-	benchNode(t, store, "a") // b runs no containers
+	benchNode(t, store, "a")
 	cpuPoll(t, store, "a", 8000)
 	cpuPoll(t, store, "b", 8000)
 	for _, c := range []struct {
@@ -113,7 +107,6 @@ func TestGPUBenchIsAnExclusiveLowestPriorityExecutionOfItsOwnRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The run is a task of project kairo, its first execution submitted.
 	project, err := store.GetProjectStatus(ctx, BenchProject)
 	if err != nil || len(project.Tasks) != 1 || project.Tasks[0].Name != plan.Run.ID || project.Tasks[0].Queue != BenchQueue || project.Tasks[0].State != "running" ||
 		len(project.Tasks[0].Executions) != 1 || project.Tasks[0].Executions[0].ExecutionID != plan.Run.ExecutionID || project.Tasks[0].Executions[0].Reason != "initial" {
@@ -122,7 +115,6 @@ func TestGPUBenchIsAnExclusiveLowestPriorityExecutionOfItsOwnRun(t *testing.T) {
 	if execution, err := store.GetExecution(ctx, plan.Run.ExecutionID); err != nil || !execution.Checkpointable || !execution.Preemptible || execution.Persistent {
 		t.Fatalf("bench execution: %+v %v", execution, err)
 	}
-	// Reconciling the task plans nothing more.
 	if err = store.ReconcileProjectTasks(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +124,6 @@ func TestGPUBenchIsAnExclusiveLowestPriorityExecutionOfItsOwnRun(t *testing.T) {
 	if _, err = store.CreateBenchRun(ctx, req); !errors.Is(err, ErrBenchConflict) {
 		t.Fatalf("a second bench of the device: %v", err)
 	}
-	// Only node a's executor may take it.
 	if reservation, err := store.ReserveNext(ctx, "exec-b"); err != nil || reservation != nil {
 		t.Fatalf("exec-b reserved %+v %v", reservation, err)
 	}
@@ -151,7 +142,6 @@ func TestGPUBenchIsAnExclusiveLowestPriorityExecutionOfItsOwnRun(t *testing.T) {
 	if err != nil || status.Programs.Kairo != "/kairo/bin/kairo" || status.Programs.GPU != "" || status.Capabilities == nil || len(status.OtherWork) != 0 || status.Effective != nil {
 		t.Fatalf("status: %+v %v", status, err)
 	}
-	// The bench sets its device under its lease; the controller applies it.
 	result, err := store.SetBenchSetting(ctx, launch.Attempt.ID, launch.Lease.ID, DeviceSettings{GraphicsClockMaxMHz: intp(1800)})
 	if err != nil || result.Effective == nil || result.Effective.Owner != (DeviceOwner{Kind: OwnerBench, Ref: launch.Lease.ID}) {
 		t.Fatalf("bench setting: %+v %v", result, err)
@@ -169,11 +159,10 @@ func TestGPUBenchIsAnExclusiveLowestPriorityExecutionOfItsOwnRun(t *testing.T) {
 	if err = store.AddBenchPoints(ctx, launch.Attempt.ID, []BenchPoint{point}); err != nil {
 		t.Fatal(err)
 	}
-	point.Valid = true // sent again: replaces
+	point.Valid = true
 	if err = store.AddBenchPoints(ctx, launch.Attempt.ID, []BenchPoint{point}); err != nil {
 		t.Fatal(err)
 	}
-	// A kind done is recorded as it is done; the finish adds the others.
 	if err = store.RecordBenchKind(ctx, launch.Attempt.ID, "gemm", BenchReference{Unit: "flop", WorkPerSecond: []float64{6.2e13, 6.2e13, 6.21e13}, Mean: 6.2e13, Valid: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -184,14 +173,12 @@ func TestGPUBenchIsAnExclusiveLowestPriorityExecutionOfItsOwnRun(t *testing.T) {
 	if err = store.FinishBenchRun(ctx, launch.Attempt.ID, launch.Lease.ID, BenchFinish{References: refs, Valid: false, Reason: "pcie-h2d: references disagree"}); err != nil {
 		t.Fatal(err)
 	}
-	// Some kinds valid: partially valid, their curves used.
 	run, err = store.GetBenchRun(ctx, plan.Run.ID)
 	if err != nil || run.State != BenchPartial || run.Valid == nil || *run.Valid || len(run.Points) != 1 || !run.Points[0].Valid || *run.IdleTemperatureC != 34 ||
 		*run.DriverVersion != "560.35" || run.Versions["gemm"].Program != "kairo-bench-gpu" || !run.References["gemm"].Valid || run.References["pcie-h2d"].Valid ||
 		run.Reason == nil || *run.Reason != "pcie-h2d: references disagree" {
 		t.Fatalf("finished run: %+v %v", run, err)
 	}
-	// Its setting went with the finish; the run takes nothing more.
 	if hardware, _ := store.ListHardware(ctx, "h"); hardware[0].Devices[0].Effective != nil || hardware[0].Devices[0].Bench == nil || hardware[0].Devices[0].Bench.ID != run.ID {
 		t.Fatalf("after finish: %+v", hardware[0].Devices[0])
 	}
@@ -206,7 +193,6 @@ func TestGPUBenchIsAnExclusiveLowestPriorityExecutionOfItsOwnRun(t *testing.T) {
 	if eventCount(t, store, "hardware_bench_invalid") != 0 {
 		t.Fatal("a partially valid run was announced invalid")
 	}
-	// Another attempt carries out no bench.
 	if _, _, err = store.BenchOfAttempt(ctx, "att_none"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("bench of another attempt: %v", err)
 	}
@@ -239,7 +225,6 @@ func TestBenchRefusesDevicesItMayNotChange(t *testing.T) {
 	if _, err := store.CreateBenchRun(ctx, BenchRequest{HostID: "h", DeviceID: "cpu"}); err == nil || !strings.Contains(err.Error(), "no controller") {
 		t.Fatalf("no controller: %v", err)
 	}
-	// A storage bench needs no controller: it measures the defaults.
 	if _, err := store.CreateBenchRun(ctx, BenchRequest{HostID: "h", DeviceID: "disk:/srv", DryRun: true}); err == nil || !strings.Contains(err.Error(), "filesystem /srv") {
 		t.Fatalf("unregistered filesystem: %v", err)
 	}
@@ -263,12 +248,10 @@ func TestCPUBenchHoldsTheWholeNodeCPU(t *testing.T) {
 		t.Fatalf("plan: %+v", plan)
 	}
 	launch := launchOn(t, store, "exec-a")
-	// What else runs on the host's nodes makes the bench's points invalid.
 	status, err := store.BenchStatusOf(ctx, launch.Attempt.ID, launch.Lease.ID)
 	if err != nil || len(status.OtherWork) != 0 {
 		t.Fatalf("status: %+v %v", status, err)
 	}
-	// While it holds a lease, the policy leaves the CPU alone.
 	devices, err := store.PolicyDevices(ctx, time.Minute)
 	if err != nil {
 		t.Fatal(err)
@@ -299,8 +282,6 @@ func TestReconcileBenchRunsFailsARunWhoseExecutionEnded(t *testing.T) {
 	if err = store.WithdrawExecution(ctx, plan.Run.ExecutionID); err != nil {
 		t.Fatal(err)
 	}
-	// Until its task is reconciled, the run's task goes on (as it does after
-	// a suspend, until the continuation).
 	if err = store.ReconcileBenchRuns(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +298,6 @@ func TestReconcileBenchRunsFailsARunWhoseExecutionEnded(t *testing.T) {
 	if err != nil || run.State != "failed" || run.Reason == nil || !strings.Contains(*run.Reason, "without its results") || eventCount(t, store, "hardware_bench_invalid") != 1 {
 		t.Fatalf("ended run: %+v %v", run, err)
 	}
-	// A new bench of the device may be asked for.
 	if _, err = store.CreateBenchRun(ctx, BenchRequest{HostID: "h", DeviceID: "GPU-S", Kinds: []string{"copy"}, DryRun: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +321,6 @@ func TestHostCPUPolicySettingBelongsToTheHostAndGoesWithItsPolicy(t *testing.T) 
 	if polled(t, store, "cpu").Settings.MaxFreqMHz == nil {
 		t.Fatal("the controller does not see the host's policy setting")
 	}
-	// max_slowdown 0: the policy leaves the hardware at its defaults.
 	host := testHost
 	host.MaxSlowdown = 0
 	apply, err := store.ApplyMachines(ctx, hostSpec(host), true)
@@ -372,12 +351,10 @@ func TestControllerSamplesGiveTheHostsCPUEnergy(t *testing.T) {
 	if skipped, err = store.RecordControllerSamples(ctx, "a", samples[:1]); err != nil || len(skipped) != 1 {
 		t.Fatalf("a node that controls no host: %v %v", skipped, err)
 	}
-	// [5 s, 25 s]: 5 s of the 50 W span, 10 s at 60 W, 5 s of the 70 W span.
 	e, err := store.HostCPUEnergy(ctx, "h", t0.Add(5*time.Second), t0.Add(25*time.Second))
 	if err != nil || e.Device != HostCPUDevice("h") || math.Abs(e.Joules-(5*50+10*60+5*70)) > 1e-6 || e.SecondsCovered != 20 {
 		t.Fatalf("energy: %+v %v", e, err)
 	}
-	// 30-70 s is a gap the samples do not vouch for (the 30 s one is valid until 50 s).
 	if e, err = store.HostCPUEnergy(ctx, "h", t0.Add(25*time.Second), t0.Add(70*time.Second)); err != nil || e.SecondsCovered != 5 {
 		t.Fatalf("energy over a gap: %+v %v", e, err)
 	}
@@ -391,7 +368,6 @@ func TestPolicyDevicesShowTheLeaseAndItsUsage(t *testing.T) {
 	setupHost(t, store)
 	ctx := context.Background()
 	launch := startShared(t, store, "train", "a")
-	// What the GPU was seen doing since the attempt began.
 	stamp := time.Now().UTC().Add(time.Second)
 	total, free, util, mem := int64(12<<30), int64(2<<30), 98.0, 41.0
 	for i := range 3 {
@@ -417,7 +393,6 @@ func TestPolicyDevicesShowTheLeaseAndItsUsage(t *testing.T) {
 		len(gpu.Usage.UtilGPUPct) != 3 || len(gpu.Usage.UtilMemPct) != 3 || gpu.Usage.UtilMemPct[0] != 41 {
 		t.Fatalf("gpu: %+v", gpu)
 	}
-	// A policy setting of the lease, its decision, and what it saved.
 	if _, err = store.SetDeviceSetting(ctx, "h", "GPU-S", DeviceOwner{Kind: OwnerPolicy, Ref: launch.Lease.ID}, DeviceSettings{GraphicsClockMaxMHz: intp(1800)}, "policy"); err != nil {
 		t.Fatal(err)
 	}
@@ -447,7 +422,6 @@ func TestStorageBenchNeedsNoControllerAndHoldsItsDisk(t *testing.T) {
 	ctx := context.Background()
 	benchNode(t, store, "a")
 	benchNode(t, store, "b")
-	// a's filesystem provider reports /srv.
 	if err := store.UpsertProvider(ctx, "a-fs", "a", "filesystem", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -457,7 +431,6 @@ func TestStorageBenchNeedsNoControllerAndHoldsItsDisk(t *testing.T) {
 		[]Observation{{ResourceID: "a-disk-srv", ObservedAt: stamp.Format(time.RFC3339Nano), ValidUntil: stamp.Add(time.Minute).Format(time.RFC3339Nano), TotalBytes: &total, FreeBytes: &free}}, nil); err != nil {
 		t.Fatal(err)
 	}
-	// Neither needs the controller: without one they are still planned.
 	host := testHost
 	host.Controller = ""
 	if _, err := store.ApplyMachines(ctx, hostSpec(host), false); err != nil {
@@ -473,10 +446,6 @@ func TestStorageBenchNeedsNoControllerAndHoldsItsDisk(t *testing.T) {
 	}
 }
 
-// A network bench runs between two agents, with no task: the measuring
-// node's agent finds it with the other node's transfer endpoint and a
-// token, which that endpoint's agent checks; the measuring agent reports it
-// as a driver does; one not finished by its deadline fails.
 func TestANetworkBenchRunsBetweenTwoAgents(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupHost(t, store)
@@ -540,12 +509,10 @@ func TestANetworkBenchRunsBetweenTwoAgents(t *testing.T) {
 	if err = store.AuthorizeBenchNet(ctx, "a", run, token); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("a finished run's token: %v", err)
 	}
-	// one its agent never finishes fails after its deadline
 	plan, err = store.CreateBenchRun(ctx, BenchRequest{HostID: "h", DeviceID: "net:b", Kinds: []string{"net-latency"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// one at a time on a node: they would share its link
 	if _, err = store.CreateBenchRun(ctx, BenchRequest{HostID: "h", DeviceID: "net:b", Kinds: []string{"net-latency"}, DryRun: true}); !errors.Is(err, ErrBenchConflict) {
 		t.Fatalf("a second network bench on the nodes: %v", err)
 	}
@@ -563,7 +530,6 @@ func TestANetworkBenchRunsBetweenTwoAgents(t *testing.T) {
 	if err != nil || len(runs) != 2 || !failed {
 		t.Fatalf("past its deadline: %+v %v", runs, err)
 	}
-	// its agent, late, does not bring it back
 	if err = store.NetBenchStart(ctx, "b", plan.Run.ID, BenchStart{DriverBuild: "late"}); !errors.Is(err, ErrBenchConflict) {
 		t.Fatalf("a late start: %v", err)
 	}

@@ -99,8 +99,6 @@ func TestObserveOnlyRecordsExternalActivityWithoutAllocating(t *testing.T) {
 	}
 }
 
-// A gang member is told its place: torch.distributed's names, torchrun's
-// (PET_*), Kairo's, and its address on the segment.
 func TestGangEnvTellsTheMemberItsPlace(t *testing.T) {
 	e := &Local{}
 	if env := e.gangEnv(nil); env != nil {
@@ -118,7 +116,6 @@ func TestGangEnvTellsTheMemberItsPlace(t *testing.T) {
 	}
 }
 
-// syncBuffer collects log lines written by the step watcher's goroutine.
 type syncBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -136,8 +133,6 @@ func (b *syncBuffer) String() string {
 	return b.buf.String()
 }
 
-// hangingProvider's observation does not return until release is closed, as
-// an observation that cannot be cancelled does not.
 type hangingProvider struct {
 	calls   atomic.Int32
 	release chan struct{}
@@ -152,8 +147,6 @@ func (p *hangingProvider) Observe(context.Context) (provider.Snapshot, error) {
 func (p *hangingProvider) Prepare(context.Context, store.ResourceInstance) error { return nil }
 func (p *hangingProvider) Release(context.Context, store.ResourceInstance) error { return nil }
 
-// openProviderStore returns a store with the node and provider that an
-// observation is recorded against.
 func openProviderStore(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -182,9 +175,6 @@ func waitFor(t *testing.T, what string, condition func() bool) {
 	}
 }
 
-// A provider observation that never returns fails within the call timeout and
-// the tick goes on; no second observation starts while the abandoned one is
-// outstanding.
 func TestHungProviderObservationFailsWithinItsTimeoutAndIsNotRepeated(t *testing.T) {
 	ctx := context.Background()
 	st := openProviderStore(t)
@@ -209,7 +199,6 @@ func TestHungProviderObservationFailsWithinItsTimeoutAndIsNotRepeated(t *testing
 	if err := executor.tick(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// Another executor of the daemon shares the provider and must wait too.
 	other := NewLocal("f", st, t.TempDir(), slog.New(slog.NewTextHandler(&logs, nil)))
 	other.ObserveOnly = true
 	other.ObservationInterval = time.Nanosecond
@@ -234,8 +223,6 @@ func TestHungProviderObservationFailsWithinItsTimeoutAndIsNotRepeated(t *testing
 	}
 }
 
-// slowProvider takes a while to observe and records how many observations ran
-// at once.
 type slowProvider struct {
 	running, most, calls atomic.Int32
 }
@@ -257,9 +244,6 @@ func (p *slowProvider) Observe(context.Context) (provider.Snapshot, error) {
 func (p *slowProvider) Prepare(context.Context, store.ResourceInstance) error { return nil }
 func (p *slowProvider) Release(context.Context, store.ResourceInstance) error { return nil }
 
-// The executors of a daemon share their providers and tick on the same
-// cadence: calls that overlap while running normally both succeed (only an
-// abandoned call holds off the next one).
 func TestOverlappingProviderCallsFromTwoExecutorsBothSucceed(t *testing.T) {
 	ctx := context.Background()
 	st := openProviderStore(t)
@@ -302,8 +286,6 @@ func (l *lockedWriter) Write(b []byte) (int, error) {
 	return l.w.Write(b)
 }
 
-// A step that runs past StallThreshold is reported while it runs, and its end
-// is reported once it finishes.
 func TestStalledStepIsReportedWhileItRunsAndResumedAfter(t *testing.T) {
 	ctx := t.Context()
 	st := openProviderStore(t)

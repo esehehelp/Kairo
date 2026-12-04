@@ -1,11 +1,4 @@
-//! Replays sdk/conformance/worker_scenarios.json against a fake daemon: the
-//! session registers and heartbeats once, the safe point sends exactly the
-//! scripted requests, and closing sends a final heartbeat unless the attempt
-//! was retired or fenced.
-// the session registers this process's identity, read from /proc: an
-// attempt runs in a Linux container
 #![cfg(target_os = "linux")]
-
 mod common;
 
 use std::time::Duration;
@@ -69,7 +62,6 @@ fn run(scenario: &Value) {
         timeout: Duration::from_secs(5),
         ..Options::default()
     });
-    // Registered and the first heartbeat just sent.
     daemon.wait_served(2);
 
     let mut calls = 0;
@@ -88,7 +80,6 @@ fn run(scenario: &Value) {
         (Some(class), Err(SafePointError::Kairo(e))) => assert_eq!(e.kind, kind(class), "{name}: {e}"),
         _ => panic!("{name}: expected {expect}, got {result:?}"),
     }
-    // The callback runs after the accepted and checkpointing acks.
     let handled = scenario["exchanges"].as_array().unwrap().len() >= 4;
     assert_eq!(calls, usize::from(handled), "{name}: callback calls");
 
@@ -99,7 +90,6 @@ fn run(scenario: &Value) {
     };
     assert_eq!(session.status(), status, "{name}");
 
-    // The poll is rate-limited (or the session is over): nothing more is sent.
     let again = session.safe_point(|_| -> Result<SuspendResult, String> { panic!("{name}: callback again") });
     match &again {
         Ok(false) => assert!(!terminal),

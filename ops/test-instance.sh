@@ -1,33 +1,4 @@
 #!/usr/bin/env bash
-# A test installation of Kairo beside the production one (issue #47: the WAN fabric is built on a branch and tried
-# here, never on production agents): its own container on a Proxmox host with PostgreSQL and the daemon, its own CA,
-# and later its own agents. Nothing of production is touched.
-#   bash ops/test-instance.sh create          make the container (DHCP), PostgreSQL, the database, the TLS and config
-#   bash ops/test-instance.sh deploy SHA      put the build of SHA (ops/build.sh) in it and (re)start the daemon
-#   bash ops/test-instance.sh env             print the environment the CLI talks to the test daemon with
-#   bash ops/test-instance.sh config          push <kairo config>/test/kairo.toml (edited by hand) and restart the daemon
-#   bash ops/test-instance.sh tls SHA         re-issue the daemon's certificate for its address and its fabric address
-#   bash ops/test-instance.sh agent NODE SHA  a test agent on NODE's host (a KAIRO_NODES node reached by ssh), beside
-#                                             its production agent: node NODE-t, service kairo-test-agent, /srv/kairo-test,
-#                                             transfer port 7485, containers kairo-t-*, CPU and RAM only (no GPU)
-#   bash ops/test-instance.sh winagent SHA    a test agent on this Windows machine, run in the foreground (start it in the
-#                                             background): node windows-t, not elevated, so its wslc containers (kairo-t-*)
-#                                             are in this user's wslc session, apart from production's; transfer port 7486,
-#                                             CPU and RAM only; on the fabric from its wslc VM, with no endpoints (the VM
-#                                             takes no connection from outside: it reaches out to its peers); C: is its
-#                                             disk, for the volatile store the test machines.toml declares under
-#                                             %LOCALAPPDATA%/kairo/test-agent/store
-# site.env (ops/site.sh) says where:
-#   KAIRO_TEST_PVE_HOST=root@HOST   the Proxmox host
-#   KAIRO_TEST_VMID=N               the container's id
-#   KAIRO_TEST_TEMPLATE=STORAGE:vztmpl/debian-13-standard_...tar.zst
-#   KAIRO_TEST_ROOTFS=STORAGE:GB    (default local-lvm:8)
-#   KAIRO_TEST_FABRIC_PREFIX=a.b.c.d/n  the test fabric's network (issue #47; none: no fabric)
-#   KAIRO_TEST_FABRIC_PORT=N            the test agents' WireGuard port (default 51821)
-#   KAIRO_TEST_VXLAN_PORT=N             the test fabric's VXLAN port (default 4790: a production fabric's is 4789)
-#   KAIRO_TEST_BRIDGE=BRIDGE        (default vmbr0)
-# What the CLI needs (CA, operator token) is kept in <kairo config>/test/; the CA's key stays there and never goes to
-# the container.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . ops/site.sh
@@ -35,11 +6,8 @@ cd "$(dirname "$0")/.."
 test_dir=$kairo_config/test
 mkdir -p "$test_dir"
 tpve() { ssh -n -o BatchMode=yes "$KAIRO_TEST_PVE_HOST" "$1"; }
-# inside CMD: CMD as root in the test container
 inside() { tpve "pct exec $KAIRO_TEST_VMID -- bash -c $(printf '%q' "$1")"; }
-# push LOCAL PATH: a file into the test container
 push() {
-  # through a directory of its own on the Proxmox host (a key passes this way)
   local d
   d=$(tpve "mktemp -d")
   scp -q -o BatchMode=yes "$1" "$KAIRO_TEST_PVE_HOST:$d/f"
@@ -47,7 +15,6 @@ push() {
 }
 address() { inside "hostname -I | awk '{print \$1}'"; }
 
-# fabric_address SHA NODE: NODE's fabric address as the test daemon has it ("" when none), asked with the build of SHA
 fabric_address() {
   [ -n "${KAIRO_TEST_FABRIC_PREFIX:-}" ] || return 0
   (
@@ -75,7 +42,6 @@ SCRIPT
 
 daemon_config() {
   cat <<CONFIG
-# Kairo's test installation (ops/test-instance.sh). Not production.
 database_url = "postgres://kairo@127.0.0.1:5432/kairo?sslmode=disable"
 database_password_file = "/srv/kairo/db-password"
 listen = "0.0.0.0:7474"
@@ -96,7 +62,6 @@ labels = { site = "test" }
 confine_from = "$(date -Iseconds)"
 CONFIG
   if [ -n "${KAIRO_TEST_FABRIC_PREFIX:-}" ]; then
-    # VXLAN off the port a production fabric uses (4789) on the same hosts
     printf '\n[fabric]\nprefix = "%s"\nvxlan_port = %s\n' "$KAIRO_TEST_FABRIC_PREFIX" "${KAIRO_TEST_VXLAN_PORT:-4790}"
   fi
 }
@@ -142,7 +107,6 @@ create)
   provision_script >"$test_dir/provision.sh"
   push "$test_dir/provision.sh" /root/provision.sh
   inside "bash /root/provision.sh && rm /root/provision.sh"
-  # the test CA and the daemon's certificate, for the address it got
   kairo tls init --dir "$test_dir/tls" --host "$ip"
   push "$test_dir/tls/ca.pem" /srv/kairo/tls/ca.pem
   push "$test_dir/tls/server.pem" /srv/kairo/tls/server.pem
@@ -176,11 +140,7 @@ agent)
   linux=$(build_of "$sha" linux)
   [ -f "$linux" ] || { echo "$linux is missing (bash ops/build.sh)" >&2; exit 1; }
   test_node=$node-t
-  # its node token, from the test daemon's database
-  # (a token it had before is revoked: the agent is given a new one)
   token=$(inside "cd /srv/kairo && umask 077 && { bin/kairo token revoke --config kairo.toml $test_node >/dev/null 2>&1 || true; } && bin/kairo token create --config kairo.toml --name $test_node --role node --node $test_node --out /tmp/node.token >/dev/null && cat /tmp/node.token && rm /tmp/node.token")
-  # its fabric address, once the test daemon gave it one (the agent's first start with a fabric), and the daemon's:
-  # the agent then talks to the daemon over the fabric, its LAN address for bootstrapping
   fabric_addr=$(fabric_address "$sha" "$test_node")
   daemon_fabric=$(fabric_address "$sha" kairo-test-daemon)
   server_url="https://$(cat "$test_dir/address"):7474"
@@ -189,8 +149,6 @@ agent)
     bootstrap_url=$server_url
     server_url="https://$daemon_fabric:7474"
   fi
-  # its transfer endpoint's certificate, from the test CA (issued aside: the daemon's stays), for its LAN address
-  # and its fabric address
   work=$(mktemp -d)
   cp "$test_dir/tls/ca.pem" "$test_dir/tls/ca-key.pem" "$work/"
   if [ -n "$fabric_addr" ]; then
@@ -199,7 +157,6 @@ agent)
     kairo tls issue --dir "$work" --host "$addr" >/dev/null
   fi
   cat >"$work/agent.toml" <<CONFIG
-# Kairo's test installation (ops/test-instance.sh): a test agent beside this host's production agent.
 server_url = "$server_url"
 token = "$token"
 ca_file = "/etc/kairo-test/ca.pem"
@@ -271,7 +228,6 @@ winagent)
   home=$(cygpath -u "$LOCALAPPDATA")/kairo/test-agent
   conf=$test_dir/$test_node
   mkdir -p "$home/bin" "$home/attempts" "$conf"
-  # the agent (and kairo-linux beside it: the wslc containers' init, and the fabric's work in the wslc VM)
   cp "$exe" "$home/bin/kairo.exe"
   cp "$linux" "$home/bin/kairo-linux"
   token=$(inside "cd /srv/kairo && umask 077 && { bin/kairo token revoke --config kairo.toml $test_node >/dev/null 2>&1 || true; } && bin/kairo token create --config kairo.toml --name $test_node --role node --node $test_node --out /tmp/node.token >/dev/null && cat /tmp/node.token && rm /tmp/node.token")
@@ -287,7 +243,6 @@ winagent)
   fi
   w() { cygpath -m "$1"; }
   cat >"$conf/agent.toml" <<CONFIG
-# Kairo's test installation (ops/test-instance.sh winagent): a test agent on this Windows machine, not elevated.
 server_url = "https://$(cat "$test_dir/address"):7474"
 token = "$token"
 ca_file = "$(w "$test_dir/tls/ca.pem")"
@@ -306,8 +261,6 @@ labels = { site = "test" }
 id = "$test_node-host"
 kind = "host"
 
-# C:, for a volatile store under $(w "$home")/store (declared in the test machines.toml): a container's
-# scratch and output
 [[providers]]
 id = "$test_node-filesystem"
 kind = "filesystem"

@@ -24,80 +24,40 @@ import (
 	"kairo/internal/store"
 )
 
-// The raw cache (issue #43; loader/agent.go). A volatile store this
-// executor serves keeps raw files for streams at <root>/raw/<sha256>; what is
-// being fetched goes to <root>/raw/.partial, which no attempt sees.
-//
-// Each attempt reading streams has a view of its own, <root>/raw/views/
-// <attempt id>, mounted read-only in its container (/kairo/raw): the agent's
-// socket for it (.sock), and a hard link to each file it was handed.
-// A request on that socket is the attempt's: it may ask only for the files
-// of its own streams (as its launch, from the daemon, listed them), and a
-// file it was handed stays readable until the attempt ends, whatever is
-// evicted meanwhile. The view's list is kept beside the views
-// (<root>/raw/.attempts/<id>.json), so an agent restarted while the attempt
-// runs serves it again; a view whose attempt has not run here for a while
-// goes.
-//
-// A file is made ready once for every attempt asking (one fetch per URL):
-// the identity the daemon has of its URL is asked first (the first one
-// found stands); a file of that identity kept here is handed as it is.
-// Otherwise the file is fetched from upstream into .partial while its whole
-// sha256 and the sha256 of each chunk are computed from the bytes written,
-// then compared with the identity the daemon has, if any, and with what was
-// published of it; it is recorded with the daemon (RawPlaced, retried while
-// the daemon is away, the file kept meanwhile) and only then renamed into
-// place. Each asking attempt then has the result checked against its own
-// declaration of the file before it is linked into its view. A file the
-// store has no room for (above its eviction floor, less what other fetches
-// hold) is not kept: read once to be identified when it never was, it is read
-// by the loader from upstream, checked. The records each kept file holds, as
-// each source of the attempt reads it, are counted here and recorded
-// (RawRecords): a later start mid-way passes whole files over by them.
-
-// rawDirName is the directory of a volatile store raw files are kept in.
 const rawDirName = "raw"
 
-// maxSocketPath is the longest socket path a Unix socket binds to.
 const maxSocketPath = 107
 
-// rawViewGrace is how long a view stays after its attempt is no longer
-// seen running here (an agent restarted adopts its attempts meanwhile).
 const rawViewGrace = 10 * time.Minute
 
 var sha256Name = regexp.MustCompile(`^[0-9a-f]{64}$`)
 var attemptIDName = regexp.MustCompile(`^att_[0-9a-f]{32}$`)
 
-// rawCache is the raw cache of one volatile store.
 type rawCache struct {
 	w       *storeWorker
 	storeID string
 	root    string
-	dir     string // <root>/raw
+	dir     string
 	floor   func() int64
 	fetch   *loader.Fetcher
 
 	mu       sync.Mutex
-	flights  map[string]*rawFlight // by URL
-	reserved int64                 // bytes the fetches under way may write
-	views    map[string]*rawView   // by attempt
-	counted  map[string]bool       // sha256|count key, counted or being
+	flights  map[string]*rawFlight
+	reserved int64
+	views    map[string]*rawView
+	counted  map[string]bool
 	swept    time.Time
 }
 
-// rawFlight is a file being made ready, for every attempt asking for it.
 type rawFlight struct {
 	done     chan struct{}
-	askers   sync.WaitGroup // those waiting on it, until each released it
-	declared loader.File    // the declaration it was made under
+	askers   sync.WaitGroup
+	declared loader.File
 	identity loader.File
 	kept     bool
 	err      error
 }
 
-// rawWant is a file an attempt's streams read: as its launch had it (the
-// identity the daemon had of it then, else what was published) and how its
-// sources read it.
 type rawWant struct {
 	File     loader.File      `json:"file"`
 	Readings []rawWantReading `json:"readings"`
@@ -108,21 +68,17 @@ type rawWantReading struct {
 	Field  string `json:"field,omitempty"`
 }
 
-// rawView is an attempt's view of the raw cache.
 type rawView struct {
-	attempt string
-	dir     string
-	mu      sync.Mutex
-	wants   map[string]rawWant // by URL
-	ln      net.Listener
-	gone    time.Time // first seen not running here (zero: running)
-	// requests, when set, is where its loaders ask as files (wslc); stop
-	// ends its watching
+	attempt  string
+	dir      string
+	mu       sync.Mutex
+	wants    map[string]rawWant
+	ln       net.Listener
+	gone     time.Time
 	requests string
 	stop     chan struct{}
 }
 
-// close stops serving the view.
 func (v *rawView) close() {
 	v.ln.Close()
 	select {
@@ -132,9 +88,6 @@ func (v *rawView) close() {
 	}
 }
 
-// handed records the identity of a file handed to the view's attempt that
-// had none at its launch: handed again from the view, whatever is evicted
-// or restarted meanwhile.
 func (c *rawCache) handed(v *rawView, url string, identity loader.File) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -154,9 +107,6 @@ func (c *rawCache) handed(v *rawView, url string, identity loader.File) {
 	}
 }
 
-// keepRawCaches starts the raw cache of each usable volatile store this
-// executor serves (serving again the views of the attempts that had one)
-// and, now and then, takes away the views of attempts gone.
 func (e *storeWorker) keepRawCaches() {
 	for _, s := range e.servedStores() {
 		if !s.usable || s.decl.Class != machine.StoreVolatile {
@@ -174,7 +124,6 @@ func (e *storeWorker) keepRawCaches() {
 	}
 }
 
-// rawCacheFor is the raw cache of volatile store s.
 func (e *storeWorker) rawCacheFor(s servedStore) (*rawCache, error) {
 	e.mu.Lock()
 	if c, ok := e.raws[s.decl.ID]; ok && c.root == s.decl.Root {
@@ -193,7 +142,6 @@ func (e *storeWorker) rawCacheFor(s servedStore) (*rawCache, error) {
 			return nil, err
 		}
 	}
-	// what a fetch cut short left behind
 	if entries, err := os.ReadDir(filepath.Join(dir, ".partial")); err == nil {
 		for _, entry := range entries {
 			_ = os.Remove(filepath.Join(dir, ".partial", entry.Name()))
@@ -211,8 +159,6 @@ func (e *storeWorker) rawCacheFor(s servedStore) (*rawCache, error) {
 			}
 			return total / 10
 		},
-		// a flight gives up after a while of failures: asked again, the
-		// file may be here by then (fetched for another URL)
 		fetch: &loader.Fetcher{Origin: loader.HTTPOrigin{}, GiveUp: rawFlightGiveUp, Problem: func(f loader.File, err error) {
 			if err != nil {
 				e.Logger.Warn("raw file not fetched yet", "url", f.URL, "error", err)
@@ -233,8 +179,6 @@ func (e *storeWorker) rawCacheFor(s servedStore) (*rawCache, error) {
 	return c, nil
 }
 
-// restoreViews serves again the views of attempts that had one (an agent
-// restarted; one that failed before is tried again).
 func (c *rawCache) restoreViews() {
 	entries, err := os.ReadDir(filepath.Join(c.dir, ".attempts"))
 	if err != nil {
@@ -285,10 +229,6 @@ func (c *rawCache) close() {
 	}
 }
 
-// attach makes the view of a launch's attempt (its streams' files), to be
-// mounted at /kairo/raw in its container: the directory it is, and with
-// asFiles the directory its loaders ask in as files (wslc: a container in
-// a VM cannot reach the view's socket), beside it.
 func (c *rawCache) attach(launch *store.Launch, asFiles bool) (string, string, error) {
 	wants := map[string]rawWant{}
 	for _, s := range launch.Streams {
@@ -325,13 +265,8 @@ func (c *rawCache) attach(launch *store.Launch, asFiles bool) (string, string, e
 	return filepath.Join(c.dir, "views", id), requests, nil
 }
 
-// rawRequestsSuffix names the directory beside a view where its loaders
-// ask as files.
 const rawRequestsSuffix = ".requests"
 
-// watchRequests answers the requests v's loaders write as files in
-// v.requests (loader.FileTransport): each <id>.req taken, handed over as
-// over the socket, answered in <id>.resp; until the view is closed.
 func (c *rawCache) watchRequests(v *rawView) {
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
@@ -377,10 +312,8 @@ func (c *rawCache) watchRequests(v *rawView) {
 	}
 }
 
-// requestIDName is a request's id (loader.FileTransport).
 var requestIDName = regexp.MustCompile(`^[0-9a-f]{16,64}$`)
 
-// openView serves an attempt's view on its socket.
 func (c *rawCache) openView(id string, wants map[string]rawWant) error {
 	c.mu.Lock()
 	if _, ok := c.views[id]; ok {
@@ -401,14 +334,11 @@ func (c *rawCache) openView(id string, wants map[string]rawWant) error {
 	if err != nil {
 		return err
 	}
-	// the attempt's container maps its root to another user
 	if err := os.Chmod(sock, 0o666); err != nil {
 		ln.Close()
 		return err
 	}
 	v := &rawView{attempt: id, dir: dir, wants: wants, ln: ln, stop: make(chan struct{})}
-	// asked as files too, when the attempt's container cannot reach the
-	// socket (attach made the directory)
 	if requests := dir + rawRequestsSuffix; isDir(requests) {
 		v.requests = requests
 		go c.watchRequests(v)
@@ -423,8 +353,6 @@ func (c *rawCache) openView(id string, wants map[string]rawWant) error {
 	return nil
 }
 
-// sweep takes away, now and then, the views of attempts that have not run
-// here for rawViewGrace.
 func (c *rawCache) sweep() {
 	c.mu.Lock()
 	if time.Since(c.swept) < 30*time.Second {
@@ -467,12 +395,10 @@ func (c *rawCache) sweep() {
 	}
 }
 
-// ensureRequest is what a loader asks for: a file by its URL.
 type ensureRequest struct {
 	URL string `json:"url"`
 }
 
-// serve answers an attempt's loader (POST /ensure).
 func (c *rawCache) serve(v *rawView, w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost || r.URL.Path != "/ensure" {
 		http.NotFound(w, r)
@@ -487,8 +413,6 @@ func (c *rawCache) serve(v *rawView, w http.ResponseWriter, r *http.Request) {
 	writeEnsure(w, status, answer)
 }
 
-// ensureFor answers v's attempt asking for url: a file of its streams
-// handed over, or refused.
 func (c *rawCache) ensureFor(ctx context.Context, v *rawView, url string) (int, loader.EnsureAnswer) {
 	v.mu.Lock()
 	want, ok := v.wants[url]
@@ -505,8 +429,6 @@ func writeEnsure(w http.ResponseWriter, status int, answer loader.EnsureAnswer) 
 	_ = json.NewEncoder(w).Encode(answer)
 }
 
-// handOver makes want ready and hands it to the attempt of view v: checked
-// against the attempt's own declaration of it, linked into its view.
 func (c *rawCache) handOver(ctx context.Context, v *rawView, want rawWant) (int, loader.EnsureAnswer) {
 	fail := func(err error) (int, loader.EnsureAnswer) {
 		answer := loader.EnsureAnswer{Error: err.Error(), Changed: errors.Is(err, loader.ErrChanged) || errors.Is(err, store.ErrRawChanged)}
@@ -518,7 +440,6 @@ func (c *rawCache) handOver(ctx context.Context, v *rawView, want rawWant) (int,
 		}
 		return http.StatusServiceUnavailable, answer
 	}
-	// held already in the view (handed before; evicted since or not): as it is
 	if want.File.Identified() && sha256Name.MatchString(want.File.SHA256) {
 		if info, err := os.Stat(filepath.Join(v.dir, want.File.SHA256)); err == nil && info.Mode().IsRegular() && info.Size() == want.File.Size {
 			if err := sameAsDeclared(want.File, want.File); err != nil {
@@ -548,9 +469,9 @@ func (c *rawCache) handOver(ctx context.Context, v *rawView, want rawWant) (int,
 		rawLinks.Lock()
 		err = os.Link(filepath.Join(c.dir, identity.SHA256), link)
 		rawLinks.Unlock()
-		release() // linked (or not): the view holds it now
+		release()
 		if errors.Is(err, os.ErrNotExist) && again == 0 {
-			continue // evicted since: made ready again
+			continue
 		}
 		if err != nil && !errors.Is(err, os.ErrExist) {
 			return fail(err)
@@ -563,8 +484,6 @@ func (c *rawCache) handOver(ctx context.Context, v *rawView, want rawWant) (int,
 	}
 }
 
-// sameAsDeclared: identity is the file a launch declared: its identity then
-// (when it had one) and what was published of it.
 func sameAsDeclared(identity, declared loader.File) error {
 	if declared.Identified() && (declared.SHA256 != identity.SHA256 || declared.Size != identity.Size || declared.ChunkBytes != identity.ChunkBytes || !equalStrings(declared.Chunks, identity.Chunks)) {
 		return fmt.Errorf("%w: %s is %s (%d bytes), identified as %s (%d bytes)", loader.ErrChanged, identity.URL, identity.SHA256, identity.Size, declared.SHA256, declared.Size)
@@ -592,9 +511,6 @@ func equalStrings(a, b []string) bool {
 	return true
 }
 
-// ready makes the file of declared's URL ready once for every asker: its
-// identity, and whether it is kept here. A kept file stays (pinned: not
-// evicted) until every asker called its release (after linking it).
 func (c *rawCache) ready(ctx context.Context, declared loader.File) (loader.File, bool, func(), error) {
 	c.mu.Lock()
 	f, ok := c.flights[declared.URL]
@@ -603,11 +519,10 @@ func (c *rawCache) ready(ctx context.Context, declared loader.File) (loader.File
 		c.flights[declared.URL] = f
 		f.askers.Add(1)
 		go func() {
-			// not an asker's context: others may wait on it
 			var pinned string
 			f.identity, f.kept, pinned, f.err = c.make(context.Background(), declared)
 			c.mu.Lock()
-			delete(c.flights, declared.URL) // no one joins it from now
+			delete(c.flights, declared.URL)
 			c.mu.Unlock()
 			close(f.done)
 			if pinned != "" {
@@ -622,8 +537,6 @@ func (c *rawCache) ready(ctx context.Context, declared loader.File) (loader.File
 	release := sync.OnceFunc(f.askers.Done)
 	select {
 	case <-f.done:
-		// a flight failed on another declaration's pins: made again under
-		// this one's
 		if errors.Is(f.err, loader.ErrChanged) && !samePins(f.declared, declared) {
 			release()
 			return c.ready(ctx, declared)
@@ -635,8 +548,6 @@ func (c *rawCache) ready(ctx context.Context, declared loader.File) (loader.File
 	}
 }
 
-// samePins: a and b were declared with the same identity and published
-// values.
 func samePins(a, b loader.File) bool {
 	sizeA, sizeB := int64(-1), int64(-1)
 	if a.PublishedSize != nil {
@@ -648,9 +559,6 @@ func samePins(a, b loader.File) bool {
 	return a.PublishedSHA256 == b.PublishedSHA256 && sizeA == sizeB && a.SHA256 == b.SHA256 && a.Size == b.Size && equalStrings(a.Chunks, b.Chunks)
 }
 
-// make makes a file ready: the identity the daemon has of it (or makes it),
-// the file kept here when there is room, pinned (the path returned) from
-// when it was looked at.
 func (c *rawCache) make(ctx context.Context, declared loader.File) (loader.File, bool, string, error) {
 	canonical, found, err := c.identityOf(ctx, declared.URL)
 	if err != nil {
@@ -673,8 +581,6 @@ func (c *rawCache) make(ctx context.Context, declared loader.File) (loader.File,
 			return loader.File{}, false, "", err
 		}
 		if ok {
-			// kept already under another URL: its bytes are what was
-			// published; its identity recorded for this URL too
 			if err := c.identified(ctx, identity); err != nil {
 				unpinRaw(path)
 				return loader.File{}, false, "", err
@@ -692,7 +598,6 @@ func (c *rawCache) make(ctx context.Context, declared loader.File) (loader.File,
 		size = c.contentLength(ctx, declared)
 		known = size > 0
 	}
-	// a size not known is not kept: room is held for what is known only
 	if !known || !c.reserve(size) {
 		identity, kept, err := c.notKept(ctx, declared, canonical, found)
 		return identity, kept, "", err
@@ -706,9 +611,6 @@ func (c *rawCache) make(ctx context.Context, declared loader.File) (loader.File,
 	if err != nil {
 		return loader.File{}, false, "", err
 	}
-	// its identity first, then the file installed, then placed: a crash
-	// between leaves the file found again by its URL, never a placement
-	// without its file
 	if !found {
 		if err := c.identified(ctx, identity); err != nil {
 			os.Remove(partial)
@@ -725,14 +627,10 @@ func (c *rawCache) make(ctx context.Context, declared loader.File) (loader.File,
 	return c.handing(ctx, identity, path)
 }
 
-// identified records identity as what its URL was found to be.
 func (c *rawCache) identified(ctx context.Context, identity loader.File) error {
 	return c.retryDaemon(ctx, func() error { return c.w.Store.RawPlaced(ctx, c.w.ID, "", "", identity) })
 }
 
-// handing is a kept file, pinned at path, about to be handed to its
-// askers: placed (used now). A placement being evicted is handed all the
-// same: the eviction finds it pinned and leaves it.
 func (c *rawCache) handing(ctx context.Context, identity loader.File, path string) (loader.File, bool, string, error) {
 	if err := c.placed(ctx, identity); err != nil && !errors.Is(err, store.ErrRawEvicting) {
 		unpinRaw(path)
@@ -741,13 +639,8 @@ func (c *rawCache) handing(ctx context.Context, identity loader.File, path strin
 	return identity, true, path, nil
 }
 
-// rawFlightGiveUp is how long a fetch for the cache makes no progress
-// before its flight ends (the loader asks again; the cache looks here
-// first).
 const rawFlightGiveUp = 3 * time.Minute
 
-// rawPins are the raw files about to be handed (under rawLinks): not
-// evicted while pinned.
 var rawPins = map[string]int{}
 
 func pinRaw(path string) {
@@ -764,9 +657,6 @@ func unpinRaw(path string) {
 	}
 }
 
-// installRaw puts a checked partial at installed: linked when nothing is
-// there; a file there already of its size stays (fetched for another URL,
-// checked then), one of another size (damaged) is replaced.
 func installRaw(partial, installed string, size int64) error {
 	defer os.Remove(partial)
 	rawLinks.Lock()
@@ -781,7 +671,6 @@ func installRaw(partial, installed string, size int64) error {
 	return err
 }
 
-// hashIs: the file at path has sha256 sha.
 func hashIs(path, sha string) bool {
 	f, err := os.Open(path)
 	if err != nil {
@@ -795,9 +684,6 @@ func hashIs(path, sha string) bool {
 	return hex.EncodeToString(h.Sum(nil)) == sha
 }
 
-// keptAsPublished is the identity of a file kept here under the sha256 the
-// declaration published (fetched for another URL), checked by reading it
-// whole; ok false when there is none, or it is not that.
 func (c *rawCache) keptAsPublished(declared loader.File) (loader.File, bool, error) {
 	if !sha256Name.MatchString(declared.PublishedSHA256) {
 		return loader.File{}, false, nil
@@ -813,17 +699,14 @@ func (c *rawCache) keptAsPublished(declared loader.File) (loader.File, bool, err
 	}
 	identity := id.file(declared.Name, declared.URL)
 	if identity.SHA256 != declared.PublishedSHA256 {
-		return loader.File{}, false, nil // damaged: fetched again
+		return loader.File{}, false, nil
 	}
-	// the published sha256's bytes, not what else was published (its size)
 	if err := sameAsDeclared(identity, declared); err != nil {
 		return loader.File{}, false, err
 	}
 	return identity, true, nil
 }
 
-// notKept is a file not kept for want of room: identified (once) when it
-// never was, to be read from upstream.
 func (c *rawCache) notKept(ctx context.Context, declared, canonical loader.File, found bool) (loader.File, bool, error) {
 	if isObjectURL(declared.URL) {
 		return loader.File{}, false, fmt.Errorf("store %s has no room to keep %s (%d bytes) now, and an object's file is read from the raw cache only", c.storeID, declared.Name, declared.Size)
@@ -843,9 +726,6 @@ func (c *rawCache) notKept(ctx context.Context, declared, canonical loader.File,
 	return identity, false, nil
 }
 
-// readInto reads a file (opened by open) into a new partial of the raw
-// cache, identifying it as it is written; the partial is removed on a
-// failure.
 func (c *rawCache) readInto(ctx context.Context, declared, canonical loader.File, found bool, reserved int64, open func(context.Context, loader.File) (io.ReadCloser, error)) (loader.File, string, error) {
 	var suffix [8]byte
 	_, _ = rand.Read(suffix[:])
@@ -868,16 +748,12 @@ func (c *rawCache) readInto(ctx context.Context, declared, canonical loader.File
 	return identity, partial, nil
 }
 
-// identifyInto reads a file (from upstream, or another node) into out (checked against the
-// identity the daemon has, when found), computing the identity of the bytes
-// it writes: their whole sha256 and each chunk's, compared at the end with
-// the identity found and with what was published of it.
 func (c *rawCache) identifyInto(ctx context.Context, declared, canonical loader.File, found bool, out io.Writer, open func(context.Context, loader.File) (io.ReadCloser, error)) (loader.File, error) {
 	read := declared
 	if found {
 		read = canonical
 	} else {
-		read.ChunkBytes, read.Chunks = 0, nil // made as it is read
+		read.ChunkBytes, read.Chunks = 0, nil
 	}
 	r, err := open(ctx, read)
 	if err != nil {
@@ -902,10 +778,8 @@ func (c *rawCache) identifyInto(ctx context.Context, declared, canonical loader.
 	return identity, nil
 }
 
-// errPastReserved: a body longer than the room held for it.
 var errPastReserved = errors.New("longer than the room held for it")
 
-// cappedWriter writes up to room bytes.
 type cappedWriter struct {
 	w    io.Writer
 	room int64
@@ -920,7 +794,6 @@ func (c *cappedWriter) Write(b []byte) (int, error) {
 	return n, err
 }
 
-// identifier computes a file's identity from the bytes written to it.
 type identifier struct {
 	chunk  int64
 	whole  hash.Hash
@@ -963,8 +836,6 @@ func (id *identifier) file(name, url string) loader.File {
 	return loader.File{Name: name, URL: url, Size: id.size, SHA256: hex.EncodeToString(id.whole.Sum(nil)), ChunkBytes: id.chunk, Chunks: chunks}
 }
 
-// identityOf is the identity the daemon has of url (asked again while the
-// daemon is away).
 func (c *rawCache) identityOf(ctx context.Context, url string) (loader.File, bool, error) {
 	var f loader.File
 	var found bool
@@ -976,13 +847,10 @@ func (c *rawCache) identityOf(ctx context.Context, url string) (loader.File, boo
 	return f, found, err
 }
 
-// placed records a kept file with the daemon (again while it is away).
 func (c *rawCache) placed(ctx context.Context, identity loader.File) error {
 	return c.retryDaemon(ctx, func() error { return c.w.Store.RawPlaced(ctx, c.w.ID, c.storeID, c.root, identity) })
 }
 
-// retryDaemon calls the daemon until it answers (up to an hour): what it
-// refuses is the answer.
 func (c *rawCache) retryDaemon(ctx context.Context, call func() error) error {
 	pause := time.Second
 	deadline := time.Now().Add(time.Hour)
@@ -1001,9 +869,6 @@ func (c *rawCache) retryDaemon(ctx context.Context, call func() error) error {
 	}
 }
 
-// reserve holds size bytes of the store for a fetch when there is room
-// above its floor (less what other fetches hold); a size not known (0) is
-// taken as fitting.
 func (c *rawCache) reserve(size int64) bool {
 	_, free, err := diskUsage(c.root)
 	if err != nil {
@@ -1024,10 +889,6 @@ func (c *rawCache) release(size int64) {
 	c.reserved -= size
 }
 
-// count counts, once, the records a file the attempt of view v was handed
-// holds read as reading says, from its link in the view (it stays while the
-// attempt runs), checking its bytes against its identity as it reads them;
-// only a count of bytes so checked is recorded with the daemon.
 func (c *rawCache) count(v *rawView, identity loader.File, reading rawWantReading) {
 	key, err := loader.CountKey(reading.Format, reading.Field, identity.Name)
 	if err != nil {
@@ -1061,8 +922,6 @@ func (c *rawCache) countChecked(v *rawView, identity loader.File, reading rawWan
 	id := newIdentifier(identity.ChunkBytes)
 	var n int64
 	if loader.RandomAccess(reading.Format) {
-		// checked whole first, then read at random (the same inode: the
-		// view's link)
 		if _, err := io.Copy(id, f); err != nil {
 			return err
 		}
@@ -1076,7 +935,6 @@ func (c *rawCache) countChecked(v *rawView, identity loader.File, reading rawWan
 		if n, err = loader.CountRecords(io.TeeReader(f, id), identity.Name, reading.Format, reading.Field); err != nil {
 			return err
 		}
-		// what the decoder did not read (a framing reading to the end reads all)
 		if _, err := io.Copy(id, f); err != nil {
 			return err
 		}
@@ -1089,7 +947,6 @@ func (c *rawCache) countChecked(v *rawView, identity loader.File, reading rawWan
 	})
 }
 
-// contentLength is what upstream says a file's size is (0: not said).
 func (c *rawCache) contentLength(ctx context.Context, f loader.File) int64 {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
@@ -1108,11 +965,8 @@ func (c *rawCache) contentLength(ctx context.Context, f loader.File) int64 {
 	return resp.ContentLength
 }
 
-// rawLinks orders handing raw files to views (a link) and evicting them:
-// a file is evicted only while no view holds it.
 var rawLinks sync.Mutex
 
-// writeFileAtomic writes path whole or not at all (a crash leaves the old).
 func writeFileAtomic(path string, body []byte) error {
 	tmp := path + ".new"
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
@@ -1135,8 +989,6 @@ func writeFileAtomic(path string, body []byte) error {
 	return err
 }
 
-// removeRaw evicts the raw file sha of the store at root (what attempts
-// were handed of it stays in their views until they end).
 func removeRaw(root, sha string) error {
 	if !sha256Name.MatchString(sha) {
 		return fmt.Errorf("%w: raw file %q", errOutsideRoot, sha)
@@ -1146,7 +998,6 @@ func removeRaw(root, sha string) error {
 	if rawPins[filepath.Join(root, rawDirName, sha)] > 0 {
 		return fmt.Errorf("%w: raw file %s is about to be handed to an attempt", errEvictInUse, sha)
 	}
-	// held by attempts' views: removing its name frees nothing
 	if links, err := linkCount(filepath.Join(root, rawDirName, sha)); err == nil && links > 1 {
 		return fmt.Errorf("%w: raw file %s is held by %d attempts", errEvictInUse, sha, links-1)
 	}

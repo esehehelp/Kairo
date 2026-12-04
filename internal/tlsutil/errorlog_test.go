@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-// A connection closed before its handshake (a round-trip probe) is not
-// logged; any other server error is.
 func TestProbesAreLeftOutOfTheServerErrorLog(t *testing.T) {
 	var out bytes.Buffer
 	prev, flags := log.Writer(), log.Flags()

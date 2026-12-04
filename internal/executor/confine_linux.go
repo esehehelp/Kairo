@@ -1,5 +1,3 @@
-//go:build linux
-
 package executor
 
 import (
@@ -13,20 +11,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// A container's init confines its argv (container_linux.go): in the
-// container's mount namespace it binds a directory of the scratch over
-// /tmp, binds each writable directory (and /tmp, /dev/shm and /proc) onto
-// itself, makes every mount read-only (mount_setattr, recursively from /)
-// and makes those writable again. Devices stay usable (a read-only mount
-// does not stop writing to a device), and nothing is hidden: everything
-// else is read as before.
-
-// confineMounts makes this mount namespace read-only but for writable (see
-// above). Every directory named must exist.
 func confineMounts(writable []string, tmp string) error {
-	// /proc and /dev/shm stay writable. One that is its own mount already
-	// is not bound onto itself: an unprivileged Proxmox container refuses
-	// binding /proc (its profile), and needs no bind to change it alone.
 	var system []string
 	for _, p := range []string{"/dev/shm", "/proc"} {
 		if fi, err := os.Stat(p); err == nil && fi.IsDir() {
@@ -37,8 +22,6 @@ func confineMounts(writable []string, tmp string) error {
 			}
 		}
 	}
-	// each its own mount, before /tmp is covered (a directory under /tmp is
-	// reached by its path first)
 	for _, w := range writable {
 		if err := unix.Mount(w, w, "", unix.MS_BIND|unix.MS_REC, ""); err != nil {
 			return fmt.Errorf("bind %s: %w", w, err)
@@ -58,11 +41,6 @@ func confineMounts(writable []string, tmp string) error {
 	return nil
 }
 
-// readOnlyBut makes every mount of this namespace read-only, one by one,
-// but those at or under keep. A mount is not made read-only while a file on
-// it is open for writing (EBUSY): a terminal's (devpts) or a device node
-// mounted on its own (a container's /dev/console), which the process writes
-// its console to, is left as it is; any other refusal fails.
 func readOnlyBut(keep []string) error {
 	body, err := os.ReadFile("/proc/self/mountinfo")
 	if err != nil {

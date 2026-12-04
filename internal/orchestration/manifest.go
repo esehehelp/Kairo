@@ -24,10 +24,7 @@ import (
 const (
 	SchemaVersion         = 1
 	PolicyRunToCompletion = "RunToCompletion@v1"
-	// PolicyPersistent is a task that does not end by itself (a server): it
-	// may be killed at any time, for room a finite task needs, and is
-	// started again at any time (store/orchestration.go).
-	PolicyPersistent = "Persistent@v1"
+	PolicyPersistent      = "Persistent@v1"
 )
 
 var (
@@ -36,61 +33,24 @@ var (
 )
 
 type Manifest struct {
-	SchemaVersion int     `toml:"schema_version" json:"schema_version"`
-	Project       Project `toml:"project" json:"project"`
-	// Sources are [sources.NAME]: code a task runs in (its execution's
-	// source), snapshotted at apply. Absent from the JSON when none, so
-	// existing digests do not change.
-	Sources map[string]Source `toml:"sources" json:"sources,omitempty"`
-	// Images are [images.NAME]: the container image a task runs in (its
-	// execution's image), pinned to a digest at apply. Absent from the JSON
-	// when none, so existing digests do not change.
-	Images map[string]Image `toml:"images" json:"images,omitempty"`
-	// Raws and Streams are [raws.NAME] and [streams.NAME]: raw data and the
-	// streams of its records tasks read (streams.go, issue #43). Absent from
-	// the JSON when none.
-	Raws    map[string]Raw    `toml:"raws" json:"raws,omitempty"`
-	Streams map[string]Stream `toml:"streams" json:"streams,omitempty"`
-	Tasks   []Task            `toml:"tasks" json:"tasks"`
-	// RawFiles are the files of each Hugging Face raw as the apply that
-	// sends them listed them at its commit (kairo project apply lists them;
-	// not written in the file; in each task reading them, StreamDecls, and so
-	// in its digest: the same for good, a commit's files never change).
-	RawFiles map[string][]RawFile `toml:"-" json:"raw_files,omitempty"`
-	// Snapshots are the code snapshot each source was made into by the
-	// apply that sends them (kairo project apply makes them; not written in
-	// the file, not part of the digest).
-	Snapshots map[string]string `toml:"-" json:"snapshots,omitempty"`
-	// ImagePins are the digest each image's reference named when the apply
-	// that sends them resolved it (registry/repository@sha256:...; kairo
-	// project apply resolves them; not written in the file, not part of the
-	// digest).
-	ImagePins map[string]string `toml:"-" json:"image_pins,omitempty"`
-	// SpecFiles are the files an apply read the declaration from (its
-	// kairo_project.toml and kairo_task.toml, or one spec file), each with
-	// the host it read them on: the daemon refuses a project applied from a
-	// place it does not remember (issue #51). Not written in the file, not
-	// part of the digest.
-	SpecFiles []SpecFile `toml:"-" json:"spec_files,omitempty"`
-	// DeclaredDigests are each task's digest as written, before [defaults]
-	// was merged into it: a task already declared keeps the expansion it was
-	// declared with when only the defaults changed since (issue #52). Not
-	// written in the file, not part of the digest.
-	DeclaredDigests map[string]string `toml:"-" json:"declared_digests,omitempty"`
+	SchemaVersion   int                  `toml:"schema_version" json:"schema_version"`
+	Project         Project              `toml:"project" json:"project"`
+	Sources         map[string]Source    `toml:"sources" json:"sources,omitempty"`
+	Images          map[string]Image     `toml:"images" json:"images,omitempty"`
+	Raws            map[string]Raw       `toml:"raws" json:"raws,omitempty"`
+	Streams         map[string]Stream    `toml:"streams" json:"streams,omitempty"`
+	Tasks           []Task               `toml:"tasks" json:"tasks"`
+	RawFiles        map[string][]RawFile `toml:"-" json:"raw_files,omitempty"`
+	Snapshots       map[string]string    `toml:"-" json:"snapshots,omitempty"`
+	ImagePins       map[string]string    `toml:"-" json:"image_pins,omitempty"`
+	SpecFiles       []SpecFile           `toml:"-" json:"spec_files,omitempty"`
+	DeclaredDigests map[string]string    `toml:"-" json:"declared_digests,omitempty"`
 }
 
-// Image is [images.NAME]: an OCI image reference (a tag, resolved to its
-// digest at apply, or a digest).
 type Image struct {
 	Ref string `toml:"ref" json:"ref"`
 }
 
-// Source is [sources.NAME]: the files of Paths (relative to Root, a
-// directory or a file each, whole) but those Exclude names, on the machine
-// applying the project. Root is relative to the project file's directory
-// (default: that directory). An exclude pattern without a slash matches
-// any path element (".venv", "__pycache__", "*.pyc"); one with a slash the
-// whole relative path.
 type Source struct {
 	Root    string   `toml:"root" json:"root,omitempty"`
 	Paths   []string `toml:"paths" json:"paths"`
@@ -110,137 +70,61 @@ type Task struct {
 }
 
 type Execution struct {
-	SchemaVersion int      `toml:"schema_version" json:"schema_version"`
-	Argv          []string `toml:"argv" json:"argv"`
-	CWD           string   `toml:"cwd" json:"cwd"`
-	// Priority is no longer used (Kairo orders waiting work itself, to
-	// shorten the finite tasks' completion times): read only to say so
-	// (Validated.Warnings); Normalize clears it, so it is in no digest (an
-	// older CLI still sends it).
-	Priority       *int               `toml:"priority" json:"priority,omitempty"`
-	Checkpointable bool               `toml:"checkpointable" json:"checkpointable"`
-	Preemptible    bool               `toml:"preemptible" json:"preemptible"`
-	Executor       ExecutorSelector   `toml:"executor" json:"executor"`
-	Exclusive      []ExclusiveRequest `toml:"exclusive" json:"exclusive"`
-	Capacity       CapacityRequest    `toml:"capacity" json:"capacity"`
-	// Gang runs the task as Size members, one container each on distinct
-	// nodes, which meet on a segment of the fabric (store/gang.go).
-	// Absent from the JSON when unset, so existing task digests do not change.
-	Gang *Gang `toml:"gang" json:"gang,omitempty"`
-	// Env is [tasks.execution.env], added to the attempt's environment (see
-	// envspec.Validate for what is allowed). Absent from the JSON when empty.
-	Env map[string]string `toml:"env" json:"env,omitempty"`
-	// ScratchTmpdir points TMPDIR, TMP and TEMP of the
-	// attempt at its scratch directory (KAIRO_SCRATCH) when it has one. Off
-	// by default: a temporary directory emptied with every attempt loses
-	// caches such as torch's compile cache. Absent from the JSON when false.
-	ScratchTmpdir bool `toml:"scratch_tmpdir" json:"scratch_tmpdir,omitempty"`
-	// Ports are [[tasks.execution.ports]]: what the container listens on
-	// (container), published on its node's loopback (host, the same port
-	// when not given): a service the node itself reaches (issue #56).
-	// Absent from the JSON when none, so existing task digests do not change.
-	Ports []Port `toml:"ports" json:"ports,omitempty"`
-	// NotBefore: the execution is not admitted, and reserves nothing, before
-	// this time; from notBeforeHold before it, what it needs is held for it
-	// where it is going (store/planner.go). StartBy and FinishBy are when it
-	// should have started and ended: finite executions with one go first, the
-	// one that must start soonest first; a wait that misses one
-	// says so. None makes Kairo stop anything. Offset date-times; absent from
-	// the JSON when unset, so existing task digests do not change.
-	NotBefore instant.Instant `toml:"not_before" json:"not_before,omitempty"`
-	StartBy   instant.Instant `toml:"start_by" json:"start_by,omitempty"`
-	FinishBy  instant.Instant `toml:"finish_by" json:"finish_by,omitempty"`
-	// Inputs are [[tasks.execution.inputs]]: data the attempt reads, handed
-	// to it by path as KAIRO_INPUT_<NAME> (datainput, store/inputs.go). A
-	// task input names a task this one depends on. Absent from the JSON when
-	// empty.
-	Inputs []datainput.Input `toml:"inputs" json:"inputs,omitempty"`
-	// Confine: the attempt may write only to its scratch, its run's output
-	// directory and its project's cache directory (executor/confine*.go);
-	// the daemon's data policy can confine every execution from a time on.
-	// Absent from the JSON when false.
-	Confine bool `toml:"confine" json:"confine,omitempty"`
-	// Store names the volatile store (Machine declaration) its attempts'
-	// scratch, run output and cache directories go on, instead of the first
-	// its executor serves; the execution is planned onto that store's node.
-	// Absent from the JSON when empty.
-	Store string `toml:"store" json:"store,omitempty"`
-	// Regenerable: what a run of this task writes to its output directory
-	// can be made again by running the task again (store/temporal.go): it is
-	// not copied to a durable store, only its identity (its file list) is
-	// kept; it is evicted when its store runs short of room and made again
-	// when an execution needs it. Absent from the JSON when false.
-	Regenerable bool `toml:"regenerable" json:"regenerable,omitempty"`
-	// Source names the project's [sources.NAME] the task runs in: its
-	// attempts run in the snapshot made of it when the task was declared,
-	// cwd relative to it (store/sources.go). Absent from the JSON when
-	// empty.
-	Source string `toml:"source" json:"source,omitempty"`
-	// Image names the project's [images.NAME] the task runs in: its attempts
-	// run in a container of the image its reference named when the task was
-	// declared, on an executor that runs containers (executor/container.go).
-	// Absent from the JSON when empty.
-	Image string `toml:"image" json:"image,omitempty"`
-	// Streams names the project's [streams.NAME] the task reads: each
-	// attempt gets KAIRO_STREAM_<NAME>, where a loader in its container hands
-	// it its records (streams.go). StreamDecls are those streams as declared,
-	// with their raws' files (made by Normalize, part of the task's digest).
-	// Absent from the JSON when empty.
-	Streams     []string     `toml:"streams" json:"streams,omitempty"`
-	StreamDecls []StreamDecl `toml:"-" json:"stream_decls,omitempty"`
-	// ContinueAfterLoss: when an attempt of the task is lost (its node lost
-	// power, its agent went away) the task goes on from its latest published
-	// checkpoint, on the node that published it, once nothing of the lost
-	// attempt can still run (its lease released), instead of being blocked
-	// (store/orchestration.go). Checkpointable only, not a gang. Absent from
-	// the JSON when false.
-	ContinueAfterLoss bool     `toml:"continue_after_loss" json:"continue_after_loss,omitempty"`
-	Secrets           []string `toml:"secrets" json:"secrets,omitempty"`
+	SchemaVersion     int                `toml:"schema_version" json:"schema_version"`
+	Argv              []string           `toml:"argv" json:"argv"`
+	CWD               string             `toml:"cwd" json:"cwd"`
+	Priority          *int               `toml:"priority" json:"priority,omitempty"`
+	Checkpointable    bool               `toml:"checkpointable" json:"checkpointable"`
+	Preemptible       bool               `toml:"preemptible" json:"preemptible"`
+	Executor          ExecutorSelector   `toml:"executor" json:"executor"`
+	Exclusive         []ExclusiveRequest `toml:"exclusive" json:"exclusive"`
+	Capacity          CapacityRequest    `toml:"capacity" json:"capacity"`
+	Gang              *Gang              `toml:"gang" json:"gang,omitempty"`
+	Env               map[string]string  `toml:"env" json:"env,omitempty"`
+	ScratchTmpdir     bool               `toml:"scratch_tmpdir" json:"scratch_tmpdir,omitempty"`
+	Ports             []Port             `toml:"ports" json:"ports,omitempty"`
+	NotBefore         instant.Instant    `toml:"not_before" json:"not_before,omitempty"`
+	StartBy           instant.Instant    `toml:"start_by" json:"start_by,omitempty"`
+	FinishBy          instant.Instant    `toml:"finish_by" json:"finish_by,omitempty"`
+	Inputs            []datainput.Input  `toml:"inputs" json:"inputs,omitempty"`
+	Confine           bool               `toml:"confine" json:"confine,omitempty"`
+	Store             string             `toml:"store" json:"store,omitempty"`
+	Regenerable       bool               `toml:"regenerable" json:"regenerable,omitempty"`
+	Source            string             `toml:"source" json:"source,omitempty"`
+	Image             string             `toml:"image" json:"image,omitempty"`
+	Streams           []string           `toml:"streams" json:"streams,omitempty"`
+	StreamDecls       []StreamDecl       `toml:"-" json:"stream_decls,omitempty"`
+	ContinueAfterLoss bool               `toml:"continue_after_loss" json:"continue_after_loss,omitempty"`
+	Secrets           []string           `toml:"secrets" json:"secrets,omitempty"`
 }
 
-// Gang is [tasks.execution.gang]: size, an optional rendezvous port, and
-// [[tasks.execution.gang.ranks]] overriding argv, cwd, executor labels,
-// exclusive or capacity of a rank; a rank's env is merged over the task's (the
-// rank's value wins).
 type Gang struct {
-	Size  int        `toml:"size" json:"size"`
-	Port  int        `toml:"port" json:"port,omitempty"`
-	Ranks []GangRank `toml:"ranks" json:"ranks,omitempty"`
-	// What its members' links must be: a round trip of at most max_rtt_ms,
-	// at least min_mib_per_second each way, metered ones allowed or not
-	// (store/fabric_evidence.go). Absent from the JSON when unset.
-	MaxRTTMillis    float64 `toml:"max_rtt_ms" json:"max_rtt_ms,omitempty"`
-	MinMiBPerSecond float64 `toml:"min_mib_per_second" json:"min_mib_per_second,omitempty"`
-	Metered         bool    `toml:"metered" json:"metered,omitempty"`
+	Size            int        `toml:"size" json:"size"`
+	Port            int        `toml:"port" json:"port,omitempty"`
+	Ranks           []GangRank `toml:"ranks" json:"ranks,omitempty"`
+	MaxRTTMillis    float64    `toml:"max_rtt_ms" json:"max_rtt_ms,omitempty"`
+	MinMiBPerSecond float64    `toml:"min_mib_per_second" json:"min_mib_per_second,omitempty"`
+	Metered         bool       `toml:"metered" json:"metered,omitempty"`
 }
 
 type GangRank struct {
-	Rank     int               `toml:"rank" json:"rank"`
-	Argv     []string          `toml:"argv" json:"argv,omitempty"`
-	CWD      string            `toml:"cwd" json:"cwd,omitempty"`
-	Executor *ExecutorSelector `toml:"executor" json:"executor,omitempty"`
-	Env      map[string]string `toml:"env" json:"env,omitempty"`
-	// Exclusive ([[tasks.execution.gang.ranks.exclusive]], or `exclusive = []`
-	// for no GPU) and Capacity ([tasks.execution.gang.ranks.capacity]) replace
-	// the task's for this rank when given. Absent from the JSON when unset, so
-	// existing task digests do not change.
+	Rank      int                 `toml:"rank" json:"rank"`
+	Argv      []string            `toml:"argv" json:"argv,omitempty"`
+	CWD       string              `toml:"cwd" json:"cwd,omitempty"`
+	Executor  *ExecutorSelector   `toml:"executor" json:"executor,omitempty"`
+	Env       map[string]string   `toml:"env" json:"env,omitempty"`
 	Exclusive *[]ExclusiveRequest `toml:"exclusive" json:"exclusive,omitempty"`
 	Capacity  *CapacityRequest    `toml:"capacity" json:"capacity,omitempty"`
 }
 
 type ExecutorSelector struct {
 	Labels map[string]string `toml:"labels" json:"labels"`
-	// Node pins the task to the executors of one node (a hardware bench of
-	// that node's device). Absent from the JSON when unset, so existing task
-	// digests do not change.
-	Node string `toml:"node" json:"node,omitempty"`
+	Node   string            `toml:"node" json:"node,omitempty"`
 }
 
 type ExclusiveRequest struct {
-	Kind  string `toml:"kind" json:"kind"`
-	Count int    `toml:"count" json:"count"`
-	// Device pins the request to one GPU by its UUID (count 1). Absent from
-	// the JSON when unset, so existing task digests do not change.
+	Kind                       string `toml:"kind" json:"kind"`
+	Count                      int    `toml:"count" json:"count"`
 	Device                     string `toml:"device" json:"device,omitempty"`
 	SameNode                   bool   `toml:"same_node" json:"same_node"`
 	MinTotalMemoryBytes        int64  `toml:"min_total_memory_bytes" json:"min_total_memory_bytes"`
@@ -251,9 +135,7 @@ type ExclusiveRequest struct {
 }
 
 type CapacityRequest struct {
-	CPUMillis int64 `toml:"cpu_millis" json:"cpu_millis"`
-	// CPUMillisMin is the least of CPUMillis the execution keeps: finite
-	// executions may be admitted on the rest, slowing it down.
+	CPUMillis    int64         `toml:"cpu_millis" json:"cpu_millis"`
 	CPUMillisMin int64         `toml:"cpu_millis_min" json:"cpu_millis_min,omitempty"`
 	RAMBytes     int64         `toml:"ram_bytes" json:"ram_bytes"`
 	Strength     string        `toml:"strength" json:"strength"`
@@ -271,14 +153,9 @@ type Validated struct {
 	Normalized  []byte
 	Digest      string
 	TaskDigests map[string]string
-	// Warnings: what the declaration says that Kairo no longer reads
-	// (a task's priority), for the CLI to show.
-	Warnings []string
+	Warnings    []string
 }
 
-// ExternalDependencies are the tasks the file's tasks depend on that it does
-// not declare (by name, sorted): tasks of the project declared by another
-// file, which the daemon resolves when applying.
 func (v Validated) ExternalDependencies() []string {
 	declared := map[string]bool{}
 	for _, task := range v.Manifest.Tasks {
@@ -296,10 +173,6 @@ func (v Validated) ExternalDependencies() []string {
 	return out
 }
 
-// Parse reads a ProjectSpec TOML file. A top-level [defaults] table (queue,
-// policy, execution) is expanded into every Task before validation, so the
-// normalized spec, its digest and every Task digest are the same as for the
-// file written out in full; the daemon never sees [defaults].
 func Parse(source []byte) (Validated, error) {
 	manifest, err := Decode(source)
 	if err != nil {
@@ -308,9 +181,6 @@ func Parse(source []byte) (Validated, error) {
 	return Normalize(manifest)
 }
 
-// Decode reads a ProjectSpec TOML file ([defaults] expanded) without
-// validating it: what an apply adds to it (a Hugging Face raw's listing)
-// goes in before Normalize.
 func Decode(source []byte) (Manifest, error) {
 	expanded, declared, err := expandDefaults(source)
 	if err != nil {
@@ -336,8 +206,6 @@ func Normalize(manifest Manifest) (Validated, error) {
 	if manifest.Project.Name == "" {
 		return Validated{}, errors.New("project.name is required")
 	}
-	// no task is a declaration too: a kairo_task.toml whose tasks have all
-	// finished and been pruned (issue #52)
 
 	for name, src := range manifest.Sources {
 		if !sourceName.MatchString(name) {
@@ -419,9 +287,6 @@ func Normalize(manifest Manifest) (Validated, error) {
 			}
 			task.Execution.CWD = cwd
 		}
-		// a rank's own cwd is held to the task's rules: a directory of the
-		// snapshot (relative, not above it), or without a source an
-		// absolute path in the image
 		if g := task.Execution.Gang; g != nil {
 			for j := range g.Ranks {
 				r := &g.Ranks[j]
@@ -484,11 +349,6 @@ func Normalize(manifest Manifest) (Validated, error) {
 			}
 		}
 	}
-	// A dependency the file does not declare names a task the project already
-	// has, declared by another file: the daemon resolves it when applying, and
-	// refuses the apply if the project has no such task (issue #12). It
-	// cannot close a cycle: a task declared before depends only on tasks
-	// declared before it.
 	for _, task := range manifest.Tasks {
 		for _, dependency := range task.DependsOn {
 			if dependency == task.Name {
@@ -499,7 +359,6 @@ func Normalize(manifest Manifest) (Validated, error) {
 	if err := validateAcyclic(manifest.Tasks); err != nil {
 		return Validated{}, err
 	}
-	// a persistent task never succeeds: nothing can wait for it
 	persistent := map[string]bool{}
 	for _, task := range manifest.Tasks {
 		persistent[task.Name] = task.Policy == PolicyPersistent
@@ -524,9 +383,6 @@ func Normalize(manifest Manifest) (Validated, error) {
 		}
 		taskDigests[task.Name] = digest(body)
 	}
-	// The snapshots and image pins an apply sends are not the declaration:
-	// the same file applied again with other code, or once a tag names
-	// another image, has the same digest.
 	snapshots, pins, rawFiles, files, declared := manifest.Snapshots, manifest.ImagePins, manifest.RawFiles, manifest.SpecFiles, manifest.DeclaredDigests
 	manifest.Snapshots, manifest.ImagePins, manifest.RawFiles, manifest.SpecFiles, manifest.DeclaredDigests = nil, nil, nil, nil, nil
 	normalized, err := json.Marshal(manifest)
@@ -537,10 +393,6 @@ func Normalize(manifest Manifest) (Validated, error) {
 	return Validated{Manifest: manifest, Normalized: normalized, Digest: digest(normalized), TaskDigests: taskDigests, Warnings: warnings}, nil
 }
 
-// persistentExecution refuses what a persistent task cannot be: it is
-// killed, never suspended (not checkpointable, so not preemptible nor going
-// on after a loss), it never ends (no start_by or finish_by to keep, no
-// output to make again), and it runs on one node (no gang).
 func persistentExecution(value Execution) error {
 	switch {
 	case value.Checkpointable || value.Preemptible:
@@ -559,13 +411,6 @@ func persistentExecution(value Execution) error {
 
 var defaultableTaskFields = map[string]bool{"queue": true, "policy": true, "execution": true}
 
-// expandDefaults merges [defaults] into each [[tasks]] entry: a Task's own value
-// wins, tables merge key by key (so a Task can override one capacity field or
-// add an executor label), arrays and scalars are replaced whole. With
-// [defaults] present, a Task that omits depends_on gets an empty list, the
-// same digest as writing `depends_on = []`. Without [defaults] the source is
-// returned unchanged. declared is each Task's digest as written, before the
-// merge (Manifest.DeclaredDigests).
 func expandDefaults(source []byte) (expanded string, declared map[string]string, err error) {
 	var raw map[string]any
 	if _, err := toml.Decode(string(source), &raw); err != nil {
@@ -609,8 +454,6 @@ func expandDefaults(source []byte) (expanded string, declared map[string]string,
 	return out.String(), declared, nil
 }
 
-// mergeTables returns a new table with over's keys on top of base's; nested
-// tables are merged recursively and nothing in base or over is mutated.
 func mergeTables(base, over map[string]any) map[string]any {
 	out := make(map[string]any, len(base)+len(over))
 	for key, value := range base {
@@ -631,7 +474,6 @@ func mergeTables(base, over map[string]any) map[string]any {
 	return out
 }
 
-// Port is one of [[tasks.execution.ports]].
 type Port struct {
 	Container int `toml:"container" json:"container"`
 	Host      int `toml:"host" json:"host,omitempty"`
@@ -703,8 +545,6 @@ func normalizeExecution(value *Execution) error {
 			return err
 		}
 	}
-	// The task's env reaches every rank, so it is checked against a GPU any rank
-	// leases; a rank's env against its own.
 	anyGPU := len(value.Exclusive) != 0
 	if value.Gang != nil {
 		anyGPU = false
@@ -787,8 +627,6 @@ func normalizeCapacity(capacity *CapacityRequest) error {
 	return nil
 }
 
-// rankExclusive is the exclusive request one rank of the task makes: its own
-// when it gives one, the task's otherwise.
 func rankExclusive(value *Execution, rank int) []ExclusiveRequest {
 	if value.Gang != nil {
 		for _, r := range value.Gang.Ranks {
@@ -800,12 +638,7 @@ func rankExclusive(value *Execution, rank int) []ExclusiveRequest {
 	return value.Exclusive
 }
 
-// normalizeGang checks a gang and puts its rank overrides in rank order with
-// normalized requests. Rank envs are checked by normalizeExecution, which knows
-// each rank's resources.
 func normalizeGang(gang *Gang) error {
-	// its members' addresses are hosts 1 on of their segment's /24 (the
-	// last one is a wslc network's gateway)
 	if gang.Size < 2 || gang.Size > 253 {
 		return errors.New("gang size must be from 2 to 253")
 	}
@@ -898,8 +731,6 @@ func digest(body []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// EveryTaskInAnImage refuses a declaration with a task that names no
-// image: every executor runs containers, so such a task would never run.
 func (m Manifest) EveryTaskInAnImage() error {
 	var bare []string
 	for _, t := range m.Tasks {

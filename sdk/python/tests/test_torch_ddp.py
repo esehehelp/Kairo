@@ -8,8 +8,6 @@ from pathlib import Path
 import pytest
 
 torch = pytest.importorskip("torch")
-# every rank registers its process: a spawned rank reads its identity from
-# /proc (the tests' stand-in elsewhere does not reach a new interpreter)
 pytestmark = pytest.mark.skipif(
     not Path("/proc/self/stat").exists(), reason="ranks register a Linux process identity"
 )
@@ -29,7 +27,7 @@ class _ControlHandler(BaseHTTPRequestHandler):
     def log_message(self, *_args) -> None:
         pass
 
-    def do_GET(self) -> None:  # noqa: N802
+    def do_GET(self) -> None:
         with type(self).lock:
             type(self).gets.append(self.path)
             type(self).authorizations.add(self.headers.get("Authorization", ""))
@@ -46,7 +44,7 @@ class _ControlHandler(BaseHTTPRequestHandler):
             }
         )
 
-    def do_POST(self) -> None:  # noqa: N802
+    def do_POST(self) -> None:
         size = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(size) or b"{}")
         with type(self).lock:
@@ -125,12 +123,10 @@ def test_two_rank_gloo_checkpoints_before_rank_zero_ack(tmp_path: Path, kind: st
             nprocs=2,
             join=True,
         )
-        # A suspend stops every rank; a checkpoint is published and every rank carries on.
         assert json.loads((tmp_path / "rank-0.json").read_text())["stopped"] is (kind == "suspend")
         assert json.loads((tmp_path / "rank-1.json").read_text())["stopped"] is (kind == "suspend")
         assert (tmp_path / "rank-0.checkpointed").is_file()
         assert (tmp_path / "rank-1.checkpointed").is_file()
-        # Only rank 0 talks to Kairo, and only over the token-scoped paths.
         assert _ControlHandler.gets == ["/api/worker/commands"]
         assert _ControlHandler.authorizations == {"Bearer tok_ddp"}
         registrations = [

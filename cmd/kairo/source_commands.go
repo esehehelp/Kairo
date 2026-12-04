@@ -23,10 +23,6 @@ import (
 	"kairo/internal/store"
 )
 
-// snapshotSources makes a snapshot of each source a task of the manifest
-// runs in (its paths under its root, relative to the project file's
-// directory), sends the daemon those it lacks, and names them in the
-// manifest's Snapshots, which bind the tasks this apply declares.
 func snapshotSources(client *apiClient, specPath string, m *orchestration.Manifest) error {
 	used := map[string]bool{}
 	for _, t := range m.Tasks {
@@ -82,8 +78,6 @@ func snapshotSources(client *apiClient, specPath string, m *orchestration.Manife
 	return nil
 }
 
-// gitState is the git HEAD of dir and whether its work tree has changes
-// ("" and nil when it is no git work tree): for reference only.
 func gitState(dir string) (string, *bool) {
 	head, err := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output()
 	if err != nil {
@@ -97,9 +91,6 @@ func gitState(dir string) (string, *bool) {
 	return strings.TrimSpace(string(head)), &dirty
 }
 
-// uploadSource sends a snapshot the daemon does not keep yet (POST
-// /api/sources, multipart: meta, then the pack); stored is false when it
-// kept it already.
 func uploadSource(client *apiClient, meta api.SourceUpload, packPath string) (bool, error) {
 	if client.token == "" {
 		return false, errNoToken
@@ -156,7 +147,6 @@ func uploadSource(client *apiClient, meta api.SourceUpload, packPath string) (bo
 	return resp.StatusCode == http.StatusCreated, nil
 }
 
-// sourceList: kairo source list [--project P] [--limit N] [--json].
 func sourceList(args []string) error {
 	fs := newFlags("source list")
 	apiURL := apiFlag(fs)
@@ -191,7 +181,6 @@ func sourceList(args []string) error {
 	return w.Flush()
 }
 
-// sourceShow: kairo source show ID [--files] [--json].
 func sourceShow(args []string) error {
 	fs := newFlags("source show")
 	apiURL := apiFlag(fs)
@@ -240,8 +229,6 @@ func sourceShow(args []string) error {
 	return nil
 }
 
-// sourceDiff: kairo source diff A B: the paths added, removed and changed
-// from snapshot A to B.
 func sourceDiff(args []string) error {
 	fs := newFlags("source diff")
 	apiURL := apiFlag(fs)

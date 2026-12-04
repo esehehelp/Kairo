@@ -1,14 +1,5 @@
 package store
 
-// The operating-point policy (internal/hwpolicy) runs in the daemon: for
-// every controllable device whose max_slowdown is above 0 it chooses, from
-// the device's bench profile and what it observes the device doing, the
-// setting that keeps performance within max_slowdown for the least energy,
-// and asks for it as the device's policy setting (a GPU's for the lease
-// holding it, a CPU's for its host). This file is what it reads and records;
-// it never holds back admission, and a setting the controller does not apply
-// changes nothing else.
-
 import (
 	"context"
 	"database/sql"
@@ -19,25 +10,12 @@ import (
 	"kairo/internal/machine"
 )
 
-// Policy bases: where a decision's setting comes from.
 const (
-	// BasisProfile: a point of the device's bench profile that keeps every
-	// candidate kind within max_slowdown.
-	BasisProfile = "profile"
-	// BasisFallback: no profile, or no confident idea of the workload: the
-	// highest graphics clock (or CPU frequency) is capped at (1 -
-	// max_slowdown) of the device's maximum, which loses at most that share
-	// of performance whatever runs.
+	BasisProfile  = "profile"
 	BasisFallback = "fallback"
-	// BasisDefault: the defaults (nothing in the profile saves energy within
-	// max_slowdown, or there is nothing to cap).
-	BasisDefault = "default"
+	BasisDefault  = "default"
 )
 
-// PolicyExpectation is what the profile says a decision does to one kind:
-// its performance relative to the defaults, its power and the defaults'
-// power, and SavingW, the power saved for the same work (RelPerf × default
-// power − power).
 type PolicyExpectation struct {
 	Kind          string   `json:"kind"`
 	RelPerf       float64  `json:"rel_perf"`
@@ -46,19 +24,15 @@ type PolicyExpectation struct {
 	SavingW       *float64 `json:"saving_w,omitempty"`
 }
 
-// PolicyDecision is one choice of the policy for a device, with its inputs.
 type PolicyDecision struct {
-	HostID      string         `json:"host_id"`
-	DeviceID    string         `json:"device_id"`
-	LeaseID     string         `json:"lease_id,omitempty"`
-	AttemptID   string         `json:"attempt_id,omitempty"`
-	MaxSlowdown float64        `json:"max_slowdown"`
-	Settings    DeviceSettings `json:"settings"`
-	Basis       string         `json:"basis"`
-	Reason      string         `json:"reason,omitempty"`
-	// Candidates are the kinds the workload may be (GPU: those whose bench
-	// fingerprint matches what the device is observed doing; CPU: every
-	// kind); the setting suits all of them.
+	HostID      string              `json:"host_id"`
+	DeviceID    string              `json:"device_id"`
+	LeaseID     string              `json:"lease_id,omitempty"`
+	AttemptID   string              `json:"attempt_id,omitempty"`
+	MaxSlowdown float64             `json:"max_slowdown"`
+	Settings    DeviceSettings      `json:"settings"`
+	Basis       string              `json:"basis"`
+	Reason      string              `json:"reason,omitempty"`
 	Candidates  []string            `json:"candidates,omitempty"`
 	Fingerprint *Fingerprint        `json:"fingerprint,omitempty"`
 	RunIDs      []string            `json:"run_ids,omitempty"`
@@ -66,8 +40,6 @@ type PolicyDecision struct {
 	DecidedAt   string              `json:"decided_at"`
 }
 
-// SavingW is the least power the decision saves over its candidate kinds, nil
-// when the profile does not say.
 func (d PolicyDecision) SavingW() *float64 {
 	var least *float64
 	for _, e := range d.Expected {
@@ -81,35 +53,25 @@ func (d PolicyDecision) SavingW() *float64 {
 	return least
 }
 
-// PolicyLease is a live lease holding a device.
 type PolicyLease struct {
-	LeaseID   string `json:"lease_id"`
-	AttemptID string `json:"attempt_id,omitempty"`
-	// ActivatedAt is when its attempt began to run (empty: not yet).
+	LeaseID     string `json:"lease_id"`
+	AttemptID   string `json:"attempt_id,omitempty"`
 	ActivatedAt string `json:"activated_at,omitempty"`
-	// Bench: the lease is a bench run's.
-	Bench bool `json:"bench"`
+	Bench       bool   `json:"bench"`
 }
 
-// PolicyUsage is what a GPU was observed doing: utilization.gpu of its
-// observations and utilization.memory of its samples, oldest first.
 type PolicyUsage struct {
 	UtilGPUPct []float64 `json:"util_gpu_pct"`
 	UtilMemPct []float64 `json:"util_mem_pct"`
 }
 
-// PolicyDevice is a device as the policy sees it.
 type PolicyDevice struct {
 	HardwareDevice
-	// Lease is the live lease holding a GPU (nil: none); for a CPU, Bench
-	// tells whether a bench of it holds a lease on the host.
 	Lease *PolicyLease `json:"lease,omitempty"`
 	Bench bool         `json:"bench"`
-	// Usage: a GPU's since its lease's attempt began to run, within the window.
-	Usage PolicyUsage `json:"usage"`
+	Usage PolicyUsage  `json:"usage"`
 }
 
-// PolicySetting is the device's policy setting (nil: none).
 func (d PolicyDevice) PolicySetting() *DeviceSetting {
 	for i := range d.Settings {
 		if d.Settings[i].Owner.Kind == OwnerPolicy {
@@ -119,8 +81,6 @@ func (d PolicyDevice) PolicySetting() *DeviceSetting {
 	return nil
 }
 
-// PolicyDevices are every declared device with its settings, the lease
-// holding it and what it was observed doing over the last window.
 func (s *Store) PolicyDevices(ctx context.Context, window time.Duration) ([]PolicyDevice, error) {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
@@ -174,7 +134,6 @@ func (s *Store) PolicyDevices(ctx context.Context, window time.Duration) ([]Poli
 	return out, nil
 }
 
-// hostCPUBenchTx reports whether a CPU bench of host holds a lease.
 func hostCPUBenchTx(ctx context.Context, tx *sql.Tx, hostID string) (bool, error) {
 	var n int
 	err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM bench_runs b JOIN bench_run_executions e ON e.run_id=b.id JOIN leases l ON l.execution_id=e.execution_id
@@ -209,8 +168,6 @@ func gpuUsageTx(ctx context.Context, tx *sql.Tx, uuid string, from time.Time) (P
 	return usage, err
 }
 
-// RecordPolicyDecision keeps d as the device's latest decision (event
-// device_policy_decision).
 func (s *Store) RecordPolicyDecision(ctx context.Context, d PolicyDecision) error {
 	if d.DecidedAt == "" {
 		d.DecidedAt = now()
@@ -234,9 +191,6 @@ func (s *Store) RecordPolicyDecision(ctx context.Context, d PolicyDecision) erro
 	return tx.Commit()
 }
 
-// AccruePolicySavings adds seconds in which the policy's setting was in place
-// on an attempt's GPU, with the energy the profile says it saved (nil: no
-// estimate, the seconds count as unestimated).
 func (s *Store) AccruePolicySavings(ctx context.Context, attemptID string, seconds float64, savedJoules *float64) error {
 	saved, unestimated := 0.0, seconds
 	if savedJoules != nil {
@@ -249,7 +203,6 @@ func (s *Store) AccruePolicySavings(ctx context.Context, attemptID string, secon
 	return err
 }
 
-// devicePolicyDecisionTx is a device's latest policy decision (nil: none).
 func devicePolicyDecisionTx(ctx context.Context, q queryer, hostID, deviceID string) (*PolicyDecision, error) {
 	var body string
 	err := q.QueryRowContext(ctx, `SELECT decision_json FROM device_policy WHERE host_id=$1 AND device_id=$2`, hostID, deviceID).Scan(&body)
@@ -266,8 +219,6 @@ func devicePolicyDecisionTx(ctx context.Context, q queryer, hostID, deviceID str
 	return &d, nil
 }
 
-// latestBenchRunTx is a device's latest bench (nil: none), with its kinds'
-// references (what a partial run's valid kinds are) but not its points.
 func latestBenchRunTx(ctx context.Context, q queryer, hostID, deviceID string) (*BenchRun, error) {
 	run, err := scanBenchRun(q.QueryRowContext(ctx, `SELECT `+benchRunColumns+` FROM bench_runs WHERE host_id=$1 AND device_id=$2 ORDER BY created_at DESC,id DESC LIMIT 1`, hostID, deviceID))
 	if errors.Is(err, sql.ErrNoRows) {

@@ -30,7 +30,7 @@ class _Handler(BaseHTTPRequestHandler):
     def log_message(self, *_args) -> None:
         pass
 
-    def do_GET(self) -> None:  # noqa: N802
+    def do_GET(self) -> None:
         type(self).polls += 1
         type(self).gets.append((self.path, dict(self.headers)))
         self._send(
@@ -46,7 +46,7 @@ class _Handler(BaseHTTPRequestHandler):
             }
         )
 
-    def do_POST(self) -> None:  # noqa: N802
+    def do_POST(self) -> None:
         length = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(length) or b"{}")
         type(self).posts.append((self.path, dict(self.headers), body))
@@ -329,8 +329,6 @@ def test_unknown_worker_command_is_skipped_without_an_ack(control_server):
 
 
 def test_an_unmanaged_session_needs_no_process_identity(monkeypatch):
-    # only registering a managed attempt's process reads /proc: a script run
-    # outside Kairo (on Windows, say) keeps working
     from kairo_sdk import runtime
 
     def unknown() -> str:

@@ -11,8 +11,6 @@ import (
 	"kairo/internal/store/data"
 )
 
-// authorizeScratchTest submits an execution of its own task and takes it to
-// an authorized launch on "executor" (the one GPU must be free).
 func authorizeScratchTest(t *testing.T, store *Store, name string) *Launch {
 	t.Helper()
 	ctx := context.Background()
@@ -40,8 +38,6 @@ func scratchOf(launch *Launch, storeID string) data.AttemptScratch {
 		Root: "D:/kairo", Path: "D:/kairo/scratch/" + launch.Attempt.ID}
 }
 
-// startWithScratch authorizes a launch, records its scratch on d-scratch
-// and activates it.
 func startWithScratch(t *testing.T, store *Store, name string) *Launch {
 	t.Helper()
 	ctx := context.Background()
@@ -63,8 +59,6 @@ func scratchState(t *testing.T, store *Store, attemptID string) (state string, b
 	return state, bytes, reason
 }
 
-// settleExpect checks what the executor is told to settle now: the actions
-// and reasons by attempt (a reason ending in "..." is a prefix).
 func settleExpect(t *testing.T, store *Store, want map[string]data.ScratchSettlement) {
 	t.Helper()
 	got, err := store.ScratchToSettle(context.Background(), "executor")
@@ -83,10 +77,6 @@ func settleExpect(t *testing.T, store *Store, want map[string]data.ScratchSettle
 	}
 }
 
-// A scratch is recorded only for an attempt about to launch, on a volatile
-// store of its node in its executor's namespace, at the store's declared
-// root and exactly at <root>/scratch/<attempt id>; recording it again is no
-// error.
 func TestRecordAttemptScratchChecksTheLaunch(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -133,8 +123,6 @@ func TestRecordAttemptScratchChecksTheLaunch(t *testing.T) {
 		t.Fatalf("a stale epoch: %v", err)
 	}
 	refused("at a drive-relative path", func(s *data.AttemptScratch) { s.Path = "D:kairo/scratch/" + s.AttemptID }, "is not the attempt's scratch directory")
-	// the root is spelled as declared (another spelling is taken as another
-	// root); the path may be spelled otherwise
 	refused("at the root spelled otherwise", func(s *data.AttemptScratch) { s.Root = `d:\KAIRO\` }, `has moved from d:\KAIRO\ to D:/kairo`)
 	spelled := scratch
 	spelled.Path = `D:\kairo\scratch\` + scratch.AttemptID
@@ -151,7 +139,6 @@ func TestRecordAttemptScratchChecksTheLaunch(t *testing.T) {
 		t.Fatalf("state %s", state)
 	}
 
-	// once running, no scratch is made for it any more
 	if err := store.ActivateLaunch(ctx, launch.Attempt.ID, launch.Lease.ID, launch.Lease.CoordinationEpoch, launch.AuthorizationToken, 100, "launcher:100"); err != nil {
 		t.Fatal(err)
 	}
@@ -163,10 +150,6 @@ func TestRecordAttemptScratchChecksTheLaunch(t *testing.T) {
 	}
 }
 
-// An ended attempt's scratch is settled by its outcome, reached through the
-// real transitions: deleted after exit 0 without a signal or a suspend that
-// published its checkpoint; kept after a failure (exit code, signal, a
-// launch that never ran) or a loss, empty or not.
 func TestScratchIsSettledByTheAttemptsOutcome(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -186,8 +169,6 @@ func TestScratchIsSettledByTheAttemptsOutcome(t *testing.T) {
 		}
 	}
 
-	// exit 0: deleted; while it runs (or has exited but not quiesced) there
-	// is nothing to settle
 	ok := startWithScratch(t, store, "ok")
 	settleExpect(t, store, nil)
 	if err := store.RecordTerminal(ctx, ok.Attempt.ID, ok.Lease.ID, ok.Lease.CoordinationEpoch, 0, ""); err != nil {
@@ -211,7 +192,6 @@ func TestScratchIsSettledByTheAttemptsOutcome(t *testing.T) {
 	}
 	settleExpect(t, store, nil)
 
-	// exit 1: kept, with its size
 	failed := startWithScratch(t, store, "failed")
 	finishLaunch(t, store, failed, 1)
 	settleExpect(t, store, map[string]data.ScratchSettlement{failed.Attempt.ID: {Action: data.ScratchKeep, Reason: "exit 1"}})
@@ -226,7 +206,6 @@ func TestScratchIsSettledByTheAttemptsOutcome(t *testing.T) {
 		t.Fatal("a kept scratch was settled again")
 	}
 
-	// killed by a signal: kept, though it held nothing but its marker
 	signalled := startWithScratch(t, store, "signalled")
 	if err := store.RecordTerminal(ctx, signalled.Attempt.ID, signalled.Lease.ID, signalled.Lease.CoordinationEpoch, -1, "SIGKILL"); err != nil {
 		t.Fatal(err)
@@ -238,7 +217,6 @@ func TestScratchIsSettledByTheAttemptsOutcome(t *testing.T) {
 	settleExpect(t, store, map[string]data.ScratchSettlement{signalled.Attempt.ID: {Action: data.ScratchKeep, Reason: "signal SIGKILL"}})
 	kept(signalled.Attempt.ID, "signal SIGKILL")
 
-	// a launch given up before it ran (its reservation released): kept too
 	aborted := authorizeScratchTest(t, store, "aborted")
 	if err := store.RecordAttemptScratch(ctx, scratchOf(aborted, "d-scratch")); err != nil {
 		t.Fatal(err)
@@ -250,8 +228,6 @@ func TestScratchIsSettledByTheAttemptsOutcome(t *testing.T) {
 	settleExpect(t, store, map[string]data.ScratchSettlement{aborted.Attempt.ID: {Action: data.ScratchKeep, Reason: "no exit (the launch did not run)"}})
 	kept(aborted.Attempt.ID, "no exit (the launch did not run)")
 
-	// suspended by a pause, with its checkpoint published: deleted, whatever
-	// its exit
 	suspended := startWithScratch(t, store, "suspended")
 	scope := taskScopeID(t, store, "scheduler-project", "train", "scratch-suspended")
 	if _, err := store.PauseScope(ctx, scope, "tester", "pause-scratch"); err != nil {
@@ -275,7 +251,6 @@ func TestScratchIsSettledByTheAttemptsOutcome(t *testing.T) {
 	settleExpect(t, store, map[string]data.ScratchSettlement{suspended.Attempt.ID: {Action: data.ScratchDelete, Reason: "suspended with a published checkpoint"}})
 	settleDeleted(t, store, suspended.Attempt.ID)
 
-	// an active scratch's bytes are counted as active, a kept one's as kept
 	active := startWithScratch(t, store, "active")
 	total, free := int64(100_000), int64(50_000)
 	if err := store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: "d-scratch", ExecutorID: "executor", Root: "D:/kairo", Usable: true, TotalBytes: &total, FreeBytes: &free,
@@ -288,8 +263,6 @@ func TestScratchIsSettledByTheAttemptsOutcome(t *testing.T) {
 	finishLaunch(t, store, active, 0)
 	settleDeleted(t, store, active.Attempt.ID)
 
-	// lost (its executor's identity went): kept, also once it is reconciled
-	// to quiesced
 	lost := startWithScratch(t, store, "lost")
 	if n, err := store.MarkExecutorUnknown(ctx, "executor"); err != nil || n != 1 {
 		t.Fatalf("lost: %d %v", n, err)
@@ -311,7 +284,6 @@ func TestScratchIsSettledByTheAttemptsOutcome(t *testing.T) {
 	}
 	settleExpect(t, store, nil)
 
-	// the kept ones are listed on their store, with their task
 	status, err := store.ListStoreStatus(ctx)
 	if err != nil || len(status) != 1 {
 		t.Fatalf("status: %+v %v", status, err)
@@ -344,10 +316,6 @@ func attemptStateOf(t *testing.T, store *Store, attemptID string) (string, error
 	return state, err
 }
 
-// A successful attempt's scratch is deleted only while the declaration still
-// makes its path the scratch directory of that volatile store: once the
-// store is moved, made durable or dropped, the scratch is left untouched
-// (kept, never deleted) until the declaration says so again.
 func TestScratchIsLeftAloneWhenTheDeclarationChanged(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -377,14 +345,11 @@ func TestScratchIsLeftAloneWhenTheDeclarationChanged(t *testing.T) {
 			t.Fatalf("claimed for deletion although %s: %v", c.why, err)
 		}
 	}
-	// declared as it was, it is deleted after all
 	declareTestStore(t, store, volatile)
 	settleExpect(t, store, map[string]data.ScratchSettlement{ok.Attempt.ID: {Action: data.ScratchDelete, Reason: "exit 0"}})
 	settleDeleted(t, store, ok.Attempt.ID)
 }
 
-// settleDeleted claims a scratch for deletion and records it deleted, as its
-// executor does.
 func settleDeleted(t *testing.T, store *Store, attemptID string) {
 	t.Helper()
 	ctx := context.Background()
@@ -395,11 +360,6 @@ func settleDeleted(t *testing.T, store *Store, attemptID string) {
 	}
 }
 
-// Once its executor has claimed a scratch for deletion, the declaration
-// cannot change under it: a machine declaration under which it would not be
-// deleted (its store moved, made durable or dropped) is refused until it is
-// settled, deleted or kept; one that leaves it as it is goes through. A
-// claimed scratch stays to be deleted.
 func TestADeclarationCannotChangeUnderADeletion(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -433,7 +393,6 @@ func TestADeclarationCannotChangeUnderADeletion(t *testing.T) {
 	}
 	declareTestStore(t, store, durable)
 
-	// a claimed scratch whose deletion was refused for safety is kept
 	declareTestStore(t, store, volatile)
 	refused := startWithScratch(t, store, "refused")
 	finishLaunch(t, store, refused, 0)
@@ -449,8 +408,6 @@ func TestADeclarationCannotChangeUnderADeletion(t *testing.T) {
 	declareTestStore(t, store, durable)
 }
 
-// scratch_tmpdir is part of the execution's digest (absent, the digest is
-// as before) and reaches its launch, a reissued one too.
 func TestScratchTmpdirReachesTheLaunch(t *testing.T) {
 	_, _, plain, err := normalizeExecutionSpec(testExecutionSpec("pin"))
 	if err != nil {

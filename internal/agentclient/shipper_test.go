@@ -19,8 +19,6 @@ import (
 	"kairo/internal/store"
 )
 
-// An attempt that wrote nothing (or could not: a full disk) still has its logs
-// at the daemon, empty, rather than none.
 func TestLogShipperShipsAnEmptyLog(t *testing.T) {
 	st, ts, token, daemonLogs := newDaemon(t)
 	c := New(ts.URL, token, nil)
@@ -35,8 +33,6 @@ func TestLogShipperShipsAnEmptyLog(t *testing.T) {
 	}
 }
 
-// failingDaemon forwards to the daemon, but answers log appends with a
-// daemon-side failure while failing is set.
 func failingDaemon(t *testing.T, daemon string, failing *atomic.Bool) *httptest.Server {
 	t.Helper()
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -61,8 +57,6 @@ func failingDaemon(t *testing.T, daemon string, failing *atomic.Bool) *httptest.
 	return proxy
 }
 
-// logProblemEvents are the log problem events of an attempt, as
-// "event problem stream resolved: detail".
 func logProblemEvents(t *testing.T, st *store.Store, attemptID string) []string {
 	t.Helper()
 	events, err := st.ListEvents(context.Background(), store.EventFilter{})
@@ -85,10 +79,6 @@ func logProblemEvents(t *testing.T, st *store.Store, attemptID string) []string 
 	return out
 }
 
-// Shipping that fails is retried from where the daemon's copy ends, so the
-// log arrives whole once the daemon takes it again; a failure that lasts
-// ReportAfter is recorded on the attempt, and so is the catching up. A shorter
-// one leaves no trace.
 func TestLogShipperRecordsALastingForwardingFailureAndResumes(t *testing.T) {
 	st, ts, token, daemonLogs := newDaemon(t)
 	var failing atomic.Bool
@@ -104,7 +94,6 @@ func TestLogShipperRecordsALastingForwardingFailureAndResumes(t *testing.T) {
 	shipper := &LogShipper{Client: c, Dir: nodeLogs, Clock: func() time.Time { return now }}
 	ctx := context.Background()
 
-	// A brief outage: nothing recorded.
 	failing.Store(true)
 	shipper.Sweep(ctx)
 	now = now.Add(5 * time.Second)
@@ -114,7 +103,6 @@ func TestLogShipperRecordsALastingForwardingFailureAndResumes(t *testing.T) {
 		t.Fatalf("a brief outage was recorded: %v", got)
 	}
 
-	// A lasting one, while the attempt goes on writing.
 	failing.Store(true)
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
@@ -145,7 +133,6 @@ func TestLogShipperRecordsALastingForwardingFailureAndResumes(t *testing.T) {
 	}
 }
 
-// ShipAttempt ships one attempt's logs at once (the executor's flush at exit).
 func TestShipAttemptShipsBothLogsOfTheAttempt(t *testing.T) {
 	st, ts, token, daemonLogs := newDaemon(t)
 	c := New(ts.URL, token, nil)
@@ -165,7 +152,6 @@ func TestShipAttemptShipsBothLogsOfTheAttempt(t *testing.T) {
 			t.Fatalf("%s at the daemon = %q", stream, body)
 		}
 	}
-	// Waiting for a sweep in progress is bounded by the context.
 	shipper.mu.Lock()
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
@@ -176,8 +162,6 @@ func TestShipAttemptShipsBothLogsOfTheAttempt(t *testing.T) {
 	}
 }
 
-// A daemon that cannot write its copy of a log (a full disk) answers with a
-// daemon-side failure, which the agent retries, not a bad request.
 func TestDaemonLogDirectoryFailureIsInternal(t *testing.T) {
 	st, err := store.Open(pgtest.DSN(t))
 	if err != nil {
@@ -203,7 +187,6 @@ func TestDaemonLogDirectoryFailureIsInternal(t *testing.T) {
 	}
 }
 
-// A node may record log problems only on its own attempts.
 func TestLogProblemsAreBoundToTheNode(t *testing.T) {
 	st, ts, token, _ := newDaemon(t)
 	c := New(ts.URL, token, nil)

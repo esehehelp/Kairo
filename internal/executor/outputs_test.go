@@ -13,8 +13,6 @@ import (
 	"kairo/internal/store"
 )
 
-// fakeOutputs serves stores and scratch (fakeScratch) and records output
-// directories.
 type fakeOutputs struct {
 	*fakeScratch
 	outputErr error
@@ -31,10 +29,6 @@ func (f *fakeOutputs) RecordRunOutput(_ context.Context, out store.RunOutput) er
 	return nil
 }
 
-// An attempt gets its run's output directory on the volatile store its
-// scratch goes on, recorded and named by KAIRO_OUTPUT_DIR; every attempt of
-// the run finds the same directory with what was written there before, and
-// reports measure it.
 func TestLaunchGetsItsRunsOutputDirectory(t *testing.T) {
 	root := t.TempDir()
 	fake := &fakeOutputs{fakeScratch: &fakeScratch{fakeStores: &fakeStores{}}}
@@ -65,7 +59,6 @@ func TestLaunchGetsItsRunsOutputDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// the run's next attempt (a continuation) finds it as it was
 	next := testLaunch()
 	next.Attempt.ID, next.RunID = "att_2", "exe_1"
 	e.makeOutput(next)
@@ -78,7 +71,6 @@ func TestLaunchGetsItsRunsOutputDirectory(t *testing.T) {
 	if len(fake.outputs) != 2 || fake.outputs[1].AttemptID != "att_2" || fake.outputs[1].Path != want {
 		t.Fatalf("recorded: %+v", fake.outputs)
 	}
-	// another run gets another directory; scratch is apart
 	other := testLaunch()
 	other.Attempt.ID, other.RunID = "att_3", "exe_9"
 	e.makeOutput(other)
@@ -91,7 +83,6 @@ func TestLaunchGetsItsRunsOutputDirectory(t *testing.T) {
 	if scratch, _, err := (localStoreFS{}).List(ctx, volatile); err != nil || strings.Join(scratch, ",") != "att_3" {
 		t.Fatalf("scratch: %v %v", scratch, err)
 	}
-	// an output directory is never removed as a scratch, nor as another run's
 	if err := (localStoreFS{}).Remove(ctx, volatile, want, "exe_1", false); !errors.Is(err, errOutsideRoot) {
 		t.Fatalf("removed as a scratch: %v", err)
 	}
@@ -102,14 +93,11 @@ func TestLaunchGetsItsRunsOutputDirectory(t *testing.T) {
 		t.Fatal("the output directory was touched")
 	}
 
-	// reports measure them
 	obs := e.storeWork().observeStore(ctx, e.storeWork().stores[1])
 	if !obs.OutputsScanned || obs.Outputs["exe_1"] != int64(len("checkpoint")+len("exe_1\n")) || len(obs.Outputs) != 2 {
 		t.Fatalf("observed outputs: %+v scanned %v", obs.Outputs, obs.OutputsScanned)
 	}
 
-	// without a run (an older daemon) or a volatile store there is none; one
-	// the daemon did not record is not named
 	none := testLaunch()
 	none.Attempt.ID = "att_4"
 	e.makeOutput(none)

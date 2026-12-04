@@ -15,8 +15,6 @@ import (
 	"kairo/internal/store"
 )
 
-// An admin takes the control snapshot: the dump, the code snapshots and the
-// control files, one tar; an attempt not of kairo/control-snapshot does not.
 func TestControlSnapshotHoldsTheDumpSourcesAndControlFiles(t *testing.T) {
 	d := newTestDaemon(t, false)
 	sources := t.TempDir()
@@ -72,9 +70,6 @@ func TestControlSnapshotHoldsTheDumpSourcesAndControlFiles(t *testing.T) {
 	}
 }
 
-// An hourly snapshot's attempt is handed the dump and the control files, no
-// code; a sources task's attempt the code snapshots it takes, each with its
-// file list, and their index last; each says its part in X-Kairo-Snapshot.
 func TestControlSnapshotPartsHoldWhatTheirTasksKeep(t *testing.T) {
 	sources := t.TempDir()
 	for _, name := range []string{"src_a.tar.zst", "src_a.tar.zst.files.tsv", "src_b.tar.zst", "src_b.tar.zst.files.tsv"} {

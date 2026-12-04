@@ -26,8 +26,6 @@ func TestOpenAttemptLogKeepsContentAndWritesAfterIt(t *testing.T) {
 	}
 }
 
-// Git Bash (MSYS) cannot write to a handle opened with append-only access,
-// which is what O_APPEND gives on Windows.
 func TestOpenAttemptLogTakesGitBashOutput(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("Windows only")

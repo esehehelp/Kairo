@@ -9,9 +9,6 @@ type route struct {
 	handler http.HandlerFunc
 }
 
-// routes is the whole API. Every route carries the role it requires; the
-// handler is registered behind authorize, so a route cannot be added without
-// deciding who may call it.
 func (s *Server) routes() []route {
 	routes := []route{
 		{"GET", "/health", roleNone, s.health},

@@ -1,5 +1,3 @@
-//go:build windows
-
 package executor
 
 import (
@@ -14,14 +12,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// ioReparseTagLXSymlink is the reparse tag of a symbolic link WSL makes on
-// NTFS (a Linux container's ln -s on a drive it mounts): Go reports it as an
-// irregular file, not as a link, and os.Readlink cannot read it.
 const ioReparseTagLXSymlink = 0xA000001D
 
-// lxTarget is the target of a WSL symbolic link's reparse data (tag, data
-// length, reserved, then the format version and the target in UTF-8); ok
-// is false for another tag or a target that is empty or not UTF-8.
 func lxTarget(data []byte) (string, bool) {
 	if len(data) < 12 || binary.LittleEndian.Uint32(data) != ioReparseTagLXSymlink {
 		return "", false
@@ -34,7 +26,6 @@ func lxTarget(data []byte) (string, bool) {
 	return target, target != "" && utf8.ValidString(target)
 }
 
-// readReparse is the reparse data of the reparse point open at h.
 func readReparse(h windows.Handle) ([]byte, error) {
 	buf := make([]byte, windows.MAXIMUM_REPARSE_DATA_BUFFER_SIZE)
 	var n uint32
@@ -44,9 +35,6 @@ func readReparse(h windows.Handle) ([]byte, error) {
 	return buf[:n], nil
 }
 
-// lxSymlinkTarget is the target of rel under src when it is a WSL symbolic
-// link: opened by name relative to its parent's handle, the reparse point
-// itself (never followed).
 func lxSymlinkTarget(src *os.Root, rel string) (string, bool) {
 	parent, err := openTreeEntry(src, filepath.Dir(filepath.FromSlash(rel)), os.O_RDONLY)
 	if err != nil {
@@ -75,8 +63,6 @@ func lxSymlinkTarget(src *os.Root, rel string) (string, bool) {
 	return lxTarget(data)
 }
 
-// copyLXLink makes dst the same WSL symbolic link as src, when src is one
-// (copied false otherwise): its reparse data set on a new, empty file.
 func copyLXLink(src, dst string) (copied bool, err error) {
 	from, err := windows.UTF16PtrFromString(src)
 	if err != nil {
@@ -101,8 +87,6 @@ func copyLXLink(src, dst string) (copied bool, err error) {
 	return true, setReparse(dst, data)
 }
 
-// setReparse creates path, a new file, as the reparse point data describes
-// (removed again if the data cannot be set on it).
 func setReparse(path string, data []byte) error {
 	to, err := windows.UTF16PtrFromString(path)
 	if err != nil {

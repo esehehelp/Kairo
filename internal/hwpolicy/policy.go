@@ -1,18 +1,3 @@
-// Package hwpolicy is the operating-point policy: a daemon loop that, for
-// every device a controller may change whose max_slowdown is above 0,
-// chooses the setting that keeps performance within max_slowdown for the
-// least energy and asks for it as the device's policy setting. A GPU's choice
-// suits every kind of work its bench profile says the running workload may
-// be (from how busy it keeps the GPU); a CPU, shared by whatever runs on its
-// host, gets the setting that suits every CPU kind. Without a profile, or
-// without a confident idea of the workload, the highest clock is capped at
-// (1 - max_slowdown) of the device's maximum, which can lose no more than
-// that. A choice changes only once it has stayed the same for StableEvaluations
-// evaluations, and a device's setting at most once per MinChangeInterval.
-//
-// The policy never holds back admission and nothing waits for it: a setting
-// the controller does not apply is only a fact, and a bench of the device
-// overrides it.
 package hwpolicy
 
 import (
@@ -25,7 +10,6 @@ import (
 	"kairo/internal/store"
 )
 
-// Store is what the policy reads and records (*store.Store).
 type Store interface {
 	PolicyDevices(ctx context.Context, window time.Duration) ([]store.PolicyDevice, error)
 	ListBenchRuns(ctx context.Context, hostID, deviceID string, points bool) ([]store.BenchRun, error)
@@ -37,21 +21,13 @@ type Store interface {
 }
 
 const (
-	// DefaultInterval is how often the policy evaluates.
-	DefaultInterval = time.Minute
-	// UsageWindow is how much of a GPU's recent observation classifies its
-	// workload.
-	UsageWindow = 5 * time.Minute
-	// StableEvaluations: a new choice is applied once it was the choice this
-	// many evaluations in a row.
+	DefaultInterval   = time.Minute
+	UsageWindow       = 5 * time.Minute
 	StableEvaluations = 3
-	// MinChangeInterval: a device's policy setting changes at most this often.
 	MinChangeInterval = 5 * time.Minute
-	// actor is who policy settings are recorded as requested by.
-	actor = "policy"
+	actor             = "policy"
 )
 
-// Policy is the loop; Run drives it, Step is one evaluation (for tests).
 type Policy struct {
 	Store    Store
 	Interval time.Duration
@@ -62,13 +38,8 @@ type Policy struct {
 	lastStep time.Time
 }
 
-// deviceState is the hysteresis of one device.
 type deviceState struct {
-	// owner is the lease (GPU) or host the current setting belongs to; a new
-	// lease starts at the defaults.
-	owner string
-	// pending is the choice that differs from what is in place, seen
-	// pendingCount evaluations in a row.
+	owner        string
 	pending      string
 	pendingCount int
 	lastChange   time.Time
@@ -89,7 +60,6 @@ func (p *Policy) logger() *slog.Logger {
 	return slog.Default()
 }
 
-// Run evaluates every Interval until ctx ends.
 func (p *Policy) Run(ctx context.Context) {
 	interval := p.Interval
 	if interval == 0 {
@@ -107,8 +77,6 @@ func (p *Policy) Run(ctx context.Context) {
 	}
 }
 
-// Step is one evaluation of every device. A failure is logged and changes
-// nothing; the next evaluation tries again.
 func (p *Policy) Step(ctx context.Context) {
 	if p.devices == nil {
 		p.devices = map[[2]string]*deviceState{}
@@ -121,8 +89,6 @@ func (p *Policy) Step(ctx context.Context) {
 	if interval == 0 {
 		interval = DefaultInterval
 	}
-	// The seconds since the last evaluation, at most two intervals: a daemon
-	// that was stopped saves nothing meanwhile.
 	elapsed := 0.0
 	if !p.lastStep.IsZero() {
 		elapsed = min(now.Sub(p.lastStep), 2*interval).Seconds()
@@ -151,13 +117,11 @@ func (p *Policy) evaluate(ctx context.Context, d store.PolicyDevice, now time.Ti
 	owner := store.DeviceOwner{Kind: store.OwnerPolicy, Ref: store.HostPolicyRef}
 	switch {
 	case !d.Controllable() || d.MaxSlowdown == 0:
-		// The declaration's apply removes these; one left over goes now.
 		if current != nil {
 			p.clear(ctx, d, current.Owner, "the device's policy is off")
 		}
 		return
 	case d.Kind == machine.CPU && d.Bench:
-		// A bench of the host's CPU measures from its defaults.
 		if current != nil {
 			p.clear(ctx, d, current.Owner, "a bench of the host's cpu is running")
 		}
@@ -165,7 +129,7 @@ func (p *Policy) evaluate(ctx context.Context, d store.PolicyDevice, now time.Ti
 		return
 	case d.Kind != machine.CPU:
 		if d.Lease == nil || d.Lease.Bench || d.Lease.AttemptID == "" || d.Lease.ActivatedAt == "" {
-			return // nothing runs on it (a bench's own lease sets its own settings)
+			return
 		}
 		owner.Ref = d.Lease.LeaseID
 		if current != nil && current.Owner.Ref == owner.Ref {
@@ -173,7 +137,6 @@ func (p *Policy) evaluate(ctx context.Context, d store.PolicyDevice, now time.Ti
 		}
 	}
 	if st.owner != owner.Ref {
-		// another lease: its setting went with the old lease
 		st.owner, st.pending, st.pendingCount = owner.Ref, "", 0
 	}
 	runs, err := p.Store.ListBenchRuns(ctx, d.HostID, d.DeviceID, true)
@@ -205,7 +168,7 @@ func (p *Policy) evaluate(ctx context.Context, d store.PolicyDevice, now time.Ti
 		_, err = p.Store.SetDeviceSetting(ctx, d.HostID, d.DeviceID, owner, decision.Settings, actor)
 	}
 	if err != nil {
-		st.pendingCount = 0 // tried again once the choice has been stable again
+		st.pendingCount = 0
 		if err.Error() != st.lastError {
 			st.lastError = err.Error()
 			p.logger().Warn("policy setting refused", "device", d.HostID+"/"+d.DeviceID, "settings", decision.Settings.String(), "error", err)
@@ -231,9 +194,6 @@ func (p *Policy) clear(ctx context.Context, d store.PolicyDevice, owner store.De
 	}
 }
 
-// accrue adds the seconds since the last evaluation to the attempt holding a
-// GPU while the policy's setting is in place on it (applied by its
-// controller), with the energy its decision's profile says that saved.
 func (p *Policy) accrue(ctx context.Context, d store.PolicyDevice, elapsed float64) {
 	effective := d.Effective
 	inPlace := effective != nil && effective.Owner.Kind == store.OwnerPolicy && d.AppliedGeneration != nil && *d.AppliedGeneration == d.Generation &&
@@ -253,9 +213,6 @@ func (p *Policy) accrue(ctx context.Context, d store.PolicyDevice, elapsed float
 	}
 }
 
-// Decide is the policy's choice for a device now, from its bench runs: for a
-// GPU, the profile's setting that suits every kind its observed usage may be,
-// for a CPU the one that suits every CPU kind; else the fallback cap.
 func Decide(d store.PolicyDevice, runs []store.BenchRun) store.PolicyDecision {
 	s := d.MaxSlowdown
 	decision := store.PolicyDecision{HostID: d.HostID, DeviceID: d.DeviceID, MaxSlowdown: s}
@@ -279,7 +236,6 @@ func Decide(d store.PolicyDevice, runs []store.BenchRun) store.PolicyDecision {
 	case len(sweptCurves) == 0:
 		decision.Reason = "no valid bench profile"
 	case d.Kind == machine.CPU:
-		// Whatever shares the CPU: the worst case of every CPU kind.
 		if len(sweptCurves) < len(swept) {
 			decision.Reason = "the bench profile lacks a valid curve of every cpu kind"
 			break

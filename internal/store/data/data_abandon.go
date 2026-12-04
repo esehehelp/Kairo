@@ -9,28 +9,12 @@ import (
 	"kairo/internal/store/dbtx"
 )
 
-// An import not packed yet is abandoned when its source is gone (its
-// executor found no such file or directory: AbandonPack) or an operator
-// cancels it (kairo data cancel: CancelImport). Nothing packs it any more;
-// its source, which was never Kairo's, is settled kept (so the same path can
-// be imported again). A pack already being made when it is cancelled is
-// still recorded when it is done (RecordPack), and then copied like any.
-
-// ErrNotAbandonable: the object is not an import waiting to be packed.
 var ErrNotAbandonable = errors.New("not an import waiting to be packed")
 
-// AbandonPack: executorID was to pack the import objectID and found its
-// source gone (reason says how). A run's output directory or a failed
-// attempt's scratch gone before it was packed (its disk dropped off its bus
-// before it was written, say) is abandoned the same way: nothing is left to
-// pack, and its source is settled deleted (gone from its path; Kairo did not
-// delete it), with event pack_abandoned.
 func (s *Store) AbandonPack(ctx context.Context, executorID, objectID, reason string) error {
 	return s.abandonImport(ctx, objectID, executorID, "source gone: "+reason, "executor "+executorID)
 }
 
-// CancelImport: an operator (actor) abandons the import objectID before it is
-// packed.
 func (s *Store) CancelImport(ctx context.Context, objectID, actor string) error {
 	return s.abandonImport(ctx, objectID, "", "cancelled by "+actor, actor)
 }
@@ -50,8 +34,6 @@ func (s *Store) abandonImport(ctx context.Context, objectID, executorID, reason,
 	if err != nil {
 		return err
 	}
-	// a directory of Kairo's gone before it was packed: only its executor
-	// says so
 	gone := executorID != "" && (kind == ObjectOutput || kind == ObjectScratch)
 	switch {
 	case executorID != "" && owner != executorID:

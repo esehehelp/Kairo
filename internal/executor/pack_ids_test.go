@@ -8,9 +8,6 @@ import (
 	"time"
 )
 
-// A file opened is the file listed by its id; where ids are not stable
-// (exFAT, FAT) a file of the size and mtime listed is taken for it, and one
-// of another size or mtime never is.
 func TestAFileOpenedIsTheFileListed(t *testing.T) {
 	dir := t.TempDir()
 	at := time.Date(2026, 11, 16, 1, 2, 3, 0, time.UTC)
@@ -43,8 +40,6 @@ func TestAFileOpenedIsTheFileListed(t *testing.T) {
 	}
 }
 
-// KAIRO_TEST_EXFAT_DIR (an existing directory on exFAT, read only): it is
-// identified as packing reads it, every file taken for the one listed.
 func TestADirectoryOnExFATIsRead(t *testing.T) {
 	dir := os.Getenv("KAIRO_TEST_EXFAT_DIR")
 	if dir == "" {

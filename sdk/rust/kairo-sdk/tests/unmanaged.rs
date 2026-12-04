@@ -1,6 +1,3 @@
-//! Outside Kairo the reporters are no-ops (its own test binary: the session
-//! is process-wide and comes from the environment).
-
 #[test]
 fn outside_kairo_reporting_is_a_no_op() {
     for (k, _) in std::env::vars().filter(|(k, _)| k.starts_with("KAIRO_")) {

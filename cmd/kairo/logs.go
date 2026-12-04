@@ -19,18 +19,11 @@ import (
 	"kairo/internal/store"
 )
 
-// Attempt logs over GET /api/attempts/{id}/log: kairo logs ATTEMPT_ID reads
-// one attempt's log by bytes; kairo task logs and kairo execution logs find
-// the attempt and read by lines.
-
 const (
-	maxLogChunk = 8 << 20 // the daemon's limit per call
-	// logPollInterval is how often -f asks for new bytes.
+	maxLogChunk     = 8 << 20
 	logPollInterval = 2 * time.Second
 )
 
-// newInterruptibleClient is newAPIClient for the polling commands: Ctrl+C or
-// SIGTERM cancels the returned context and the client's requests.
 func newInterruptibleClient(apiURL string) (context.Context, *apiClient, context.CancelFunc, error) {
 	client, err := newAPIClient(apiURL)
 	if err != nil {
@@ -41,10 +34,6 @@ func newInterruptibleClient(apiURL string) (context.Context, *apiClient, context
 	return ctx, client, stop, nil
 }
 
-// logsCommand: kairo logs ATTEMPT_ID prints an attempt's log as the daemon
-// holds it: whole, its last --tail bytes, and with --follow what is appended
-// after, until interrupted. `kairo task logs` and `kairo execution logs` find
-// the attempt for you.
 func logsCommand(args []string) error {
 	fs := newFlags("logs")
 	api := apiFlag(fs)
@@ -104,7 +93,6 @@ func addLogFlags(fs *flag.FlagSet, withRank bool) logOptions {
 	return o
 }
 
-// validate checks the flags and returns the streams to print.
 func (o logOptions) validate() ([]string, error) {
 	var streams []string
 	switch *o.stream {
@@ -129,14 +117,12 @@ func (o logOptions) validate() ([]string, error) {
 	return streams, nil
 }
 
-// logTarget is one attempt whose logs are printed.
 type logTarget struct {
-	label       string // "#2", "#2 rank 1" ("" for an execution's attempt)
-	executionID string // "" when not known (kairo logs)
+	label       string
+	executionID string
 	attemptID   string
 }
 
-// taskLogs: kairo task logs PROJECT [QUEUE] TASK [flags].
 func taskLogs(args []string) error {
 	fs := newFlags("task logs")
 	api := apiFlag(fs)
@@ -166,7 +152,6 @@ func taskLogs(args []string) error {
 		targets, err := taskLogTargets(task, *opts.attempt, *opts.rank)
 		return targets, "task " + ref.task + " is " + task.State, err
 	}
-	// Until the attempt exists, -f polls the task's status, not its detail.
 	started := func() (bool, error) {
 		resp, err := fetchProject(client, ref.project, projectQuery{tasks: []string{ref.task}})
 		if err != nil {
@@ -183,7 +168,6 @@ func taskLogs(args []string) error {
 	return showLogs(ctx, client, resolve, started, streams, opts)
 }
 
-// executionLogs: kairo execution logs EXECUTION_ID [flags].
 func executionLogs(args []string) error {
 	fs := newFlags("execution logs")
 	api := apiFlag(fs)
@@ -215,7 +199,6 @@ func executionLogs(args []string) error {
 			targets = []logTarget{{executionID: executionID, attemptID: attempt.ID}}
 		}
 		if n, err := strconv.Atoi(*opts.attempt); err == nil && (n < 1 || n > len(targets)) {
-			// An execution has at most one attempt.
 			return nil, "", fmt.Errorf("execution %s has %d attempt(s): --attempt counts them from 1, not %d", executionID, len(targets), n)
 		}
 		return targets, "execution " + executionID + " has no attempt yet", nil
@@ -223,8 +206,6 @@ func executionLogs(args []string) error {
 	return showLogs(ctx, client, resolve, nil, streams, opts)
 }
 
-// executionAttempt is the attempt of an execution (it has at most one), nil
-// before it starts.
 func executionAttempt(client *apiClient, executionID string) (*attemptInfo, error) {
 	var listed struct {
 		Attempts []attemptInfo `json:"attempts"`
@@ -238,8 +219,6 @@ func executionAttempt(client *apiClient, executionID string) (*attemptInfo, erro
 	return &listed.Attempts[0], nil
 }
 
-// taskLogTargets picks the attempts of `task logs`: of the latest execution,
-// of execution #N, or of all; for a gang, the attempt of the given rank.
 func taskLogTargets(task *taskDetail, which string, rank int) ([]logTarget, error) {
 	executions := task.Executions
 	if which != "all" {
@@ -293,9 +272,6 @@ func orNone(list []string) string {
 	return fmt.Sprint(list)
 }
 
-// showLogs prints the tails of the targets' logs and, with --follow, the
-// output that follows. With --follow and no attempt yet it waits for one,
-// asking started (when given) before resolving the targets again.
 func showLogs(ctx context.Context, client *apiClient, resolve func() ([]logTarget, string, error), started func() (bool, error), streams []string, opts logOptions) error {
 	targets, why, err := resolve()
 	if err != nil {
@@ -370,8 +346,6 @@ func showLogs(ctx context.Context, client *apiClient, resolve func() ([]logTarge
 	return followLogs(ctx, client, targets[0], streams, offsets, out, true)
 }
 
-// logWriter writes log bytes to stdout and remembers whether the last byte
-// ended a line, so a header never lands in the middle of one.
 type logWriter struct {
 	partial bool
 	stream  string
@@ -412,17 +386,13 @@ func (w *logWriter) header(target logTarget, stream string, labelled bool) {
 	w.stream = stream
 }
 
-// logChunk is one slice of an attempt log: its bytes, the offset that
-// follows them and the log's size when it was read.
 type logChunk struct {
 	data       []byte
 	next, size int64
 }
 
-// start is the offset of the chunk's first byte.
 func (c logChunk) start() int64 { return c.next - int64(len(c.data)) }
 
-// fetchLog is one GET /api/attempts/{id}/log.
 func fetchLog(client *apiClient, attemptID, stream string, params url.Values) (logChunk, error) {
 	params.Set("stream", stream)
 	status, header, body, err := client.send(http.MethodGet, "/api/attempts/"+url.PathEscape(attemptID)+"/log?"+params.Encode(), nil)
@@ -448,13 +418,10 @@ func noLogReason(err error) string {
 	return ""
 }
 
-// fetchTail is the last n bytes of a log (at most maxLogChunk) in one call.
 func fetchTail(client *apiClient, attemptID, stream string, n int64) (logChunk, error) {
 	return fetchLog(client, attemptID, stream, url.Values{"tail": {strconv.FormatInt(n, 10)}})
 }
 
-// readLog prints a log from offset to its current end and returns the offset
-// after what it printed and the log's size.
 func readLog(client *apiClient, attemptID, stream string, offset int64, write func([]byte)) (int64, int64, error) {
 	for {
 		chunk, err := fetchLog(client, attemptID, stream, url.Values{"offset": {strconv.FormatInt(offset, 10)}, "limit": {strconv.Itoa(maxLogChunk)}})
@@ -469,8 +436,6 @@ func readLog(client *apiClient, attemptID, stream string, offset int64, write fu
 	}
 }
 
-// printTailBytes prints the last n bytes of a log (all of it for n < 0) and
-// returns the offset just after what it printed.
 func printTailBytes(client *apiClient, attemptID, stream string, n int64, out *logWriter) (int64, error) {
 	write := func(data []byte) { out.write(stream, data) }
 	var offset int64
@@ -483,15 +448,12 @@ func printTailBytes(client *apiClient, attemptID, stream string, n int64, out *l
 			write(chunk.data)
 			return chunk.next, nil
 		}
-		// More than one call holds.
 		offset = max(chunk.size-n, 0)
 	}
 	end, _, err := readLog(client, attemptID, stream, offset, write)
 	return end, err
 }
 
-// printTailLines prints the last n lines of a log (all of it for n == 0) and
-// returns the offset just after what it printed.
 func printTailLines(client *apiClient, attemptID, stream string, n int, write func([]byte)) (int64, error) {
 	if n == 0 {
 		end, _, err := readLog(client, attemptID, stream, 0, write)
@@ -505,7 +467,6 @@ func printTailLines(client *apiClient, attemptID, stream string, n int, write fu
 			return 0, err
 		}
 		lines := lastLines(chunk.data, n)
-		// The tail holds n whole lines, or it is the whole log, or the cap.
 		if len(lines) < len(chunk.data) || chunk.start() == 0 || want >= maxLogChunk {
 			write(lines)
 			return chunk.next, nil
@@ -514,8 +475,6 @@ func printTailLines(client *apiClient, attemptID, stream string, n int, write fu
 	}
 }
 
-// lastLines is the suffix of data holding its last n lines; when data has
-// no more than n lines, it is all of data.
 func lastLines(data []byte, n int) []byte {
 	body := bytes.TrimSuffix(data, []byte("\n"))
 	count := 0
@@ -530,9 +489,6 @@ func lastLines(data []byte, n int) []byte {
 	return data
 }
 
-// followLogs polls the target's logs from offsets and prints the new bytes
-// until Ctrl+C or, with untilEnded, until the attempt has exited and its logs
-// stopped growing.
 func followLogs(ctx context.Context, client *apiClient, target logTarget, streams []string, offsets map[string]int64, out *logWriter, untilEnded bool) error {
 	quiet := 0
 	failing := false
@@ -567,7 +523,6 @@ func followLogs(ctx context.Context, client *apiClient, target logTarget, stream
 				continue
 			}
 			if err == nil && size < offset {
-				// The log was replaced (shipped anew): start over.
 				next = 0
 			}
 			grew = grew || next > offset
@@ -612,7 +567,6 @@ func followLogs(ctx context.Context, client *apiClient, target logTarget, stream
 			quiet = 0
 			continue
 		}
-		// Exited: one more quiet poll lets late (shipped) output arrive.
 		if quiet++; quiet >= 2 {
 			return pollErr
 		}

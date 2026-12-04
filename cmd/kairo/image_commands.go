@@ -12,10 +12,6 @@ import (
 	"kairo/internal/orchestration"
 )
 
-// resolveImages pins each image a task of the manifest runs in to the
-// digest its reference names now (asking its registry; a reference with a
-// digest names it already) and names them in the manifest's ImagePins,
-// which bind the tasks this apply declares (README: Containers).
 func resolveImages(m *orchestration.Manifest) error {
 	used := map[string]bool{}
 	for _, t := range m.Tasks {

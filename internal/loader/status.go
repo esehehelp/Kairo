@@ -8,68 +8,42 @@ import (
 	"time"
 )
 
-// Status is what a loader tells of its stream (kairo loader serve --status
-// writes it to a file the node's agent reads and reports to Kairo, for task
-// show): where each rank stands, what is made ahead for it, how fast it is
-// handed over and how long its taker asked with nothing to hand.
 type Status struct {
-	At time.Time `json:"at"`
-	// World is the ranks the stream is for (0: no rank came yet).
-	World int          `json:"world"`
-	Ranks []RankStatus `json:"ranks,omitempty"`
-	// Error is the stream's failure (handed to every rank).
-	Error string `json:"error,omitempty"`
-	// WindowSeconds is what the rates are over (0: no rates yet).
-	WindowSeconds float64 `json:"window_seconds,omitempty"`
+	At            time.Time    `json:"at"`
+	World         int          `json:"world"`
+	Ranks         []RankStatus `json:"ranks,omitempty"`
+	Error         string       `json:"error,omitempty"`
+	WindowSeconds float64      `json:"window_seconds,omitempty"`
 }
 
-// RankStatus is one rank of a Status.
 type RankStatus struct {
-	Rank int `json:"rank"`
-	// Position is its next position not handed over.
-	Position Position `json:"position"`
-	// Taker: a process takes it now.
-	Taker bool `json:"taker"`
-	// Queued and QueuedBytes are what is made for it and not handed over
-	// yet, of at most QueueItems items and BudgetBytes bytes.
-	Queued      int   `json:"queued"`
-	QueueItems  int   `json:"queue_items"`
-	QueuedBytes int64 `json:"queued_bytes"`
-	BudgetBytes int64 `json:"budget_bytes"`
-	// Ended: all its records were made (the stream's end).
-	Ended bool `json:"ended,omitempty"`
-	// Taken, TakenBytes and StarvedSeconds count over the loader's life:
-	// items handed over, their bytes, and the time its taker asked for
-	// items while none was made.
-	Taken          int64   `json:"taken"`
-	TakenBytes     int64   `json:"taken_bytes"`
-	StarvedSeconds float64 `json:"starved_seconds"`
-	// Reading is where its producer reads each source now (ahead of the
-	// position by what is made and in the stages).
-	Reading []SourceAt `json:"reading,omitempty"`
-	// Over the last WindowSeconds: items and bytes handed over per second,
-	// and the share of the time its taker asked with nothing to hand (the
-	// loader behind: the training waits for data).
-	ItemsPerSecond float64 `json:"items_per_second"`
-	BytesPerSecond float64 `json:"bytes_per_second"`
-	StarvedShare   float64 `json:"starved_share"`
+	Rank           int        `json:"rank"`
+	Position       Position   `json:"position"`
+	Taker          bool       `json:"taker"`
+	Queued         int        `json:"queued"`
+	QueueItems     int        `json:"queue_items"`
+	QueuedBytes    int64      `json:"queued_bytes"`
+	BudgetBytes    int64      `json:"budget_bytes"`
+	Ended          bool       `json:"ended,omitempty"`
+	Taken          int64      `json:"taken"`
+	TakenBytes     int64      `json:"taken_bytes"`
+	StarvedSeconds float64    `json:"starved_seconds"`
+	Reading        []SourceAt `json:"reading,omitempty"`
+	ItemsPerSecond float64    `json:"items_per_second"`
+	BytesPerSecond float64    `json:"bytes_per_second"`
+	StarvedShare   float64    `json:"starved_share"`
 }
 
-// SourceAt is where a source is read: its epoch and file.
 type SourceAt struct {
 	Source string `json:"source"`
 	Epoch  int64  `json:"epoch"`
 	File   string `json:"file,omitempty"`
 }
 
-// rankCounters count what a rank was handed and how long its taker waited,
-// over the loader's life.
 type rankCounters struct {
-	taken, takenBytes, starved atomic.Int64 // starved: nanoseconds
+	taken, takenBytes, starved atomic.Int64
 }
 
-// reading is where the inputs are read now, by source: nil while it is
-// where prev says (so that the order's reader allocates only on a change).
 func (in *inputs) reading(prev []SourceAt) []SourceAt {
 	changed := len(prev) != len(in.sources)
 	for i, s := range in.sources {
@@ -88,7 +62,6 @@ func (in *inputs) reading(prev []SourceAt) []SourceAt {
 	return at
 }
 
-// fileName is the file being read ("" between files).
 func (s *sourceStream) fileName() string {
 	if s.file < 0 || s.file >= len(s.order) {
 		return ""
@@ -96,8 +69,6 @@ func (s *sourceStream) fileName() string {
 	return s.spec.Files[s.order[s.file]].Name
 }
 
-// Status is the stream now, its counters over the loader's life (no rates:
-// WriteStatus adds them).
 func (l *Loader) Status() Status {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -134,8 +105,6 @@ func (l *Loader) Status() Status {
 	return st
 }
 
-// WriteStatus writes the stream's status to path (whole, by a rename) every
-// interval until ctx ends, with each rank's rates over the last window.
 func (l *Loader) WriteStatus(ctx context.Context, path string, every, window time.Duration) {
 	var history []Status
 	tick := time.NewTicker(every)
@@ -158,9 +127,6 @@ func (l *Loader) WriteStatus(ctx context.Context, path string, every, window tim
 	}
 }
 
-// recent is history with st added, of the last window and of st's ranks
-// only: a status from before the first rank came (no ranks) gives no rates,
-// and must not keep the first window's from being taken.
 func recent(history []Status, st Status, window time.Duration) []Status {
 	if len(history) > 0 && history[len(history)-1].World != st.World {
 		history = nil
@@ -172,7 +138,6 @@ func recent(history []Status, st Status, window time.Duration) []Status {
 	return history
 }
 
-// withRates sets st's rates from what changed since before.
 func withRates(st *Status, before Status) {
 	span := st.At.Sub(before.At).Seconds()
 	if span <= 0 || before.World != st.World {

@@ -1,5 +1,3 @@
-//go:build windows
-
 package processidentity
 
 import (
@@ -22,10 +20,6 @@ func ForPID(pid int) (string, error) {
 	return WindowsIdentityFromFiletime(pid, uint64(created.HighDateTime)<<32|uint64(created.LowDateTime)), nil
 }
 
-// LineageOf reads the lineage of process pid, named identity: its parent
-// chain, each parent created no later than its child (Windows keeps a dead
-// parent's pid, which a later process may have been given). The environment of
-// another process is not read on Windows, so AttemptID stays empty.
 func LineageOf(pid int, identity string) Lineage {
 	return lineage(pid, identity, readProcess, nil)
 }
@@ -49,13 +43,9 @@ func readProcess(pid int) (process, error) {
 		return process{}, err
 	}
 	start := uint64(created.HighDateTime)<<32 | uint64(created.LowDateTime)
-	return process{identity: WindowsIdentityFromFiletime(pid, start), parent: int(info.InheritedFromUniqueProcessId), start: start, exited: code != 259}, nil // 259: STILL_ACTIVE
+	return process{identity: WindowsIdentityFromFiletime(pid, start), parent: int(info.InheritedFromUniqueProcessId), start: start, exited: code != 259}, nil
 }
 
-// HostProcessLiveness distinguishes PID reuse and keeps observation errors
-// separate from positive proof of absence. A process that exited is absent
-// even while another process (a parent, a console host) keeps its object
-// open, which keeps its pid and creation time readable.
 func HostProcessLiveness(pid int, expected string) (Liveness, error) {
 	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
 	if err != nil {
@@ -76,7 +66,7 @@ func HostProcessLiveness(pid int, expected string) (Liveness, error) {
 	if err = windows.GetExitCodeProcess(handle, &code); err != nil {
 		return LivenessUnknown, err
 	}
-	if code != 259 { // STILL_ACTIVE
+	if code != 259 {
 		return LivenessAbsent, nil
 	}
 	return LivenessAlive, nil

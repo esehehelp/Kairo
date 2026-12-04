@@ -1,5 +1,3 @@
-//! The attempt a worker runs as, read from its launch environment.
-
 use std::fmt;
 use std::net::{IpAddr, Ipv6Addr};
 use std::time::Duration;
@@ -7,11 +5,8 @@ use std::time::Duration;
 use crate::client::WorkerClient;
 use crate::session::{Options, Session};
 
-/// The variables that may be set only when the attempt is managed.
 const MANAGED_ONLY: [&str; 4] = ["KAIRO_EXECUTION_ID", "KAIRO_ATTEMPT_ID", "KAIRO_ATTEMPT_TOKEN", "KAIRO_API_CA"];
 
-/// A Kairo environment that is incomplete, contradictory or malformed. The
-/// message names the offending variable or rule.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EnvError(String);
 
@@ -29,8 +24,6 @@ impl fmt::Display for EnvError {
 
 impl std::error::Error for EnvError {}
 
-/// A Kairo-managed attempt: where the daemon is, which attempt this process
-/// runs as, and the attempt's bearer token (never shown by `Debug`).
 #[derive(Clone)]
 pub struct Attempt {
     api_url: String,
@@ -59,15 +52,10 @@ impl fmt::Debug for Attempt {
 }
 
 impl Attempt {
-    /// The attempt of this process: `Ok(None)` when it is not managed by
-    /// Kairo (no `KAIRO_API_URL`), an error when the Kairo environment is
-    /// partial, stray, malformed or names a plain-http remote daemon.
     pub fn from_env() -> Result<Option<Attempt>, EnvError> {
         Attempt::from_vars(|name| std::env::var(name).ok())
     }
 
-    /// [`Attempt::from_env`] over any variable lookup. An empty value counts
-    /// as unset.
     pub fn from_vars(var: impl Fn(&str) -> Option<String>) -> Result<Option<Attempt>, EnvError> {
         let var = |name: &str| var(name).filter(|v| !v.is_empty());
         let Some(api_url) = var("KAIRO_API_URL") else {
@@ -104,7 +92,6 @@ impl Attempt {
         }))
     }
 
-    /// The daemon's base URL, without a trailing slash.
     pub fn api_url(&self) -> &str {
         &self.api_url
     }
@@ -117,8 +104,6 @@ impl Attempt {
         &self.attempt_id
     }
 
-    /// The continuation the attempt resumes from (`KAIRO_CONTINUATION_REF`),
-    /// uninterpreted.
     pub fn continuation_ref(&self) -> Option<&str> {
         self.continuation_ref.as_deref()
     }
@@ -131,31 +116,23 @@ impl Attempt {
         &self.resource_bindings
     }
 
-    /// The DER certificates of `KAIRO_API_CA`: the only trust anchors for the
-    /// daemon when present, otherwise the webpki roots are used.
     pub fn ca_certificates(&self) -> &[Vec<u8>] {
         &self.ca
     }
 
-    /// A worker API client with the default 10 s request timeout.
     pub fn client(&self) -> WorkerClient {
         self.client_with_timeout(Duration::from_secs(10))
     }
 
-    /// A worker API client whose every request is bounded by `timeout`.
     pub fn client_with_timeout(&self, timeout: Duration) -> WorkerClient {
         WorkerClient::new(&self.api_url, &self.token, &self.ca, timeout)
     }
 
-    /// Register this process and start heartbeating in the background.
     pub fn start(&self, options: Options) -> Session {
         Session::start(self, options)
     }
 }
 
-/// May a client send a bearer token to `url`? `https://` always, `http://`
-/// only to a loopback host; any other scheme, a missing host or a
-/// `user:password@` in the URL is refused. The error never echoes userinfo.
 pub fn check_token_transport(url: &str) -> Result<(), String> {
     let (scheme, rest) = url.split_once("://").ok_or_else(|| "not an http(s):// URL".to_string())?;
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
@@ -181,9 +158,6 @@ pub fn check_token_transport(url: &str) -> Result<(), String> {
     }
 }
 
-/// `localhost` (any case), or an IP literal in 127.0.0.0/8, `::1` or
-/// `::ffff:127.x.y.z`. `host` has no IPv6 brackets. Names that merely
-/// resolve to a loopback address and zoned IPv6 literals are not loopback.
 pub fn is_loopback(host: &str) -> bool {
     if host.eq_ignore_ascii_case("localhost") {
         return true;
@@ -199,8 +173,6 @@ fn is_loopback_v6(ip: Ipv6Addr) -> bool {
     ip.is_loopback() || ip.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
 }
 
-/// `KAIRO_API_CA`: base64 (standard alphabet, surrounding whitespace
-/// ignored) of one or more concatenated DER certificates.
 fn parse_ca(b64: &str) -> Result<Vec<Vec<u8>>, EnvError> {
     use base64::Engine as _;
     let der = base64::engine::general_purpose::STANDARD
@@ -225,9 +197,6 @@ fn parse_ca(b64: &str) -> Result<Vec<Vec<u8>>, EnvError> {
     Ok(certs)
 }
 
-/// The length (header included) of the DER SEQUENCE at the start of `b`, if
-/// it is one and `b` holds all of it. Lengths are definite and minimal,
-/// short form or long form of one to three bytes.
 fn der_sequence_len(b: &[u8]) -> Option<usize> {
     if *b.first()? != 0x30 {
         return None;

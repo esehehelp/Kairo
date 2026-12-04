@@ -10,31 +10,10 @@ import (
 	"time"
 )
 
-// Hardware history: what each resource was observed to have, and what its
-// leases reserved of it, over the last days, for dashboards.
-//
-// Resource observations are kept only an hour (only each resource's latest
-// is read for admission), so recordHistoryTx keeps at most one row per
-// resource every HistoryInterval in resource_history, with the sum of what
-// its live leases reserved then, for HistoryRetention; recordDeviceHistoryTx
-// does the same with device samples (power, clocks) in device_history.
-// HardwareSamples averages both into buckets; LeaseIntervals lists the
-// leases that held a resource within a window.
-//
-// The interval keeps a day's history small enough to average on each
-// request: on host-b's PostgreSQL (2 cores) a day of device_samples (a row per
-// provider poll, about 150,000) took 2.3 s; a day of both histories is about
-// 80,000 narrow rows.
-
-// HistoryInterval is the least time between two history rows of a resource
-// or device.
 const HistoryInterval = 30 * time.Second
 
-// HistoryRetention is how long resource history is kept (as device samples).
 var HistoryRetention = 72 * time.Hour
 
-// recordHistoryTx keeps observation o of a resource in resource_history,
-// unless the resource has a row less than HistoryInterval from it.
 func recordHistoryTx(ctx context.Context, tx *sql.Tx, o Observation) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO resource_history(resource_id,sampled_at,total_bytes,free_bytes,utilization,reserved,temperature_c)
 		SELECT $1,$2::timestamptz,$3,$4,$5,
@@ -45,9 +24,6 @@ func recordHistoryTx(ctx context.Context, tx *sql.Tx, o Observation) error {
 	return err
 }
 
-// recordDeviceHistoryTx keeps device sample s of device, read at at, in
-// device_history, unless the device has a row less than HistoryInterval from
-// it.
 func recordDeviceHistoryTx(ctx context.Context, tx *sql.Tx, device string, at time.Time, s DeviceSample) error {
 	var clock *float64
 	if s.SMClockMHz != nil {
@@ -62,8 +38,6 @@ func recordDeviceHistoryTx(ctx context.Context, tx *sql.Tx, device string, at ti
 	return err
 }
 
-// PruneHistory deletes resource and device history older than olderThan and
-// returns how many rows it removed.
 func (s *Store) PruneHistory(ctx context.Context, olderThan time.Duration) (int, error) {
 	cutoff := time.Now().Add(-olderThan).UTC().Format(time.RFC3339Nano)
 	removed := 0
@@ -78,19 +52,6 @@ func (s *Store) PruneHistory(ctx context.Context, olderThan time.Duration) (int,
 	return removed, nil
 }
 
-// HardwareSeries is one device's or resource's history, bucketed: T holds
-// the start of each bucket that has a sample (Unix milliseconds), and each
-// metric one value per bucket (nil: no sample of it there).
-//
-// Key is a GPU's UUID (one series for every node it is declared on), any
-// other resource's id, or a host's CPU package series as its controller
-// reads it (host/<host>/cpu, kind host_cpu). Metrics by kind:
-//   - gpu: util (percent), mem_used, mem_total (bytes), power_w,
-//     power_limit_w, sm_clock_mhz, mem_util (percent)
-//   - cpu: total, reserved (millicores), power_w (package power, as the node
-//     reads it)
-//   - ram, disk: used, total, reserved (bytes)
-//   - host_cpu: power_w
 type HardwareSeries struct {
 	Key       string                `json:"key"`
 	Kind      string                `json:"kind"`
@@ -100,7 +61,6 @@ type HardwareSeries struct {
 	Metrics   map[string][]*float64 `json:"metrics"`
 }
 
-// HardwareSamples is GET /api/hardware/samples.
 type HardwareSamples struct {
 	Since       string           `json:"since"`
 	Until       string           `json:"until"`
@@ -108,7 +68,6 @@ type HardwareSamples struct {
 	Series      []HardwareSeries `json:"series"`
 }
 
-// metricsOf are the metrics of a series kind, in the order they are listed.
 var metricsOf = map[string][]string{
 	"gpu":      {"util", "mem_used", "mem_total", "power_w", "power_limit_w", "sm_clock_mhz", "mem_util", "temperature_max_c"},
 	"cpu":      {"total", "reserved", "power_w"},
@@ -117,8 +76,6 @@ var metricsOf = map[string][]string{
 	"host_cpu": {"power_w"},
 }
 
-// HardwareSamples averages the history of [since, until) into buckets of
-// step (aligned on since). keys limits it to those series (none: all).
 func (s *Store) HardwareSamples(ctx context.Context, since, until time.Time, step time.Duration, keys []string) (HardwareSamples, error) {
 	out := HardwareSamples{Since: since.UTC().Format(time.RFC3339), Until: until.UTC().Format(time.RFC3339), StepSeconds: int64(step / time.Second), Series: []HardwareSeries{}}
 	want := func(key string) bool { return len(keys) == 0 || slices.Contains(keys, key) }
@@ -145,7 +102,6 @@ func (s *Store) HardwareSamples(ctx context.Context, since, until time.Time, ste
 		}
 		b.buckets[ms][metric] = value.Float64
 	}
-	// Every resource's series key, kind, node and row.
 	err := eachRow(ctx, s.db, `SELECT `+deviceKey+`,r.kind,r.node_id,r.id FROM resource_instances r WHERE r.kind IN('gpu','cpu','ram','disk') ORDER BY r.node_id,r.id`, nil, func(rows *sql.Rows) error {
 		var key, kind, node, resourceID string
 		if err := rows.Scan(&key, &kind, &node, &resourceID); err != nil {
@@ -180,8 +136,6 @@ func (s *Store) HardwareSamples(ctx context.Context, since, until time.Time, ste
 		if b == nil {
 			return nil
 		}
-		// the hottest a bucket was (not its average: heat that comes and
-		// goes is what matters)
 		set(b, bucket, "temperature_max_c", temperature)
 		switch b.series.Kind {
 		case "gpu":
@@ -198,8 +152,6 @@ func (s *Store) HardwareSamples(ctx context.Context, since, until time.Time, ste
 	if err != nil {
 		return out, err
 	}
-	// The devices' power and clocks: a GPU's by its UUID, a node's CPU
-	// package by its cpu resource, a host's by its controller's series.
 	hostNodes := map[string][]string{}
 	if spec, err := declaredSpec(ctx, s.db); err == nil {
 		for _, host := range spec.Hosts {
@@ -274,10 +226,6 @@ func (s *Store) HardwareSamples(ctx context.Context, since, until time.Time, ste
 	return out, nil
 }
 
-// LeaseInterval is a lease holding a resource: from when it was made
-// (reserved: admission counts it from then) to when it was released (nil
-// while it holds the resource, a stale lease too). Key is the resource's
-// series key (HardwareSeries.Key).
 type LeaseInterval struct {
 	Key         string  `json:"key"`
 	ResourceID  string  `json:"resource_id"`
@@ -294,13 +242,8 @@ type LeaseInterval struct {
 	End         *string `json:"end"`
 }
 
-// LeaseIntervals lists the leases that held a resource at some time in
-// [since, until), by resource and start. keys limits it to those series
-// keys (none: all).
 func (s *Store) LeaseIntervals(ctx context.Context, since, until time.Time, keys []string) ([]LeaseInterval, error) {
 	out := []LeaseInterval{}
-	// A released lease without its release time (rows from before it was
-	// recorded) ends at the last time it was seen changing.
 	err := eachRow(ctx, s.db, `SELECT `+deviceKey+`,r.id,r.kind,r.node_id,l.id,l.state,e.id,p.external_key,COALESCE(q.external_key,''),COALESCE(t.external_key,''),li.quantity,l.created_at,
 			CASE WHEN l.state='released' THEN COALESCE(l.released_at,l.releasing_at,l.stale_at,l.activated_at,l.prepared_at,l.created_at) END
 		FROM lease_items li JOIN leases l ON l.id=li.lease_id JOIN resource_instances r ON r.id=li.resource_id

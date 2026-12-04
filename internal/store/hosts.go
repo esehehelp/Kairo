@@ -12,8 +12,6 @@ import (
 	"kairo/internal/store/dbtx"
 )
 
-// declaredSpec is the machine declaration as stored: the GPUs of every node
-// (machine_gpus) and the hosts.
 func declaredSpec(ctx context.Context, q queryer) (machine.Spec, error) {
 	var spec machine.Spec
 	rows, err := q.QueryContext(ctx, `SELECT node_id,uuid FROM machine_gpus ORDER BY node_id,uuid`)
@@ -40,7 +38,6 @@ func declaredSpec(ctx context.Context, q queryer) (machine.Spec, error) {
 	return spec, err
 }
 
-// hostChangesTx compares spec's hosts with the stored ones.
 func hostChangesTx(ctx context.Context, tx *sql.Tx, spec machine.Spec) ([]HostChange, int, error) {
 	current, err := declaredSpec(ctx, tx)
 	if err != nil {
@@ -78,7 +75,6 @@ func sameHost(a, b machine.Host) bool {
 	return bytes.Equal(x, y)
 }
 
-// applyHostsTx writes the host changes.
 func applyHostsTx(ctx context.Context, tx *sql.Tx, changes []HostChange, t string) error {
 	for _, change := range changes {
 		if change.To == nil {
@@ -101,9 +97,6 @@ func applyHostsTx(ctx context.Context, tx *sql.Tx, changes []HostChange, t strin
 	return nil
 }
 
-// DevicePolicies are the effective policies of every declared host's devices
-// (each GPU declared for one of its nodes, and "cpu"): the device's
-// max_slowdown and control, else the host's, and the host's controller.
 func (s *Store) DevicePolicies(ctx context.Context) ([]machine.DevicePolicy, error) {
 	spec, err := declaredSpec(ctx, s.db)
 	if err != nil {
@@ -112,8 +105,6 @@ func (s *Store) DevicePolicies(ctx context.Context) ([]machine.DevicePolicy, err
 	return spec.DevicePolicies(), nil
 }
 
-// devicePolicyTx is the effective policy of one device; ErrNotFound when the
-// host does not declare it.
 func devicePolicyTx(ctx context.Context, q queryer, hostID, deviceID string) (machine.DevicePolicy, machine.Host, error) {
 	spec, err := declaredSpec(ctx, q)
 	if err != nil {
@@ -136,7 +127,6 @@ func devicePolicyTx(ctx context.Context, q queryer, hostID, deviceID string) (ma
 	return machine.DevicePolicy{}, machine.Host{}, fmt.Errorf("%w: host %s is not declared", ErrNotFound, hostID)
 }
 
-// errNotControllable explains why a device's settings cannot be changed.
 func errNotControllable(policy machine.DevicePolicy) error {
 	if !policy.Control {
 		return fmt.Errorf("device %s of host %s is declared control = false: its settings are never changed", policy.DeviceID, policy.HostID)

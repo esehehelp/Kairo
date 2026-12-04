@@ -54,8 +54,6 @@ func setupSchedulerInventory(t *testing.T, store *Store) {
 
 func refreshSchedulerGPU(t *testing.T, store *Store) {
 	t.Helper()
-	// SQLite date comparison has millisecond resolution. Cross the boundary so
-	// this observation is unambiguously newer than the coordination transition.
 	time.Sleep(2 * time.Millisecond)
 	total, free := int64(24<<30), int64(23<<30)
 	observed := time.Now().UTC()
@@ -219,8 +217,6 @@ func TestSchedulerCreatesOnlyOneLiveReservationPerExecution(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec := schedulerExecutionSpec("single-reservation")
-	// No physical resource guard participates in this test: the execution-level
-	// live-lease fence alone must prevent two reservations.
 	spec.Exclusive = nil
 	if _, _, err := store.SubmitExecution(ctx, spec); err != nil {
 		t.Fatal(err)

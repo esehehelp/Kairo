@@ -18,21 +18,15 @@ var (
 	taskBlockName  = regexp.MustCompile(`(?m)^name[ \t]*=[ \t]*"([^"]+)"`)
 )
 
-// pruneResult is what prune keeps of a spec file or a kairo_task.toml.
 type pruneResult struct {
-	Text    string   // head + the kept [[tasks]] blocks, verbatim
-	Head    string   // what comes before the first [[tasks]] block, verbatim
-	Blocks  string   // the kept [[tasks]] blocks, verbatim
-	Kept    []string // sorted
-	Live    []string // sorted
+	Text    string
+	Head    string
+	Blocks  string
+	Kept    []string
+	Live    []string
 	Dropped int
 }
 
-// pruneSpec keeps the Tasks of text that can still run (a live state, or not declared yet) and every Task they
-// depend on, transitively; the other Tasks' blocks are dropped. `apply` is additive, so a dropped Task is neither
-// cancelled nor forgotten: its declaration and result stay in the daemon. Kept blocks are copied verbatim, so
-// their digests do not change (checked by parsing the result). parse makes text the project's declaration: text
-// itself for a spec file, text with its kairo_project.toml for a kairo_task.toml.
 func pruneSpec(text []byte, parse func([]byte) (orchestration.Validated, error), states map[string]string) (pruneResult, error) {
 	validated, err := parse(text)
 	if err != nil {
@@ -114,8 +108,6 @@ func pruneSpec(text []byte, parse func([]byte) (orchestration.Validated, error),
 	return result, nil
 }
 
-// pruneTarget is the file prune rewrites at arg, and how its text makes the project's declaration: a spec
-// file holding both, or the kairo_task.toml of a project's directory (with its kairo_project.toml).
 func pruneTarget(arg string, client *apiClient) (path string, parse func([]byte) (orchestration.Validated, error), err error) {
 	in, err := loadSpec(arg, func() (*apiClient, error) { return client, nil })
 	if err != nil {
@@ -140,10 +132,6 @@ func pruneTarget(arg string, client *apiClient) (path string, parse func([]byte)
 	}, nil
 }
 
-// projectPrune: `kairo project prune [--api URL] [--write] [PATH]` asks the daemon for the project's task states
-// and rewrites (with --write) the project's kairo_task.toml (PATH a directory, the current one by default), or a
-// spec file holding both, to the Tasks that can still run and their dependencies. A kairo_task.toml may be left
-// with no task.
 func projectPrune(args []string) error {
 	fs := newFlags("project prune")
 	api := apiFlag(fs)
@@ -208,7 +196,7 @@ func projectTaskStates(client *apiClient, project string) (map[string]string, er
 		return nil, err
 	}
 	if status == http.StatusNotFound {
-		return map[string]string{}, nil // nothing applied yet: every task is undeclared
+		return map[string]string{}, nil
 	}
 	if status < 200 || status >= 300 {
 		return nil, fmt.Errorf("project status: %w", httpError(status, body))

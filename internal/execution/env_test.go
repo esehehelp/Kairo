@@ -19,8 +19,6 @@ kind="gpu"
 count=2
 `
 
-// The digest was computed before env existed (and again once priority was no
-// longer read, issue #57).
 func TestExecutionWithoutEnvKeepsItsDigest(t *testing.T) {
 	parsed, err := Parse([]byte(envBase))
 	if err != nil {

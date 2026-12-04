@@ -1,8 +1,4 @@
-//! The session's heartbeat thread against a fake daemon.
-// the session registers this process's identity, read from /proc: an
-// attempt runs in a Linux container
 #![cfg(target_os = "linux")]
-
 mod common;
 
 use std::time::{Duration, Instant};
@@ -31,7 +27,7 @@ fn close_wakes_the_thread_at_once_and_sends_a_final_heartbeat() {
     session.close();
     assert!(started.elapsed() < Duration::from_secs(3), "close waited {:?}", started.elapsed());
     assert_eq!(daemon.served(), 3);
-    session.close(); // idempotent
+    session.close();
     drop(session);
     daemon.finish();
 }
@@ -74,9 +70,9 @@ fn a_retired_attempt_stops_heartbeating_for_good() {
     }
     assert_eq!(session.status(), Status::Retired);
     assert_eq!(session.last_error().map(|e| e.kind), Some(ErrorKind::Retired));
-    std::thread::sleep(Duration::from_millis(100)); // several intervals: no heartbeat
-    session.flush(); // no-op
-    drop(session); // no final heartbeat
+    std::thread::sleep(Duration::from_millis(100));
+    session.flush();
+    drop(session);
     daemon.finish();
 }
 
@@ -160,7 +156,6 @@ fn an_unanswered_publication_is_sent_again_before_anything_else() {
         Exchange::new("POST", acks, Some(json!({"phase": "accepted"})), 202, json!({"ok": true})),
         Exchange::new("POST", acks, Some(json!({"phase": "checkpointing"})), 202, json!({"ok": true})),
         Exchange::new("POST", acks, Some(checkpointed.clone()), 503, json!({"error": "database is locked", "code": "internal"})),
-        // The next safe point sends the same acknowledgement first, and stops.
         Exchange::new("POST", acks, Some(checkpointed), 202, json!({"ok": true})),
         Exchange::heartbeat(None),
     ]);

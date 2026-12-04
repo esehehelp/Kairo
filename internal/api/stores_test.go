@@ -10,8 +10,6 @@ import (
 	"kairo/internal/store"
 )
 
-// declareStoreNode registers node "n" with executor "e", disk D: and a
-// volatile store, and returns the node's token.
 func declareStoreNode(t *testing.T, d *testDaemon) string {
 	t.Helper()
 	ctx := context.Background()
@@ -34,9 +32,6 @@ func declareStoreNode(t *testing.T, d *testDaemon) string {
 	return d.token(t, "n", store.RoleNode, "n")
 }
 
-// An agent gets its node's stores. Under an observe-only daemon it gets
-// none, so it makes no root and no scratch and deletes nothing; it is given
-// no scratch to settle either.
 func TestAnObserveOnlyDaemonGivesAgentsNoStores(t *testing.T) {
 	for _, observeOnly := range []bool{false, true} {
 		d := newTestDaemon(t, observeOnly)

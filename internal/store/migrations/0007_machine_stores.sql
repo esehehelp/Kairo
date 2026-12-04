@@ -1,8 +1,3 @@
--- Stores (`kairo machine apply`, [[stores]]): the places Kairo keeps data in.
--- A durable store keeps what is put there for good; a volatile one is
--- scratch space. Replaced as a whole with the machine declaration, like
--- machine_hosts; the declaration is kept as JSON with the columns it is
--- looked up by.
 CREATE TABLE machine_stores(
  id TEXT PRIMARY KEY,
  node_id TEXT NOT NULL,

@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// The attempt a quarantine terminates may exit and quiesce before its
-// executor records the termination carried out: the task is still run again
-// from the start, not failed.
 func TestQuarantineRestartDoesNotDependOnWhenTheTerminationIsRecorded(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -20,7 +17,6 @@ func TestQuarantineRestartDoesNotDependOnWhenTheTerminationIsRecorded(t *testing
 	if err := store.ReconcileNodeQuarantines(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// The launcher exits and quiesces first; the termination is still pending.
 	finishLaunch(t, store, launch, 1)
 	if err := store.ReconcileProjectTasks(ctx); err != nil {
 		t.Fatal(err)

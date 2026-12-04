@@ -11,46 +11,22 @@ import (
 	"kairo/internal/store"
 )
 
-// A reservation that is given up (its prepare, validation, authorization or
-// launch failed) must have its lease released, or its resources stay held
-// with nothing to run on them. Release can fail for a while (no fresh
-// provider observation, an unreachable daemon), so a failed cleanup is kept
-// and retried at every tick until the lease is released. A lease whose
-// answer never reached this executor (a lost ReserveNext or AuthorizeLaunch
-// response) is found by asking the store, between ticks, for the unlaunched
-// leases it holds that this instance does not know.
-
-// pendingCleanup is a reservation given up whose lease is not released yet.
 type pendingCleanup struct {
 	lease     store.Lease
 	resources []store.ResourceInstance
 	reason    string
-	// attemptID is set once a launch was authorized: when its lease turns
-	// out to be past release (the activation went through after all), the
-	// attempt is ended through RecordTerminal and the ordinary quiescence.
 	attemptID string
-	// tree is the process tree of a launch whose activation failed and which
-	// was not seen empty after the kill: nothing is released before it is.
-	tree    *processTree
-	retryAt time.Time
+	tree      *processTree
+	retryAt   time.Time
 }
 
 const (
-	// cleanupRetryInterval spaces out the retries of one cleanup.
-	cleanupRetryInterval = 5 * time.Second
-	// unlaunchedSweepInterval is how often the store is asked for leases
-	// this instance does not hold; unlaunchedMinAge is how old such a lease
-	// must be (a reservation being answered right now is younger).
+	cleanupRetryInterval    = 5 * time.Second
 	unlaunchedSweepInterval = 30 * time.Second
 	unlaunchedMinAge        = 30 * time.Second
-	// launchRetries is how many times in all a launch call is made while its
-	// answer does not arrive.
-	launchRetries = 3
+	launchRetries           = 3
 )
 
-// abandonReservation returns what a reservation prepared and releases its
-// lease, or keeps it to retry (retryCleanups). tree, when set, is a process
-// tree that must be seen empty first.
 func (e *Local) abandonReservation(lease store.Lease, resources []store.ResourceInstance, reason, attemptID string, tree *processTree) {
 	c := pendingCleanup{lease: lease, resources: resources, reason: reason, attemptID: attemptID, tree: tree}
 	if e.tryCleanup(context.Background(), &c) {
@@ -65,10 +41,6 @@ func (e *Local) abandonReservation(lease store.Lease, resources []store.Resource
 	e.pendingCleanups[lease.ID] = c
 }
 
-// tryCleanup reports whether the cleanup is done: the lease released (now or
-// before), or the attempt of a lease past release ended. A process tree left
-// by an unactivated launch is killed again until it is seen empty; until
-// then nothing is released.
 func (e *Local) tryCleanup(ctx context.Context, c *pendingCleanup) bool {
 	if c.tree != nil {
 		if alive, err := e.treeAlive(ctx, *c.tree); err != nil || alive {
@@ -86,8 +58,6 @@ func (e *Local) tryCleanup(ctx context.Context, c *pendingCleanup) bool {
 		return true
 	}
 	if errors.Is(err, store.ErrStaleEpoch) || errors.Is(err, store.ErrNotFound) {
-		// The lease is no longer a reservation at this epoch: released
-		// already, or activated after all.
 		if c.attemptID == "" {
 			return true
 		}
@@ -101,7 +71,6 @@ func (e *Local) tryCleanup(ctx context.Context, c *pendingCleanup) bool {
 	return false
 }
 
-// retryCleanups retries the cleanups that are due.
 func (e *Local) retryCleanups(ctx context.Context) {
 	now := time.Now()
 	e.mu.Lock()
@@ -125,9 +94,6 @@ func (e *Local) retryCleanups(ctx context.Context) {
 	}
 }
 
-// sweepUnlaunched gives up the unlaunched leases of this executor that this
-// instance does not hold (neither at the gang barrier nor in its cleanups).
-// A daemon without the operation answers with an error, reported once.
 func (e *Local) sweepUnlaunched(ctx context.Context) {
 	if time.Since(e.lastUnlaunchedSweep) < unlaunchedSweepInterval {
 		return
@@ -155,8 +121,6 @@ func (e *Local) sweepUnlaunched(ctx context.Context) {
 	}
 }
 
-// authorize is AuthorizeLaunch, asked again while no answer arrives (the
-// store issues an unconsumed authorization anew).
 func (e *Local) authorize(ctx context.Context, reservation *store.Reservation) (*store.Launch, error) {
 	var launch *store.Launch
 	err := e.retryUnanswered(ctx, func() error {
@@ -167,8 +131,6 @@ func (e *Local) authorize(ctx context.Context, reservation *store.Reservation) (
 	return launch, err
 }
 
-// retryUnanswered makes call, and again (launchRetries times in all) while
-// it fails without an answer from the store (unanswered).
 func (e *Local) retryUnanswered(ctx context.Context, call func() error) error {
 	delay := e.RetryDelay
 	if delay <= 0 {
@@ -193,9 +155,6 @@ func (e *Local) retryUnanswered(ctx context.Context, call func() error) error {
 	return err
 }
 
-// unanswered reports whether a coordination call failed without the store's
-// answer: the connection failed or timed out, or the daemon failed (5xx).
-// A store sentinel or a refused request is an answer.
 func unanswered(err error) bool {
 	var status interface{ HTTPStatus() int }
 	var netErr net.Error
@@ -208,17 +167,8 @@ func unanswered(err error) bool {
 	return false
 }
 
-// unactivatedKillWait is how long killUnactivated waits for the tree to be
-// seen empty before it leaves the rest to the cleanup's retries.
 const unactivatedKillWait = 10 * time.Second
 
-// killUnactivated ends a launcher whose activation failed together with
-// everything it started: its job object or process group, and the
-// processes carrying its KAIRO_ATTEMPT_ID, not the launcher
-// alone, whose children would otherwise run on unmanaged. A signal sent is
-// not a process gone: the tree must be seen empty. If it is not within
-// unactivatedKillWait, the tree is kept (its handle open) for the launch's
-// cleanup, which releases nothing before it is empty (leftovers).
 func (e *Local) killUnactivated(launch *store.Launch, cmd *exec.Cmd, tree *treeHandle, identity string) {
 	t := processTree{attemptID: launch.Attempt.ID}
 	t.pid, t.identity, t.handle, t.group = cmd.Process.Pid, identity, tree, cmd.Process.Pid
@@ -229,7 +179,7 @@ func (e *Local) killUnactivated(launch *store.Launch, cmd *exec.Cmd, tree *treeH
 	}
 	_ = cmd.Process.Kill()
 	_ = cmd.Wait()
-	t.pid = 0 // reaped: only what it left counts now
+	t.pid = 0
 	for deadline := time.Now().Add(unactivatedKillWait); ; {
 		alive, err := e.treeAlive(ctx, t)
 		if err == nil && !alive {
@@ -251,8 +201,6 @@ func (e *Local) killUnactivated(launch *store.Launch, cmd *exec.Cmd, tree *treeH
 	}
 }
 
-// takeLeftover returns, and forgets, the tree killUnactivated kept for an
-// attempt (nil when it was seen empty).
 func (e *Local) takeLeftover(attemptID string) *processTree {
 	e.mu.Lock()
 	defer e.mu.Unlock()

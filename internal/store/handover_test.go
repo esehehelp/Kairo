@@ -14,11 +14,6 @@ import (
 	"kairo/internal/store/data"
 )
 
-// Temporal data an executor wrote, then retired for another on its node (a
-// host executor for a container one), is packed to be brought by the one
-// that serves its store now: its agent, registering without the old one,
-// hands its data work over, what was brought to its store, raw files and
-// project caches too. Nothing waits for the retired executor.
 func TestARetiredExecutorsDataWorkGoesToItsStoresServer(t *testing.T) {
 	store := importFixture(t)
 	ctx := context.Background()
@@ -32,7 +27,6 @@ func TestARetiredExecutorsDataWorkGoesToItsStoresServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	addTestDisk(t, store, "node2", "/")
-	// stores that name no executor: served by the node's first with a pack server
 	spec := storesSpec(
 		machine.Store{ID: "d-scratch", Class: machine.StoreVolatile, Node: "node", Root: "D:/kairo", Filesystem: "D:"},
 		machine.Store{ID: "e-durable", Class: machine.StoreDurable, Node: "node", Root: "E:/kairo", Filesystem: "D:"},
@@ -100,7 +94,6 @@ labels = { environment = "windows" }
 	if _, err := store.testExec(`INSERT INTO project_caches(store_id,project_scope_id,root,executor_id,bytes,state,first_seen_at,measured_at) VALUES('d-scratch',$1,'D:/kairo',$2,4,'present',$3,$3)`, project, writer, t0); err != nil {
 		t.Fatal(err)
 	}
-	// the writer retired for a container executor before it packed the move
 	if err := store.UpsertExecutor(ctx, Executor{ID: "win-wslc", NodeID: "node", Kind: "wslc", Attributes: json.RawMessage(`{"environment":"linux","pack_addr":"192.0.2.12:7475"}`), Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +115,6 @@ labels = { environment = "windows" }
 	if err != nil || len(orders) != 1 || !orders[0].Transfer || orders[0].ObjectID != object {
 		t.Fatalf("packs for win-wslc: %+v %v", orders, err)
 	}
-	// once more: nothing left to hand over
 	if _, err := store.UndeclareExecutors(ctx, "node", []string{"win-wslc"}); err != nil {
 		t.Fatal(err)
 	}

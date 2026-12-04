@@ -18,10 +18,6 @@ import (
 	"kairo/internal/tlsutil"
 )
 
-// controllerCommand runs the device controller of this physical host: it
-// keeps the settings of the devices its node controls (the host's
-// `controller` in the machine declaration) as the daemon's desired state
-// says, and returns them to their defaults when it stops or loses the daemon.
 func controllerCommand(args []string) error {
 	fs := newFlags("controller")
 	configPath := fs.String("config", "", "controller TOML configuration")
@@ -37,7 +33,6 @@ func controllerCommand(args []string) error {
 		return fmt.Errorf("load controller config: %w", err)
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	// The external-command helper (internal/extcmd) logs through the default.
 	slog.SetDefault(logger)
 	if !privileged() {
 		logger.Warn("not running " + privilegeName + ": device changes will fail and be reported as such")

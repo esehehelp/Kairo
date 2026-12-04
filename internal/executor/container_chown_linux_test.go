@@ -7,10 +7,6 @@ import (
 	"testing"
 )
 
-// chownTree hands the container's attempt user all of the tree: what an id
-// outside its map owns, what the container's root or another of its users
-// owns (written by attempts that ran as root or switched user); it follows
-// no link out of the tree.
 func TestChownTreeHandsTheAttemptUserAllOfTheTree(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("needs root to change owners")
@@ -22,8 +18,6 @@ func TestChownTreeHandsTheAttemptUserAllOfTheTree(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// a map the test's own namespace has ids for: the container's root is
-	// 100000, its attempt user 101000
 	m := idMap{uid: 100000, gid: 100000, uidLen: 65536, gidLen: 65536}
 	write := func(p string, uid int) {
 		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
@@ -34,8 +28,8 @@ func TestChownTreeHandsTheAttemptUserAllOfTheTree(t *testing.T) {
 		}
 	}
 	write(filepath.Join(root, "a", "host"), 0)
-	write(filepath.Join(root, "a", "root"), 100000)      // an attempt that ran as root
-	write(filepath.Join(root, "a", "b", "mine"), 165534) // a user an attempt switched to (nobody)
+	write(filepath.Join(root, "a", "root"), 100000)
+	write(filepath.Join(root, "a", "b", "mine"), 165534)
 	write(filepath.Join(outside, "secret"), 0)
 	if err := os.Symlink(outside, filepath.Join(root, "a", "link")); err != nil {
 		t.Fatal(err)
@@ -62,7 +56,6 @@ func TestChownTreeHandsTheAttemptUserAllOfTheTree(t *testing.T) {
 	if err := chownTree(filepath.Join(base, "missing"), m.toAttemptUser); err != nil {
 		t.Fatalf("a missing tree: %v", err)
 	}
-	// a file (an attempt's log, mounted writable) is handed over itself
 	log := filepath.Join(base, "att.stdout.log")
 	write(log, 0)
 	if err := chownTree(log, m.toAttemptUser); err != nil {
@@ -71,7 +64,6 @@ func TestChownTreeHandsTheAttemptUserAllOfTheTree(t *testing.T) {
 	if got := owner(log); got != 101000 {
 		t.Fatalf("the log: uid %d", got)
 	}
-	// in a container whose runner hands it nothing, all of it
 	if err := chownTree(filepath.Join(root, "a", "b"), toAttemptUserHere); err != nil {
 		t.Fatal(err)
 	}

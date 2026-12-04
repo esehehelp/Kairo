@@ -1,10 +1,3 @@
-// Package imageref reads OCI image references and pins them to a digest.
-//
-// A task that runs in a container names its image by a reference such as
-// "python:3.12-slim" or "ghcr.io/org/app:1.2"; the image a tag names changes
-// when it is pushed again, so `kairo project apply` resolves the tag to the
-// digest of what it names now (Resolve) and the task is bound to that
-// digest for good, as it is to its code snapshot.
 package imageref
 
 import (
@@ -22,7 +15,6 @@ import (
 	"time"
 )
 
-// DockerHub is the registry a reference without one names.
 const DockerHub = "docker.io"
 
 var (
@@ -32,20 +24,13 @@ var (
 	domainRE  = regexp.MustCompile(`^(?:localhost|[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*)(?::[0-9]{1,5})?$`)
 )
 
-// Ref is an image reference: a repository of a registry, and a tag or a
-// digest (or both, the digest deciding).
 type Ref struct {
-	Registry   string // "docker.io", "ghcr.io", "localhost:5000"
-	Repository string // "library/python", "org/app"
+	Registry   string
+	Repository string
 	Tag        string
-	Digest     string // "sha256:<64 hex>"
+	Digest     string
 }
 
-// Parse reads a reference as docker does: a first path element with a dot,
-// a colon or "localhost" is the registry (else Docker Hub, where a
-// one-element repository is under "library/"); a tag after the last colon
-// of the last element ("latest" when neither tag nor digest is given); a
-// digest after "@".
 func Parse(s string) (Ref, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -93,7 +78,6 @@ func Parse(s string) (Ref, error) {
 	return r, nil
 }
 
-// ParsePinned reads a reference that must name a digest.
 func ParsePinned(s string) (Ref, error) {
 	r, err := Parse(s)
 	if err != nil {
@@ -105,8 +89,6 @@ func ParsePinned(s string) (Ref, error) {
 	return r, nil
 }
 
-// String is the reference written out in full: registry/repository, then
-// :tag and @digest when set.
 func (r Ref) String() string {
 	s := r.Registry + "/" + r.Repository
 	if r.Tag != "" {
@@ -118,8 +100,6 @@ func (r Ref) String() string {
 	return s
 }
 
-// Pinned is the reference by its digest alone (registry/repository@digest),
-// "" when it has none.
 func (r Ref) Pinned() string {
 	if r.Digest == "" {
 		return ""
@@ -127,10 +107,8 @@ func (r Ref) Pinned() string {
 	return r.Registry + "/" + r.Repository + "@" + r.Digest
 }
 
-// SameRepository reports whether a and b name the same repository.
 func SameRepository(a, b Ref) bool { return a.Registry == b.Registry && a.Repository == b.Repository }
 
-// apiHost is where a registry serves the registry API.
 func apiHost(registry string) string {
 	if registry == DockerHub {
 		return "registry-1.docker.io"
@@ -138,8 +116,6 @@ func apiHost(registry string) string {
 	return registry
 }
 
-// manifestTypes are the manifests asked for: an index (several platforms)
-// is pinned as the index, so every platform keeps its image.
 var manifestTypes = []string{
 	"application/vnd.oci.image.index.v1+json",
 	"application/vnd.docker.distribution.manifest.list.v2+json",
@@ -147,10 +123,6 @@ var manifestTypes = []string{
 	"application/vnd.docker.distribution.manifest.v2+json",
 }
 
-// Resolve pins r to the digest of what it names now (r itself when it has
-// one), asking its registry anonymously (a bearer token for pulling public
-// images, when the registry asks for one). Client nil: a client with a
-// one-minute timeout.
 func Resolve(ctx context.Context, client *http.Client, r Ref) (Ref, error) {
 	if r.Digest != "" {
 		return r, nil
@@ -178,13 +150,10 @@ func Resolve(ctx context.Context, client *http.Client, r Ref) (Ref, error) {
 	return r, nil
 }
 
-// bearerChallenge is a 401 asking for a bearer token.
 type bearerChallenge struct{ realm, service, scope string }
 
 func (c *bearerChallenge) Error() string { return "the registry asks for a token from " + c.realm }
 
-// manifestDigest asks for the manifest at u and returns its digest: the
-// Docker-Content-Digest header, else the sha256 of the body.
 func manifestDigest(ctx context.Context, client *http.Client, u, token string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
@@ -225,7 +194,6 @@ func manifestDigest(ctx context.Context, client *http.Client, u, token string) (
 	return "sha256:" + hex.EncodeToString(sum[:]), nil
 }
 
-// parseChallenge reads `Bearer realm="...",service="...",scope="..."`.
 func parseChallenge(h string) *bearerChallenge {
 	scheme, rest, ok := strings.Cut(strings.TrimSpace(h), " ")
 	if !ok || !strings.EqualFold(scheme, "bearer") {
@@ -253,7 +221,6 @@ func parseChallenge(h string) *bearerChallenge {
 	return c
 }
 
-// splitParams splits challenge parameters on the commas outside quotes.
 func splitParams(s string) []string {
 	var out []string
 	var b strings.Builder
@@ -273,7 +240,6 @@ func splitParams(s string) []string {
 	return append(out, b.String())
 }
 
-// fetchToken asks the challenge's realm for an anonymous pull token.
 func fetchToken(ctx context.Context, client *http.Client, c *bearerChallenge, repository string) (string, error) {
 	u, err := url.Parse(c.realm)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") {

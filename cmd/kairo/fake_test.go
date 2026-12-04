@@ -14,27 +14,21 @@ import (
 	"time"
 )
 
-// contractAPI is a fake daemon implementing the project, task, attempt and
-// log routes the task commands use (GET /api/projects/{p} with filters,
-// GET/POST /api/projects/{p}/tasks/{t}[/cancel|/rerun], GET /api/attempts,
-// GET /api/attempts/{id}/log, GET /health).
 type contractAPI struct {
-	mu       sync.Mutex
-	tasks    []map[string]any          // TaskStatus objects
-	details  map[string]map[string]any // task name -> TaskDetail
-	attempts map[string][]map[string]any
-	logs     map[string]map[string][]byte // attempt -> stream -> bytes
-	noLogs   map[string]string            // attempt -> terminal reason for streams with no path
-	version  string
-	requests []string
-	// projectFailures answers the next N project polls with this status.
+	mu              sync.Mutex
+	tasks           []map[string]any
+	details         map[string]map[string]any
+	attempts        map[string][]map[string]any
+	logs            map[string]map[string][]byte
+	noLogs          map[string]string
+	version         string
+	requests        []string
 	projectFailures int
 	failureStatus   int
 	cancel          func(task string, body map[string]any) (int, any)
 	rerun           func(task string, body map[string]any) (int, any)
 	apply           func(body map[string]any) (int, any)
-	// fallback answers every other request (default: the mux's plain 404).
-	fallback http.HandlerFunc
+	fallback        http.HandlerFunc
 }
 
 func newContractAPI() *contractAPI {
@@ -140,7 +134,6 @@ func (f *contractAPI) handle(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// project applies the filters of GET /api/projects/{p}.
 func (f *contractAPI) project(r *http.Request) map[string]any {
 	q := r.URL.Query()
 	counts := map[string]int{}
@@ -188,9 +181,6 @@ func (f *contractAPI) serveLog(w http.ResponseWriter, r *http.Request, attempt s
 	serveLogBytes(w, r, data)
 }
 
-// serveLogBytes answers GET /api/attempts/{id}/log from data as the daemon
-// does: ?tail=N, or ?offset= and ?limit=; the headers Kairo-Log-Size and
-// Kairo-Log-Next-Offset.
 func serveLogBytes(w http.ResponseWriter, r *http.Request, data []byte) {
 	q := r.URL.Query()
 	size := int64(len(data))
@@ -214,13 +204,10 @@ func serveLogBytes(w http.ResponseWriter, r *http.Request, data []byte) {
 	_, _ = w.Write(body)
 }
 
-// fakeClock replaces the polling clock: every sleep advances the time and
-// runs onSleep (the test's way to change the daemon between polls).
 type fakeClock struct {
-	now     time.Time
-	sleeps  int
-	onSleep func(n int)
-	// stopAfter cancels (as Ctrl+C would) after this many sleeps (0: never).
+	now       time.Time
+	sleeps    int
+	onSleep   func(n int)
 	stopAfter int
 }
 
@@ -250,7 +237,6 @@ func useFakeClock(t *testing.T, start time.Time) *fakeClock {
 
 func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
 
-// lines splits output into lines without the trailing empty one.
 func lines(out string) []string {
 	out = strings.TrimRight(out, "\n")
 	if out == "" {

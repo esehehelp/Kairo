@@ -26,10 +26,6 @@ image = "py"
 
 const pin = "docker.io/library/python@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b"
 
-// A task runs in a declared image, its reference written in full; the pins
-// an apply sends are not part of the digest and must be of the image's
-// repository; an image not declared, a gang, or a cwd that is not absolute
-// without a source are refused.
 func TestATaskRunsInADeclaredImage(t *testing.T) {
 	v, err := Parse([]byte(imageManifest))
 	if err != nil {
@@ -62,17 +58,14 @@ func TestATaskRunsInADeclaredImage(t *testing.T) {
 			t.Fatalf("%s: %v", bad.to, err)
 		}
 	}
-	// a gang runs in an image, in a source, checkpointable
 	if _, err := Parse([]byte(strings.Replace(imageManifest, `image = "py"`, "image = \"py\"\ncheckpointable = true\ncontinue_after_loss = true\n[tasks.execution.gang]\nsize = 2", 1))); err != nil {
 		t.Fatalf("a gang in an image: %v", err)
 	}
-	// without a source, an absolute cwd in the image
 	if _, err := Parse([]byte(strings.Replace(imageManifest, "source = \"code\"\n", "cwd = \"/work\"\n", 1))); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// A manifest without images keeps the digest it had before images existed.
 func TestNoImagesKeepsTheDigest(t *testing.T) {
 	v, err := Parse([]byte(sourceManifest))
 	if err != nil {
@@ -83,8 +76,6 @@ func TestNoImagesKeepsTheDigest(t *testing.T) {
 	}
 }
 
-// A gang rank's own cwd is held to the task's rules: in the snapshot, not
-// above it; without a source, an absolute path in the image.
 func TestAGangRanksCWDStaysInItsSnapshot(t *testing.T) {
 	gang := `[tasks.execution.gang]
 size = 2

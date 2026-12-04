@@ -15,8 +15,6 @@ import (
 	"kairo/internal/store"
 )
 
-// Test attempts that write a file into their KAIRO_SCRATCH, then exit 0 or
-// 1 (exit 4: they were given no scratch).
 const (
 	helperScratchOK   = "__test-scratch-ok"
 	helperScratchFail = "__test-scratch-fail"
@@ -39,8 +37,6 @@ func runScratchHelper(args []string) {
 	os.Exit(0)
 }
 
-// makeTestScratch makes the scratch of attemptID under root, with a file
-// data of size bytes unless size is negative.
 func makeTestScratch(t *testing.T, root, attemptID string, size int) string {
 	t.Helper()
 	dir, err := localStoreFS{}.Create(context.Background(), root, attemptID)
@@ -63,8 +59,6 @@ func exists(path string) bool {
 	return err == nil
 }
 
-// Remove deletes only <root>/scratch/<attempt id> whose marker names the
-// attempt; anything else is refused and left as it is.
 func TestRemoveScratchRefusesWhatIsNotItsOwn(t *testing.T) {
 	ctx := context.Background()
 	fs := localStoreFS{}
@@ -90,7 +84,6 @@ func TestRemoveScratchRefusesWhatIsNotItsOwn(t *testing.T) {
 		t.Fatal("a refused removal deleted the scratch")
 	}
 
-	// a marker naming another attempt, or none while it holds files
 	if err := os.WriteFile(filepath.Join(dir, scratchMarkerName), []byte("att_9\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +96,6 @@ func TestRemoveScratchRefusesWhatIsNotItsOwn(t *testing.T) {
 	if err := fs.Remove(ctx, root, dir, "att_1", false); !errors.Is(err, errScratchMarker) || !exists(data) {
 		t.Fatalf("no marker: %v", err)
 	}
-	// an empty directory without its marker is one whose deletion stopped
 	if err := os.Remove(data); err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +106,6 @@ func TestRemoveScratchRefusesWhatIsNotItsOwn(t *testing.T) {
 		t.Fatalf("a scratch already gone: %v", err)
 	}
 
-	// only empty: refused while it holds anything but its marker
 	dir = makeTestScratch(t, root, "att_2", 0)
 	if err := fs.Remove(ctx, root, dir, "att_2", true); !errors.Is(err, errScratchNotEmpty) || !exists(filepath.Join(dir, "data")) {
 		t.Fatalf("only empty, not empty: %v", err)
@@ -126,8 +117,6 @@ func TestRemoveScratchRefusesWhatIsNotItsOwn(t *testing.T) {
 		t.Fatalf("only empty, empty: %v", err)
 	}
 
-	// read-only files and directories are deleted too (Windows refuses them
-	// as they are)
 	dir = makeTestScratch(t, root, "att_3", 5)
 	sub := filepath.Join(dir, "sub")
 	if err := os.Mkdir(sub, 0o755); err != nil {
@@ -146,7 +135,6 @@ func TestRemoveScratchRefusesWhatIsNotItsOwn(t *testing.T) {
 		t.Fatal("the scratch parent went too")
 	}
 
-	// made again for the same attempt, the scratch is taken as it is
 	dir = makeTestScratch(t, root, "att_4", 7)
 	if again, err := fs.Create(ctx, root, "att_4"); err != nil || again != dir || !exists(filepath.Join(dir, "data")) {
 		t.Fatalf("made again: %q %v", again, err)
@@ -159,8 +147,6 @@ func TestRemoveScratchRefusesWhatIsNotItsOwn(t *testing.T) {
 	}
 }
 
-// symlinkOrSkip makes a symbolic link, or skips the test where that needs a
-// privilege the test does not have (Windows without developer mode).
 func symlinkOrSkip(t *testing.T, target, link string) {
 	t.Helper()
 	if err := os.Symlink(target, link); err != nil {
@@ -168,8 +154,6 @@ func symlinkOrSkip(t *testing.T, target, link string) {
 	}
 }
 
-// outsideTree is a directory outside any store, holding files that must
-// survive every removal.
 func outsideTree(t *testing.T) (dir string, files []string) {
 	t.Helper()
 	dir = t.TempDir()
@@ -194,8 +178,6 @@ func checkKept(t *testing.T, files []string) {
 	}
 }
 
-// A symbolic link in a scratch is removed itself, never what it points at;
-// a scratch directory (or scratch parent) that is a link is not removed.
 func TestRemoveScratchNeverFollowsASymlink(t *testing.T) {
 	ctx := context.Background()
 	fs := localStoreFS{}
@@ -217,7 +199,6 @@ func TestRemoveScratchNeverFollowsASymlink(t *testing.T) {
 	}
 	checkKept(t, files)
 
-	// the scratch directory itself a link to a directory holding a marker
 	if err := os.WriteFile(filepath.Join(outside, scratchMarkerName), []byte("att_2\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +209,6 @@ func TestRemoveScratchNeverFollowsASymlink(t *testing.T) {
 	}
 	checkKept(t, files)
 
-	// the scratch parent a link
 	elsewhere := t.TempDir()
 	makeTestScratch(t, elsewhere, "att_3", 10)
 	linked := t.TempDir()
@@ -244,7 +224,6 @@ func TestRemoveScratchNeverFollowsASymlink(t *testing.T) {
 	}
 }
 
-// fakeScratch serves stores (fakeStores) and the scratch operations.
 type fakeScratch struct {
 	*fakeStores
 	mu        sync.Mutex
@@ -283,9 +262,6 @@ func (f *fakeScratch) SettleScratch(_ context.Context, settled store.ScratchSett
 	return nil
 }
 
-// An attempt launched by an executor serving a usable volatile store gets
-// its scratch there, recorded, and named in its environment; the temporary
-// directory follows it only when the execution asks.
 func TestLaunchGetsScratchOnAVolatileStore(t *testing.T) {
 	root := t.TempDir()
 	fake := &fakeScratch{fakeStores: &fakeStores{}}
@@ -336,7 +312,6 @@ func TestLaunchGetsScratchOnAVolatileStore(t *testing.T) {
 		t.Fatal("scratch named after it was forgotten")
 	}
 
-	// A scratch the daemon did not record is not used and goes at once.
 	fake.recordErr = errors.New("refused")
 	launch = testLaunch()
 	launch.Attempt.ID = "att_2"
@@ -348,7 +323,6 @@ func TestLaunchGetsScratchOnAVolatileStore(t *testing.T) {
 		t.Fatalf("unrecorded scratch named:\n%s", logs.String())
 	}
 
-	// Without a volatile store there is none.
 	e.storeWork().stores = e.storeWork().stores[:2]
 	launch.Attempt.ID = "att_3"
 	fake.recordErr = nil
@@ -358,10 +332,6 @@ func TestLaunchGetsScratchOnAVolatileStore(t *testing.T) {
 	}
 }
 
-// Due scratch is settled on disk as the daemon says: deleted after a
-// success; kept after a failure or a loss, empty or not, with its size; left
-// untouched (kept, not read) when the declaration no longer covers it; a
-// deletion refused for safety keeps it.
 func TestDueScratchIsSettled(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
@@ -437,7 +407,6 @@ func TestDueScratchIsSettled(t *testing.T) {
 		t.Fatalf("outside the root settled %+v", s)
 	}
 
-	// a settlement the daemon does not take is tried again, warned once
 	fake.settled, fake.settleErr = nil, errors.New("daemon unreachable")
 	fake.due = []store.ScratchSettlement{settlement("att_failed", failed, store.ScratchKeep, "exit 1")}
 	e.storeWork().settleDueScratch(ctx)
@@ -447,9 +416,6 @@ func TestDueScratchIsSettled(t *testing.T) {
 	}
 }
 
-// With a daemon older than stores (404) the executor makes no scratch and
-// never asks for scratch to settle; once the daemon answers for stores it
-// does.
 func TestScratchWaitsForADaemonThatKnowsStores(t *testing.T) {
 	fake := &fakeScratch{fakeStores: &fakeStores{err: errors.New("agent API 404: 404 page not found")}}
 	var logs bytes.Buffer
@@ -477,9 +443,6 @@ func TestScratchWaitsForADaemonThatKnowsStores(t *testing.T) {
 	})
 }
 
-// End to end on a real store: the attempt finds its scratch in
-// KAIRO_SCRATCH; once it has quiesced, its scratch is deleted after exit 0
-// and kept after exit 1.
 func TestAttemptScratchEndToEnd(t *testing.T) {
 	for _, c := range []struct {
 		mode, state string

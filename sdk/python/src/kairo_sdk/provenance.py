@@ -1,14 +1,3 @@
-"""What produced an artifact: command line, code version, inputs, Kairo ids.
-
-``capture()`` returns a JSON-ready record; ``write()`` publishes it atomically
-next to the artifact it describes::
-
-    from kairo_sdk import provenance
-
-    record = provenance.capture(inputs=[config_path, dataset_manifest])
-    provenance.write(run_dir / "provenance.json", record)
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -32,14 +21,6 @@ def capture(
     inputs: Iterable[str | Path] = (),
     cwd: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Describe this run.
-
-    ``argv`` defaults to ``sys.argv``, ``cwd`` to the working directory. The
-    record holds the Python executable and version, ``git`` (``head`` and
-    ``dirty`` for the repository containing ``cwd``, ``None`` outside one or
-    without git), the size and sha256 of each input file, and ``kairo``
-    (execution, attempt and node ids) when Kairo manages the process.
-    """
     directory = Path(cwd if cwd is not None else os.getcwd()).resolve()
     return {
         "captured_at": datetime.now(UTC).isoformat(timespec="seconds"),
@@ -53,7 +34,6 @@ def capture(
 
 
 def write(path: str | Path, record: Mapping[str, Any]) -> None:
-    """Publish ``record`` as JSON at ``path`` atomically (fsynced, then renamed)."""
     encoded = (json.dumps(record, indent=2, sort_keys=True) + "\n").encode("utf-8")
 
     def publish(temporary: Path) -> None:

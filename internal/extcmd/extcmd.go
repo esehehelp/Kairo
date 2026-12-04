@@ -1,6 +1,3 @@
-// Package extcmd runs the programs an executor depends on (nvidia-smi,
-// taskkill) under a deadline the caller sets, so that a hung one cannot hold a
-// tick, and logs the ones that are slow or time out.
 package extcmd
 
 import (
@@ -14,17 +11,10 @@ import (
 	"time"
 )
 
-// slowCommand is how long a command may run before its duration is logged.
 const slowCommand = 2 * time.Second
 
-// waitDelay bounds how long Output waits for the pipes of a command that was
-// killed: a grandchild that inherited them must not hold the caller forever.
 const waitDelay = 5 * time.Second
 
-// Output runs name with args and returns its standard output. When ctx ends
-// before the command does, the command is killed (with its process tree on
-// Windows) and the error wraps the context error. A slow command is logged at
-// INFO with its duration, a timed-out one at WARN with its command line.
 func Output(ctx context.Context, name string, args ...string) ([]byte, error) {
 	line := strings.Join(append([]string{name}, args...), " ")
 	var stderr bytes.Buffer

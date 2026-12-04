@@ -28,9 +28,6 @@ argv = ["predict"]
 `
 }
 
-// not_before, start_by and finish_by take TOML offset date-times or RFC 3339
-// strings, keep the offset they were written with, and leave the digest of a
-// task without them as it was.
 func TestParseTimesKeepTheirOffsetAndOtherDigests(t *testing.T) {
 	plain, err := Parse([]byte(timesSpec("")))
 	if err != nil {
@@ -54,7 +51,6 @@ func TestParseTimesKeepTheirOffsetAndOtherDigests(t *testing.T) {
 	if native.Digest != quoted.Digest || native.Digest == plain.Digest {
 		t.Fatalf("digests: native %s quoted %s plain %s", native.Digest, quoted.Digest, plain.Digest)
 	}
-	// [defaults.execution] reaches every task as any other field does.
 	withDefault := strings.Replace(timesSpec(""), "preemptible = false\n", "preemptible = false\nfinish_by = 2026-11-08T17:00:00+09:00\n", 1)
 	defaulted, err := Parse([]byte(withDefault))
 	if err != nil {
@@ -82,8 +78,6 @@ func TestParseTimesValidation(t *testing.T) {
 	}
 }
 
-// A task input names a task the declaring task depends on; inputs are named
-// once each, a letter then letters, digits and _, with exactly one source.
 func TestInputsOfATask(t *testing.T) {
 	base := `schema_version = 1
 [project]

@@ -7,26 +7,16 @@ import (
 	"kairo/internal/store"
 )
 
-// The grid of settings a bench sweeps, from what the device's controller
-// reports it can set (its capabilities) and nothing else: no clock or power
-// figure is taken from a specification or from observation.
-
-// gridStep and gridFloor: caps from 100% of the greatest value down to
-// gridFloor, in steps of gridStep of the greatest.
 const (
 	gridStep  = 0.05
 	gridFloor = 0.50
 )
 
-// memoryCoreShares are the graphics clock caps (shares of the greatest) at
-// which the memory clocks are swept; powerShares the power limits (shares of
-// the default) a gemm sweep adds.
 var (
 	memoryCoreShares = []float64{1.00, 0.85}
 	powerShares      = []float64{0.90, 0.80, 0.70, 0.60}
 )
 
-// shares are 1.00, 0.95, ..., gridFloor.
 func shares() []float64 {
 	var out []float64
 	for i := 0; ; i++ {
@@ -38,9 +28,6 @@ func shares() []float64 {
 	}
 }
 
-// Grid is what a bench of kind sweeps on a device with caps, in the order
-// it is measured; nil for a kind measured at the defaults only, or a device
-// that reports nothing it can set.
 func Grid(kind store.BenchKind, caps *store.DeviceCapabilities) []store.DeviceSettings {
 	if caps == nil {
 		return nil
@@ -54,12 +41,6 @@ func Grid(kind store.BenchKind, caps *store.DeviceCapabilities) []store.DeviceSe
 	return nil
 }
 
-// gpuGrid: the graphics clock cap from the greatest supported clock down to
-// half of it in steps of 5% of it (each snapped to the nearest supported
-// clock, repeats dropped) at the default memory clock, which under load is
-// the greatest; every supported memory clock below the greatest at the caps
-// of 100% and 85%; and, with power, 90/80/70/60% of the default power limit
-// (none below the least the device takes).
 func gpuGrid(caps *store.DeviceCapabilities, power bool) []store.DeviceSettings {
 	var out []store.DeviceSettings
 	seen := map[string]bool{}
@@ -93,7 +74,7 @@ func gpuGrid(caps *store.DeviceCapabilities, power bool) []store.DeviceSettings 
 				if ok {
 					s.GraphicsClockMaxMHz = &clock
 				} else if share != 1 {
-					continue // without a graphics cap there is only the 100% one
+					continue
 				}
 				add(s)
 			}
@@ -111,10 +92,6 @@ func gpuGrid(caps *store.DeviceCapabilities, power bool) []store.DeviceSettings 
 	return out
 }
 
-// cpuGrid: intel_pstate's max_perf_pct from 100 down to 50 in steps of 5, or
-// cpufreq's (and Windows') max_freq_mhz from the greatest frequency down to
-// half of it in steps of 5% of it, none below the least the device takes.
-// Nothing when the controller reports no range (Windows reports none).
 func cpuGrid(caps *store.DeviceCapabilities) []store.DeviceSettings {
 	var out []store.DeviceSettings
 	switch {

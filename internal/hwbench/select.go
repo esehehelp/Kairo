@@ -1,8 +1,5 @@
 package hwbench
 
-// Operating point selection: pure functions over a device's bench profile,
-// used by the policy (internal/hwpolicy) and by `kairo hardware profile`.
-
 import (
 	"math"
 	"slices"
@@ -11,13 +8,8 @@ import (
 	"kairo/internal/store"
 )
 
-// Slack is added to a tolerance when points are compared with it: a
-// measurement is good to about 1%, so a point within s + Slack of the
-// reference is within s.
 const Slack = 0.01
 
-// Curve is one kind's profile: the valid points of the latest run whose
-// references of that kind agree, with those references.
 type Curve struct {
 	Kind      string               `json:"kind"`
 	RunID     string               `json:"run_id"`
@@ -25,11 +17,6 @@ type Curve struct {
 	Points    []store.BenchPoint   `json:"points"`
 }
 
-// Curves are the profile of a device by kind, from its runs (oldest first):
-// for each kind the latest ended run (finished, partially valid or invalid)
-// in which it has valid references; another kind's invalid references do not
-// matter. A failed run (its task ended without finishing it) and a live one
-// count for nothing, whatever kinds they recorded.
 func Curves(runs []store.BenchRun) map[string]Curve {
 	out := map[string]Curve{}
 	for _, run := range runs {
@@ -52,9 +39,6 @@ func Curves(runs []store.BenchRun) map[string]Curve {
 	return out
 }
 
-// Select is the point of a kind for tolerance s: among the valid points whose
-// performance is at least 1 - s - Slack of the reference, the one with the
-// least energy per unit of work. Nil: none (the defaults).
 func Select(points []store.BenchPoint, s float64) *store.BenchPoint {
 	var best *store.BenchPoint
 	for i := range points {
@@ -69,11 +53,8 @@ func Select(points []store.BenchPoint, s float64) *store.BenchPoint {
 	return best
 }
 
-// settingKey identifies a setting among a curve's points.
 func settingKey(s store.DeviceSettings) string { return s.String() }
 
-// atSetting is a curve's mean at one setting (several references share the
-// defaults).
 type atSetting struct {
 	settings      store.DeviceSettings
 	relPerf       float64
@@ -105,7 +86,6 @@ func (c Curve) bySetting() map[string]atSetting {
 	out := map[string]atSetting{}
 	for key, a := range groups {
 		at := atSetting{settings: a.settings, relPerf: mean(a.rel)}
-		// a mean only when every point has the value
 		if len(a.jpw) == len(a.rel) {
 			at.joulesPerWork = ptr(mean(a.jpw))
 		}
@@ -117,20 +97,12 @@ func (c Curve) bySetting() map[string]atSetting {
 	return out
 }
 
-// Choice is a setting chosen for a set of kinds, and what the profile says it
-// does to each.
 type Choice struct {
 	Settings store.DeviceSettings
 	Expected []store.PolicyExpectation
 	RunIDs   []string
 }
 
-// SelectCommon chooses one setting for every curve (the worst case of
-// kinds that may be running): among the settings at which every curve has a
-// valid point within tolerance s, the one using the least energy per unit of
-// work relative to each kind's reference, on average (ties: the better
-// worst performance). The defaults always qualify, so ok is false only
-// without curves or when a curve has no energy at its reference.
 func SelectCommon(curves []Curve, s float64) (Choice, bool) {
 	if len(curves) == 0 {
 		return Choice{}, false
@@ -197,22 +169,12 @@ func SelectCommon(curves []Curve, s float64) (Choice, bool) {
 	return choice, true
 }
 
-// FingerprintTolerance is how far (in utilization percentage points) what a
-// GPU is observed doing may be from a kind's bench fingerprint for the kind
-// to be a candidate; MaxUsageSpread is the most the observed utilization may
-// vary (standard deviation) for a classification to be confident.
 const (
 	FingerprintTolerance = 15.0
 	MaxUsageSpread       = 15.0
-	// MinUsageSamples is the fewest samples of each utilization a
-	// classification needs.
-	MinUsageSamples = 5
+	MinUsageSamples      = 5
 )
 
-// Classify finds the swept kinds whose fingerprint is compatible with what a
-// GPU was observed doing. ok is false when the observation is not enough to
-// tell (too few samples, or utilization that varies too much); candidates is
-// empty when no kind matches.
 func Classify(usage store.PolicyUsage, curves map[string]Curve, sweeps map[string]bool) (store.Fingerprint, []string, bool) {
 	if len(usage.UtilGPUPct) < MinUsageSamples || len(usage.UtilMemPct) < MinUsageSamples {
 		return store.Fingerprint{}, nil, false
@@ -235,12 +197,6 @@ func Classify(usage store.PolicyUsage, curves map[string]Curve, sweeps map[strin
 	return fp, candidates, true
 }
 
-// FallbackGPU caps the highest graphics clock at (1 - s) of the GPU's
-// greatest supported graphics clock, rounded up to a supported clock. The
-// GPU's default clocks never exceed its greatest, so this loses at most s of
-// clock, and performance loses no more than clock does, whatever runs. ok is
-// false when the controller reports no graphics clocks, or the cap would be
-// the greatest clock (nothing to cap).
 func FallbackGPU(caps *store.DeviceCapabilities, s float64) (store.DeviceSettings, bool) {
 	if caps == nil || !slices.Contains(caps.Settings, store.SettingGraphicsClockMax) || len(caps.GraphicsClocksMHz) == 0 || s <= 0 {
 		return store.DeviceSettings{}, false
@@ -253,9 +209,6 @@ func FallbackGPU(caps *store.DeviceCapabilities, s float64) (store.DeviceSetting
 	return store.DeviceSettings{GraphicsClockMaxMHz: &clock}, true
 }
 
-// FallbackCPU caps the CPU at (1 - s) of its greatest frequency (or
-// performance percentage), rounded up. ok is false when the controller
-// reports no range to cap within (Windows reports no frequency range).
 func FallbackCPU(caps *store.DeviceCapabilities, s float64) (store.DeviceSettings, bool) {
 	if caps == nil || s <= 0 {
 		return store.DeviceSettings{}, false
@@ -283,8 +236,6 @@ func FallbackCPU(caps *store.DeviceCapabilities, s float64) (store.DeviceSetting
 	return store.DeviceSettings{}, false
 }
 
-// SnapUp is the least supported value at or above target (the greatest
-// when none is).
 func SnapUp(supported []int, target float64) (int, bool) {
 	if len(supported) == 0 {
 		return 0, false
@@ -301,7 +252,6 @@ func SnapUp(supported []int, target float64) (int, bool) {
 	return best, true
 }
 
-// SnapNearest is the supported value nearest target (the lower on a tie).
 func SnapNearest(supported []int, target float64) (int, bool) {
 	if len(supported) == 0 {
 		return 0, false

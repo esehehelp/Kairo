@@ -13,24 +13,8 @@ import (
 	"time"
 )
 
-// A store moved to another filesystem (another drive, another device: a
-// rename cannot cross it) is copied there instead, in the background, by the
-// executor serving it, once nothing uses it (as any move waits): its tree
-// goes to <new root>.kairo-move-partial beside the new root (regular files
-// with their contents, modes and mtimes, which later checks against packs
-// compare; a file's other names (hard links, as raw views make) as links to
-// its first copy, not copies of their own; directories; symbolic links as
-// links, where the system lets one be made), is compared with the old (each
-// regular file's path and size), and
-// is renamed to the new root, on its own filesystem. The old root is left as
-// it was, for its operator to remove (Kairo no longer uses it). A copy cut
-// short is begun again.
-
-// movePartialSuffix names the copy being made beside a moved store's new root.
 const movePartialSuffix = ".kairo-move-partial"
 
-// storeCopy is the background copy of a store being moved to another
-// filesystem.
 type storeCopy struct {
 	from, to       string
 	total, written atomic.Int64
@@ -38,17 +22,12 @@ type storeCopy struct {
 	err            error
 }
 
-// storeCopies are the copies in progress, by store.
 var storeCopies sync.Map
 
-// renameStore renames a store's root (a variable for tests).
 var renameStore = os.Rename
 
 var storeCopied = func(string) {}
 
-// copyStoreAcross is where the move of a store from from to to, which a
-// rename cannot make (crossDevice), stands: done once the copy is at to,
-// else why not yet.
 func copyStoreAcross(storeID, from, to string) (done bool, problem string) {
 	partial := to + movePartialSuffix
 	fresh := &storeCopy{from: from, to: to, done: make(chan struct{})}
@@ -76,9 +55,6 @@ func copyStoreAcross(storeID, from, to string) (done bool, problem string) {
 	return false, fmt.Sprintf("being copied from %s to %s (another filesystem): begun", from, to)
 }
 
-// copyTree copies the tree at from to partial (made anew: a partial copy
-// there from before is removed first, and only one this move made), then
-// checks every regular file of from is at partial with its size.
 func copyTree(from, partial string, c *storeCopy) error {
 	if _, err := os.Lstat(partial); err == nil {
 		marker, err := os.ReadFile(filepath.Join(partial, storeMoveMarker))
@@ -126,7 +102,6 @@ func copyTree(from, partial string, c *storeCopy) error {
 	var dirs []dirTime
 	files := map[string]int64{}
 	mtimes := map[string]time.Time{}
-	// the copy of each file with other names, by its identity
 	linked := map[string]string{}
 	err = filepath.WalkDir(from, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -161,8 +136,6 @@ func copyTree(from, partial string, c *storeCopy) error {
 		case d.Type().IsRegular():
 			key, multi := fileIdentity(p, info)
 			if first, ok := linked[key]; multi && ok {
-				// another name of a file copied already: a link to its copy
-				// (a copy of its own where a link cannot be made)
 				if err := os.Link(longPath(first), longPath(dst)); err == nil {
 					files[rel], mtimes[rel] = info.Size(), info.ModTime()
 					return nil
@@ -181,19 +154,15 @@ func copyTree(from, partial string, c *storeCopy) error {
 			}
 			files[rel], mtimes[rel] = info.Size(), info.ModTime()
 		case d.Type()&fs.ModeIrregular != 0:
-			// a WSL symbolic link (Go takes it for an irregular file) as
-			// the same link: a venv without its bin/python is broken
 			if _, err := copyLXLink(longPath(p), longPath(dst)); err != nil {
 				return fmt.Errorf("%s: %w", rel, err)
 			}
 		}
-		// anything else (a socket, a pipe, a junction) holds nothing to copy
 		return nil
 	})
 	if err != nil {
 		return err
 	}
-	// directories' mtimes last, deepest first (their files changed them)
 	sort.Slice(dirs, func(i, j int) bool { return len(dirs[i].path) > len(dirs[j].path) })
 	for _, d := range dirs {
 		if err := keepOwner(longPath(d.path), d.info); err != nil {
@@ -238,7 +207,6 @@ func copyTree(from, partial string, c *storeCopy) error {
 	if listed != expected {
 		return fmt.Errorf("%d of the %d files copied are gone from %s since", expected-listed, expected, from)
 	}
-	// every regular file is there, with its size
 	for rel, size := range files {
 		info, err := os.Lstat(longPath(filepath.Join(partial, rel)))
 		if err != nil || !info.Mode().IsRegular() || info.Size() != size {
@@ -248,8 +216,6 @@ func copyTree(from, partial string, c *storeCopy) error {
 	return nil
 }
 
-// copyFile copies regular file src (as info said) to dst, synced, with its
-// mode and mtime.
 func copyFile(src, dst string, info fs.FileInfo, c *storeCopy) error {
 	in, err := os.Open(longPath(src))
 	if err != nil {

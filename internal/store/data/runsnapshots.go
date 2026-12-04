@@ -12,24 +12,8 @@ import (
 	"kairo/internal/store/dbtx"
 )
 
-// Run snapshots (README: Data stores, run snapshots): whatever a run Kairo
-// launched writes is Kairo's to keep from the moment it is written, not only
-// once the run has ended. While a run has not ended, its output directory is
-// packed again and again, each time only the files changed since the run's
-// previous snapshot: a data object of kind run-snapshot, source
-// <run id>~<n>, packed (by its executor, from copies of the files still
-// being written), copied to the durable stores and replicated like any. One
-// is ordered every RunSnapshotInterval of the data policy, and as soon as
-// the run publishes a checkpoint (a checkpoint command or a suspend
-// acknowledged checkpointed) after its previous snapshot; one at a time per
-// run. The directory itself stays the run's: a snapshot never deletes it
-// (its pack goes once copied, the source settled kept), and the run's output
-// object is packed whole when the run ends.
-
-// ObjectRunSnapshot is the kind of a running run's snapshot.
 const ObjectRunSnapshot = "run-snapshot"
 
-// RunOfSnapshot is the run a snapshot's source id (<run>~<n>) names.
 func RunOfSnapshot(sourceID string) string {
 	if i := strings.LastIndex(sourceID, "~"); i > 0 {
 		return sourceID[:i]
@@ -37,8 +21,6 @@ func RunOfSnapshot(sourceID string) string {
 	return sourceID
 }
 
-// orderRunSnapshotsTx orders the snapshots due of the runs whose output
-// directories executorID holds.
 func (s *Store) orderRunSnapshotsTx(ctx context.Context, tx *sql.Tx, declared []machine.Store, executorID string) error {
 	every := s.policy.RunSnapshotInterval
 	if every <= 0 {
@@ -95,7 +77,6 @@ func (s *Store) orderRunSnapshotsTx(ctx context.Context, tx *sql.Tx, declared []
 			return err
 		}
 		var checkpointed bool
-		// a checkpoint the run's latest attempt published since
 		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM commands c WHERE c.attempt_id=$1 AND c.state='checkpointed' AND c.updated_at::timestamptz>$2::text::timestamptz)`,
 			r.attemptID, since).Scan(&checkpointed); err != nil {
 			return err

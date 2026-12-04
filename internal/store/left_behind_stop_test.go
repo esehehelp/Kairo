@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// An attempt whose registered processes exited but whose lease is still held
-// (processes it left run on) is reached by a forced pause: its executor gets
-// a force stop order for the attempt's tree.
 func TestForcePauseReachesAnExitedAttemptThatStillHoldsItsLease(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -28,8 +25,6 @@ func TestForcePauseReachesAnExitedAttemptThatStillHoldsItsLease(t *testing.T) {
 	}
 }
 
-// A quarantine reaches such an attempt too (a termination of what is left),
-// and the attempt, which exited by itself before, is not restarted for it.
 func TestQuarantineReachesAnExitedAttemptThatStillHoldsItsLease(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)

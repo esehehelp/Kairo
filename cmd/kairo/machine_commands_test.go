@@ -47,7 +47,6 @@ func TestMachineApplySendsTheDeclarationAndPrintsTheChanges(t *testing.T) {
 func TestMachineApplyRejectsAnInvalidFileLocally(t *testing.T) {
 	isolateClientEnv(t)
 	path := filepath.Join(t.TempDir(), "machines.toml")
-	// (a GPU under two nodes is a shared one; twice under one node is a mistake)
 	source := "[[nodes]]\nid = \"a\"\ngpus = [\"GPU-x\", \"GPU-x\"]\n[[nodes]]\nid = \"b\"\ngpus = [\"GPU-x\"]\n"
 	if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
 		t.Fatal(err)

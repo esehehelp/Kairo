@@ -1,5 +1,3 @@
--- The snapshot each source of a project was last applied with (kairo task rerun --source current), and the
--- snapshot a rerun runs in instead of its task's own.
 CREATE TABLE project_sources(
  project_scope_id TEXT NOT NULL REFERENCES coordination_scopes(id),
  source_name TEXT NOT NULL,

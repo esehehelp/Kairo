@@ -64,8 +64,6 @@ func TestEveryGroupAndSubcommandHasHelp(t *testing.T) {
 	}
 }
 
-// The command table is the only list of commands: every entry runs, names
-// are unique, and kairo dispatches every name it lists (and no other).
 func TestEveryListedCommandHasAHandler(t *testing.T) {
 	isolateClientEnv(t)
 	top := map[string]bool{}
@@ -125,7 +123,6 @@ func TestMistypedCommandsSuggestTheRightOne(t *testing.T) {
 		if out != "" {
 			t.Fatalf("%v: usage errors go to stderr, stdout got %q", c.args, out)
 		}
-		// The group usage follows the suggestion.
 		if !strings.Contains(err.Error(), "usage: kairo") {
 			t.Fatalf("%v: no usage in %q", c.args, err)
 		}

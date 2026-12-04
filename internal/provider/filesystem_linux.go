@@ -1,5 +1,3 @@
-//go:build linux
-
 package provider
 
 import (
@@ -17,8 +15,6 @@ import (
 	"kairo/internal/thinpool"
 )
 
-// Filesystem reports capacity of the configured mount points (for example
-// "/" or "/srv") on a Linux node.
 type Filesystem struct {
 	ProviderID  string
 	NodeID      string
@@ -36,11 +32,6 @@ func (p *Filesystem) Observe(context.Context) (Snapshot, error) {
 	if ttl == 0 {
 		ttl = 15 * time.Second
 	}
-	// each one a mount point now, and only those: a disk unmounted leaves
-	// its mount point a directory of the filesystem above it, whose figures
-	// it would report as its own (pve0's LV read as its / for a moment,
-	// 2026-11-29); one gone is not observed (its figures go stale), the rest
-	// are
 	mounts, mountsErr := mountPoints()
 	var failed error
 	for _, filesystem := range p.Filesystems {
@@ -57,8 +48,6 @@ func (p *Filesystem) Observe(context.Context) (Snapshot, error) {
 		}
 		totalI := int64(st.Blocks) * int64(st.Bsize)
 		freeI := int64(st.Bavail) * int64(st.Bsize)
-		// the disks it is on: their temperature (the hottest's), and their
-		// health as evidence
 		disks := diskHealth(filesystem)
 		facts := map[string]any{}
 		if len(disks) > 0 {
@@ -97,8 +86,6 @@ func (p *Filesystem) Observe(context.Context) (Snapshot, error) {
 	return snap, nil
 }
 
-// mountPoints are the mount points of this mount namespace
-// (/proc/self/mountinfo, its fifth field, octal escapes undone).
 func mountPoints() (map[string]bool, error) {
 	body, err := os.ReadFile("/proc/self/mountinfo")
 	if err != nil {
@@ -114,7 +101,6 @@ func mountPoints() (map[string]bool, error) {
 	return out, nil
 }
 
-// unescapeMount undoes mountinfo's octal escapes (\040 for a space).
 func unescapeMount(s string) string {
 	if !strings.Contains(s, `\`) {
 		return s

@@ -12,8 +12,6 @@ import (
 	"testing"
 )
 
-// The file list is sorted by path, not by its escaped line (a tab sorts
-// before "-", its escape after); a name that is not UTF-8 is refused.
 func TestPackListIsSortedByPathAndNamesAreUTF8(t *testing.T) {
 	ctx := context.Background()
 	root := filepath.Join(t.TempDir(), "volatile")
@@ -50,7 +48,6 @@ func TestPackListIsSortedByPathAndNamesAreUTF8(t *testing.T) {
 	}
 }
 
-// A declared filesystem must be a mount point where /proc tells.
 func TestTheDeclaredFilesystemIsAMountPoint(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("mountinfo is Linux's")

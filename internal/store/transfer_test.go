@@ -13,11 +13,6 @@ import (
 	"kairo/internal/store/data"
 )
 
-// Temporal data read on a node it is not on, still present where it was
-// made, is brought from there, not made again: packed there for the move
-// (its pack must list what its identity lists), fetched from that node's
-// agent into the reader's node, not copied to a durable store, and the pack
-// removed once nothing waits for it; the directory is not evicted meanwhile.
 func TestTemporalDataIsBroughtFromWhereItIs(t *testing.T) {
 	store := importFixture(t)
 	ctx := context.Background()
@@ -40,7 +35,6 @@ func TestTemporalDataIsBroughtFromWhereItIs(t *testing.T) {
 	if _, err := store.ApplyMachines(ctx, spec, false); err != nil {
 		t.Fatal(err)
 	}
-	// a dataset only a Windows task can build, imported as made by it
 	if _, err := store.ApplyProject(ctx, projectSpec(t, `schema_version = 1
 [project]
 name = "imp"
@@ -106,7 +100,6 @@ labels = { environment = "windows" }
 	if err = store.db.QueryRowContext(ctx, `SELECT regeneration_ordinal FROM data_objects WHERE id=$1`, object).Scan(&ordered); err != nil || ordered != nil {
 		t.Fatalf("made again although it is there to bring: %v %v", ordered, err)
 	}
-	// packed for the move on its node; the directory not evicted meanwhile
 	orders, err := store.PacksToMake(ctx, "win-exec")
 	if err != nil || len(orders) != 1 || !orders[0].Transfer || orders[0].ManifestSHA256 != listSHA || orders[0].Identity {
 		t.Fatalf("orders %+v %v", orders, err)
@@ -118,7 +111,7 @@ labels = { environment = "windows" }
 			t.Fatal(err)
 		}
 	}
-	observe(10) // short of room
+	observe(10)
 	if evictions, err := store.EvictionsToMake(ctx, "win-exec"); err != nil || len(evictions) != 0 {
 		t.Fatalf("evicted while it is moved: %+v %v", evictions, err)
 	}
@@ -136,7 +129,6 @@ labels = { environment = "windows" }
 	if copies, err := store.CopiesToMake(ctx, "win-exec"); err != nil || len(copies) != 0 {
 		t.Fatalf("temporal data copied to a durable store: %+v %v", copies, err)
 	}
-	// brought to node2 from the agent of node
 	reconcile()
 	if why := wait(); !strings.Contains(why, "being brought to node2 from node") {
 		t.Fatalf("wait: %q", why)
@@ -154,7 +146,6 @@ labels = { environment = "windows" }
 	if why := wait(); why != "" {
 		t.Fatalf("still waiting once brought: %q", why)
 	}
-	// nothing waits for it elsewhere: its pack removed, the identity kept
 	reconcile()
 	orders, err = store.PacksToMake(ctx, "win-exec")
 	if err != nil || len(orders) != 1 || !orders[0].Drop {

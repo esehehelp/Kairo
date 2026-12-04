@@ -11,11 +11,8 @@ import (
 	"kairo/internal/orchestration"
 )
 
-// ErrSpecFileRefused: an apply of a project from a file it is not declared
-// from, or a change of its files that cannot be made (issues #51, #52).
 var ErrSpecFileRefused = errors.New("spec file refused")
 
-// specFileRow is a file a project is declared from, as the daemon keeps it.
 type specFileRow struct {
 	orchestration.SpecFile
 	key string
@@ -67,11 +64,6 @@ func describeSpecFiles(rows []specFileRow) string {
 	return strings.Join(names, ", ")
 }
 
-// checkSpecFilesTx refuses an apply of project from files it is not declared
-// from: every file of the apply must be one of the project's, in its role. A
-// project with no file yet is declared from the apply's from now on. One
-// declared from a kairo_project.toml takes no spec file holding both any
-// more (it was split).
 func checkSpecFilesTx(ctx context.Context, tx *sql.Tx, projectScopeID, project string, files []orchestration.SpecFile) error {
 	for _, f := range files {
 		if err := checkSpecFile(f); err != nil {
@@ -97,8 +89,6 @@ func checkSpecFilesTx(ctx context.Context, tx *sql.Tx, projectScopeID, project s
 		}
 	}
 	for _, f := range files {
-		// split: no spec file holding both, registered or not (a merge may
-		// have brought one)
 		if f.Role == orchestration.SpecRoleSpec && len(projectFiles) > 0 {
 			return fmt.Errorf("%w: project %s is declared from %s (it was split): apply that directory, not %s", ErrSpecFileRefused, project, describeSpecFiles(projectFiles), f)
 		}
@@ -114,16 +104,12 @@ func checkSpecFilesTx(ctx context.Context, tx *sql.Tx, projectScopeID, project s
 	return nil
 }
 
-// SpecFilesChange changes the files a project is declared from (kairo project
-// files): Add takes more (another repository's kairo_task.toml), Drop lets
-// one go, Move puts one at another place (Move[i][0] to Move[i][1]).
 type SpecFilesChange struct {
 	Add  []orchestration.SpecFile    `json:"add,omitempty"`
 	Drop []orchestration.SpecFile    `json:"drop,omitempty"`
 	Move [][2]orchestration.SpecFile `json:"move,omitempty"`
 }
 
-// ProjectSpecFiles are the files project is declared from.
 func (s *Store) ProjectSpecFiles(ctx context.Context, project string) ([]orchestration.SpecFile, error) {
 	var scopeID string
 	err := s.db.QueryRowContext(ctx, `SELECT id FROM coordination_scopes WHERE kind='project' AND external_key=$1`, project).Scan(&scopeID)
@@ -144,8 +130,6 @@ func (s *Store) ProjectSpecFiles(ctx context.Context, project string) ([]orchest
 	return out, nil
 }
 
-// ChangeProjectSpecFiles makes change to the files project is declared from
-// (event spec_files_changed). A project keeps at most one kairo_project.toml.
 func (s *Store) ChangeProjectSpecFiles(ctx context.Context, project string, change SpecFilesChange) ([]orchestration.SpecFile, error) {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {

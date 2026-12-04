@@ -1,7 +1,3 @@
-//! The worker API: heartbeats, process registration, commands and their
-//! acknowledgements, with failures classified the way every Kairo client
-//! classifies them.
-
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,41 +5,27 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::Value;
 
-/// What a client does with a failed request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ErrorKind {
-    /// Retry with backoff: the daemon or the network is briefly unavailable.
     Transient,
-    /// Configuration or bug: report it, do not retry.
     Permanent,
-    /// The worker credential is no longer valid, expected once the attempt
-    /// quiesced: stop heartbeating and polling, the process should exit.
     Retired,
-    /// The attempt lost its lease or epoch: stop all writes and exit non-zero
-    /// unless already checkpointed.
     Fenced,
-    /// The acknowledged command no longer exists: continue.
     Gone,
-    /// An admission gate or an observe-only daemon: try again later.
     RetryLater,
 }
 
-/// A failure below HTTP.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Transport {
     Refused,
     Reset,
     Timeout,
     Dns,
-    /// The server's certificate did not verify against the trusted roots.
     TlsVerify,
-    /// Any other TLS failure, e.g. no TLS 1.3.
     TlsHandshake,
-    /// Another I/O or protocol failure.
     Other,
 }
 
-/// The class of an HTTP error response to a worker request.
 pub fn classify_status(status: u16, code: &str) -> ErrorKind {
     match (status, code) {
         (401, _) => ErrorKind::Retired,
@@ -55,8 +37,6 @@ pub fn classify_status(status: u16, code: &str) -> ErrorKind {
     }
 }
 
-/// The class of a failure below HTTP: TLS failures are permanent (a wrong CA
-/// or protocol does not fix itself), the rest transient.
 pub fn classify_transport(transport: Transport) -> ErrorKind {
     match transport {
         Transport::TlsVerify | Transport::TlsHandshake => ErrorKind::Permanent,
@@ -66,15 +46,11 @@ pub fn classify_transport(transport: Transport) -> ErrorKind {
     }
 }
 
-/// A failed worker request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error {
     pub kind: ErrorKind,
-    /// The HTTP status of an error response.
     pub status: Option<u16>,
-    /// The `code` of an error response's `{"error", "code"}` body.
     pub code: Option<String>,
-    /// The failure below HTTP, when there was no response.
     pub transport: Option<Transport>,
     pub message: String,
 }
@@ -84,7 +60,6 @@ impl Error {
         Error { kind, status: None, code: None, transport: None, message: message.into() }
     }
 
-    /// Whether this failure ends the attempt's control traffic for good.
     pub fn is_terminal(&self) -> bool {
         matches!(self.kind, ErrorKind::Retired | ErrorKind::Fenced)
     }
@@ -98,8 +73,6 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// A command the daemon delivered to this attempt. Commands are delivered at
-/// least once: the same id may come again.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Command {
     pub id: String,
@@ -118,7 +91,6 @@ pub struct Command {
     pub payload: Option<Value>,
 }
 
-/// The phase a command acknowledgement reports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Phase {
     Accepted,
@@ -138,10 +110,6 @@ impl Phase {
     }
 }
 
-/// A blocking client of the worker API (`/api/worker/...`), authenticated
-/// with the attempt token. Requests go only to the attempt's URL: TLS 1.3
-/// only, `KAIRO_API_CA` as the only roots when given, no proxy, no
-/// redirects. Cheap to share between threads.
 #[derive(Clone)]
 pub struct WorkerClient {
     agent: ureq::Agent,
@@ -179,19 +147,15 @@ impl WorkerClient {
         }
     }
 
-    /// `POST /api/worker/heartbeat {"progress": progress}`.
     pub fn heartbeat(&self, progress: &Value) -> Result<(), Error> {
         self.request("POST", "/heartbeat", Some(&serde_json::json!({ "progress": progress }))).map(drop)
     }
 
-    /// `POST /api/worker/processes`: bind `rank` of the attempt to this
-    /// process (`pid` and its [`crate::process_identity`]).
     pub fn register_process(&self, rank: u32, pid: u32, identity: &str) -> Result<(), Error> {
         let body = serde_json::json!({ "rank": rank, "pid": pid, "process_identity": identity });
         self.request("POST", "/processes", Some(&body)).map(drop)
     }
 
-    /// `GET /api/worker/commands`: the pending commands, none acknowledged.
     pub fn poll_commands(&self) -> Result<Vec<Command>, Error> {
         #[derive(Deserialize)]
         struct Commands {
@@ -205,8 +169,6 @@ impl WorkerClient {
         Ok(parsed.commands.unwrap_or_default())
     }
 
-    /// `POST /api/worker/commands/{id}/acks {"phase", "payload"}`; the id is
-    /// percent-encoded as one path segment and the payload defaults to `{}`.
     pub fn ack(&self, command_id: &str, phase: Phase, payload: Option<&Value>) -> Result<(), Error> {
         let empty = Value::Object(Default::default());
         let body = serde_json::json!({ "phase": phase.as_str(), "payload": payload.unwrap_or(&empty) });
@@ -241,7 +203,6 @@ impl WorkerClient {
             return serde_json::from_str(&text)
                 .map_err(|e| Error::new(ErrorKind::Permanent, format!("{what}: response is not JSON: {e}")));
         }
-        // Errors are {"error", "code"}; a 3xx is reported, never followed.
         let parsed = serde_json::from_str::<Value>(&text).ok();
         let code = parsed.as_ref().and_then(|v| v["code"].as_str()).unwrap_or("").to_string();
         let detail = match &parsed {
@@ -269,7 +230,6 @@ fn transport_error(what: &str, e: ureq::Error) -> Error {
     let transport = transport_of(&e);
     Error {
         kind: match &e {
-            // A request ureq refuses to send is a bug or a misconfiguration.
             ureq::Error::BadUri(_) | ureq::Error::Http(_) | ureq::Error::RequireHttpsOnly(_) => ErrorKind::Permanent,
             _ => classify_transport(transport),
         },
@@ -312,8 +272,6 @@ fn tls_transport(e: &rustls::Error) -> Transport {
     }
 }
 
-/// Percent-encode everything but the URL-unreserved characters, so that the
-/// result is exactly one path segment.
 pub(crate) fn encode_segment(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
@@ -326,9 +284,6 @@ pub(crate) fn encode_segment(s: &str) -> String {
     out
 }
 
-/// The ring provider with its TLS 1.3 cipher suites only: rustls offers a
-/// protocol version only when a suite supports it, so the client hello
-/// carries TLS 1.3 alone (ureq asks rustls for every version).
 fn tls13_provider() -> Arc<rustls::crypto::CryptoProvider> {
     let mut provider = rustls::crypto::ring::default_provider();
     provider.cipher_suites.retain(|s| s.version() == &rustls::version::TLS13);

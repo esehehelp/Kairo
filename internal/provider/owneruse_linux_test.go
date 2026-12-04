@@ -1,5 +1,3 @@
-//go:build linux
-
 package provider
 
 import (
@@ -8,9 +6,6 @@ import (
 	"testing"
 )
 
-// The node's CPU time comes from /proc/stat (ticks of 1/100 s; idle and
-// iowait idle) and Kairo's from its Incus containers' cgroups
-// (lxc.payload.kairo-*, cgroup v2); other containers' are not Kairo's.
 func TestCPUTimesReadsTheNodeAndKairosContainers(t *testing.T) {
 	dir := t.TempDir()
 	stat := filepath.Join(dir, "stat")

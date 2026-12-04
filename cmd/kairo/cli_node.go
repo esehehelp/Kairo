@@ -68,9 +68,6 @@ func defaultActor() string {
 	return "operator"
 }
 
-// nodeFence settles the leases of a node whose agent is gone for good
-// (POST /api/nodes/ID/fence): its attempts lost, their leases stale, to be
-// freed by resource reconcile once nothing of them runs.
 func nodeRetire(args []string) error {
 	fs := newFlags("node retire")
 	api := apiFlag(fs)
@@ -119,10 +116,6 @@ func nodeFence(args []string) error {
 		map[string]any{"actor": *actor, "reason": *reason, "confirm_agent_gone": true})
 }
 
-// nodeOwnerUse tells Kairo that the owner of a node uses it (POST
-// /api/nodes/ID/owner-use, README: Owner use): every resource the node
-// reports, or the GPUs, CPU and RAM named, until owner-done or --for has
-// passed.
 func nodeOwnerUse(args []string) error {
 	fs := newFlags("node owner-use")
 	api := apiFlag(fs)
@@ -153,8 +146,6 @@ func nodeOwnerUse(args []string) error {
 	return client.print(http.MethodPost, "/api/nodes/"+url.PathEscape(positional[0])+"/owner-use", body)
 }
 
-// nodeOwnerDone ends what owner-use set on a node (DELETE
-// /api/nodes/ID/owner-use).
 func nodeOwnerDone(args []string) error {
 	fs := newFlags("node owner-done")
 	api := apiFlag(fs)

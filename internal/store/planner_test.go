@@ -12,8 +12,6 @@ import (
 	"kairo/internal/store/data"
 )
 
-// planCluster is a test installation: nodes with an executor each (labels
-// site=<node>, pool=all), CPU, RAM, a "/" filesystem and GPUs.
 type planCluster struct {
 	t     testing.TB
 	store *Store
@@ -73,7 +71,7 @@ func (c *planCluster) node(id string, gpus int, cpuMillis, ramGiB, diskGiB int64
 
 func (c *planCluster) observe(resourceID string, total, free int64) {
 	c.t.Helper()
-	time.Sleep(2 * time.Millisecond) // (newer than the last coordination transition)
+	time.Sleep(2 * time.Millisecond)
 	stamp := time.Now().UTC()
 	if err := c.store.RecordObservation(c.ctx, Observation{ResourceID: resourceID, ObservedAt: stamp.Format(time.RFC3339Nano), ValidUntil: stamp.Add(time.Minute).Format(time.RFC3339Nano), TotalBytes: &total, FreeBytes: &free}); err != nil {
 		c.t.Fatal(err)
@@ -115,7 +113,6 @@ func (c *planCluster) reserve(executorID string) *Reservation {
 	return reservation
 }
 
-// start reserves the next execution on executorID and runs it.
 func (c *planCluster) start(executorID string) *Launch {
 	c.t.Helper()
 	reservation := c.reserve(executorID)
@@ -153,8 +150,6 @@ func (c *planCluster) expectReserved(executorID string, want ExecutionRequest) *
 	return got
 }
 
-// An execution that fits nowhere holds what it can use where it is going;
-// later executions run on the rest (backfill) but not on what it holds.
 func TestPlannerBackfillsAroundAHeldBlockedExecution(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 2, 16000, 64, 500)
@@ -170,7 +165,6 @@ func TestPlannerBackfillsAroundAHeldBlockedExecution(t *testing.T) {
 	if w := c.wait(small.ID); w.Reason != "held_for_earlier" {
 		t.Fatalf("small took or waits for %+v", w)
 	}
-	// big's CPU stays held: a job that would take it waits.
 	greedy := c.submit(planSpec("greedy", "p3", 0, 10000, 1))
 	if r := c.reserve("exec-a"); r != nil {
 		t.Fatalf("reserved %s into big's hold", r.Execution.ClientRequestID)
@@ -180,7 +174,6 @@ func TestPlannerBackfillsAroundAHeldBlockedExecution(t *testing.T) {
 	}
 }
 
-// Nothing is held for an execution stopped by what does not end by itself.
 func TestPlannerHoldsNothingForAForeignGPUProcess(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 2, 16000, 64, 500)
@@ -198,7 +191,6 @@ func TestPlannerHoldsNothingForAForeignGPUProcess(t *testing.T) {
 	}
 }
 
-// CPU work goes to a node without free GPUs, whichever executor polls.
 func TestPlannerKeepsCPUWorkOffGPUNodes(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 1, 16000, 64, 500)
@@ -213,7 +205,6 @@ func TestPlannerKeepsCPUWorkOffGPUNodes(t *testing.T) {
 	c.expectReserved("exec-b", cpu)
 }
 
-// An executor that stopped polling gets no placements.
 func TestPlannerSkipsAnExecutorThatStoppedPolling(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 0, 16000, 64, 500)
@@ -225,16 +216,11 @@ func TestPlannerSkipsAnExecutorThatStoppedPolling(t *testing.T) {
 	c.expectReserved("exec-b", cpu)
 }
 
-// persistent makes spec a persistent task's execution (Persistent@v1): not
-// checkpointable, killed for room.
 func persistent(spec ExecutionSpec) ExecutionSpec {
 	spec.Persistent, spec.Checkpointable, spec.Preemptible = true, false, false
 	return spec
 }
 
-// Of finite work submitted together the shortest goes first (the order that
-// makes the sum of completion times least), whoever submitted it; work that
-// has waited as long as it runs goes before work submitted after.
 func TestPlannerRunsTheShortestFirstUntilTheLongestIsDue(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 1, 16000, 64, 500)
@@ -262,8 +248,6 @@ func TestPlannerRunsTheShortestFirstUntilTheLongestIsDue(t *testing.T) {
 	c.expectReserved("exec-a", long)
 }
 
-// Finite work goes before the hardware bench, and both before persistent
-// work, whenever each was submitted.
 func TestPlannerPutsTheBenchAndPersistentWorkLast(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 1, 16000, 64, 500)
@@ -283,17 +267,11 @@ func TestPlannerPutsTheBenchAndPersistentWorkLast(t *testing.T) {
 	}
 }
 
-// A persistent execution starts on what is free now, what is held for
-// finite work expected to start later included (issue #57, 2026-12-01: a
-// chat server waited 44 h behind a training's next run): that work still
-// starts when it can, the persistent one counting none of its CPU, and
-// finite work still waits behind the hold.
 func TestPlannerStartsPersistentWorkOnWhatIsHeldForLater(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 0, 16000, 64, 500)
 	c.submit(planSpec("running", "p1", 0, 10000, 8))
 	running := c.start("exec-a")
-	// big fits once running ends: it holds the 6 cores left meanwhile.
 	big := c.submit(planSpec("big", "p2", 0, 12000, 8))
 	serve := c.submit(persistent(planSpec("serve", "p3", 0, 4000, 8)))
 	c.expectReserved("exec-a", serve)
@@ -317,14 +295,12 @@ func TestPlannerStartsPersistentWorkOnWhatIsHeldForLater(t *testing.T) {
 	c.expectReserved("exec-a", big)
 }
 
-// A lease's RAM is counted once: the part its attempt already uses is in
-// the observed free memory, not also in the reservations.
 func TestPlannerCountsUsedRAMOnce(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 0, 16000, 64, 500)
 	c.submit(planSpec("resident", "p1", 0, 1000, 20))
 	running := c.start("exec-a")
-	c.observe("a-ram", 64*gib, 40*gib) // 20 GiB of it, 4 GiB of the system
+	c.observe("a-ram", 64*gib, 40*gib)
 	next := c.submit(planSpec("next", "p2", 0, 1000, 30))
 	if r := c.reserve("exec-a"); r != nil {
 		t.Fatalf("reserved %s without knowing what resident uses", r.Execution.ClientRequestID)
@@ -339,10 +315,6 @@ func TestPlannerCountsUsedRAMOnce(t *testing.T) {
 	c.expectReserved("exec-a", next)
 }
 
-// What its owner keeps free of a node's RAM (the floor its provider reports
-// with the RAM) is not counted as free: work that would take the node under
-// it waits, saying so, instead of being placed and suspended at once for
-// its owner; work that leaves it is placed.
 func TestPlannerLeavesTheOwnersRAMFloorFree(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 0, 16000, 64, 500)
@@ -364,8 +336,6 @@ func TestPlannerLeavesTheOwnersRAMFloorFree(t *testing.T) {
 	c.expectReserved("exec-a", small)
 }
 
-// Room is not for GPUs alone: RAM a persistent execution holds is a finite
-// one's, killed for it.
 func TestPlannerKillsPersistentWorkForRAM(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 0, 16000, 64, 500)
@@ -387,13 +357,12 @@ func TestPlannerKillsPersistentWorkForRAM(t *testing.T) {
 	}
 }
 
-// A finite execution behind one that cannot run anywhere makes room too.
 func TestPlannerMakesRoomBehindWorkThatFitsNowhere(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 1, 16000, 64, 500)
 	c.submit(persistent(planSpec("victim", "p1", 1, 1000, 1)))
 	c.start("exec-a")
-	c.submit(planSpec("huge", "p2", 2, 1000, 1)) // no node has two GPUs
+	c.submit(planSpec("huge", "p2", 2, 1000, 1))
 	c.submit(planSpec("middle", "p3", 1, 1000, 1))
 	asked, err := c.store.EnsureRoom(c.ctx, "exec-a")
 	if err != nil || len(asked) != 1 {
@@ -401,9 +370,6 @@ func TestPlannerMakesRoomBehindWorkThatFitsNowhere(t *testing.T) {
 	}
 }
 
-// A waiting execution that killing what it may would not make room for (the
-// GPU's lease would go, but RAM finite work holds would still be short)
-// kills nothing and says it waits for that RAM, not for the GPU.
 func TestPlannerSaysWhatStoppingWouldLeaveShort(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 1, 16000, 64, 500)
@@ -430,7 +396,6 @@ func TestPlannerSaysWhatStoppingWouldLeaveShort(t *testing.T) {
 	}
 }
 
-// A node with a filesystem under the watermark admits nothing, and says so.
 func TestPlannerStopsAdmissionUnderTheDiskWatermark(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 0, 16000, 64, 100)
@@ -450,8 +415,6 @@ func TestPlannerStopsAdmissionUnderTheDiskWatermark(t *testing.T) {
 	}
 	c.observe("a-disk", 100*gib, 50*gib)
 	c.expectReserved("exec-a", job)
-	// Nothing waits now: a poll right after a whole pass plans nothing (and
-	// leaves the alert); the next whole pass, idlePassInterval later, clears it.
 	if r := c.reserve("exec-a"); r != nil {
 		t.Fatalf("unexpected %+v", r)
 	}
@@ -469,7 +432,6 @@ func TestPlannerStopsAdmissionUnderTheDiskWatermark(t *testing.T) {
 	}
 }
 
-// An execution no live executor can run says so.
 func TestPlannerRecordsThatNoExecutorMatches(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 0, 16000, 64, 500)
@@ -484,9 +446,6 @@ func TestPlannerRecordsThatNoExecutorMatches(t *testing.T) {
 	}
 }
 
-// A finite execution that declared cpu_millis_min lends the rest of its CPU
-// to finite executions: they run beside it, slowing it down, instead of
-// waiting.
 func TestPlannerRunsSmallWorkBesideAnElasticExecution(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 0, 16000, 64, 500)
@@ -499,7 +458,6 @@ func TestPlannerRunsSmallWorkBesideAnElasticExecution(t *testing.T) {
 		t.Fatalf("preempted for CPU: %v %v", commands, err)
 	}
 	c.expectReserved("exec-a", eval)
-	// It never goes under its minimum: 16000 - 12000 lent = 4000 kept.
 	c.submit(planSpec("more", "neo", 0, 8000, 1))
 	c.start("exec-a")
 	tooMuch := c.submit(planSpec("too-much", "neo", 0, 1000, 1))
@@ -511,9 +469,6 @@ func TestPlannerRunsSmallWorkBesideAnElasticExecution(t *testing.T) {
 	}
 }
 
-// A finite execution lends nothing to persistent ones; a persistent one's
-// CPU is the finite executions' (its cpu_millis_min part the persistent
-// ones').
 func TestPlannerLendsCPUToFiniteWork(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 0, 16000, 64, 500)
@@ -533,17 +488,11 @@ func TestPlannerLendsCPUToFiniteWork(t *testing.T) {
 	c.submit(serve)
 	c.start("exec-a")
 	other := c.submit(persistent(planSpec("other", "p2", 0, 12000, 1)))
-	c.expectReserved("exec-a", other) // its elastic part
+	c.expectReserved("exec-a", other)
 	train := c.submit(planSpec("train", "p3", 0, 16000, 1))
-	c.expectReserved("exec-a", train) // all of persistent work's CPU
+	c.expectReserved("exec-a", train)
 }
 
-// A lease's CPU is counted as what its attempt took at most over its
-// executor's last window, with headroom, up to its reservation; all of its
-// reservation while that is not known. Its launch says what it reserved
-// (its container's weight). Persistent work borrows none of it; a lease
-// that declared cpu_millis_min is counted for that whatever it takes (the
-// hardware bench keeps a node's CPU so).
 func TestPlannerCountsCPUAsTaken(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 0, 8000, 64, 500)
@@ -559,7 +508,7 @@ func TestPlannerCountsCPUAsTaken(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, millis := range []int64{-1, 3000} { // not known; taking nearly all of it
+	for _, millis := range []int64{-1, 3000} {
 		if millis >= 0 {
 			took(millis)
 		}
@@ -571,7 +520,7 @@ func TestPlannerCountsCPUAsTaken(t *testing.T) {
 		}
 	}
 	serve := c.submit(persistent(planSpec("serve", "p3", 0, 3000, 1)))
-	took(100) // counted 100+25+250
+	took(100)
 	c.expectReserved("exec-a", ci)
 	if r := c.reserve("exec-a"); r != nil {
 		t.Fatalf("persistent %s borrowed finite work's CPU", r.Execution.ClientRequestID)
@@ -596,7 +545,6 @@ func TestPlannerCountsCPUAsTaken(t *testing.T) {
 	}
 }
 
-// Too little CPU is waited for, never a reason to suspend anything.
 func TestPlannerNeverPreemptsForCPU(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 0, 16000, 64, 500)
@@ -614,10 +562,6 @@ func TestPlannerNeverPreemptsForCPU(t *testing.T) {
 	}
 }
 
-// A node whose volatile stores are all being moved admits nothing meanwhile,
-// and says so (store_moving): an attempt there would get no scratch nor
-// output directory, and fail at its launch (pve1's CI checks, 2026-11-29).
-// Once the move is done, it admits again.
 func TestPlannerPlacesNothingWhereEveryVolatileStoreIsMoving(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 0, 16000, 64, 100)
@@ -640,7 +584,6 @@ func TestPlannerPlacesNothingWhereEveryVolatileStoreIsMoving(t *testing.T) {
 	if w := c.wait(job.ID); w.Reason != "store_moving" || !strings.Contains(w.Message, "a-vol from /srv/kairo-store to /big/kairo/store") {
 		t.Fatalf("job waits for %+v", w)
 	}
-	// its executor reports the move done
 	if err := c.store.RecordStoreObservation(c.ctx, data.StoreObservation{StoreID: "a-vol", ExecutorID: "exec-a", Root: "/big/kairo/store", Usable: true, MovedFrom: "/srv/kairo-store"}); err != nil {
 		t.Fatal(err)
 	}
@@ -649,10 +592,6 @@ func TestPlannerPlacesNothingWhereEveryVolatileStoreIsMoving(t *testing.T) {
 	}
 }
 
-// A host port an execution's container publishes is its node's (issue #56):
-// another execution publishing it waits while the first holds its lease
-// (port_in_use), and goes to another node if it may; one publishing ports
-// needs an image (a container publishes them).
 func TestAPublishedHostPortIsTheNodes(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 0, 16000, 64, 100)

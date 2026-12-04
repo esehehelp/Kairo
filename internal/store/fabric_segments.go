@@ -12,24 +12,13 @@ import (
 	"time"
 )
 
-// Routing and segments of the fabric (issue #47, phase 2). Every node that
-// runs FRR (FabricSelf.Routing) speaks iBGP over the fabric to the route
-// reflectors, with EVPN carrying where each segment's MACs are: the agent
-// makes a segment's bridge and VXLAN device, FRR advertises them and learns
-// the others'. A segment is made by hand (kairo fabric segment-add), or for
-// a gang's generation, its own (gang.go, phase 3).
-
-// FabricPlan is how the daemon runs the fabric ([fabric] in its config).
 type FabricPlan struct {
-	Prefix string
-	// ASN is the fabric's one autonomous system (iBGP).
-	ASN uint32
-	// VXLANPort is the UDP port of every segment's VXLAN.
+	Prefix        string
+	ASN           uint32
 	VXLANPort     int
 	SegmentPrefix string
 }
 
-// The plan's defaults: a private 4-byte ASN, VXLAN's port.
 const (
 	DefaultFabricASN       = 4200000000
 	DefaultFabricVXLANPort = 4789
@@ -45,8 +34,6 @@ func (p FabricPlan) withDefaults() FabricPlan {
 	return p
 }
 
-// FabricRouting is what a node that runs FRR is told: the ASN, VXLAN's
-// port, the route reflectors' fabric addresses, and whether it is one.
 type FabricRouting struct {
 	ASN        uint32   `json:"asn"`
 	VXLANPort  int      `json:"vxlan_port"`
@@ -54,8 +41,6 @@ type FabricRouting struct {
 	Reflector  bool     `json:"reflector,omitempty"`
 }
 
-// FabricSegment is a segment: its VNI, subnet and MTU (and, listed, its
-// nodes).
 type FabricSegment struct {
 	VNI         int      `json:"vni"`
 	Subnet      string   `json:"subnet"`
@@ -66,23 +51,17 @@ type FabricSegment struct {
 	HostAddress string   `json:"host_address,omitempty"`
 }
 
-// The reflectors are this many, chosen among nodes that run FRR and said
-// how they see their links this recently.
 const (
 	fabricReflectors   = 2
 	reflectorLiveness  = 10 * time.Minute
 	firstSegmentVNI    = 10000
-	firstGangVNI       = 100000 // the sequence fabric_gang_vni starts there
+	firstGangVNI       = 100000
 	segmentSubnetBits  = 24
-	DefaultSegmentMTU  = 1370 // the fabric's MTU (1420) less VXLAN's 50
-	minimumSegmentMTU  = 1280 // Incus refuses a NIC under it
+	DefaultSegmentMTU  = 1370
+	minimumSegmentMTU  = 1280
 	maximumSegmentMTUs = 9000
 )
 
-// routingTx is node's routing: nil unless it runs FRR. The reflectors are
-// the first nodes (those with endpoints, which take connections, first;
-// then by id) that run FRR and reported their links recently: every node is
-// told the same ones (a node not yet reporting is none).
 func routingTx(ctx context.Context, tx *sql.Tx, nodeID string, plan FabricPlan) (*FabricRouting, error) {
 	var routing bool
 	if err := tx.QueryRowContext(ctx, `SELECT routing FROM fabric_nodes WHERE node_id=$1`, nodeID).Scan(&routing); err != nil || !routing {
@@ -109,7 +88,6 @@ func routingTx(ctx context.Context, tx *sql.Tx, nodeID string, plan FabricPlan) 
 	return r, nil
 }
 
-// segmentsOfTx are the segments node is on.
 func segmentsOfTx(ctx context.Context, tx *sql.Tx, nodeID string) ([]FabricSegment, error) {
 	var out []FabricSegment
 	err := eachRow(ctx, tx, `SELECT s.vni,s.subnet,s.mtu,s.purpose,COALESCE((SELECT a.address FROM fabric_service_addresses a WHERE a.vni=s.vni AND a.kind='host' AND a.owner=$1),'')
@@ -125,9 +103,6 @@ func segmentsOfTx(ctx context.Context, tx *sql.Tx, nodeID string) ([]FabricSegme
 	return out, err
 }
 
-// CreateFabricSegment makes a segment on nodes (each on the fabric, running
-// FRR): the lowest free VNI from 10000, the lowest free /24 of
-// segmentPrefix, and mtu (0: the default).
 func (s *Store) CreateFabricSegment(ctx context.Context, segmentPrefix string, nodes []string, mtu int) (FabricSegment, error) {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
@@ -141,11 +116,6 @@ func (s *Store) CreateFabricSegment(ctx context.Context, segmentPrefix string, n
 	return seg, tx.Commit()
 }
 
-// createSegmentTx makes a segment of purpose on nodes: a manual one the
-// lowest free VNI from 10000, a gang's the next of a sequence from 100000
-// (never one an earlier generation had: a member of it that comes back
-// late reaches no one of the new one); the lowest free /24 of
-// segmentPrefix; mtu (0: the default).
 func createSegmentTx(ctx context.Context, tx *sql.Tx, segmentPrefix string, nodes []string, mtu int, purpose string) (FabricSegment, error) {
 	p, err := netip.ParsePrefix(segmentPrefix)
 	if err != nil || !p.Addr().Is4() || p.Masked() != p || p.Bits() > segmentSubnetBits {
@@ -192,7 +162,6 @@ func createSegmentTx(ctx context.Context, tx *sql.Tx, segmentPrefix string, node
 	}
 	base := p.Addr().As4()
 	count := 1 << (segmentSubnetBits - p.Bits())
-	// the subnet from start on that no segment has ("": none)
 	free := func(start int) string {
 		for j := 0; j < count; j++ {
 			i := (start + j) % count
@@ -207,8 +176,6 @@ func createSegmentTx(ctx context.Context, tx *sql.Tx, segmentPrefix string, node
 		return ""
 	}
 	seg := FabricSegment{VNI: firstSegmentVNI, MTU: mtu, Purpose: purpose, Nodes: nodes, Created: now()}
-	// a VNI from the sequence only when there is a subnet to go with it (a
-	// sequence's values are spent even when the transaction is rolled back)
 	if purpose == "gang" && free(0) != "" {
 		if err := tx.QueryRowContext(ctx, `SELECT nextval('fabric_gang_vni')`).Scan(&seg.VNI); err != nil {
 			return FabricSegment{}, err
@@ -217,9 +184,6 @@ func createSegmentTx(ctx context.Context, tx *sql.Tx, segmentPrefix string, node
 	for usedVNI[seg.VNI] {
 		seg.VNI++
 	}
-	// a gang's from where its VNI says, on: the subnet a generation that
-	// ended had is taken again only after the prefix's others (a node may
-	// still have its network a while, and a wslc VM refuses two that overlap)
 	start := 0
 	if purpose == "gang" {
 		start = (seg.VNI - firstGangVNI) % count
@@ -242,9 +206,6 @@ func createSegmentTx(ctx context.Context, tx *sql.Tx, segmentPrefix string, node
 	return seg, nil
 }
 
-// DeleteFabricSegment removes segment vni (one made by hand: a gang's goes
-// with its generation): its nodes take down its bridge and VXLAN device at
-// their next sync.
 func (s *Store) DeleteFabricSegment(ctx context.Context, vni int) error {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
@@ -268,7 +229,6 @@ func (s *Store) DeleteFabricSegment(ctx context.Context, vni int) error {
 	return tx.Commit()
 }
 
-// deleteSegmentTx removes segment vni.
 func deleteSegmentTx(ctx context.Context, tx *sql.Tx, vni int) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM fabric_segments WHERE vni=$1`, vni); err != nil {
 		return err
@@ -276,7 +236,6 @@ func deleteSegmentTx(ctx context.Context, tx *sql.Tx, vni int) error {
 	return appendCoordinationEventTx(ctx, tx, "fabric_segment_deleted", nil, "fabric_segment", strconv.Itoa(vni), nil, map[string]any{"vni": vni})
 }
 
-// FabricSegments are the fabric's segments with their nodes.
 func (s *Store) FabricSegments(ctx context.Context) ([]FabricSegment, error) {
 	out := []FabricSegment{}
 	err := eachRow(ctx, s.db, `SELECT s.vni,s.subnet,s.mtu,s.purpose,s.created_at,COALESCE(string_agg(m.node_id,',' ORDER BY m.node_id),'')

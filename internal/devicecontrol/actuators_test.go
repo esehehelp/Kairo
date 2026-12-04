@@ -39,14 +39,11 @@ GPU 00000000:01:00.0
             Graphics                                   : 210 MHz
 `
 
-// exitError is a failed command's error with its exit code.
 type exitError int
 
 func (e exitError) Error() string { return "exit status " + strconv.Itoa(int(e)) }
 func (e exitError) ExitCode() int { return int(e) }
 
-// fakeSMI is an nvidia-smi: queries answer from the test, changes are
-// recorded; fail maps a flag (-lmc) to an exit code.
 type fakeSMI struct {
 	calls []string
 	fail  map[string]int
@@ -94,7 +91,6 @@ func TestNVIDIAAppliesAndResetsEachSetting(t *testing.T) {
 		t.Fatalf("apply: %v", smi.calls)
 	}
 	smi.calls = nil
-	// a reset the card does not offer (a GeForce's -rmc) is already at its default
 	smi.fail = map[string]int{"-rmc": nvidiaNotSupported}
 	if err := n.Apply(ctx, "GPU-1", store.DeviceSettings{}); err != nil {
 		t.Fatal(err)
@@ -102,7 +98,6 @@ func TestNVIDIAAppliesAndResetsEachSetting(t *testing.T) {
 	if want = []string{"-i GPU-1 -rgc", "-i GPU-1 -rmc", "-i GPU-1 -pl 320"}; !slices.Equal(smi.calls, want) {
 		t.Fatalf("reset: %v", smi.calls)
 	}
-	// a change it does not offer fails, and does not keep the others from being made
 	smi.calls = nil
 	smi.fail = map[string]int{"-lmc": nvidiaNotSupported}
 	memory := 9501
@@ -164,7 +159,6 @@ func TestSysfsCpufreqCapsEveryCPU(t *testing.T) {
 		}
 		return v
 	}
-	// within each CPU's own range
 	if read("cpu0") != 5500000 || read("cpu1") != 5200000 {
 		t.Fatalf("capped: %d %d", read("cpu0"), read("cpu1"))
 	}
@@ -179,7 +173,6 @@ func TestSysfsCpufreqCapsEveryCPU(t *testing.T) {
 	}
 }
 
-// fakePowercfg is a powercfg holding power schemes: setting -> AC value.
 type fakePowercfg struct {
 	active   string
 	schemes  map[string]map[string]uint32
@@ -238,12 +231,10 @@ func TestPowercfgKeepsTheUsersValuesAndRestoresThem(t *testing.T) {
 	if cfg.schemes[highPerf]["PROCFREQMAX"] != 3000 || cfg.schemes[highPerf]["PROCFREQMAX1"] != 3000 || cfg.activate != 1 {
 		t.Fatalf("capped: %+v", cfg.schemes)
 	}
-	// a second change keeps the values found before the first
 	mhz = 2500
 	if err = p.Apply(ctx, "cpu", store.DeviceSettings{MaxFreqMHz: &mhz}); err != nil {
 		t.Fatal(err)
 	}
-	// after a crash the next controller finds them in the state file
 	if state, err = OpenState(path); err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +242,6 @@ func TestPowercfgKeepsTheUsersValuesAndRestoresThem(t *testing.T) {
 		t.Fatalf("recorded: %+v", got)
 	}
 	p = &Powercfg{State: state, Command: cfg.run}
-	// the user switched schemes meanwhile: the new one is capped, the old one restored
 	cfg.active = balanced
 	if err = p.Apply(ctx, "cpu", store.DeviceSettings{MaxFreqMHz: &mhz}); err != nil {
 		t.Fatal(err)
@@ -265,7 +255,6 @@ func TestPowercfgKeepsTheUsersValuesAndRestoresThem(t *testing.T) {
 	if cfg.schemes[balanced]["PROCFREQMAX"] != 0 || len(state.ProcessorSchemes()) != 0 {
 		t.Fatalf("reset: %+v, recorded %v", cfg.schemes, state.ProcessorSchemes())
 	}
-	// a reset with nothing recorded changes nothing
 	cfg.calls = nil
 	if err = p.Apply(ctx, "cpu", store.DeviceSettings{}); err != nil || len(cfg.calls) != 0 {
 		t.Fatalf("idle reset: %v %v", cfg.calls, err)

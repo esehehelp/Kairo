@@ -11,8 +11,6 @@ import (
 	"kairo/internal/store"
 )
 
-// applyProject stores a ProjectSpec declaration; the daemon reconciles it.
-// The answer names what changed, not the project's whole status.
 func (s *Server) applyProject(w http.ResponseWriter, r *http.Request) {
 	var manifest orchestration.Manifest
 	if err := decodeUpTo(r, &manifest, 64<<20); err != nil {
@@ -32,8 +30,6 @@ func (s *Server) applyProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	// a project is declared from files Kairo remembers (issue #51): an apply
-	// says which it read
 	if len(validated.Manifest.SpecFiles) == 0 {
 		writeError(w, errors.New("this apply names no spec file it was read from (apply with a kairo CLI that sends them)"))
 		return
@@ -48,18 +44,15 @@ func (s *Server) applyProject(w http.ResponseWriter, r *http.Request) {
 		code = http.StatusOK
 	}
 	writeJSON(w, code, map[string]any{
-		"project":     validated.Manifest.Project.Name,
-		"spec_digest": validated.Digest,
-		"idempotent":  applied.Idempotent,
-		"created":     applied.Created,
-		"unchanged":   applied.Unchanged,
-		// written the same, the defaults changed since: kept as declared
+		"project":          validated.Manifest.Project.Name,
+		"spec_digest":      validated.Digest,
+		"idempotent":       applied.Idempotent,
+		"created":          applied.Created,
+		"unchanged":        applied.Unchanged,
 		"kept_as_declared": applied.KeptDeclared,
 	})
 }
 
-// projectSpecFiles are the files a project is declared from (kairo project
-// files).
 func (s *Server) projectSpecFiles(w http.ResponseWriter, r *http.Request) {
 	files, err := s.Store.ProjectSpecFiles(r.Context(), r.PathValue("project"))
 	if err != nil {
@@ -92,8 +85,6 @@ func (s *Server) projectObjectFiles(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, list)
 }
 
-// changeProjectSpecFiles adds, drops or moves files a project is declared
-// from (kairo project files --add, --drop, --move; kairo project split).
 func (s *Server) changeProjectSpecFiles(w http.ResponseWriter, r *http.Request) {
 	var change store.SpecFilesChange
 	if err := decodeUpTo(r, &change, 1<<20); err != nil {
@@ -108,10 +99,6 @@ func (s *Server) changeProjectSpecFiles(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{"files": files})
 }
 
-// getProject is a project's status. Optional filters, all of which must
-// match: ?task=NAME (repeatable), ?match=PREFIX, ?state=s1,s2, ?live=1
-// (pending or running) and ?since=RFC3339 (updated since). state_counts
-// always counts every task.
 func (s *Server) getProject(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	filter := store.TaskFilter{Names: query["task"], Prefix: query.Get("match")}
@@ -146,9 +133,6 @@ func (s *Server) getProject(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"project": status})
 }
 
-// getTask is one task in detail: its declaration, direct dependencies and
-// dependents, admission gates, and every execution with its attempts (and
-// their log sizes), gang ranks and what it waits for.
 func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 	detail, err := s.Store.GetTaskDetail(r.Context(), r.PathValue("project"), r.PathValue("task"))
 	if err != nil {
@@ -165,7 +149,6 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"task": detail})
 }
 
-// cancelTask ends a task that has not started or is paused (store.CancelTask).
 func (s *Server) cancelTask(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Actor  string `json:"actor"`
@@ -187,22 +170,16 @@ func (s *Server) cancelTask(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, result)
 }
 
-// rerunTask runs a failed, stopped, cancelled or blocked task's declaration
-// again (store.RerunTask).
 func (s *Server) rerunTask(w http.ResponseWriter, r *http.Request) {
 	if s.ObserveOnly {
 		writeError(w, errObserveOnly)
 		return
 	}
 	var body struct {
-		Actor     string `json:"actor"`
-		RequestID string `json:"request_id"`
-		// FromCheckpoint: "latest" or a checkpoint command's id, to go on
-		// from that checkpoint (store.RerunTaskFrom).
+		Actor          string `json:"actor"`
+		RequestID      string `json:"request_id"`
 		FromCheckpoint string `json:"from_checkpoint"`
-		// Source: "current" or a snapshot id, to run in that snapshot of
-		// the task's source instead of its own.
-		Source string `json:"source"`
+		Source         string `json:"source"`
 	}
 	if err := decodeOptional(r, &body); err != nil {
 		writeError(w, err)
@@ -216,8 +193,6 @@ func (s *Server) rerunTask(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, result)
 }
 
-// checkpointTask asks every running attempt of a task to publish a checkpoint
-// and carry on (store.CheckpointTask).
 func (s *Server) checkpointTask(w http.ResponseWriter, r *http.Request) {
 	if s.ObserveOnly {
 		writeError(w, errObserveOnly)
@@ -238,8 +213,6 @@ func (s *Server) checkpointTask(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, result)
 }
 
-// getCommand returns one command (store.GetCommand): its state and the
-// payload of its latest acknowledgement.
 func (s *Server) getCommand(w http.ResponseWriter, r *http.Request) {
 	command, err := s.Store.GetCommand(r.Context(), r.PathValue("id"))
 	if err != nil {
@@ -249,7 +222,6 @@ func (s *Server) getCommand(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, command)
 }
 
-// mergeProject merges a project into another (store.MergeProject).
 func (s *Server) mergeProject(w http.ResponseWriter, r *http.Request) {
 	var body store.MergeRequest
 	if err := decodeOptional(r, &body); err != nil {

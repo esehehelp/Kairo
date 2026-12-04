@@ -9,8 +9,6 @@ import (
 	"kairo/internal/store"
 )
 
-// ResourceStatusEntry is a resource of GET /api/resources: its state, plus
-// its latest observation, reservations and holders.
 type ResourceStatusEntry struct {
 	store.ResourceInstance
 	store.ResourceUsage
@@ -51,8 +49,6 @@ func (s *Server) resourceStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"resources": entries, "external_claims": claims, "undeclared_gpus": machines.Undeclared})
 }
 
-// storeStatus is every store with its latest observation and kept scratch
-// (kairo store status).
 func (s *Server) storeStatus(w http.ResponseWriter, r *http.Request) {
 	stores, err := s.Store.ListStoreStatus(r.Context())
 	if err != nil {
@@ -71,7 +67,6 @@ func (s *Server) getMachines(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, machines)
 }
 
-// applyMachines replaces the machine declaration (kairo machine apply).
 func (s *Server) applyMachines(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		machine.Spec
@@ -131,7 +126,6 @@ func (s *Server) reconcileResource(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]bool{"ok": true})
 }
 
-// fabricStatus is GET /api/fabric: the fabric's prefix and its nodes.
 func (s *Server) fabricStatus(w http.ResponseWriter, r *http.Request) {
 	nodes, err := s.Store.FabricNodes(r.Context())
 	if err != nil {
@@ -151,8 +145,6 @@ func (s *Server) fabricStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"prefix": s.FabricPrefix, "nodes": nodes, "links": links, "segments": segments})
 }
 
-// createFabricSegment is POST /api/fabric/segments {"nodes", "mtu"}: a
-// segment made by hand (gangs get their own).
 func (s *Server) createFabricSegment(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Nodes []string `json:"nodes"`
@@ -178,7 +170,6 @@ func (s *Server) createFabricSegment(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, seg)
 }
 
-// deleteFabricSegment is DELETE /api/fabric/segments/{vni}.
 func (s *Server) deleteFabricSegment(w http.ResponseWriter, r *http.Request) {
 	if s.ObserveOnly {
 		writeError(w, errObserveOnly)

@@ -1,7 +1,3 @@
-//! A tiny in-process Kairo daemon over plain http on 127.0.0.1 (allowed by
-//! the loopback rule): scripted (serves exchanges in order and records any
-//! deviation or extra request) or permissive (answers everything).
-
 #![allow(dead_code)]
 
 use std::collections::{HashMap, VecDeque};
@@ -20,7 +16,6 @@ pub const TOKEN: &str = "kairo_worker_t";
 pub struct Exchange {
     pub method: String,
     pub path: String,
-    /// Must be contained in the request body (objects compared key by key).
     pub body: Option<Value>,
     pub status: u16,
     pub response: Value,
@@ -96,7 +91,6 @@ impl FakeDaemon {
         FakeDaemon { url: format!("http://127.0.0.1:{}", addr.port()), addr, shared, thread: Some(thread) }
     }
 
-    /// The attempt variables of a managed worker of this daemon.
     pub fn vars(&self) -> impl Fn(&str) -> Option<String> {
         let map: HashMap<&str, String> = [
             ("KAIRO_API_URL", self.url.clone()),
@@ -117,7 +111,6 @@ impl FakeDaemon {
         self.shared.requests.lock().unwrap().len()
     }
 
-    /// Wait until at least `n` requests were served.
     pub fn wait_served(&self, n: usize) {
         let deadline = Instant::now() + Duration::from_secs(10);
         while self.served() < n {
@@ -126,10 +119,7 @@ impl FakeDaemon {
         }
     }
 
-    /// Stop serving; a scripted daemon asserts that every exchange happened
-    /// as scripted and nothing more was sent.
     pub fn finish(mut self) -> Vec<Recorded> {
-        // Late requests (a stray heartbeat) would show up within this pause.
         std::thread::sleep(Duration::from_millis(100));
         self.stop();
         let failures = self.shared.failures.lock().unwrap().clone();
@@ -144,8 +134,6 @@ impl FakeDaemon {
     fn stop(&mut self) {
         if let Some(t) = self.thread.take() {
             self.shared.stop.store(true, Ordering::SeqCst);
-            // Wake the accept loop (only while it listens: connecting to a
-            // closed port takes seconds on Windows).
             let _ = TcpStream::connect(self.addr);
             let _ = t.join();
         }
@@ -158,8 +146,6 @@ impl Drop for FakeDaemon {
     }
 }
 
-/// `expected` is contained in `actual`: objects key by key (extra keys
-/// allowed), everything else equal.
 pub fn contains(actual: &Value, expected: &Value) -> bool {
     match (actual, expected) {
         (Value::Object(a), Value::Object(e)) => e.iter().all(|(k, v)| a.get(k).is_some_and(|av| contains(av, v))),
@@ -172,7 +158,7 @@ fn serve(shared: &Shared, stream: TcpStream) {
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let mut line = String::new();
     if reader.read_line(&mut line).unwrap_or(0) == 0 {
-        return; // the shutdown poke
+        return;
     }
     let mut parts = line.split_whitespace();
     let (method, path) = (parts.next().unwrap_or("").to_string(), parts.next().unwrap_or("").to_string());

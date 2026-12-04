@@ -23,40 +23,18 @@ import (
 	"kairo/internal/store"
 )
 
-// An input not on this node is brought here (store/placements.go): the
-// executor serving the volatile store it is ordered to fetches the object's
-// pack, from a verified durable copy or from the pack where it was made, on
-// a store it serves (read through handles) or from another node's agent
-// (its pack server, with a token the daemon issued for the fetch), into
-// <root>/inputs/<object id>.tar.zst.partial with its file list beside it,
-// checks both against the pack's size and sha256s, and unpacks it into
-// <root>/inputs/<object id>.partial: only directories and regular files,
-// each at a relative path inside it (written through a handle on that
-// directory, so nothing escapes it), each file's size and sha256 checked
-// against the file list and its mtime set as packed, every file listed
-// there; then renames it <root>/inputs/<object id>, removes the pack and
-// list and records it (record-fetch). A failure is warned once per object and
-// tried again later; a fetch cut short resumes the pack where it stopped.
-// What is brought stays for the executions of this node that read it.
-
 const (
-	inputsDirName = "inputs"
-	// fetchInterval: how often what is to be brought is asked for.
-	fetchInterval = time.Minute
-	// fetchRoundTimeout bounds one fetching round.
+	inputsDirName     = "inputs"
+	fetchInterval     = time.Minute
 	fetchRoundTimeout = 12 * time.Hour
 )
 
-// errInputMismatch: an unpacked file, or the pack, not as its file list says.
 var errInputMismatch = errors.New("the object does not unpack as its file list says")
 
 func (e *storeWorker) makeFetches() {
 	e.startRound(&e.fetches, fetchInterval, fetchRoundTimeout, e.fetchDue)
 }
 
-// fetchDue brings every object the daemon says is due to a usable volatile
-// store this executor serves at the ordered root, one at a time, and
-// records each.
 func (e *storeWorker) fetchDue(ctx context.Context) {
 	orders, err := e.Store.FetchesToMake(ctx, e.ID)
 	if err != nil {
@@ -98,8 +76,6 @@ func (e *storeWorker) fetchDue(ctx context.Context) {
 	}
 }
 
-// fetchOne brings one object (see above) and returns what to record. One
-// already unpacked (recorded after all, or not yet) is taken as it is.
 func (e *storeWorker) fetchOne(ctx context.Context, s servedStore, o store.FetchOrder, served map[string]servedStore) (store.FetchMade, error) {
 	made := store.FetchMade{ObjectID: o.ObjectID, StoreID: o.StoreID, ExecutorID: e.ID}
 	if !validScratchID(o.ObjectID) || o.Source.Month != "" && !machine.ValidMonth(o.Source.Month) {
@@ -176,8 +152,6 @@ func (e *storeWorker) fetchOne(ctx context.Context, s servedStore, o store.Fetch
 	return made, nil
 }
 
-// fetchBytesNeeded counts both the pack and unpacked tree, except pack bytes
-// already on disk.
 func fetchBytesNeeded(dir *os.Root, packName string, o store.FetchOrder) int64 {
 	pack := o.PackBytes
 	if fi, err := dir.Lstat(packName + partialSuffix); err == nil && fi.Mode().IsRegular() && !isLink(fi) {
@@ -186,7 +160,6 @@ func fetchBytesNeeded(dir *os.Root, packName string, o store.FetchOrder) int64 {
 	return pack + o.ContentBytes
 }
 
-// freeOn is the free bytes of a store's filesystem (-1 when unknown).
 func freeOn(ctx context.Context, s servedStore) int64 {
 	if _, free, err := s.fs.Usage(ctx, s.decl.Root); err == nil {
 		return free
@@ -194,14 +167,6 @@ func freeOn(ctx context.Context, s servedStore) int64 {
 	return -1
 }
 
-// unpackChecked unpacks the pack packName (in dir) into into, checking each
-// regular file against the file list listName and that every file listed is
-// there, and returns the bytes unpacked. A file packed executable is made
-// executable (0755: whoever the attempt runs as, as it was where it was
-// made); with execBits (a code snapshot), so is one beginning with "#!" (a
-// pack made on Windows has no execute bits). Reserved Windows names
-// os.Root cannot create are checked but not written, and symbolic links not
-// made; both are listed in skipped.
 func unpackChecked(ctx context.Context, dir *os.Root, packName, listName string, into *os.Root, execBits, links bool, skipped *[]string) (int64, error) {
 	listFile, err := dir.Open(listName)
 	if err != nil {
@@ -338,8 +303,6 @@ func unpackChecked(ctx context.Context, dir *os.Root, packName, listName string,
 			}
 			total += n
 		case tar.TypeSymlink:
-			// a symbolic link the source had: recorded in the pack, never
-			// made where it is unpacked (it could point anywhere)
 			if !links {
 				*skipped = append(*skipped, name)
 				continue
@@ -381,7 +344,6 @@ func linkWithin(name, target string) bool {
 	return resolved != ".." && !strings.HasPrefix(resolved, "../") && resolved != "."
 }
 
-// headWriter keeps the first two bytes written to it.
 type headWriter struct{ b []byte }
 
 func (h *headWriter) Write(p []byte) (int, error) {
@@ -391,9 +353,6 @@ func (h *headWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// openObjectFile opens <root>/objects/<month>/name of a durable store: the
-// root reached one directory at a time, the file a regular file (not a link)
-// and the one checked.
 func openObjectFile(root, month, name string) (*os.File, error) {
 	if !machine.ValidMonth(month) || !strings.HasSuffix(name, packSuffix) && !strings.HasSuffix(name, packSuffix+manifestSuffix) ||
 		!validScratchID(strings.TrimSuffix(strings.TrimSuffix(name, manifestSuffix), packSuffix)) {

@@ -15,9 +15,6 @@ func ForPID(pid int) (string, error) {
 	return LinuxIdentityFromStat(pid, string(body))
 }
 
-// LineageOf reads the lineage of process pid, named identity, from /proc: its
-// KAIRO_ATTEMPT_ID (readable for a process of the same user, or by root) and
-// its parent chain.
 func LineageOf(pid int, identity string) Lineage {
 	return lineage(pid, identity, readProcess, func(pid int) ([]byte, error) {
 		return os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
@@ -32,9 +29,6 @@ func readProcess(pid int) (process, error) {
 	return linuxProcessFromStat(pid, string(body))
 }
 
-// HostProcessLiveness distinguishes PID reuse and keeps observation errors
-// separate from positive proof of absence. A zombie (exited, not reaped yet)
-// is absent: it runs nothing and holds nothing.
 func HostProcessLiveness(pid int, expected string) (Liveness, error) {
 	actual, err := readProcess(pid)
 	if err != nil {

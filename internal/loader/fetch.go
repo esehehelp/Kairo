@@ -18,27 +18,17 @@ import (
 	"time"
 )
 
-// File is one file of raw data as Kairo identifies it: where it is fetched
-// from, its size and sha256, and the sha256 of each ChunkBytes of it (the
-// last chunk the rest). No byte of a chunk is used before the chunk is
-// checked.
 type File struct {
-	Name       string   `json:"name"`
-	URL        string   `json:"url,omitempty"`
-	Size       int64    `json:"size"`
-	SHA256     string   `json:"sha256"`
-	ChunkBytes int64    `json:"chunk_bytes"`
-	Chunks     []string `json:"chunks"`
-	// PublishedSHA256 and PublishedSize are what the file was declared
-	// with (a Hugging Face listing's sha256 and size; PublishedSize nil when
-	// none was), kept beside its identity: a file whose identity is not
-	// what was published is changed.
-	PublishedSHA256 string `json:"published_sha256,omitempty"`
-	PublishedSize   *int64 `json:"published_size,omitempty"`
+	Name            string   `json:"name"`
+	URL             string   `json:"url,omitempty"`
+	Size            int64    `json:"size"`
+	SHA256          string   `json:"sha256"`
+	ChunkBytes      int64    `json:"chunk_bytes"`
+	Chunks          []string `json:"chunks"`
+	PublishedSHA256 string   `json:"published_sha256,omitempty"`
+	PublishedSize   *int64   `json:"published_size,omitempty"`
 }
 
-// AsPublished reports why f's identity is not what was published of it
-// ("" when it is, or nothing was).
 func (f File) AsPublished() string {
 	switch {
 	case f.PublishedSHA256 != "" && f.PublishedSHA256 != f.SHA256:
@@ -49,12 +39,10 @@ func (f File) AsPublished() string {
 	return ""
 }
 
-// DefaultChunkBytes is the chunk a file is checked by.
 const DefaultChunkBytes = 4 << 20
 
 var hexSHA256 = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-// check: f's chunks cover its size, each a sha256.
 func (f File) check() error {
 	if f.Name == "" || f.Size < 0 || f.ChunkBytes < 1 || !hexSHA256.MatchString(f.SHA256) {
 		return fmt.Errorf("file %q: a name, a size, a chunk size and a sha256 are needed", f.Name)
@@ -70,10 +58,8 @@ func (f File) check() error {
 	return nil
 }
 
-// Identified reports whether f has its identity (each chunk's sha256).
 func (f File) Identified() bool { return f.ChunkBytes > 0 }
 
-// chunkSize is the size of chunk i of f.
 func (f File) chunkSize(i int) int64 {
 	if rest := f.Size - int64(i)*f.ChunkBytes; rest < f.ChunkBytes {
 		return rest
@@ -81,44 +67,22 @@ func (f File) chunkSize(i int) int64 {
 	return f.ChunkBytes
 }
 
-// ErrChanged: the bytes of a file are not those its identity lists (fetched
-// twice): what it was made from is not there any more.
 var ErrChanged = errors.New("raw data changed")
 
-// Origin gives the bytes of a file as stored, from a byte offset on
-// (unchecked: Fetch checks them).
 type Origin interface {
 	ReadFrom(ctx context.Context, f File, offset int64) (io.ReadCloser, error)
 	String() string
 }
 
-// Fetcher reads files from an origin, checking each chunk, and reading again
-// what failed: an error of the origin is tried again after a growing pause
-// (Problem says what), bytes not matching their hash are fetched once more
-// before ErrChanged.
 type Fetcher struct {
-	Origin Origin
-	// Retry is the first pause after a failure (default 1 s), doubling up to
-	// MaxRetry (default 5 min).
+	Origin          Origin
 	Retry, MaxRetry time.Duration
-	// Problem, when set, hears each failure and, with a nil error, that the
-	// file is being read again.
-	Problem func(f File, err error)
-	// GiveUp, when set, ends retrying after that long of failures in a row,
-	// with the last failure (0: retried until the context ends).
-	GiveUp time.Duration
-	// reask asks Resolve again (set on a fetcher Resolve made): where to
-	// read a file may have changed (kept on the node since)
-	reask func(ctx context.Context) (File, Origin, error)
-	// Resolve, when set, is asked for each file before it is read: the file
-	// as identified and where to read it from (the node's raw cache,
-	// agent.go). A file is then never read unidentified.
-	Resolve func(ctx context.Context, f File) (File, Origin, error)
+	Problem         func(f File, err error)
+	GiveUp          time.Duration
+	reask           func(ctx context.Context) (File, Origin, error)
+	Resolve         func(ctx context.Context, f File) (File, Origin, error)
 }
 
-// Open reads f from chunk on. A file never read before (no chunk hashes:
-// Identified) is read from its start, its identity made as it is read; its
-// sha256 and size, when published, are checked at its end.
 func (x *Fetcher) Open(ctx context.Context, f File, chunk int) (io.ReadCloser, error) {
 	if x.Resolve != nil {
 		resolved, origin, err := x.Resolve(ctx, f)
@@ -148,15 +112,14 @@ func (x *Fetcher) Open(ctx context.Context, f File, chunk int) (io.ReadCloser, e
 	return &checkedReader{ctx: ctx, x: x, f: f, chunk: chunk}, nil
 }
 
-// checkedReader gives a file's bytes a checked chunk at a time.
 type checkedReader struct {
 	ctx      context.Context
 	x        *Fetcher
 	f        File
-	chunk    int    // the next chunk to read
-	buf      []byte // the checked chunk being given
+	chunk    int
+	buf      []byte
 	body     io.ReadCloser
-	mismatch int // chunk read again for not matching, +1
+	mismatch int
 }
 
 func (c *checkedReader) Read(p []byte) (int, error) {
@@ -173,8 +136,6 @@ func (c *checkedReader) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-// fill reads and checks the next chunk, reading again until it is had,
-// the bytes are not the file's, or the context ends.
 func (c *checkedReader) fill() error {
 	pause := c.x.Retry
 	if pause <= 0 {
@@ -189,7 +150,6 @@ func (c *checkedReader) fill() error {
 	for {
 		data, err := c.readChunk()
 		if errors.Is(err, errLength) {
-			// shorter or longer than identified: as bytes not matching
 			data, err = nil, nil
 		}
 		if err == nil {
@@ -197,7 +157,6 @@ func (c *checkedReader) fill() error {
 			matches := data != nil && hex.EncodeToString(sum[:]) == c.f.Chunks[c.chunk]
 			end := true
 			if matches && c.chunk+1 == len(c.f.Chunks) {
-				// a read failing there tells nothing of the length: read again
 				if end, err = c.atEnd(); err != nil {
 					err = fmt.Errorf("%s past its last chunk from %s: %w", c.f.Name, c.x.Origin, err)
 				}
@@ -230,7 +189,6 @@ func (c *checkedReader) fill() error {
 			return err
 		}
 		if c.x.reask != nil && time.Since(failingSince) > reaskAfter {
-			// no progress from here: asked again where to read it
 			if again, origin, rerr := c.x.reask(c.ctx); rerr == nil && again.SHA256 == c.f.SHA256 && again.Size == c.f.Size && equalChunks(again.Chunks, c.f.Chunks) {
 				via := *c.x
 				via.Origin = origin
@@ -248,8 +206,6 @@ func (c *checkedReader) fill() error {
 	}
 }
 
-// reaskAfter is how long a file read from somewhere makes no progress
-// before the fetcher's Resolve is asked again where to read it.
 const reaskAfter = 3 * time.Minute
 
 func equalChunks(a, b []string) bool {
@@ -264,13 +220,11 @@ func equalChunks(a, b []string) bool {
 	return true
 }
 
-// readChunk reads the next chunk's bytes from the origin, opening it there
-// when no body is open.
 func (c *checkedReader) readChunk() ([]byte, error) {
 	if c.body == nil {
 		body, err := c.x.Origin.ReadFrom(c.ctx, c.f, int64(c.chunk)*c.f.ChunkBytes)
 		if err != nil {
-			return nil, err // errLength among them
+			return nil, err
 		}
 		c.body = body
 	}
@@ -284,8 +238,6 @@ func (c *checkedReader) readChunk() ([]byte, error) {
 	return data, nil
 }
 
-// atEnd reports whether the body has nothing past the file's last chunk:
-// its end read (io.EOF), not a read failing (err).
 func (c *checkedReader) atEnd() (bool, error) {
 	var one [1]byte
 	for {
@@ -301,7 +253,6 @@ func (c *checkedReader) atEnd() (bool, error) {
 	}
 }
 
-// errLength: what was read is not as long as the file was identified.
 var errLength = errors.New("length not as identified")
 
 func (c *checkedReader) closeBody() {
@@ -311,7 +262,6 @@ func (c *checkedReader) closeBody() {
 	}
 }
 
-// Identity is the file as identified (what was checked).
 func (c *checkedReader) Identity() (File, bool) { return c.f, true }
 
 func (c *checkedReader) Close() error {
@@ -319,24 +269,18 @@ func (c *checkedReader) Close() error {
 	return nil
 }
 
-// identifyingReader reads a file the first time, making its identity: the
-// sha256 of the whole and of each DefaultChunkBytes. Its bytes are not
-// checked as they are given (there is nothing yet to check them against),
-// only at the end against a published sha256 and size.
 type identifyingReader struct {
-	ctx      context.Context
-	x        *Fetcher
-	f        File
-	body     io.ReadCloser
-	offset   int64
-	whole    hash.Hash
-	chunk    hash.Hash
-	inChunk  int64
-	chunks   []string
-	identity *File
-	broken   error
-	// failingSince is when reading last stopped making progress (zero:
-	// it makes progress)
+	ctx          context.Context
+	x            *Fetcher
+	f            File
+	body         io.ReadCloser
+	offset       int64
+	whole        hash.Hash
+	chunk        hash.Hash
+	inChunk      int64
+	chunks       []string
+	identity     *File
+	broken       error
 	failingSince time.Time
 }
 
@@ -399,8 +343,6 @@ func (r *identifyingReader) Read(p []byte) (int, error) {
 				r.x.Problem(r.f, err)
 			}
 			if r.offset > 0 {
-				// another response from here may be of another version of
-				// the file: what is identified is read in one piece
 				r.broken = fmt.Errorf("%s broke off at byte %d the first time it was read (it is read again from its start): %w", r.f.URL, r.offset, err)
 				return n, nil
 			}
@@ -425,8 +367,6 @@ func (r *identifyingReader) Read(p []byte) (int, error) {
 	}
 }
 
-// givingUp: reading made no progress for the fetcher's GiveUp (a failing
-// stretch starts now when none is on).
 func (r *identifyingReader) givingUp() bool {
 	if r.failingSince.IsZero() {
 		r.failingSince = time.Now()
@@ -434,7 +374,6 @@ func (r *identifyingReader) givingUp() bool {
 	return r.x.GiveUp > 0 && time.Since(r.failingSince) > r.x.GiveUp
 }
 
-// take hashes what was read.
 func (r *identifyingReader) take(b []byte) {
 	r.whole.Write(b)
 	r.offset += int64(len(b))
@@ -455,8 +394,6 @@ func (r *identifyingReader) take(b []byte) {
 	}
 }
 
-// finish makes the identity once the file was read to its end, checked
-// against what was published of it.
 func (r *identifyingReader) finish() error {
 	if r.inChunk > 0 {
 		r.chunks = append(r.chunks, hex.EncodeToString(r.chunk.Sum(nil)))
@@ -477,7 +414,6 @@ func (r *identifyingReader) finish() error {
 	return io.EOF
 }
 
-// Identity is the file's identity once it was read to its end.
 func (r *identifyingReader) Identity() (File, bool) {
 	if r.identity == nil {
 		return File{}, false
@@ -493,7 +429,6 @@ func (r *identifyingReader) Close() error {
 	return nil
 }
 
-// DirOrigin reads files under a directory, by name.
 type DirOrigin struct{ Root string }
 
 func (d DirOrigin) ReadFrom(_ context.Context, f File, offset int64) (io.ReadCloser, error) {
@@ -513,8 +448,6 @@ func (d DirOrigin) ReadFrom(_ context.Context, f File, offset int64) (io.ReadClo
 
 func (d DirOrigin) String() string { return d.Root }
 
-// HTTPOrigin reads files from their URL with a range request; a body that
-// sends nothing for Idle (default 2 minutes) while read is given up.
 type HTTPOrigin struct {
 	Client    *http.Client
 	Idle      time.Duration
@@ -560,7 +493,7 @@ func (h HTTPOrigin) ReadFrom(ctx context.Context, f File, offset int64) (_ io.Re
 	if client == nil {
 		client = HTTPClient
 	}
-	waited := time.AfterFunc(idle, cancel) // the answer's headers, redirects and all
+	waited := time.AfterFunc(idle, cancel)
 	resp, err := client.Do(req)
 	if !waited.Stop() && err == nil {
 		resp.Body.Close()
@@ -587,7 +520,7 @@ func (h HTTPOrigin) ReadFrom(ctx context.Context, f File, offset int64) (_ io.Re
 			return nil, fmt.Errorf("%w: %s has %d bytes, identified as %d", errLength, f.URL, resp.ContentLength, f.Size)
 		}
 		body := newIdleBody(resp.Body, idle, cancel)
-		if _, err := io.CopyN(io.Discard, body, offset); err != nil { // no ranges there
+		if _, err := io.CopyN(io.Discard, body, offset); err != nil {
 			body.Close()
 			return nil, err
 		}
@@ -599,17 +532,12 @@ func (h HTTPOrigin) ReadFrom(ctx context.Context, f File, offset int64) (_ io.Re
 
 func (h HTTPOrigin) String() string { return "upstream" }
 
-// HTTPClient is the client of an HTTPOrigin without one (and of Kairo's
-// other reads of upstream): an answer's headers waited for 2 minutes at
-// most.
 var HTTPClient = func() *http.Client {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.ResponseHeaderTimeout = 2 * time.Minute
 	return &http.Client{Transport: t}
 }()
 
-// idleBody is a response body given up (its request canceled) when a read
-// of it waits idle for a byte.
 type idleBody struct {
 	body   io.ReadCloser
 	idle   time.Duration
@@ -638,8 +566,6 @@ func (b *idleBody) Close() error {
 	return b.body.Close()
 }
 
-// Identify reads r to its end and makes the identity of a file of that
-// content: its size, sha256 and chunk hashes.
 func Identify(r io.Reader, name string, chunkBytes int64) (File, error) {
 	if chunkBytes < 1 {
 		chunkBytes = DefaultChunkBytes

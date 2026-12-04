@@ -25,10 +25,6 @@ func packOrders(t *testing.T, store *Store) map[string]data.PackOrder {
 	return out
 }
 
-// A run's output directory is ordered packed once its run has ended and its
-// last attempt has quiesced; a failed attempt's scratch once it is kept and
-// the attempt has quiesced; each once, as one object, until its pack is
-// recorded, which must be <root>/packs/<object id>.tar.zst with its list.
 func TestPacksAreOrderedOnceNothingWritesThere(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -116,7 +112,6 @@ func TestPacksAreOrderedOnceNothingWritesThere(t *testing.T) {
 		t.Fatalf("store status: %+v %v", stores, err)
 	}
 
-	// a directory the declaration no longer makes Kairo's is not ordered
 	declareTestStore(t, store, machine.Store{ID: "d-scratch", Class: machine.StoreVolatile, Node: "node", Root: "D:/moved", Filesystem: "D:"})
 	launch2 := authorizeScratchTest(t, store, "moved")
 	if err := store.RecordRunOutput(ctx, data.RunOutput{AttemptID: launch2.Attempt.ID, LeaseID: launch2.Lease.ID, Epoch: launch2.Lease.CoordinationEpoch, RunID: launch2.RunID,
@@ -134,8 +129,6 @@ func TestPacksAreOrderedOnceNothingWritesThere(t *testing.T) {
 		t.Fatal(err)
 	}
 	declareTestStore(t, store, machine.Store{ID: "d-scratch", Class: machine.StoreVolatile, Node: "node", Root: "D:/elsewhere", Filesystem: "D:"})
-	// neither the new directory nor the scratch ordered before (its store has
-	// moved since) is handed out
 	if orders = packOrders(t, store); len(orders) != 0 {
 		t.Fatalf("a directory no longer declared was ordered: %+v", orders)
 	}

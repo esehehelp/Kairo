@@ -12,12 +12,6 @@ import (
 	"kairo/internal/store/data"
 )
 
-// Without replicas, an object keeps one durable copy. A drained store takes
-// no copy and sheds, whatever its room, each copy whose object has a good
-// copy on a store not drained, verified or read back within a scrub
-// interval; an object whose copies are all on drained stores is first copied
-// onto one that is not (read from the drained copy), and only then shed
-// there. Drained of every copy, the store says so.
 func TestADrainedStoreHandsItsCopiesOverAndEmpties(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -43,9 +37,6 @@ func TestADrainedStoreHandsItsCopiesOverAndEmpties(t *testing.T) {
 		}
 	}
 	verified := func(id, storeID, root string) { verifiedAt(id, storeID, root, now()) }
-	// obj_both on a-old and e-durable, obj_old on a-old and on f-durable at a
-	// root f no longer declares, obj_e on e-durable only, obj_stale on a-old
-	// and on e-durable, there neither verified nor read back for a month
 	for _, id := range []string{"obj_both", "obj_old", "obj_e", "obj_stale"} {
 		insertPacked(t, store, id, "executor", "d-scratch", "D:/kairo", sha)
 	}
@@ -73,7 +64,6 @@ func TestADrainedStoreHandsItsCopiesOverAndEmpties(t *testing.T) {
 		}
 		return copies, shed
 	}
-	// not drained and no replicas: nothing is copied again, nothing shed
 	if copies, shed := orders(); len(copies) != 0 || len(shed) != 0 {
 		t.Fatalf("one copy each, without replicas: copies %+v, shed %+v", copies, shed)
 	}
@@ -84,23 +74,18 @@ func TestADrainedStoreHandsItsCopiesOverAndEmpties(t *testing.T) {
 	if err := store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: "a-old", ExecutorID: "durable-exec", Root: "C:/_kairo-durable", Usable: true, FreeBytes: &free, TotalBytes: &total}); err != nil {
 		t.Fatal(err)
 	}
-	// a new object goes past the drained store (the first by id)
 	insertPacked(t, store, "obj_new", "executor", "d-scratch", "D:/kairo", sha)
 	copies, shed := orders()
 	got := map[string]string{}
 	for _, o := range copies {
 		got[o.ObjectID] = o.StoreID + " from " + o.Source.StoreID
 	}
-	// obj_old's only good copy at a declared root is on a-old: copied onto
-	// one store not drained (the first), read from a-old
 	if len(copies) != 2 || got["obj_new"] != "e-durable from d-scratch" || got["obj_old"] != "e-durable from a-old" {
 		t.Fatalf("copies %v, want obj_new and obj_old (from a-old) onto e-durable", got)
 	}
 	if len(shed) != 1 || shed[0].ObjectID != "obj_both" || shed[0].StoreID != "a-old" {
 		t.Fatalf("shed %+v, want obj_both off a-old (not obj_stale: its other copy was not read lately)", shed)
 	}
-	// obj_old is not shed before its copy elsewhere is verified, nor
-	// obj_stale before its other copy is read back
 	for _, id := range []string{"obj_old", "obj_stale"} {
 		if err := store.ClaimShed(ctx, "durable-exec", id, "a-old"); !errors.Is(err, data.ErrShedRefused) {
 			t.Fatalf("claim of %s: %v", id, err)
@@ -162,7 +147,6 @@ func TestADrainedStoreHandsItsCopiesOverAndEmpties(t *testing.T) {
 		t.Fatalf("shed from a store not drained, without replicas: %+v", shed)
 	}
 
-	// an executor that serves no durable store but a drained one sheds too
 	if err := store.UpsertExecutor(ctx, Executor{ID: "old-exec", NodeID: "node", Kind: "windows", Attributes: json.RawMessage(`{"environment":"windows"}`), Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +167,6 @@ func TestADrainedStoreHandsItsCopiesOverAndEmpties(t *testing.T) {
 		t.Fatalf("orders of an executor serving only a drained store %+v, want obj_e shed off b-old", out)
 	}
 
-	// only a durable store is drained, and not one being moved
 	for _, bad := range []machine.Store{
 		{ID: "d-scratch", Class: machine.StoreVolatile, Node: "node", Root: "D:/kairo", Filesystem: "D:", Drain: true},
 		{ID: "e-durable", Class: machine.StoreDurable, Node: "node", Root: "E:/kairo2", MovedFrom: "E:/kairo", Filesystem: "D:", Drain: true},

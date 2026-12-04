@@ -11,11 +11,6 @@ import (
 	"kairo/internal/store/data"
 )
 
-// A durable store's listing is compared with the records: a copy the records
-// lack there is adopted from its description (the object recorded as
-// described, packed, its source kept; the copy verified); a recorded copy not
-// listed is marked damaged; a listing that would make most of the store
-// missing changes nothing; a copy that is not the object recorded is refused.
 func TestADurableStoresDirectoryIsAdoptedAndChecked(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -72,14 +67,12 @@ func TestADurableStoresDirectoryIsAdoptedAndChecked(t *testing.T) {
 	if o.ID != "obj_lost" || o.State != "packed" || o.SourceState != "kept" || o.Copies != 1 || o.Name == nil || *o.Name != name || o.PackBytes == nil || *o.PackBytes != 120 {
 		t.Fatalf("adopted object %+v", o)
 	}
-	// a copy that is not the object recorded
 	other := described
 	other.ObjectID, other.SourceID, other.PackSHA256 = "obj_a", "obj_a", strings.Repeat("ff", 32)
 	if _, err = store.AdoptCopies(ctx, "durable-exec", "e-durable", "E:/kairo", []data.AdoptedCopy{{Month: "202611", Description: other}}); err == nil {
 		t.Fatal("a copy differing from the recorded object was adopted")
 	}
 
-	// obj_k is gone from the directory: marked damaged
 	listing.Copies = map[string]string{"obj_a": "202611", "obj_lost": "202611"}
 	listing.ListedAt = "2026-11-19T12:00:00.5Z"
 	if _, err = store.testExec(`UPDATE object_copies SET updated_at='2026-11-19T12:00:00Z' WHERE object_id='obj_k'`); err != nil {
@@ -92,8 +85,6 @@ func TestADurableStoresDirectoryIsAdoptedAndChecked(t *testing.T) {
 	if err = store.db.QueryRowContext(ctx, `SELECT check_problem FROM object_copies WHERE object_id='obj_k' AND store_id='e-durable'`).Scan(&problem); err != nil || problem == nil {
 		t.Fatalf("obj_k not marked: %v %v", problem, err)
 	}
-	// an empty directory (a disk not mounted) is not believed: listed after
-	// every copy was recorded
 	listing.Copies = map[string]string{}
 	listing.ListedAt = time.Now().UTC().Add(time.Second).Format(time.RFC3339Nano)
 	if _, err = store.InventoryDurable(ctx, listing); err == nil {

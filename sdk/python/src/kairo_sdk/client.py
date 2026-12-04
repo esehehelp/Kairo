@@ -1,11 +1,3 @@
-"""The operator side of the Kairo API: settings resolution and read helpers.
-
-An operator client (CLI, controller, dashboard) finds the daemon, its token
-and its CA the way the ``kairo`` CLI does (``sdk/conformance/
-operator_resolution.json``). Resolution never touches the network, and a
-missing token is an error only once a request needs one.
-"""
-
 from __future__ import annotations
 
 import http.client
@@ -25,11 +17,11 @@ DEFAULT_API_URL = "https://127.0.0.1:7474"
 
 
 class TransientControllerError(RuntimeError):
-    """A transport failure that an operator loop may safely retry."""
+    pass
 
 
 class ControllerConfigurationError(RuntimeError):
-    """A failure no retry can fix, such as a TLS handshake or verification failure."""
+    pass
 
 
 @dataclass(frozen=True)
@@ -59,11 +51,6 @@ class CoordinationEvent:
 
 @dataclass(frozen=True)
 class OperatorSettings:
-    """Where an operator client sends requests, with which token and CA.
-
-    ``token`` is ``None`` when none was found (a request then fails);
-    ``ca_file`` is ``None`` for the system roots.
-    """
 
     url: str
     token: str | None = field(default=None, repr=False)
@@ -71,7 +58,6 @@ class OperatorSettings:
 
 
 def _user_config_dir() -> Path | None:
-    """Mirror Go's os.UserConfigDir, where the ``kairo`` CLI keeps its files."""
     if os.name == "nt":
         appdata = os.environ.get("APPDATA")
         return Path(appdata) if appdata else None
@@ -80,7 +66,6 @@ def _user_config_dir() -> Path | None:
         return Path(home, "Library", "Application Support") if home else None
     xdg = os.environ.get("XDG_CONFIG_HOME")
     if xdg:
-        # Go rejects a relative XDG_CONFIG_HOME rather than falling back.
         return Path(xdg) if os.path.isabs(xdg) else None
     return Path(home, ".config") if home else None
 
@@ -135,16 +120,6 @@ def resolve_operator_settings(
     token_file: str | Path | None = None,
     ca_file: str | Path | None = None,
 ) -> OperatorSettings:
-    """Resolve the API URL, token and CA the way the ``kairo`` CLI does.
-
-    Arguments win over the environment: the URL from ``KAIRO_API`` (default
-    ``https://127.0.0.1:7474``); the token from ``KAIRO_TOKEN``, else the file
-    ``KAIRO_TOKEN_FILE``, else ``<user config dir>/kairo/token``; the CA from
-    ``KAIRO_CA_FILE``, else ``<user config dir>/kairo/ca.pem``, else the
-    system roots. Worker variables (``KAIRO_API_URL``, ``KAIRO_ATTEMPT_TOKEN``)
-    are never operator settings. A named token or CA file that is missing, or
-    an empty token file, is an error; no token at all is not.
-    """
     url = (api_url or os.environ.get("KAIRO_API") or DEFAULT_API_URL).rstrip("/")
     _http.check_api_url(url)
     resolved_token = _resolve_token(token, token_file)
@@ -154,13 +129,6 @@ def resolve_operator_settings(
 
 
 class KairoClient:
-    """Read access to the operator API with one URL, token and CA.
-
-    Unset arguments resolve through :func:`resolve_operator_settings`.
-    Transport failures raise :class:`TransientControllerError` or, for TLS
-    trust and handshake failures, :class:`ControllerConfigurationError`; HTTP
-    errors raise :class:`~kairo_sdk.errors.KairoAPIError`.
-    """
 
     def __init__(
         self,
@@ -179,11 +147,9 @@ class KairoClient:
         self._opener = _http.build_opener(ca_file=self.ca_file)
 
     def whoami(self) -> dict[str, Any]:
-        """The caller's principal: ``role``, ``name`` and, for nodes/workers, their ids."""
         return self._request("GET", "/api/whoami")
 
     def project(self, name: str) -> dict[str, Any]:
-        """One project's status, as ``GET /api/projects/{name}`` returns it."""
         response = self._request("GET", f"/api/projects/{urllib.parse.quote(name, safe='')}")
         return _object(response, "project")
 
@@ -194,7 +160,6 @@ class KairoClient:
         *,
         limit: int = 100,
     ) -> list[dict[str, Any]]:
-        """Up to ``limit`` executions, optionally of one project and in one state."""
         query = _query(project=project, state=state, limit=_limit(limit))
         return _array(self._request("GET", f"/api/executions?{query}"), "executions")
 
@@ -206,7 +171,6 @@ class KairoClient:
         *,
         limit: int = 100,
     ) -> list[dict[str, Any]]:
-        """Up to ``limit`` attempts, newest first, with the given filters."""
         query = _query(
             project=project, execution_id=execution_id, state=state, limit=_limit(limit)
         )
@@ -219,7 +183,6 @@ class KairoClient:
         *,
         page_size: int = 1000,
     ) -> Iterator[dict[str, Any]]:
-        """Every execution, oldest first, read a page at a time."""
         return self._pages("/api/executions", "executions", page_size, project=project, state=state)
 
     def all_attempts(
@@ -230,7 +193,6 @@ class KairoClient:
         *,
         page_size: int = 1000,
     ) -> Iterator[dict[str, Any]]:
-        """Every attempt, newest first, read a page at a time."""
         return self._pages(
             "/api/attempts",
             "attempts",
@@ -243,7 +205,6 @@ class KairoClient:
     def _pages(
         self, path: str, key: str, page_size: int, **filters: str | None
     ) -> Iterator[dict[str, Any]]:
-        """Follow a list's ``next`` cursor until a page has none."""
         page_size = _limit(page_size)
         after: str | None = None
         while True:
@@ -264,11 +225,6 @@ class KairoClient:
         *,
         page_size: int = 1000,
     ) -> Iterator[CoordinationEvent]:
-        """Iterate coordination events with sequence greater than ``after``.
-
-        Pages until a short page. A page whose highest sequence does not pass
-        the cursor is refused (``RuntimeError``) rather than looped on.
-        """
         page_size = _limit(page_size)
         cursor = int(after)
         while True:
@@ -292,15 +248,6 @@ class KairoClient:
         offset: int = 0,
         limit: int | None = None,
     ) -> tuple[bytes, int, int]:
-        """A slice of an attempt's log as the daemon holds it.
-
-        Returns ``(data, next_offset, size)``: the bytes from ``offset`` (at
-        most ``limit``; the daemon's default is 1 MiB, its maximum 8 MiB), the
-        offset to continue from, and the log's current size. Polling from
-        ``next_offset`` follows a growing log; an offset at or past the end
-        returns no data. An unknown attempt or a log the daemon does not hold
-        raises :class:`~kairo_sdk.errors.KairoAPIError` (HTTP 404).
-        """
         if stream not in ("stdout", "stderr"):
             raise ValueError(f"stream must be 'stdout' or 'stderr', not {stream!r}")
         if int(offset) < 0 or (limit is not None and int(limit) < 0):
@@ -339,7 +286,6 @@ class KairoClient:
         )
 
     def _call[T](self, send: Callable[[str, str], T], path: str) -> T:
-        """Send one request to ``path`` with the token, mapping transport failures."""
         if self._token is None:
             raise ControllerConfigurationError(
                 "no Kairo API token: pass token or token_file, set KAIRO_TOKEN or "

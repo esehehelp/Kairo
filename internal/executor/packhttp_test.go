@@ -12,10 +12,6 @@ import (
 	"kairo/internal/tlsutil"
 )
 
-// A pack server answers in HTTP/1.1 a client whose TLS settings offer
-// HTTP/2 (copied from the daemon client's, whose HTTP/2 support filled them
-// in) but whose transport does not speak it: the agents built before
-// PackHTTPClient fetch so. PackHTTPClient itself offers HTTP/1.1 alone.
 func TestPackServerAndClientSpeakHTTP1(t *testing.T) {
 	dir := t.TempDir()
 	if err := tlsutil.InitCA(dir); err != nil {
@@ -51,7 +47,7 @@ func TestPackServerAndClientSpeakHTTP1(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	daemonTLS.NextProtos = []string{"h2", "http/1.1"} // as the daemon client's HTTP/2 support leaves it
+	daemonTLS.NextProtos = []string{"h2", "http/1.1"}
 	old := &http.Client{Transport: &http.Transport{TLSClientConfig: daemonTLS.Clone()}}
 	for name, client := range map[string]*http.Client{"an agent built before": old, "PackHTTPClient": PackHTTPClient(daemonTLS)} {
 		resp, err := client.Get(url)

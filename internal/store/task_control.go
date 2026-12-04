@@ -1,10 +1,5 @@
 package store
 
-// Task cancel and rerun: the two operator actions on one declared task. Both
-// act only through the RunToCompletion@v1 planner's own records (task state,
-// planned decisions, the next execution ordinal); neither interprets the
-// workflow beyond it.
-
 import (
 	"context"
 	"database/sql"
@@ -17,11 +12,8 @@ import (
 	"kairo/internal/orchestration"
 )
 
-// ErrTaskConflict: the task's state (or one of its executions) does not allow
-// the requested cancel or rerun.
 var ErrTaskConflict = errors.New("task state does not allow this")
 
-// taskConflict is an ErrTaskConflict whose message is only its own text.
 type taskConflict struct{ msg string }
 
 func (e taskConflict) Error() string        { return e.msg }
@@ -35,22 +27,15 @@ type CancelResult struct {
 }
 
 type RerunResult struct {
-	Task      string   `json:"task"`
-	State     string   `json:"state"`
-	Ordinal   int      `json:"ordinal"`
-	Unblocked []string `json:"unblocked"`
-	// FromCheckpoint is the checkpoint a rerun from one goes on from.
+	Task           string           `json:"task"`
+	State          string           `json:"state"`
+	Ordinal        int              `json:"ordinal"`
+	Unblocked      []string         `json:"unblocked"`
 	FromCheckpoint *RerunCheckpoint `json:"from_checkpoint,omitempty"`
-	// SourceSnapshot is the snapshot a rerun in another one runs in.
-	SourceSnapshot string `json:"source_snapshot,omitempty"`
-	// Paused are the closed gates of the task's scopes (a pause, or the
-	// pause --force that stopped it): the rerun waits (scope_gate_closed)
-	// until they are opened (kairo task resume, queue or project resume).
-	Paused []TaskGate `json:"paused,omitempty"`
+	SourceSnapshot string           `json:"source_snapshot,omitempty"`
+	Paused         []TaskGate       `json:"paused,omitempty"`
 }
 
-// RerunCheckpoint is the checkpoint a rerun goes on from: the command
-// acknowledged checkpointed with it, its reference, and the node it is on.
 type RerunCheckpoint struct {
 	CommandID       string `json:"command_id"`
 	ContinuationRef string `json:"continuation_ref"`
@@ -76,8 +61,6 @@ type liveExecution struct {
 	started   bool
 }
 
-// liveTaskExecutionsTx lists the executions of a task's scope that are not
-// terminal, every gang rank included.
 func liveTaskExecutionsTx(ctx context.Context, tx *sql.Tx, task taskRow) ([]liveExecution, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT id,state,started_at IS NOT NULL FROM execution_requests WHERE task_scope_id=$1 AND state!='terminal' ORDER BY submitted_at,id`, task.scopeID)
 	if err != nil {
@@ -96,20 +79,11 @@ func liveTaskExecutionsTx(ctx context.Context, tx *sql.Tx, task taskRow) ([]live
 	return out, rows.Err()
 }
 
-// abandonPlannedDecisionsTx makes sure no decision of the task that was planned
-// but not submitted is ever submitted (submitOrchestrationDecision checks it
-// in the transaction that would submit it).
 func abandonPlannedDecisionsTx(ctx context.Context, tx *sql.Tx, taskScopeID string) error {
 	_, err := tx.ExecContext(ctx, `UPDATE orchestration_decisions SET state='abandoned' WHERE task_scope_id=$1 AND state='planned'`, taskScopeID)
 	return err
 }
 
-// CancelTask ends a task that has not started, or whose executions are all
-// paused or ended: every execution of it that has not started is withdrawn
-// (every gang rank included), no planned execution is submitted any more, and
-// the task becomes 'cancelled', which blocks its dependents like a failure. It
-// refuses while an execution of the task is started and not terminal. A dry
-// run reports what would be withdrawn and changes nothing.
 func (s *Store) CancelTask(ctx context.Context, project, name, actor string, dryRun bool) (CancelResult, error) {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
@@ -143,7 +117,6 @@ func (s *Store) CancelTask(ctx context.Context, project, name, actor string, dry
 		}
 	}
 	if dryRun {
-		// None of them started, so a cancel withdraws every one.
 		for _, e := range live {
 			out.Withdrawn = append(out.Withdrawn, e.id)
 		}
@@ -170,40 +143,15 @@ func (s *Store) CancelTask(ctx context.Context, project, name, actor string, dry
 	return out, tx.Commit()
 }
 
-// RerunTask runs a failed, stopped, cancelled or blocked task's immutable
-// declaration again: the task goes back to pending with a rerun ordinal past
-// every execution planned for it so far, and the planner submits a new
-// execution at that ordinal once its dependencies have succeeded. Every
-// transitive dependent blocked only because a dependency did not succeed goes
-// back to pending too (the planner blocks it again if another dependency is
-// still unsuccessful). A repeated request ID is answered with the first
-// answer and reruns nothing. A succeeded task is rerun only from a
-// checkpoint it published (RerunOptions.FromCheckpoint: a run that ran to
-// its end goes on from its last state, issue #49), and only while no task
-// depending on it has an execution on its way (it would read the
-// continuation's run as the task's latest).
 func (s *Store) RerunTask(ctx context.Context, project, name, actor, requestID string) (RerunResult, error) {
 	return s.RerunTaskWith(ctx, project, name, actor, requestID, RerunOptions{})
 }
 
-// RerunOptions change what a rerun runs.
 type RerunOptions struct {
-	// FromCheckpoint: go on from a checkpoint the task published ("latest",
-	// or the id of the command acknowledged checkpointed with it): the
-	// rerun's execution is a continuation of that checkpoint's reference, on
-	// the node of the attempt that published it (a path there), as after a
-	// checkpointed suspend (issue #18). Not for a gang. With Source, the
-	// program runs in that snapshot and a stream's stages where the
-	// checkpoint's ran (orchestration.go).
 	FromCheckpoint string
-	// Source: run in another snapshot of the task's source than the one it
-	// was declared with: "current", the one the project's latest apply sent
-	// for that source, or a snapshot id (issue #15: code fixed after the task
-	// failed). The execution records the snapshot it runs in.
-	Source string
+	Source         string
 }
 
-// RerunTaskWith is RerunTask with options.
 func (s *Store) RerunTaskWith(ctx context.Context, project, name, actor, requestID string, opts RerunOptions) (RerunResult, error) {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
@@ -230,13 +178,9 @@ func (s *Store) RerunTaskWith(ctx context.Context, project, name, actor, request
 	switch task.state {
 	case "failed", "stopped", "cancelled", "blocked":
 	case "succeeded":
-		// a run that ran to its end goes on from its last checkpoint
-		// (published by checkpoint_now, issue #49); it is not run again
 		if strings.TrimSpace(opts.FromCheckpoint) == "" {
 			return RerunResult{}, taskConflict{fmt.Sprintf("task %s succeeded; it is continued from a checkpoint it published (--from-checkpoint), not run again", name)}
 		}
-		// a task reading its output reads its latest run, which the
-		// continuation is: none may be on its way meanwhile
 		var dependent, execution, state string
 		err = tx.QueryRowContext(ctx, `SELECT t.name,COALESCE(e.id,''),COALESCE(e.state,'') FROM orchestration_task_dependencies d JOIN orchestration_tasks t ON t.task_scope_id=d.task_scope_id
 			LEFT JOIN execution_requests e ON e.task_scope_id=t.task_scope_id AND e.state<>'terminal'
@@ -262,11 +206,6 @@ func (s *Store) RerunTaskWith(ctx context.Context, project, name, actor, request
 	if len(live) > 0 {
 		return RerunResult{}, taskConflict{fmt.Sprintf("execution %s of %s/%s/%s is not terminal (%s); a task is rerun only once all of its executions ended", live[0].id, task.project, task.queue, task.name, live[0].state)}
 	}
-	// A terminal execution may still hold its lease: a lost attempt (its
-	// executor restarted) keeps a stale one whose processes may still run and
-	// write where a rerun would. The rerun waits until every lease is
-	// released (for a stale one: kairo resource reconcile once the processes
-	// are known to be gone).
 	var heldExecution, heldLease, heldState string
 	err = tx.QueryRowContext(ctx, `SELECT e.id,l.id,l.state FROM execution_requests e JOIN leases l ON l.execution_id=e.id
 		WHERE e.task_scope_id=$1 AND l.state!='released' ORDER BY e.submitted_at,e.id,l.id LIMIT 1`, task.scopeID).Scan(&heldExecution, &heldLease, &heldState)
@@ -297,8 +236,6 @@ func (s *Store) RerunTaskWith(ctx context.Context, project, name, actor, request
 		if !template.Checkpointable {
 			return RerunResult{}, taskConflict{fmt.Sprintf("task %s is not a checkpointable single execution; it is not rerun from a checkpoint", name)}
 		}
-		// a gang's checkpoint is a round every member published its part
-		// of, each member going on from its own: not one reference for all
 		if template.Gang != nil {
 			return RerunResult{}, taskConflict{fmt.Sprintf("task %s is a gang: it is not rerun from a checkpoint (a gang goes on from one when it is suspended, or lost a member with continue_after_loss)", name)}
 		}
@@ -323,8 +260,6 @@ func (s *Store) RerunTaskWith(ctx context.Context, project, name, actor, request
 		return RerunResult{}, err
 	}
 	out := RerunResult{Task: name, State: "pending", Ordinal: ordinal, Unblocked: []string{}, FromCheckpoint: checkpoint, SourceSnapshot: snapshot}
-	// a rerun runs only through its scopes' gates: one left closed (by the
-	// pause --force that stopped the task, say) is told, not opened
 	err = eachRow(ctx, tx, `SELECT s.kind,`+gateCloserColumns+` FROM coordination_scopes s JOIN admission_gates g ON g.scope_id=s.id
 		WHERE s.id IN($1,$2,$3) AND g.state='closed' ORDER BY CASE s.kind WHEN 'project' THEN 0 WHEN 'queue' THEN 1 ELSE 2 END`, []any{task.projectID, task.queueScopeID, task.scopeID}, func(rows *sql.Rows) error {
 		gate := TaskGate{State: "closed"}
@@ -350,9 +285,6 @@ func (s *Store) RerunTaskWith(ctx context.Context, project, name, actor, request
 	if err != nil {
 		return RerunResult{}, err
 	}
-	// A dependent is blocked before it runs (it plans an execution only once
-	// every dependency succeeded, and a succeeded task stays so): it only goes
-	// back to pending.
 	type dependent struct{ scopeID, name string }
 	var unblock []dependent
 	for dependents.Next() {
@@ -391,9 +323,6 @@ func (s *Store) RerunTaskWith(ctx context.Context, project, name, actor, request
 	return out, tx.Commit()
 }
 
-// markTaskRerunTx puts a task back to pending with the ordinal its rerun
-// execution gets: past every decision ever planned for it, abandoned ones
-// included, so the decision is new and nothing earlier is read as its outcome.
 func markTaskRerunTx(ctx context.Context, tx *sql.Tx, taskScopeID, requestID, actor string, checkpoint *RerunCheckpoint, snapshot string) (int, error) {
 	var ordinal int
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(execution_ordinal)+1,0) FROM orchestration_decisions WHERE task_scope_id=$1`, taskScopeID).Scan(&ordinal); err != nil {
@@ -421,9 +350,6 @@ func markTaskRerunTx(ctx context.Context, tx *sql.Tx, taskScopeID, requestID, ac
 	return ordinal, nil
 }
 
-// rerunTriggerTx is the trigger of a rerun decision: the request that asked
-// for it and the execution it follows, and for a rerun from a checkpoint
-// that checkpoint, whose reference is returned as the continuation.
 func rerunTriggerTx(ctx context.Context, tx *sql.Tx, taskScopeID string, ordinal int) (map[string]any, *string, error) {
 	var requestID string
 	var predecessor, commandID, ref, snapshot sql.NullString
@@ -449,13 +375,6 @@ type CheckpointResult struct {
 	Commands []string `json:"commands"`
 }
 
-// CheckpointTask asks every running attempt of a task (every gang rank) to
-// publish a checkpoint at its next safe point and carry on: a checkpoint
-// command, which leaves the attempt running and its lease active (AckCommand)
-// and whose checkpoint is not the attempt's continuation. An attempt with a
-// checkpoint already in flight gets no second one; its command is returned.
-// It refuses a task none of whose executions is running, or whose executions
-// are not checkpointable (they implement no safe point).
 func (s *Store) CheckpointTask(ctx context.Context, project, name, actor string) (CheckpointResult, error) {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
@@ -520,9 +439,6 @@ func (s *Store) CheckpointTask(ctx context.Context, project, name, actor string)
 	return out, tx.Commit()
 }
 
-// GetCommand returns one command with the payload of its latest state (a
-// checkpointed checkpoint carries the published checkpoint_ref there as
-// continuation_ref).
 func (s *Store) GetCommand(ctx context.Context, commandID string) (Command, error) {
 	var c Command
 	var payload string
@@ -534,9 +450,6 @@ func (s *Store) GetCommand(ctx context.Context, commandID string) (Command, erro
 	return c, err
 }
 
-// rerunSnapshotTx is the snapshot a rerun of task runs in instead of its own
-// (RerunOptions.Source; "" for its own): the one the project's latest apply
-// sent for the task's source ("current"), or a snapshot of that source by id.
 func rerunSnapshotTx(ctx context.Context, tx *sql.Tx, task taskRow, template orchestration.Execution, source string) (string, error) {
 	if source == "" {
 		return "", nil
@@ -566,8 +479,6 @@ func rerunSnapshotTx(ctx context.Context, tx *sql.Tx, task taskRow, template orc
 	return source, nil
 }
 
-// rerunNodeTx is the node a task's rerun at ordinal is to be planned onto
-// ("" for none: a rerun asked for by hand).
 func rerunNodeTx(ctx context.Context, tx *sql.Tx, taskScopeID string, ordinal int) (string, error) {
 	var node sql.NullString
 	err := tx.QueryRowContext(ctx, `SELECT node_id FROM orchestration_task_reruns WHERE task_scope_id=$1 AND execution_ordinal=$2`, taskScopeID, ordinal).Scan(&node)

@@ -11,7 +11,6 @@ import (
 	"kairo/internal/orchestration"
 )
 
-// addGangGPU puts a second GPU, gpu-b2, on node-b and observes it free.
 func addGangGPU(t *testing.T, store *Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -26,8 +25,6 @@ func addGangGPU(t *testing.T, store *Store) {
 	}
 }
 
-// gangResourceProject declares the "gangs/ddp" task of gangProject with extra
-// TOML appended to rank 1's override.
 func gangResourceProject(t *testing.T, store *Store, taskExtra, rank1Extra string) {
 	t.Helper()
 	parsed := projectSpec(t, `schema_version = 1
@@ -65,7 +62,6 @@ executor = { labels = { environment = "linux" } }
 	}
 }
 
-// rankRequests lists "type:kind=quantity" for each rank's resource requests.
 func rankRequests(t *testing.T, store *Store) map[int][]string {
 	t.Helper()
 	rows, err := store.db.Query(`SELECT gm.rank,r.request_type,r.kind,r.quantity FROM gang_members gm JOIN resource_requests r ON r.execution_id=gm.execution_id ORDER BY gm.rank,r.request_type,r.kind`)
@@ -112,7 +108,6 @@ func TestGangWithoutRankExclusiveAsksEveryNodeForTheSameGPUs(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupGangInventory(t, store)
 	addGangGPU(t, store)
-	// count = 2 for every rank: node-a has one GPU, so the gang is never placed
 	parsed := projectSpec(t, strings.Replace(`schema_version = 1
 [project]
 name = "gangs"
@@ -177,7 +172,6 @@ func TestGangRankResourcesAreValidatedAndLeaveOldDigestsAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// unset rank resources stay out of the digested JSON, so existing gangs keep their digests
 	if body, _ := json.Marshal(base.Gang); strings.Contains(string(body), "exclusive") || strings.Contains(string(body), "capacity") {
 		t.Fatalf("unset rank resources appear in the gang JSON: %s", body)
 	}

@@ -1,5 +1,3 @@
-//go:build linux
-
 package executor
 
 import (
@@ -9,8 +7,6 @@ import (
 	"time"
 )
 
-// The init waits for a default route when the container has a network
-// (its DHCP comes after the start), and not at all when it has none.
 func TestWaitForNetwork(t *testing.T) {
 	dir := t.TempDir()
 	netDir := filepath.Join(dir, "net")

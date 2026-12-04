@@ -1,5 +1,3 @@
-//go:build windows
-
 package executor
 
 import (
@@ -12,9 +10,6 @@ import (
 	"kairo/internal/store"
 )
 
-// A copy renamed on exFAT (KAIRO_TEST_EXFAT_DIR, a directory on an exFAT
-// volume) is verified at once: there a rename changes the file's id, so the
-// final names are read back again rather than refused as written over.
 func TestACopyRenamedOnExFATIsVerified(t *testing.T) {
 	base := os.Getenv("KAIRO_TEST_EXFAT_DIR")
 	if base == "" {

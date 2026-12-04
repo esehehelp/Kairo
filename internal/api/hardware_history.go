@@ -11,21 +11,8 @@ import (
 	"kairo/internal/store"
 )
 
-// Hardware history (store/hardware_history.go):
-//
-//	GET /api/hardware/samples?since=&until=&step=&key=
-//	GET /api/hardware/leases?since=&until=&key=
-//
-// since and until are RFC 3339 times (default: the last 24 hours, since at
-// most store.HistoryRetention ago); step is a duration ("60s", "5m") or
-// seconds (default and least: what keeps a series within maxPoints buckets,
-// and never under the history's 30 s); key, repeatable, limits the answer to those series
-// (a GPU's UUID, a resource id, host/<host>/cpu).
-
-// maxPoints is the most buckets a series of /api/hardware/samples holds.
 const maxPoints = 2000
 
-// historyWindow reads since, until and key of a hardware history request.
 func historyWindow(r *http.Request, now time.Time) (since, until time.Time, keys []string, err error) {
 	q := r.URL.Query()
 	until = now
@@ -54,7 +41,6 @@ func historyWindow(r *http.Request, now time.Time) (since, until time.Time, keys
 	return since.Truncate(time.Second), until.Truncate(time.Second), keys, nil
 }
 
-// historyStep is the bucket width of a samples request over [since, until).
 func historyStep(r *http.Request, since, until time.Time) (time.Duration, error) {
 	least := max(store.HistoryInterval, until.Sub(since)/maxPoints)
 	step := least
@@ -69,7 +55,6 @@ func historyStep(r *http.Request, since, until time.Time) (time.Duration, error)
 		}
 		step = max(d, least)
 	}
-	// whole seconds, rounded up
 	return (step + time.Second - 1).Truncate(time.Second), nil
 }
 

@@ -11,7 +11,6 @@ import (
 	"kairo/internal/store/data"
 )
 
-// storeOf is the store id of a node's stores, as an agent is told them.
 func storeOf(t *testing.T, store *Store, id string) machine.Store {
 	t.Helper()
 	stores, err := store.NodeStores(context.Background(), "node")
@@ -27,7 +26,6 @@ func storeOf(t *testing.T, store *Store, id string) machine.Store {
 	return machine.Store{}
 }
 
-// recordedRoot is the root (and path) a row of table is recorded at.
 func recordedRoot(t *testing.T, store *Store, query string) (root, path string) {
 	t.Helper()
 	if err := store.db.QueryRowContext(context.Background(), query).Scan(&root, &path); err != nil {
@@ -36,12 +34,6 @@ func recordedRoot(t *testing.T, store *Store, query string) (root, path string) 
 	return root, path
 }
 
-// A store declared again at another root with moved_from naming where it is
-// is being moved: it must name where the store is and change nothing else,
-// and its root cannot change again meanwhile. Its node is told what still
-// uses it there; its records stay at the old root until its executor says it
-// moved it, then follow it there, in its paths' own spelling; the
-// declaration applied again changes nothing.
 func TestAStoreIsMovedAndItsRecordsFollow(t *testing.T) {
 	store := importFixture(t)
 	ctx := context.Background()
@@ -79,7 +71,6 @@ func TestAStoreIsMovedAndItsRecordsFollow(t *testing.T) {
 	if s := storeOf(t, store, "e-durable"); s.Root != "E:/_kairo-durable" || s.MovedFrom != "E:/kairo" || s.MoveWait != "" {
 		t.Fatalf("being moved: %+v", s)
 	}
-	// what still uses it where it is holds the move
 	if _, err := store.testExec(`INSERT INTO object_copies(object_id,store_id,executor_id,root,month,state,created_at,updated_at)
 		VALUES('obj_2','e-durable','win-exec','E:/kairo','202611','copying','2026-11-06T01:02:03Z','2026-11-06T01:02:03Z')`); err != nil {
 		t.Fatal(err)
@@ -90,7 +81,6 @@ func TestAStoreIsMovedAndItsRecordsFollow(t *testing.T) {
 	if _, err := store.testExec(`DELETE FROM object_copies WHERE object_id='obj_2'`); err != nil {
 		t.Fatal(err)
 	}
-	// its root cannot change again meanwhile; the same declaration is no change
 	third := durable
 	third.Root = "E:/third"
 	if _, err := store.ApplyMachines(ctx, storesSpec(scratch, third), false); !errors.Is(err, ErrMachineConflict) || !strings.Contains(err.Error(), "is being moved from E:/kairo to E:/_kairo-durable") {
@@ -109,14 +99,12 @@ func TestAStoreIsMovedAndItsRecordsFollow(t *testing.T) {
 		}
 	}
 
-	// not moved yet: the records stay
 	if err = store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: "e-durable", ExecutorID: "win-exec", Root: "E:/_kairo-durable", Problem: "being moved"}); err != nil {
 		t.Fatal(err)
 	}
 	if root, _ := recordedRoot(t, store, `SELECT root,path FROM object_copies WHERE object_id='obj_1'`); root != "E:/kairo" {
 		t.Fatalf("a copy followed a store not moved yet: %s", root)
 	}
-	// moved: they follow
 	if err = store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: "e-durable", ExecutorID: "win-exec", Root: "E:/_kairo-durable", Usable: true, MovedFrom: "E:/kairo"}); err != nil {
 		t.Fatal(err)
 	}
@@ -134,8 +122,6 @@ func TestAStoreIsMovedAndItsRecordsFollow(t *testing.T) {
 		t.Fatalf("store_moved events %d %v", events, err)
 	}
 
-	// A volatile store: an execution naming it, reserved before the move, is
-	// not launched and waits (store_moving) until it has moved.
 	spec := schedulerExecutionSpec("on-d")
 	spec.Scope.Project = "imp"
 	spec.ExecutorSelector = json.RawMessage(`{"labels":{"environment":"windows"}}`)

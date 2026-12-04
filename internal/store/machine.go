@@ -14,21 +14,14 @@ import (
 	"kairo/internal/store/dbtx"
 )
 
-// ErrMachineConflict: a machine declaration would move or drop a GPU that a
-// live lease holds, or change a store under a scratch being deleted.
 var ErrMachineConflict = dbtx.ErrMachineConflict
 
-// MachineChange is one GPU whose declared nodes change (a shared GPU's are
-// comma-separated, sorted): From is empty for a newly declared GPU, To for one
-// no longer declared.
 type MachineChange struct {
 	UUID string `json:"uuid"`
 	From string `json:"from,omitempty"`
 	To   string `json:"to,omitempty"`
 }
 
-// HostChange is one host whose declaration changes (normalized): From is
-// nil for a new host, To for one no longer declared.
 type HostChange struct {
 	Host string        `json:"host"`
 	From *machine.Host `json:"from,omitempty"`
@@ -36,26 +29,16 @@ type HostChange struct {
 }
 
 type MachineApplyResult struct {
-	Changes   []MachineChange `json:"changes"`
-	Unchanged int             `json:"unchanged"`
-	// HostChanges and UnchangedHosts are the same for [[hosts]].
-	HostChanges    []HostChange `json:"host_changes"`
-	UnchangedHosts int          `json:"unchanged_hosts"`
-	// StoreChanges and UnchangedStores are the same for [[stores]].
+	Changes         []MachineChange    `json:"changes"`
+	Unchanged       int                `json:"unchanged"`
+	HostChanges     []HostChange       `json:"host_changes"`
+	UnchangedHosts  int                `json:"unchanged_hosts"`
 	StoreChanges    []data.StoreChange `json:"store_changes"`
 	UnchangedStores int                `json:"unchanged_stores"`
-	// ClearedSettings are the device settings removed because their device is
-	// no longer controllable (no longer on a host, control = false, or its
-	// host has no controller).
-	ClearedSettings []DeviceSetting `json:"cleared_settings"`
-	DryRun          bool            `json:"dry_run"`
+	ClearedSettings []DeviceSetting    `json:"cleared_settings"`
+	DryRun          bool               `json:"dry_run"`
 }
 
-// DeclaredGPU is one node's declaration of a GPU (a shared GPU has one a node)
-// and what that node reports of it. State is "observed" (registered on its
-// node, fresh observation), "stale" (registered on its node, no fresh
-// observation), "pending" (still registered on a node it is no longer declared
-// for, until its node's provider reports it) or "unseen" (never reported).
 type DeclaredGPU struct {
 	UUID       string  `json:"uuid"`
 	NodeID     string  `json:"node_id"`
@@ -64,8 +47,6 @@ type DeclaredGPU struct {
 	DeclaredAt string  `json:"declared_at"`
 }
 
-// UndeclaredGPU is a GPU a provider reports but may not register: it is
-// declared for other nodes (DeclaredNodeID, comma-separated) or for none.
 type UndeclaredGPU struct {
 	UUID            string  `json:"uuid"`
 	NodeID          string  `json:"node_id"`
@@ -76,24 +57,13 @@ type UndeclaredGPU struct {
 }
 
 type Machines struct {
-	GPUs       []DeclaredGPU   `json:"gpus"`
-	Undeclared []UndeclaredGPU `json:"undeclared"`
-	// Hosts are the declared hosts (normalized), Devices their devices'
-	// effective policies.
-	Hosts   []machine.Host         `json:"hosts"`
-	Devices []machine.DevicePolicy `json:"devices"`
-	// Stores are the declared stores.
-	Stores []machine.Store `json:"stores"`
+	GPUs       []DeclaredGPU          `json:"gpus"`
+	Undeclared []UndeclaredGPU        `json:"undeclared"`
+	Hosts      []machine.Host         `json:"hosts"`
+	Devices    []machine.DevicePolicy `json:"devices"`
+	Stores     []machine.Store        `json:"stores"`
 }
 
-// ApplyMachines replaces the machine declaration with spec. It refuses to move
-// or drop a GPU held by a live lease on a node it would no longer be declared
-// for. A GPU that moves stays registered on its old node, unschedulable, until
-// the new node's provider reports it; the old node's open claims on it are
-// cleared, as they describe the old host. A shared GPU (declared for several
-// nodes) gets a row on each of them as their providers report it. Hosts are
-// replaced as a whole; the settings of devices no longer controllable are
-// removed, so their controller returns them to defaults.
 func (s *Store) ApplyMachines(ctx context.Context, spec machine.Spec, dryRun bool) (MachineApplyResult, error) {
 	if err := spec.Validate(); err != nil {
 		return MachineApplyResult{}, err
@@ -150,7 +120,6 @@ func (s *Store) ApplyMachines(ctx context.Context, spec machine.Spec, dryRun boo
 	sort.Slice(result.Changes, func(i, j int) bool { return result.Changes[i].UUID < result.Changes[j].UUID })
 	var leased []string
 	for _, change := range result.Changes {
-		// a live lease on the GPU's row of a node it would no longer be declared for
 		var holders int
 		if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM resource_instances r JOIN lease_items li ON li.resource_id=r.id JOIN leases l ON l.id=li.lease_id
 			WHERE r.kind='gpu' AND r.stable_identity=$1 AND strpos(','||$2||',',','||r.node_id||',')=0 AND l.state IN('reserved','prepared','active','releasing','stale','revocation_requested')`, change.UUID, change.To).Scan(&holders); err != nil {
@@ -218,7 +187,6 @@ func (s *Store) ApplyMachines(ctx context.Context, spec machine.Spec, dryRun boo
 	return result, tx.Commit()
 }
 
-// ListMachines is the machine declaration with what the providers report.
 func (s *Store) ListMachines(ctx context.Context) (Machines, error) {
 	out := Machines{GPUs: []DeclaredGPU{}, Undeclared: []UndeclaredGPU{}}
 	spec, err := declaredSpec(ctx, s.db)
@@ -230,7 +198,6 @@ func (s *Store) ListMachines(ctx context.Context) (Machines, error) {
 	if out.Stores, err = data.DeclaredStores(ctx, s.db); err != nil {
 		return out, err
 	}
-	// each declaration's row: the one on its node, else one still on a node the GPU is no longer declared for
 	rows, err := s.db.QueryContext(ctx, `SELECT d.uuid,d.node_id,d.declared_at,r.id,r.node_id,
 		(SELECT valid_until FROM resource_observations o WHERE o.resource_id=r.id ORDER BY id DESC LIMIT 1)
 		FROM machine_gpus d LEFT JOIN resource_instances r ON r.id=COALESCE(
@@ -284,13 +251,6 @@ func (s *Store) ListMachines(ctx context.Context) (Machines, error) {
 	return out, rows.Err()
 }
 
-// registerGPUTx decides whether a provider of node nodeID may register the
-// GPU it reports, and under which resource id. A GPU declared for another
-// node, or for none, is not registered (false). The GPU's row on this node is
-// kept (the provider's own id, or the alias a shared GPU got here). Without
-// one: the provider's id where no node has it, an alias (`<id>@<node>`) where
-// another node it is still declared for has it (a shared GPU), else that row is
-// taken over (the GPU moved), unless a live lease holds it.
 func registerGPUTx(ctx context.Context, tx *sql.Tx, resource ResourceInstance, nodeID, t string) (string, bool, error) {
 	var declared int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM machine_gpus WHERE uuid=$1 AND node_id=$2`, resource.StableIdentity, nodeID).Scan(&declared); err != nil {
@@ -315,14 +275,13 @@ func registerGPUTx(ctx context.Context, tx *sql.Tx, resource ResourceInstance, n
 		}
 		return appendCoordinationEventTx(ctx, tx, "gpu_ownership_transferred", nil, "resource", id, nil, map[string]string{"uuid": resource.StableIdentity, "from_node": fromNode, "to_node": resource.NodeID, "provider_id": resource.ProviderID})
 	}
-	// this node's row of the GPU (the provider's own id first)
 	var ownID, ownProvider string
 	err := tx.QueryRowContext(ctx, `SELECT id,provider_id FROM resource_instances WHERE kind='gpu' AND stable_identity=$1 AND node_id=$2 ORDER BY id<>$3 LIMIT 1`, resource.StableIdentity, nodeID, resource.ID).Scan(&ownID, &ownProvider)
 	if err == nil {
 		if ownProvider == resource.ProviderID {
 			return ownID, true, nil
 		}
-		return ownID, true, takeOver(ownID, nodeID) // (another provider of this node registered it)
+		return ownID, true, takeOver(ownID, nodeID)
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return "", false, err
@@ -345,8 +304,6 @@ func registerGPUTx(ctx context.Context, tx *sql.Tx, resource ResourceInstance, n
 	return resource.ID, true, takeOver(resource.ID, fromNode)
 }
 
-// recordUndeclaredGPUsTx makes undeclared_gpus hold exactly the GPUs this
-// provider's poll reported but may not register.
 func recordUndeclaredGPUsTx(ctx context.Context, tx *sql.Tx, providerID, nodeID string, uuids []string, t string) error {
 	keep := map[string]bool{}
 	for _, uuid := range uuids {
@@ -382,13 +339,8 @@ func recordUndeclaredGPUsTx(ctx context.Context, tx *sql.Tx, providerID, nodeID 
 	return nil
 }
 
-// declaredGPUFilter limits a query over resource_instances ri to GPUs
-// declared for the node they are registered on.
 const declaredGPUFilter = `EXISTS(SELECT 1 FROM machine_gpus d WHERE d.uuid=ri.stable_identity AND d.node_id=ri.node_id)`
 
-// sameDevice is the SQL set of resource ids that are the device the resource id
-// expression x names: every node's row of a shared GPU (its stable identity),
-// else x alone. A lease or a claim on any of them is one on that device.
 func sameDevice(x string) string {
 	return `(SELECT sib.id FROM resource_instances sib JOIN resource_instances self ON self.id=` + x + ` AND self.kind='gpu' WHERE sib.kind='gpu' AND sib.stable_identity=self.stable_identity UNION SELECT ` + x + `)`
 }

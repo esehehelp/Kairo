@@ -11,11 +11,6 @@ import (
 	"kairo/internal/store/data"
 )
 
-// landingFixture is two nodes running the project moves' work: node (its
-// executor, GPU-0, the volatile store a-scratch at D:/kairo) and node2
-// (exec2, the volatile store b-scratch at /srv/kairo-store; no GPU until
-// addNode2GPU), each agent with a pack server. moves has one task, train,
-// on a GPU, checkpointable.
 func landingFixture(t *testing.T) *Store {
 	t.Helper()
 	store := openCoordinationStore(t)
@@ -61,8 +56,6 @@ count = 1
 	return store
 }
 
-// applyLandingMachines declares the fixture's stores, and GPU-1 on node2
-// with node2GPU.
 func applyLandingMachines(t *testing.T, store *Store, node2GPU bool) {
 	t.Helper()
 	spec := storesSpec(
@@ -79,7 +72,6 @@ func applyLandingMachines(t *testing.T, store *Store, node2GPU bool) {
 	}
 }
 
-// addNode2GPU gives node2 GPU-1, free and observed now.
 func addNode2GPU(t *testing.T, store *Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -103,8 +95,6 @@ func observeGPU(t *testing.T, store *Store, resourceID string) {
 	}
 }
 
-// reserveOn reserves on executorID the execution the pass places there and
-// authorizes its launch (nil when the pass places nothing there).
 func reserveOn(t *testing.T, store *Store, executorID string) *Launch {
 	t.Helper()
 	ctx := context.Background()
@@ -125,7 +115,6 @@ func reserveOn(t *testing.T, store *Store, executorID string) *Launch {
 	return launch
 }
 
-// suspendWith runs launch, has it suspend publishing ref, and quiesces it.
 func suspendWith(t *testing.T, store *Store, launch *Launch, ref string) {
 	t.Helper()
 	ctx := context.Background()
@@ -186,12 +175,6 @@ func runOutputRow(t *testing.T, store *Store, runID, storeID string) (state stri
 	return state, attempt
 }
 
-// A continuation whose run's node is taken (by work no estimate says the end
-// of) and that fits now on another node is sent there: its run's output
-// directory is packed where it is, brought by the other node's agent from
-// that agent's pack server and put in place as the run's directory there;
-// the continuation runs there with it, and the directory it left is
-// removed with the pack.
 func TestAContinuationMovesWithItsRunsOutputToWhereItEndsSooner(t *testing.T) {
 	store := landingFixture(t)
 	ctx := context.Background()
@@ -205,7 +188,6 @@ func TestAContinuationMovesWithItsRunsOutputToWhereItEndsSooner(t *testing.T) {
 		t.Fatal(err)
 	}
 	suspendWith(t, store, first, "/kairo/output/ckpt/step-100")
-	// other work takes node's GPU before the continuation is planned
 	hog := schedulerExecutionSpec("hog")
 	hog.Scope = ScopePath{Project: "hogs", Queue: "q", Task: "hog"}
 	hogExecution, _, err := store.SubmitExecution(ctx, hog)
@@ -237,7 +219,6 @@ func TestAContinuationMovesWithItsRunsOutputToWhereItEndsSooner(t *testing.T) {
 	if err := store.db.QueryRow(`SELECT estimate_json FROM output_landings WHERE execution_id=$1`, continuation).Scan(&estimate); err != nil || !strings.Contains(estimate, `"to":"node2"`) {
 		t.Fatalf("estimate %s %v", estimate, err)
 	}
-	// the planner does not order it twice
 	if got := reserveOn(t, store, "exec2"); got != nil {
 		t.Fatal("launched while its directory is packed")
 	}
@@ -246,7 +227,6 @@ func TestAContinuationMovesWithItsRunsOutputToWhereItEndsSooner(t *testing.T) {
 		t.Fatalf("%d moves %v", moves, err)
 	}
 
-	// packed where it is, whole
 	orders, err := store.PacksToMake(ctx, "executor")
 	if err != nil {
 		t.Fatal(err)
@@ -268,7 +248,6 @@ func TestAContinuationMovesWithItsRunsOutputToWhereItEndsSooner(t *testing.T) {
 	if copies, err := store.CopiesToMake(ctx, "executor"); err != nil || len(copies) != 0 {
 		t.Fatalf("a move copied to a durable store: %+v %v", copies, err)
 	}
-	// brought by node2's agent from node's
 	fetches, err := store.FetchesToMake(ctx, "exec2")
 	if err != nil || len(fetches) != 1 {
 		t.Fatalf("fetches %+v %v", fetches, err)
@@ -299,7 +278,6 @@ func TestAContinuationMovesWithItsRunsOutputToWhereItEndsSooner(t *testing.T) {
 		t.Fatalf("landing %s", state)
 	}
 
-	// it runs on node2, on the store its directory is on
 	if got := reserveOn(t, store, "executor"); got != nil {
 		t.Fatalf("placed on node: %s", got.Execution.ID)
 	}
@@ -316,7 +294,6 @@ func TestAContinuationMovesWithItsRunsOutputToWhereItEndsSooner(t *testing.T) {
 		t.Fatalf("its attempt not noted on the directory: %v", attempt)
 	}
 
-	// the pack, and the directory it left, removed
 	if err = store.ReconcileProjectTasks(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -344,7 +321,6 @@ func TestAContinuationMovesWithItsRunsOutputToWhereItEndsSooner(t *testing.T) {
 	}
 }
 
-// A continuation whose run's node is free runs there: nothing is moved.
 func TestAContinuationStaysWhereItsRunsOutputIsWhenItFits(t *testing.T) {
 	store := landingFixture(t)
 	ctx := context.Background()
@@ -372,9 +348,6 @@ func TestAContinuationStaysWhereItsRunsOutputIsWhenItFits(t *testing.T) {
 	}
 }
 
-// A rerun from a checkpoint is a run of its own: it starts with the output
-// of the run that published the checkpoint, brought (from its pack, on the
-// same node here) as its own output directory before it launches.
 func TestARerunFromACheckpointStartsWithTheOutputHoldingIt(t *testing.T) {
 	store := landingFixture(t)
 	ctx := context.Background()
@@ -404,7 +377,6 @@ func TestARerunFromACheckpointStartsWithTheOutputHoldingIt(t *testing.T) {
 	if err = store.ReconcileProjectTasks(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// the failed run's output is packed
 	orders, err := store.PacksToMake(ctx, "executor")
 	if err != nil {
 		t.Fatal(err)
@@ -422,7 +394,6 @@ func TestARerunFromACheckpointStartsWithTheOutputHoldingIt(t *testing.T) {
 		PackBytes: 10, ContentBytes: 20, Files: 2, PackSHA256: strings.Repeat("ab", 32), ManifestSHA256: strings.Repeat("cd", 32)}); err != nil {
 		t.Fatal(err)
 	}
-	// the task paused (as pause --force leaves it): the rerun says it waits
 	scope := taskScopeID(t, store, "moves", "training", "train")
 	if _, err = store.PauseScope(ctx, scope, "tester", "pause-before-rerun"); err != nil {
 		t.Fatal(err)
@@ -441,8 +412,6 @@ func TestARerunFromACheckpointStartsWithTheOutputHoldingIt(t *testing.T) {
 	if err = store.db.QueryRow(`SELECT id FROM execution_requests WHERE state='waiting' AND input_continuation_ref='/kairo/output/ckpt/step-7'`).Scan(&rerun); err != nil {
 		t.Fatal(err)
 	}
-	// task show: the checkpoint the first attempt published, and the rerun's
-	// start from it
 	detail, err := store.GetTaskDetail(ctx, "moves", "train")
 	if err != nil {
 		t.Fatal(err)
@@ -485,11 +454,6 @@ func TestARerunFromACheckpointStartsWithTheOutputHoldingIt(t *testing.T) {
 	}
 }
 
-// Of the nodes a continuation could run on, it moves to the one it is
-// expected to end on soonest, only when that is enough sooner than where its
-// run's directory is: by moveMinGain, and a tenth of the time it would take
-// there; a node whose end is not known is never chosen, and where the
-// directory is not known any node known will do.
 func TestBestMoveNeedsAGain(t *testing.T) {
 	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 	node := func(name string, after time.Duration, known bool) nodeEstimate {
@@ -513,18 +477,14 @@ func TestBestMoveNeedsAGain(t *testing.T) {
 			t.Errorf("%s: %q %v, want %q", c.name, got, ok, c.want)
 		}
 	}
-	// twice as fast: half the time left, once the directory is there
 	if got := expectedEnd(now, now, 2*time.Minute, 4*time.Hour, 2); !got.Equal(now.Add(2*time.Minute + 2*time.Hour)) {
 		t.Fatalf("end %s", got)
 	}
-	// starting later than the directory arrives
 	if got := expectedEnd(now, now.Add(time.Hour), 2*time.Minute, time.Hour, 0); !got.Equal(now.Add(2 * time.Hour)) {
 		t.Fatalf("end %s", got)
 	}
 }
 
-// The path between two nodes is the lesser of what was measured either
-// way; one never measured is taken as 1 GbE.
 func TestTransferTimeUsesTheMeasuredPath(t *testing.T) {
 	m := &planModel{perf: &nodePerf{links: map[[2]string]float64{linkKey("b", "a"): 50e6}}}
 	if got := m.transferTime(1e9, "a", "b"); got != time.Duration((1e9/50e6*1.25+30)*float64(time.Second)) {

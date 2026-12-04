@@ -10,9 +10,6 @@ import (
 	"testing"
 )
 
-// The marker is created, never opened: a file put where it goes (here a hard
-// link to a file outside) is not written through, and the scratch is not
-// made.
 func TestMarkerIsNeverWrittenThroughWhatIsAlreadyThere(t *testing.T) {
 	outside := filepath.Join(t.TempDir(), "outside")
 	if err := os.WriteFile(outside, []byte("keep"), 0o644); err != nil {
@@ -35,8 +32,6 @@ func TestMarkerIsNeverWrittenThroughWhatIsAlreadyThere(t *testing.T) {
 	}
 }
 
-// A hard link in a scratch to a read-only file outside is unlinked: the file
-// outside keeps its content and its mode (nothing made writable).
 func TestRemoveScratchLeavesAHardLinkedFileAsItWas(t *testing.T) {
 	ctx := context.Background()
 	outside := filepath.Join(t.TempDir(), "outside")
@@ -71,9 +66,6 @@ func TestRemoveScratchLeavesAHardLinkedFileAsItWas(t *testing.T) {
 	}
 }
 
-// A path is opened one directory at a time from its volume's root: the
-// directory reached is the one at the path, a missing one is made only when
-// asked, and a relative path is refused.
 func TestOpenDirPathWalksFromTheVolume(t *testing.T) {
 	base := t.TempDir()
 	want := filepath.Join(base, "a", "b")
@@ -100,9 +92,6 @@ func TestOpenDirPathWalksFromTheVolume(t *testing.T) {
 	}
 }
 
-// A scratch directory its task made unwritable is deleted all the same, as
-// are its unwritable subdirectories (Linux: on Windows a mode is only the
-// read-only attribute, which a deletion ignores).
 func TestRemoveScratchThatItsTaskLockedUp(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("no directory modes here")
@@ -131,8 +120,6 @@ func TestRemoveScratchThatItsTaskLockedUp(t *testing.T) {
 	}
 }
 
-// List tells a directory whose marker cannot be read now (not known to be
-// Kairo's, nor to be gone) from one that is not Kairo's.
 func TestListTellsUnreadFromNotKairos(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Getuid() == 0 {
 		t.Skip("a mode does not stop reading here")
@@ -153,8 +140,6 @@ func TestListTellsUnreadFromNotKairos(t *testing.T) {
 	}
 }
 
-// A root with a link on its path (here a symbolic link as one of its
-// directories) is not made, used, listed or deleted in.
 func TestARootWithALinkOnItsPathIsRefused(t *testing.T) {
 	ctx := context.Background()
 	fs := localStoreFS{}
@@ -185,9 +170,6 @@ func TestARootWithALinkOnItsPathIsRefused(t *testing.T) {
 	checkKept(t, files)
 }
 
-// A root Kairo cannot write in (its disk failing or gone: here a directory
-// where the probe file goes) is not used; one it can is, the probe left
-// nowhere.
 func TestARootThatCannotBeWrittenIsNotUsed(t *testing.T) {
 	ctx := context.Background()
 	fs := localStoreFS{}
@@ -199,7 +181,6 @@ func TestARootThatCannotBeWrittenIsNotUsed(t *testing.T) {
 	if left, _ := filepath.Glob(filepath.Join(root, probeName+"*")); len(left) != 0 {
 		t.Fatalf("probe left: %v", left)
 	}
-	// a file of that name is someone's: never opened, nor removed
 	if err := os.WriteFile(filepath.Join(root, probeName), []byte("mine"), 0o644); err != nil {
 		t.Fatal(err)
 	}

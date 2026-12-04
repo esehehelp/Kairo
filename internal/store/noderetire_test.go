@@ -7,9 +7,6 @@ import (
 	"time"
 )
 
-// A node gone for good is retired: fenced, its stale leases released with
-// nothing to observe, its executors and itself disabled; not while an
-// executor of it still polls.
 func TestARetiredNodesLeasesAreReleased(t *testing.T) {
 	store, _, launch := startCooperativeExecution(t, "retire")
 	ctx := context.Background()
@@ -22,7 +19,6 @@ func TestARetiredNodesLeasesAreReleased(t *testing.T) {
 	if _, err := store.testExec(`UPDATE executors SET last_seen_at=$1 WHERE id='executor'`, time.Now().UTC().Add(-10*time.Minute).Format(time.RFC3339Nano)); err != nil {
 		t.Fatal(err)
 	}
-	// A failure after fencing and releasing leases must roll everything back.
 	if _, err := store.testExec(`ALTER TABLE coordination_events ADD CONSTRAINT refuse_retire CHECK (event_type<>'node_retired')`); err != nil {
 		t.Fatal(err)
 	}

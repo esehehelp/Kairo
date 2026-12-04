@@ -12,12 +12,7 @@ import (
 	"kairo/internal/store"
 )
 
-// Sysfs changes a Linux host's CPUs through /sys/devices/system/cpu:
-// intel_pstate's max_perf_pct when the driver offers it (default 100), else
-// cpufreq's scaling_max_freq of every CPU (default its cpuinfo_max_freq).
-// Every default can be read from the hardware, so it keeps no state.
 type Sysfs struct {
-	// Root is /sys/devices/system/cpu (a directory of the same layout in tests).
 	Root string
 }
 
@@ -30,7 +25,6 @@ func (s *Sysfs) root() string {
 
 func (s *Sysfs) pstate() string { return filepath.Join(s.root(), "intel_pstate", "max_perf_pct") }
 
-// policies are the cpufreq directories of the online CPUs.
 func (s *Sysfs) policies() ([]string, error) {
 	dirs, err := filepath.Glob(filepath.Join(s.root(), "cpu[0-9]*", "cpufreq"))
 	if err != nil {
@@ -85,7 +79,6 @@ func (s *Sysfs) Capabilities(_ context.Context, _ string) (store.DeviceCapabilit
 		}
 		highest = max(highest, high)
 	}
-	// sysfs counts kHz
 	lowest, highest = (lowest+999)/1000, highest/1000
 	return store.DeviceCapabilities{Settings: []string{store.SettingMaxFreq}, MaxFreqMinMHz: &lowest, MaxFreqMaxMHz: &highest}, nil
 }

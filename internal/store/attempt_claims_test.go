@@ -7,17 +7,13 @@ import (
 	"time"
 )
 
-// processClaim is a provider's external_process claim on resourceID of the
-// process identity, with the lineage the provider found.
 func processClaim(resourceID, identity, attemptID string, ancestors ...string) ExternalClaim {
 	return ExternalClaim{ID: "claim-" + resourceID + "-process-" + identity, ResourceID: resourceID, ClaimKind: "external_process", ProcessIdentity: &identity, AttemptID: attemptID, Ancestors: ancestors}
 }
 
-// processPoll is a provider poll that reports GPU uuid as resourceID, fresh,
-// with claims.
 func processPoll(t *testing.T, store *Store, providerID, nodeID, resourceID, uuid string, claims ...ExternalClaim) {
 	t.Helper()
-	time.Sleep(2 * time.Millisecond) // (newer than the last coordination transition)
+	time.Sleep(2 * time.Millisecond)
 	stamp := time.Now().UTC()
 	total, free := int64(24<<30), int64(20<<30)
 	resources := []ResourceInstance{{ID: resourceID, NodeID: nodeID, ProviderID: providerID, Kind: "gpu", StableIdentity: uuid, Binding: json.RawMessage(`{}`)}}
@@ -80,10 +76,10 @@ func TestClaimFirstObservedAtTracksTheCurrentEpisode(t *testing.T) {
 func TestTheLeaseHoldersProcessTreeIsNotAClaim(t *testing.T) {
 	store, _, launch := startCooperativeExecution(t, "process-tree")
 	processPoll(t, store, "gpu-provider", "node", "gpu-0", "GPU-0",
-		processClaim("gpu-0", "launcher:100", ""),                           // the registered launcher itself
-		processClaim("gpu-0", "maya:101", "", "launcher:100"),               // its child
-		processClaim("gpu-0", "render:102", "", "maya:101", "launcher:100"), // a grandchild
-		processClaim("gpu-0", "daemon:103", launch.Attempt.ID, "init:1"),    // reparented, carrying the attempt's id
+		processClaim("gpu-0", "launcher:100", ""),
+		processClaim("gpu-0", "maya:101", "", "launcher:100"),
+		processClaim("gpu-0", "render:102", "", "maya:101", "launcher:100"),
+		processClaim("gpu-0", "daemon:103", launch.Attempt.ID, "init:1"),
 		processClaim("gpu-0", "foreign:104", ""),
 		processClaim("gpu-0", "foreign:105", "", "shell:9"),
 	)
@@ -91,12 +87,10 @@ func TestTheLeaseHoldersProcessTreeIsNotAClaim(t *testing.T) {
 	if len(got) != 2 || got["foreign:104"] != "gpu-0" || got["foreign:105"] != "gpu-0" {
 		t.Fatalf("claims: %+v", got)
 	}
-	// a claim recorded before attribution is cleared once the poll attributes it
 	processPoll(t, store, "gpu-provider", "node", "gpu-0", "GPU-0", processClaim("gpu-0", "maya:101", "", "launcher:100"))
 	if got = claimIdentities(t, store); len(got) != 0 {
 		t.Fatalf("claims: %+v", got)
 	}
-	// a quiescing attempt still owns its tree
 	if _, err := store.testExec(`UPDATE attempts SET state='quiescing' WHERE id=$1`, launch.Attempt.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +111,6 @@ func TestAProcessOfAnotherAttemptStaysAClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	processPoll(t, store, "gpu-provider", "node", "gpu-1", "GPU-1")
-	// two attempts, one GPU each; the launcher of the one holding gpu-id is gpu-id:launcher
 	launches := map[string]*Launch{}
 	for _, request := range []string{"first", "second"} {
 		if _, _, err := store.SubmitExecution(ctx, schedulerExecutionSpec(request)); err != nil {
@@ -144,7 +137,6 @@ func TestAProcessOfAnotherAttemptStaysAClaim(t *testing.T) {
 	if launches["gpu-0"] == nil || other == nil {
 		t.Fatalf("leases: %+v", launches)
 	}
-	// the other attempt's processes, by ancestry and by attempt id, on gpu-0 and on its own gpu-1
 	for _, gpu := range []string{"gpu-0", "gpu-1"} {
 		processPoll(t, store, "gpu-provider", "node", gpu, "GPU-"+gpu[len("gpu-"):],
 			processClaim(gpu, "child:10", "", "gpu-1:launcher"),
@@ -171,7 +163,6 @@ func TestADescendantOutlivingItsAttemptKeepsTheLease(t *testing.T) {
 	if err := store.RecordTerminal(ctx, launch.Attempt.ID, launch.Lease.ID, epoch, 0, ""); err != nil {
 		t.Fatal(err)
 	}
-	// the launcher is gone, its descendants are not: they are claims again
 	processPoll(t, store, "gpu-provider", "node", "gpu-0", "GPU-0", descendants()...)
 	if got := claimIdentities(t, store); len(got) != 2 {
 		t.Fatalf("claims after the attempt exited: %+v", got)
@@ -193,7 +184,6 @@ func TestTheLeaseHoldersProcessSeenOnAnotherNodesRowIsNotAClaim(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSharedGPU(t, store)
 	launch := startShared(t, store, "on-a", "a")
-	// b's provider sees a's processes on its row of the device
 	processPoll(t, store, "b-gpu", "b", "gpu-GPU-S", "GPU-S",
 		processClaim("gpu-GPU-S", "a:4321:start:1", ""),
 		processClaim("gpu-GPU-S", "child:4322", "", "a:4321:start:1"),
@@ -206,8 +196,6 @@ func TestTheLeaseHoldersProcessSeenOnAnotherNodesRowIsNotAClaim(t *testing.T) {
 	}
 }
 
-// A provider naming its claim with the id of another node's claim neither
-// renews that claim nor brings it back once cleared.
 func TestAClaimIdOfAnotherResourceIsNotTakenOver(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -224,7 +212,7 @@ func TestAClaimIdOfAnotherResourceIsNotTakenOver(t *testing.T) {
 		return ExternalClaim{ID: "clm-shared", ResourceID: resourceID, ClaimKind: "external_process", ProcessIdentity: &identity}
 	}
 	processPoll(t, store, "gpu-provider", "node", "gpu-0", "GPU-0", claim("gpu-0"))
-	processPoll(t, store, "gpu-provider", "node", "gpu-0", "GPU-0") // gone: cleared
+	processPoll(t, store, "gpu-provider", "node", "gpu-0", "GPU-0")
 	processPoll(t, store, "gpu-provider-2", "node2", "gpu-9", "GPU-9", claim("gpu-9"))
 	for _, c := range openClaims(t, store) {
 		if c.ID == "clm-shared" {

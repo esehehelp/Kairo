@@ -7,26 +7,20 @@ import (
 	"sync"
 )
 
-// fileAt reads an identified file at random through its fetcher: each
-// chunk checked as it is read, a few kept (a columnar reader goes back to
-// its index and between columns).
 type fileAt struct {
 	ctx   context.Context
 	fetch *Fetcher
 	f     File
 
 	mu     sync.Mutex
-	body   io.ReadCloser // positioned at chunk next
+	body   io.ReadCloser
 	next   int
 	cached map[int][]byte
-	order  []int // the cached chunks, oldest first
+	order  []int
 }
 
-// fileAtChunks is how many chunks a fileAt keeps.
 const fileAtChunks = 8
 
-// openAt opens f for reading at random: it is resolved (where to read it,
-// its identity) once; a file read at random has its identity first.
 func (x *Fetcher) openAt(ctx context.Context, f File) (*fileAt, error) {
 	via := x
 	if x.Resolve != nil {
@@ -48,7 +42,6 @@ func (x *Fetcher) openAt(ctx context.Context, f File) (*fileAt, error) {
 	return &fileAt{ctx: ctx, fetch: via, f: f, cached: map[int][]byte{}}, nil
 }
 
-// Size is the file's size.
 func (a *fileAt) Size() int64 { return a.f.Size }
 
 func (a *fileAt) ReadAt(p []byte, off int64) (int, error) {
@@ -73,7 +66,6 @@ func (a *fileAt) ReadAt(p []byte, off int64) (int, error) {
 	return n, nil
 }
 
-// chunk is chunk i's checked bytes.
 func (a *fileAt) chunk(i int) ([]byte, error) {
 	if data, ok := a.cached[i]; ok {
 		return data, nil

@@ -91,8 +91,6 @@ func tokenAction(action string, args []string) error {
 	}
 }
 
-// parseInterleaved parses flags given before, between or after positional
-// arguments (the flag package stops at the first positional one).
 func parseInterleaved(fs *flag.FlagSet, args []string) ([]string, error) {
 	var positional []string
 	for {
@@ -103,7 +101,6 @@ func parseInterleaved(fs *flag.FlagSet, args []string) ([]string, error) {
 		if len(rest) == 0 {
 			return positional, nil
 		}
-		// After "--" everything is positional.
 		if len(args) > len(rest) && args[len(args)-len(rest)-1] == "--" {
 			return append(positional, rest...), nil
 		}
@@ -112,8 +109,6 @@ func parseInterleaved(fs *flag.FlagSet, args []string) ([]string, error) {
 	}
 }
 
-// openTokenStore opens the daemon's database, named by its configuration
-// or directly.
 func openTokenStore(configPath, databaseURL string) (*store.Store, error) {
 	if (configPath == "") == (databaseURL == "") {
 		return nil, errors.New("need exactly one of --config or --database-url")
@@ -127,8 +122,6 @@ func openTokenStore(configPath, databaseURL string) (*store.Store, error) {
 			return nil, err
 		}
 	}
-	// Never create a schema here: a token in a database the daemon does not
-	// use would never authenticate.
 	st, err := store.OpenExisting(databaseURL)
 	if errors.Is(err, store.ErrNoSchema) {
 		return nil, fmt.Errorf("no Kairo database at %s (run `kairo serve` once to create it): %w", config.RedactDatabase(databaseURL), err)
@@ -148,7 +141,6 @@ func tokenCreate(ctx context.Context, st *store.Store, name, role, node, target 
 		return nil
 	}
 	if err := writeSecretFile(target, plaintext+"\n", force); err != nil {
-		// The plaintext is lost: do not leave a token nobody holds.
 		if revokeErr := st.RevokeAPIToken(ctx, token.ID); revokeErr != nil {
 			return fmt.Errorf("%w (and revoking token %s failed: %v)", err, token.ID, revokeErr)
 		}
@@ -159,8 +151,6 @@ func tokenCreate(ctx context.Context, st *store.Store, name, role, node, target 
 	return nil
 }
 
-// writeSecretFile writes a secret readable by its owner only (0600 in a 0700
-// directory it creates), refusing to replace a file unless force is set.
 func writeSecretFile(path, content string, force bool) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
@@ -187,7 +177,6 @@ func writeSecretFile(path, content string, force bool) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	// 0600 means nothing on Windows: replace the inherited DACL.
 	return secfile.Restrict(path)
 }
 

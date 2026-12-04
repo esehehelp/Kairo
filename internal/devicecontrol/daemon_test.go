@@ -14,9 +14,6 @@ import (
 	"kairo/internal/store"
 )
 
-// A controller against a real daemon: it registers its node, finds the
-// device it controls, reports what it supports, carries out the operator's
-// setting and returns the device to its defaults when it stops.
 func TestControllerAgainstTheDaemon(t *testing.T) {
 	ctx := context.Background()
 	st, err := store.Open(pgtest.DSN(t))
@@ -40,7 +37,7 @@ func TestControllerAgainstTheDaemon(t *testing.T) {
 		Actuators: map[string]Actuator{"cpu": cpus},
 		Logger:    quiet,
 	}
-	c.Step(ctx) // registers the node: the declaration may name it now
+	c.Step(ctx)
 	spec := machine.Spec{Hosts: []machine.Host{{ID: "h", Nodes: []string{"work"}, Controller: "ctl"}}}
 	if _, err = st.ApplyMachines(ctx, spec, false); err != nil {
 		t.Fatal(err)
@@ -49,7 +46,6 @@ func TestControllerAgainstTheDaemon(t *testing.T) {
 	if got := cpus.take(); !slices.Equal(got, []string{"cpu defaults"}) {
 		t.Fatalf("start: %v", got)
 	}
-	// the fake reports power_limit_w; a CPU setting must then be refused
 	if _, err = st.SetDeviceSetting(ctx, "h", "cpu", store.DeviceOwner{Kind: store.OwnerManual}, store.DeviceSettings{MaxFreqMHz: new(3000)}, "alice"); err == nil {
 		t.Fatal("a setting the device does not support was accepted")
 	}

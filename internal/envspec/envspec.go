@@ -1,5 +1,3 @@
-// Package envspec validates the environment variables an execution declares
-// (ProjectSpec [tasks.execution.env], execution TOML [env], the API's "env").
 package envspec
 
 import (
@@ -10,10 +8,6 @@ import (
 	"strings"
 )
 
-// Validate checks env. Names must be non-empty, without '=' or NUL and
-// without surrounding spaces; values must not contain NUL. KAIRO_* belongs
-// to Kairo, and so does CUDA_VISIBLE_DEVICES when the execution holds
-// GPUs (it is set from the lease); a CPU-only execution may set it, say to -1.
 func Validate(env map[string]string, exclusiveGPU bool) error {
 	for _, name := range Names(env) {
 		switch {
@@ -32,7 +26,6 @@ func Validate(env map[string]string, exclusiveGPU bool) error {
 	return nil
 }
 
-// Normalize validates env and returns it, or nil when it is empty.
 func Normalize(env map[string]string, exclusiveGPU bool) (map[string]string, error) {
 	if len(env) == 0 {
 		return nil, nil
@@ -43,18 +36,14 @@ func Normalize(env map[string]string, exclusiveGPU bool) (map[string]string, err
 	return env, nil
 }
 
-// Reserved reports whether a variable belongs to Kairo whatever the execution
-// declares: KAIRO_*, in any case.
 func Reserved(name string) bool {
 	return strings.HasPrefix(strings.ToUpper(name), "KAIRO_")
 }
 
-// Names returns the names of env in sorted order.
 func Names(env map[string]string) []string {
 	return slices.Sorted(maps.Keys(env))
 }
 
-// Merge returns base with over's values on top; nil when both are empty.
 func Merge(base, over map[string]string) map[string]string {
 	if len(base) == 0 && len(over) == 0 {
 		return nil

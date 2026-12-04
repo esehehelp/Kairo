@@ -7,7 +7,6 @@ import (
 	"time"
 )
 
-// Containers run on Linux only (container_linux.go).
 func runContainerHelpers([]string) {}
 
 const (

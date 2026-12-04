@@ -16,8 +16,6 @@ REF = os.path.join("ckpt", "step_00000012.pt")
 
 
 def _worker(rank: int, init_file: str, root: str) -> None:
-    # Every rank of an attempt runs in its one container: each gets the
-    # reference Kairo handed the attempt, and nothing is copied.
     os.chdir(root)
     os.environ["KAIRO_CONTINUATION_REF"] = REF
     dist.init_process_group("gloo", init_method=f"file://{init_file}", rank=rank, world_size=2)

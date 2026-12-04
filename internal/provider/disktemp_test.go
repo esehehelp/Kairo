@@ -5,12 +5,9 @@ import (
 	"testing"
 )
 
-// An NVMe health log gives the composite temperature (kelvin) and the
-// counters; identify data gives the model and the disk's own thresholds;
-// the hottest disk's temperature is the filesystem's.
 func TestNVMeHealthIsRead(t *testing.T) {
 	log := make([]byte, 512)
-	binary.LittleEndian.PutUint16(log[1:], 273+71) // 71 C (kelvin, as integers)
+	binary.LittleEndian.PutUint16(log[1:], 273+71)
 	log[0] = 0x2
 	binary.LittleEndian.PutUint64(log[144:], 21)
 	binary.LittleEndian.PutUint64(log[160:], 3)

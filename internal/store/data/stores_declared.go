@@ -14,15 +14,12 @@ import (
 	"kairo/internal/store/dbtx"
 )
 
-// StoreChange is one store whose declaration changes: From is nil for a new
-// store, To for one no longer declared.
 type StoreChange struct {
 	Store string         `json:"store"`
 	From  *machine.Store `json:"from,omitempty"`
 	To    *machine.Store `json:"to,omitempty"`
 }
 
-// DeclaredStores are the stored store declarations, by id.
 func DeclaredStores(ctx context.Context, q dbtx.Queryer) ([]machine.Store, error) {
 	rows, err := q.QueryContext(ctx, `SELECT declaration_json FROM machine_stores ORDER BY id`)
 	if err != nil {
@@ -44,9 +41,6 @@ func DeclaredStores(ctx context.Context, q dbtx.Queryer) ([]machine.Store, error
 	return out, rows.Err()
 }
 
-// NodeStores are the stores declared on a node (a node agent asks for its
-// own when it starts, and again now and then); one being moved says what its
-// move still waits for (MoveWait, storeMoveWait).
 func (s *Store) NodeStores(ctx context.Context, nodeID string) ([]machine.Store, error) {
 	all, err := DeclaredStores(ctx, s.db)
 	if err != nil {
@@ -70,9 +64,6 @@ func (s *Store) NodeStores(ctx context.Context, nodeID string) ([]machine.Store,
 	return out, nil
 }
 
-// CheckStoresTx checks what the declaration alone cannot: a store's executor
-// is one of its node's, and its filesystem is exactly the identity of a disk
-// resource registered on its node (the one its admission accounting uses).
 func CheckStoresTx(ctx context.Context, tx *sql.Tx, stores []machine.Store) error {
 	current, err := DeclaredStores(ctx, tx)
 	if err != nil {
@@ -134,7 +125,6 @@ func CheckStoresTx(ctx context.Context, tx *sql.Tx, stores []machine.Store) erro
 	return nil
 }
 
-// StoreChangesTx compares spec's stores with the stored ones.
 func StoreChangesTx(ctx context.Context, tx *sql.Tx, spec machine.Spec) ([]StoreChange, int, error) {
 	current, err := DeclaredStores(ctx, tx)
 	if err != nil {
@@ -175,10 +165,6 @@ func sameStore(a, b machine.Store) bool {
 	return bytes.Equal(x, y)
 }
 
-// CheckScratchBeingDeletedTx refuses stores (the whole new declaration)
-// under which a scratch an executor has claimed for deletion would no longer
-// be its volatile store's scratch directory: it is being deleted under the
-// declaration as it is, which stays until the executor has settled it.
 func CheckScratchBeingDeletedTx(ctx context.Context, tx *sql.Tx, stores []machine.Store) error {
 	next := make([]machine.Store, 0, len(stores))
 	for _, store := range stores {
@@ -199,8 +185,6 @@ func CheckScratchBeingDeletedTx(ctx context.Context, tx *sql.Tx, stores []machin
 	if err != nil {
 		return err
 	}
-	// So are the sources of data objects being deleted (deletions.go) or
-	// evicted (evictions.go),
 	err = dbtx.EachRow(ctx, tx, `SELECT d.id,d.kind,d.source_id,d.store_id,d.executor_id,d.root,d.source_path,x.node_id FROM data_objects d JOIN executors x ON x.id=d.executor_id
 		WHERE d.source_state IN('deleting','evicting') ORDER BY d.id`, nil, func(rows *sql.Rows) error {
 		var objectID, kind, sourceID, storeID, executorID, root, path, nodeID string
@@ -215,7 +199,6 @@ func CheckScratchBeingDeletedTx(ctx context.Context, tx *sql.Tx, stores []machin
 	if err != nil {
 		return err
 	}
-	// and objects brought to a store being evicted from it.
 	err = dbtx.EachRow(ctx, tx, `SELECT p.object_id,p.store_id,p.executor_id,p.root,p.path,x.node_id FROM object_placements p JOIN executors x ON x.id=p.executor_id
 		WHERE p.state='evicting' ORDER BY p.object_id,p.store_id`, nil, func(rows *sql.Rows) error {
 		var objectID, storeID, executorID, root, path, nodeID string
@@ -239,8 +222,6 @@ func CheckScratchBeingDeletedTx(ctx context.Context, tx *sql.Tx, stores []machin
 	return nil
 }
 
-// ApplyStoresTx writes the store changes. A store no longer declared keeps
-// its scratch records (and its data): nothing is deleted with a declaration.
 func ApplyStoresTx(ctx context.Context, tx *sql.Tx, changes []StoreChange, t string) error {
 	for _, change := range changes {
 		if change.To == nil {

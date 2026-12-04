@@ -16,10 +16,10 @@ import (
 
 type testDaemon struct {
 	store  *store.Store
-	dsn    string // the database
+	dsn    string
 	server *httptest.Server
 	admin  string
-	logs   string // the daemon's log directory
+	logs   string
 }
 
 func newTestDaemon(t *testing.T, observeOnly bool) *testDaemon {
@@ -51,13 +51,11 @@ func (d *testDaemon) token(t *testing.T, name, role, node string) string {
 	return token
 }
 
-// workerToken authorizes one attempt and returns its token.
 func (d *testDaemon) workerToken(t *testing.T) string {
 	t.Helper()
 	return d.workerLaunch(t).WorkerToken
 }
 
-// workerLaunch authorizes and activates one attempt on executor "executor".
 func (d *testDaemon) workerLaunch(t *testing.T) *store.Launch {
 	t.Helper()
 	ctx := context.Background()
@@ -118,8 +116,6 @@ func (d *testDaemon) call(t *testing.T, method, path, token string, body any) (i
 	return response.StatusCode, payload
 }
 
-// Every route requires a token except /health, and each token role reaches
-// exactly the routes of its role (an admin token also those of read).
 func TestEveryRouteEnforcesItsRole(t *testing.T) {
 	d := newTestDaemon(t, false)
 	tokens := map[string]string{
@@ -227,13 +223,10 @@ func TestExecutionSubmissionIsIdempotentAndCreatesScopes(t *testing.T) {
 	if status != http.StatusOK || !bytes.Contains(payload, []byte(`"kind":"task"`)) {
 		t.Fatalf("scope lookup returned %d: %s", status, payload)
 	}
-	// The request format carries no schema_version any more.
 	body["schema_version"] = 2
 	if status, payload = d.call(t, http.MethodPost, "/api/executions", d.admin, body); status != http.StatusBadRequest {
 		t.Fatalf("schema_version accepted: %d %s", status, payload)
 	}
-	// Every executor runs containers: an execution without an image has
-	// nowhere to run.
 	bare := submitBody("bare")
 	delete(bare, "image")
 	if status, payload = d.call(t, http.MethodPost, "/api/executions", d.admin, bare); status != http.StatusBadRequest || !bytes.Contains(payload, []byte("image")) {
@@ -241,7 +234,6 @@ func TestExecutionSubmissionIsIdempotentAndCreatesScopes(t *testing.T) {
 	}
 }
 
-// A task without an image has nowhere to run: its declaration is refused.
 func TestATaskWithoutAnImageIsRefusedAtApply(t *testing.T) {
 	d := newTestDaemon(t, false)
 	body := projectBody("uv", "run", "train")
@@ -316,7 +308,6 @@ func TestScopeFiltersRequireCompletePath(t *testing.T) {
 	}
 }
 
-// The worker API acts for the attempt its token was issued to.
 func TestWorkerRoutesUseTheAttemptToken(t *testing.T) {
 	d := newTestDaemon(t, false)
 	token := d.workerToken(t)
@@ -395,7 +386,6 @@ func TestForcedScopePause(t *testing.T) {
 	}
 }
 
-// testImage is the image the tests' executions run in.
 const testImage = "docker.io/library/python@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b"
 
 func projectBody(argv ...any) map[string]any {

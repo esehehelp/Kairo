@@ -11,8 +11,6 @@ import (
 	"kairo/internal/tlsutil"
 )
 
-// The operator client follows the cross-language contract in sdk/conformance.
-
 func TestLoopbackConformance(t *testing.T) {
 	var fixture struct {
 		Cases []struct {
@@ -44,16 +42,12 @@ func TestTokenTransportConformance(t *testing.T) {
 		if got != c.Allowed {
 			t.Errorf("token to %q allowed = %v, want %v", c.URL, got, c.Allowed)
 		}
-		// newAPIClient with a token refuses exactly the URLs a token may not
-		// travel to.
 		if _, err = newAPIClient(c.URL); (err == nil) != c.Allowed {
 			t.Errorf("newAPIClient(%q) with a token: %v, want allowed=%v", c.URL, err, c.Allowed)
 		}
 	}
 }
 
-// operatorEnv is every variable operator_resolution.json may set; a case
-// starts with all of them unset.
 var operatorEnv = []string{"KAIRO_API", "KAIRO_TOKEN", "KAIRO_TOKEN_FILE", "KAIRO_CA_FILE", "KAIRO_API_URL", "KAIRO_ATTEMPT_TOKEN"}
 
 func TestOperatorResolutionConformance(t *testing.T) {

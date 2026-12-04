@@ -5,10 +5,6 @@ import (
 	"math/bits"
 )
 
-// histogram is a log-linear histogram of nanosecond latencies: values below
-// 128 are exact; above, each power of two is split into 128 buckets, so a
-// reported percentile is within 0.4% of a recorded value. kairo-bench-gpu
-// implements the same buckets and quantile rule, so their percentiles agree.
 type histogram struct {
 	counts   [histogramBuckets]uint64
 	count    uint64
@@ -18,11 +14,10 @@ type histogram struct {
 
 const (
 	histogramSubBits = 7
-	histogramSub     = 1 << histogramSubBits // 128
+	histogramSub     = 1 << histogramSubBits
 	histogramBuckets = histogramSub + (64-histogramSubBits)*histogramSub
 )
 
-// bucketOf is the bucket holding v.
 func bucketOf(v uint64) int {
 	if v < histogramSub {
 		return int(v)
@@ -33,7 +28,6 @@ func bucketOf(v uint64) int {
 	return histogramSub + shift*histogramSub + sub
 }
 
-// bucketRange is the first value of bucket i and its width.
 func bucketRange(i int) (low, width uint64) {
 	if i < histogramSub {
 		return uint64(i), 1
@@ -55,7 +49,6 @@ func (h *histogram) record(v uint64) {
 	h.sum += float64(v)
 }
 
-// merge adds o's values to h.
 func (h *histogram) merge(o *histogram) {
 	if o.count == 0 {
 		return
@@ -73,8 +66,6 @@ func (h *histogram) merge(o *histogram) {
 
 func (h *histogram) reset() { *h = histogram{} }
 
-// quantile is the nearest-rank q-quantile: the middle of the bucket holding
-// the ceil(q*count)-th smallest value, clamped to the recorded min and max.
 func (h *histogram) quantile(q float64) uint64 {
 	if h.count == 0 {
 		return 0
@@ -91,7 +82,6 @@ func (h *histogram) quantile(q float64) uint64 {
 	return h.max
 }
 
-// latencySummary is the latency of the requests of an interval or a run.
 type latencySummary struct {
 	Count  uint64 `json:"count"`
 	MinNS  uint64 `json:"min_ns"`
@@ -102,7 +92,6 @@ type latencySummary struct {
 	MaxNS  uint64 `json:"max_ns"`
 }
 
-// summary is nil for an empty histogram.
 func (h *histogram) summary() *latencySummary {
 	if h.count == 0 {
 		return nil

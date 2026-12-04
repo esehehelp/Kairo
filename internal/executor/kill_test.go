@@ -9,7 +9,6 @@ import (
 	"kairo/internal/processidentity"
 )
 
-// A node quarantine must stop the launcher and what it spawned (uv -> python).
 func TestKillProcessTreeStopsDescendants(t *testing.T) {
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
@@ -25,7 +24,7 @@ func TestKillProcessTreeStopsDescendants(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(500 * time.Millisecond) // let the child start
+	time.Sleep(500 * time.Millisecond)
 	children := childPIDs(t, cmd.Process.Pid)
 	if len(children) == 0 {
 		t.Fatal("test process has no child")

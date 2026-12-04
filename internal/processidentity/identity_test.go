@@ -8,8 +8,6 @@ import (
 	"kairo/internal/conformance"
 )
 
-// The identity strings are compared byte for byte with what workers send, so
-// they follow sdk/conformance/identity.json exactly, on every OS.
 func TestIdentityConformance(t *testing.T) {
 	var fixture struct {
 		Linux []struct {
@@ -83,8 +81,6 @@ func TestLinuxProcessFromStatReadsParentAndExit(t *testing.T) {
 	}
 }
 
-// fakeProcesses reads processes from a table, as /proc or the Windows process
-// list would show them.
 func fakeProcesses(table map[int]process) func(int) (process, error) {
 	return func(pid int) (process, error) {
 		p, ok := table[pid]
@@ -131,11 +127,9 @@ func TestLineageFollowsLivingParents(t *testing.T) {
 func TestLineageFailsClosed(t *testing.T) {
 	table := map[int]process{10: {identity: "launcher", start: 100}, 20: {identity: "maya", parent: 10, start: 200}}
 	environ := func(int) ([]byte, error) { return []byte("KAIRO_ATTEMPT_ID=att_1"), nil }
-	// pid 20 is no longer the process the claim names
 	if got := lineage(20, "maya-before", fakeProcesses(table), environ); !reflect.DeepEqual(got, Lineage{}) {
 		t.Fatalf("lineage of a replaced process: %+v", got)
 	}
-	// pid 20 was replaced while its environment was read: the environment may be the newcomer's
 	reads := 0
 	replacing := func(pid int) (process, error) {
 		if reads++; pid == 20 && reads > 1 {
@@ -146,7 +140,6 @@ func TestLineageFailsClosed(t *testing.T) {
 	if got := lineage(20, "maya", replacing, environ); got.AttemptID != "" {
 		t.Fatalf("attempt id read across a pid reuse: %+v", got)
 	}
-	// an exited process, and an environment that cannot be read
 	exited := map[int]process{20: {identity: "maya", parent: 10, start: 200, exited: true}}
 	if got := lineage(20, "maya", fakeProcesses(exited), environ); !reflect.DeepEqual(got, Lineage{}) {
 		t.Fatalf("lineage of an exited process: %+v", got)
@@ -155,7 +148,6 @@ func TestLineageFailsClosed(t *testing.T) {
 	if got := lineage(20, "maya", fakeProcesses(table), unreadable); got.AttemptID != "" || !reflect.DeepEqual(got.Ancestors, []string{"launcher"}) {
 		t.Fatalf("lineage with an unreadable environment: %+v", got)
 	}
-	// a parent chain that loops ends
 	loop := map[int]process{5: {identity: "self-parent", parent: 5, start: 1}}
 	if got := lineage(5, "self-parent", fakeProcesses(loop), nil); len(got.Ancestors) != maxAncestors {
 		t.Fatalf("looping chain: %d ancestors", len(got.Ancestors))

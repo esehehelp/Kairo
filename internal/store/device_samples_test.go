@@ -12,8 +12,6 @@ import (
 
 func watts(w float64) *float64 { return &w }
 
-// deviceSample has providerID report GPU uuid (by its own resource id,
-// gpu-<uuid>) at at, valid for ttl, drawing power (nil: not reported).
 func deviceSample(t *testing.T, store *Store, providerID, nodeID, uuid string, at time.Time, ttl time.Duration, power *float64) {
 	t.Helper()
 	id := "gpu-" + uuid
@@ -39,8 +37,6 @@ func attemptEnergy(t *testing.T, store *Store, attemptID string) (AttemptEnergy,
 	return e, true
 }
 
-// setAttemptTimes sets when an attempt started and, unless zero, exited and
-// its lease was released (the samples of these tests are back-dated).
 func setAttemptTimes(t *testing.T, store *Store, launch *Launch, started, ended time.Time) {
 	t.Helper()
 	if _, err := store.testExec(`UPDATE attempts SET started_at=$1 WHERE id=$2`, started.Format(time.RFC3339Nano), launch.Attempt.ID); err != nil {
@@ -64,8 +60,6 @@ func wantEnergy(t *testing.T, store *Store, attemptID string, joules, seconds fl
 	}
 }
 
-// The trapezoid of consecutive samples, cut where the attempt starts and
-// ends inside an interval: power is taken as linear between two samples.
 func TestAttemptEnergyIntegratesItsGPUWhileItRuns(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -83,15 +77,14 @@ func TestAttemptEnergyIntegratesItsGPUWhileItRuns(t *testing.T) {
 	if _, ok := attemptEnergy(t, store, launch.Attempt.ID); ok {
 		t.Fatal("energy before any interval")
 	}
-	sample(5, 200)  // [2.5, 5]: 150 W to 200 W over 2.5 s = 437.5 J
-	sample(10, 200) // 1000 J
+	sample(5, 200)
+	sample(10, 200)
 	wantEnergy(t, store, launch.Attempt.ID, 1437.5, 7.5, false)
 	finishLaunch(t, store, launch, 0)
 	setAttemptTimes(t, store, launch, at(2.5), at(12))
-	sample(15, 100) // [10, 12]: 200 W to 160 W = 360 J
-	sample(20, 100) // after the attempt
+	sample(15, 100)
+	sample(20, 100)
 	wantEnergy(t, store, launch.Attempt.ID, 1797.5, 9.5, false)
-	// The resource's latest reading is the last sample, with its properties.
 	usage, err := store.ListResourceUsage(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -101,9 +94,6 @@ func TestAttemptEnergyIntegratesItsGPUWhileItRuns(t *testing.T) {
 	}
 }
 
-// An interval the samples do not vouch for is not integrated and makes the
-// attempt partial: a gap longer than a sample's validity, a sample without
-// power, a run that began before the device's first sample.
 func TestAttemptEnergyIsPartialAcrossWhatIsNotSampled(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -117,27 +107,23 @@ func TestAttemptEnergyIsPartialAcrossWhatIsNotSampled(t *testing.T) {
 	sample := func(seconds float64, power *float64) {
 		deviceSample(t, store, "gpu-provider", "node", "GPU-0", at(seconds), 15*time.Second, power)
 	}
-	sample(0, watts(100)) // the run before it is not known
+	sample(0, watts(100))
 	wantEnergy(t, store, launch.Attempt.ID, 0, 0, true)
 	sample(5, watts(100))
 	wantEnergy(t, store, launch.Attempt.ID, 500, 5, true)
-	sample(25, watts(100)) // 5 s + 15 s validity < 25 s: a gap
-	sample(30, nil)        // no power
-	sample(35, watts(100)) // nor from the sample without it
+	sample(25, watts(100))
+	sample(30, nil)
+	sample(35, watts(100))
 	sample(40, watts(300))
 	wantEnergy(t, store, launch.Attempt.ID, 500+1000, 10, true)
-	// A lease that went stale ends what is known of the run.
 	if _, err := store.testExec(`UPDATE leases SET state='stale',stale_at=$1 WHERE id=$2`, at(42).Format(time.RFC3339Nano), launch.Lease.ID); err != nil {
 		t.Fatal(err)
 	}
-	sample(45, watts(300)) // [40, 42] at 300 W
+	sample(45, watts(300))
 	sample(50, watts(300))
 	wantEnergy(t, store, launch.Attempt.ID, 2100, 12, true)
 }
 
-// A shared GPU is one device observed by the provider of every node it is
-// declared for: their samples are one series, counted once whichever
-// provider reports, in whatever order.
 func TestSharedGPUEnergyIsCountedOnce(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSharedGPU(t, store)
@@ -207,8 +193,6 @@ func TestPruneDeviceSamplesKeepsEachDevicesLatest(t *testing.T) {
 	}
 }
 
-// Sample times are fixed-width, so they order as text even where RFC 3339
-// with trimmed fractions would not ("...:05Z" sorts after "...:05.5Z").
 func TestSampleStampsOrderAsText(t *testing.T) {
 	base := time.Date(2026, 10, 27, 10, 0, 5, 0, time.UTC)
 	whole, half := sampleStamp(base), sampleStamp(base.Add(500*time.Millisecond))
@@ -220,7 +204,6 @@ func TestSampleStampsOrderAsText(t *testing.T) {
 	}
 }
 
-// task show reads the energy of each attempt with the attempt.
 func TestTaskDetailShowsAttemptEnergy(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)

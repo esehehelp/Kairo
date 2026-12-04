@@ -12,7 +12,6 @@ import (
 	"kairo/internal/store"
 )
 
-// value prints a sample's figure.
 func value(p *int64) string {
 	if p == nil {
 		return "unknown"
@@ -20,7 +19,6 @@ func value(p *int64) string {
 	return fmt.Sprint(*p)
 }
 
-// usageRecorder records the usage reports of a fake coordinator.
 type usageRecorder struct {
 	Coordinator
 	mu      sync.Mutex
@@ -50,14 +48,14 @@ func TestUsageRoundsReportAHighWaterOfBytesWrittenAndNeverBlock(t *testing.T) {
 	round := 0
 	e.usageSampler = func(_ context.Context, targets []usageTarget) map[string]usageSample {
 		if round == len(rounds) {
-			<-release // a round that hangs
+			<-release
 		}
 		s := rounds[min(round, len(rounds)-1)]
 		round++
 		return map[string]usageSample{targets[0].attemptID: s}
 	}
 	for i := range rounds {
-		e.usageSampled = time.Time{} // (due)
+		e.usageSampled = time.Time{}
 		e.sampleUsage(context.Background())
 		waitFor(t, "the round to end", func() bool {
 			e.mu.Lock()
@@ -68,11 +66,9 @@ func TestUsageRoundsReportAHighWaterOfBytesWrittenAndNeverBlock(t *testing.T) {
 			t.Fatalf("round %d: %d reports", i, got)
 		}
 	}
-	// written does not go down; an unknown sample is reported as unknown
 	if got, want := strings.Join(recorder.last(), ","), "att_1 10 500,att_1 8 500,att_1 unknown unknown"; got != want {
 		t.Fatalf("reports %s, want %s", got, want)
 	}
-	// a hung round holds no tick: further calls return at once and start nothing
 	e.usageSampled = time.Time{}
 	e.sampleUsage(context.Background())
 	done := make(chan struct{})
@@ -85,7 +81,6 @@ func TestUsageRoundsReportAHighWaterOfBytesWrittenAndNeverBlock(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("sampleUsage blocked behind a hung round")
 	}
-	// an attempt that exits during a round is not reported
 	e.untrackUsage("att_1")
 	close(release)
 	waitFor(t, "the hung round to end", func() bool {
@@ -98,11 +93,6 @@ func TestUsageRoundsReportAHighWaterOfBytesWrittenAndNeverBlock(t *testing.T) {
 	}
 }
 
-// The CPU an attempt reports is the most of its means between samples over
-// the last cpuWindow, only once they cover a whole window: from the CPU
-// time its container took (Incus) or the share its runtime says it takes
-// (wslc). A missing sample adds nothing; a CPU time that went back starts
-// the window again.
 func TestCPUIsTheMostTakenOverAWholeWindow(t *testing.T) {
 	n := func(v int64) *int64 { return &v }
 	t0 := time.Unix(1_000_000, 0)
@@ -145,7 +135,6 @@ func TestCPUIsTheMostTakenOverAWholeWindow(t *testing.T) {
 	}
 }
 
-// What the runtimes say an attempt's container uses.
 func TestRuntimesSayWhatAContainerUses(t *testing.T) {
 	s, err := wslcUsage([]byte(`{"BlockIO":"578MB / 14.2GB","CPUPerc":"123.45%","MemPerc":"0.88%","MemUsage":"272.7MiB / 30.17GiB","Name":"x"}` + "\n"))
 	if err != nil || value(s.ram) != "285946675" || value(s.written) != "14200000000" || value(s.cpuMillis) != "1234" || s.cpuNanos != nil {

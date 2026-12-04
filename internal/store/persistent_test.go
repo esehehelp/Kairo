@@ -27,15 +27,12 @@ kind = "gpu"
 count = 1
 `
 
-// startNextPersistent reserves the next execution on the scheduler
-// inventory's executor and runs it.
 func startNextPersistent(t *testing.T, store *Store) *Launch {
 	t.Helper()
 	c := &planCluster{t: t, store: store, ctx: context.Background()}
 	return c.start("executor")
 }
 
-// endPersistent records launch's attempt exited (exitCode) and quiesced.
 func endPersistent(t *testing.T, store *Store, launch *Launch, exitCode int) {
 	t.Helper()
 	ctx := context.Background()
@@ -49,8 +46,6 @@ func endPersistent(t *testing.T, store *Store, launch *Launch, exitCode int) {
 	}
 }
 
-// persistentExecutions are the reasons of the task's executions, in order,
-// and its state.
 func persistentExecutions(t *testing.T, store *Store) ([]string, string, string) {
 	t.Helper()
 	ctx := context.Background()
@@ -68,9 +63,6 @@ func persistentExecutions(t *testing.T, store *Store) ([]string, string, string)
 	return reasons, status.Tasks[0].State, string(status.Tasks[0].Result)
 }
 
-// A persistent task runs again whenever its execution ended: at once after
-// a kill, after a delay when it ended by itself soon after it started, and
-// not after a forced pause.
 func TestAPersistentTaskStartsAgainWheneverItEnds(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -85,7 +77,6 @@ func TestAPersistentTaskStartsAgainWheneverItEnds(t *testing.T) {
 	if !first.Execution.Persistent {
 		t.Fatalf("the execution is not persistent: %+v", first.Execution)
 	}
-	// killed (for room, say): it runs again at once
 	if err := store.killPersistent(ctx, first.Attempt.ID, first.Execution.ID, "test"); err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +87,6 @@ func TestAPersistentTaskStartsAgainWheneverItEnds(t *testing.T) {
 	if reasons, _, _ := persistentExecutions(t, store); len(reasons) != 2 || reasons[1] != "persistent_restart" {
 		t.Fatalf("after a kill: %v", reasons)
 	}
-	// it ends by itself at once: it runs again after a delay
 	second := startNextPersistent(t, store)
 	endPersistent(t, store, second, 1)
 	reasons, state, result := persistentExecutions(t, store)
@@ -109,7 +99,6 @@ func TestAPersistentTaskStartsAgainWheneverItEnds(t *testing.T) {
 	if reasons, _, _ := persistentExecutions(t, store); len(reasons) != 3 || reasons[2] != "persistent_restart" {
 		t.Fatalf("after the delay: %v", reasons)
 	}
-	// a forced pause stops it for good
 	third := startNextPersistent(t, store)
 	scopes, err := store.GetScopeByPath(ctx, ScopePath{Project: "infer", Queue: "serve", Task: "serve"})
 	if err != nil {
@@ -127,9 +116,6 @@ func TestAPersistentTaskStartsAgainWheneverItEnds(t *testing.T) {
 	}
 }
 
-// The delay before a persistent task that keeps ending soon after it
-// started runs again doubles with each such end in a row, up to a bound;
-// ends Kairo caused do not count.
 func TestPersistentRestartDelayGrows(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -171,7 +157,6 @@ func TestPersistentRestartDelayGrows(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// killed: no delay, whatever came before
 	persistentExecutions(t, store)
 	launch := startNextPersistent(t, store)
 	if err := store.killPersistent(ctx, launch.Attempt.ID, launch.Execution.ID, "test"); err != nil {
@@ -183,9 +168,6 @@ func TestPersistentRestartDelayGrows(t *testing.T) {
 	}
 }
 
-// A pause kills a running persistent execution (it may be killed at any
-// time) instead of waiting for a suspend it cannot do; its task runs again
-// once the gate opens.
 func TestAPauseKillsAPersistentExecution(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -225,9 +207,6 @@ func TestAPauseKillsAPersistentExecution(t *testing.T) {
 	}
 }
 
-// A task declared with a priority, as Kairo stored it then, is the same
-// task once read as now: an apply of its declaration without the priority
-// keeps it.
 func TestApplyKeepsATaskDeclaredWithAPriority(t *testing.T) {
 	store := openCoordinationStore(t)
 	ctx := context.Background()
@@ -235,7 +214,6 @@ func TestApplyKeepsATaskDeclaredWithAPriority(t *testing.T) {
 	if _, err := store.ApplyProject(ctx, projectSpec(t, source)); err != nil {
 		t.Fatal(err)
 	}
-	// as stored before: the priority in the task, its digest of that
 	if _, err := store.testExec(`UPDATE orchestration_tasks SET spec_json=replace(spec_json,'"cwd":"/work"','"cwd":"/work","priority":3'),spec_digest='old',declared_digest=NULL`); err != nil {
 		t.Fatal(err)
 	}
@@ -249,9 +227,6 @@ func TestApplyKeepsATaskDeclaredWithAPriority(t *testing.T) {
 	}
 }
 
-// An agent older than 335ad62 sends a reservation's execution back with its
-// priority to have its launch authorized: the strict decoding of the agent
-// API takes it.
 func TestAnOlderAgentsReservationStillDecodes(t *testing.T) {
 	dec := json.NewDecoder(strings.NewReader(`{"execution":{"id":"exe_1","priority":-300,"checkpointable":true}}`))
 	dec.DisallowUnknownFields()

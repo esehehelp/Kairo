@@ -6,9 +6,6 @@ import (
 	"errors"
 )
 
-// A list cursor is where a page of a list ended: the sort key and id of its
-// last row, opaque to clients (base64url of a JSON pair; a null key sorts as
-// the list puts nulls). The next page is the rows after it.
 type listCursor struct {
 	key *string
 	id  string
@@ -19,8 +16,6 @@ func (c listCursor) String() string {
 	return base64.RawURLEncoding.EncodeToString(body)
 }
 
-// ErrBadCursor is an after that is not a cursor a list page returned (a bad
-// request).
 var ErrBadCursor = errors.New("after is not a cursor a list returned")
 
 func parseListCursor(raw string) (listCursor, error) {

@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// A snapshot's id is its files' (path, size, sha256): the same files packed
-// at another time (other mtimes) make the same snapshot, any other file
-// another one.
 func TestASnapshotIsNamedByItsFiles(t *testing.T) {
 	a := ListHeader + "\nsrc/a.py\t3\t" + strings.Repeat("ab", 32) + "\t1\nsrc/b.py\t4\t" + strings.Repeat("cd", 32) + "\t1\n"
 	later := strings.ReplaceAll(a, "\t1\n", "\t99\n")

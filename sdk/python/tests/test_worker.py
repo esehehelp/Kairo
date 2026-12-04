@@ -1,5 +1,3 @@
-"""Worker-side behaviour beyond the conformance scenarios."""
-
 from __future__ import annotations
 
 import logging
@@ -51,8 +49,6 @@ def wait_until(condition, timeout: float = 2.0) -> None:
         time.sleep(0.01)
 
 
-# --------------------------------------------------------------------------
-# safe_point
 
 
 def test_callback_error_is_rejected_with_its_type_and_message():
@@ -142,7 +138,6 @@ def test_terminal_states_raise_and_stay_without_more_requests(response, error, f
 
 
 def test_transient_poll_failure_is_no_command_and_is_recorded():
-    # A daemon restart or a network blip must not end the worker at its safe point.
     with serve(FakeDaemon(worker_routes({"GET /api/worker/commands": UNAVAILABLE}))) as daemon:
         session = session_for(daemon.url)
         session.heartbeat()
@@ -158,7 +153,7 @@ def test_transient_poll_failure_is_no_command_and_is_recorded():
 def test_refused_connection_at_a_safe_point_is_no_command():
     with serve(FakeDaemon(worker_routes())) as daemon:
         url = daemon.url
-    session = session_for(url)  # the daemon is gone: every request is refused
+    session = session_for(url)
     assert session.safe_point(checkpoint=lambda _c: "x") is False
     assert session.last_control_error is not None
     assert not session.retired and not session.fenced
@@ -179,8 +174,6 @@ def test_failed_checkpoint_command_is_rejected_and_the_worker_carries_on():
     assert not session.suspend_handled
 
 
-# --------------------------------------------------------------------------
-# background heartbeat
 
 
 def test_background_heartbeat_stops_for_good_when_retired(caplog):
@@ -214,8 +207,6 @@ def test_background_heartbeat_logs_transient_failures_and_keeps_going(caplog):
     assert not session.retired
 
 
-# --------------------------------------------------------------------------
-# stop signals
 
 
 @pytest.fixture
@@ -232,7 +223,6 @@ def test_stop_signal_makes_safe_point_return_true(restore_signals, tmp_path: Pat
     install_stop_signals()
     assert signal.getsignal(signal.SIGTERM) is runtime._on_stop_signal
     if hasattr(signal, "SIGBREAK"):
-        # SIGTERM is the one stop signal: Ctrl-Break is left to its handler
         assert signal.getsignal(signal.SIGBREAK) is breaking
     session = AttemptSession(api_url=None, execution_id=None, attempt_id=None)
     assert session.safe_point(checkpoint=lambda _c: None) is False
@@ -240,7 +230,6 @@ def test_stop_signal_makes_safe_point_return_true(restore_signals, tmp_path: Pat
     assert stop_requested()
     calls = []
     assert session.safe_point(checkpoint=lambda c: calls.append(c)) is True
-    # A signal checkpoints once (so the work can be resumed by hand), then stops.
     assert [(c.command_id, c.reason) for c in calls] == [("", "stop_signal")]
     assert session.safe_point(checkpoint=lambda c: calls.append(c)) is True
     assert len(calls) == 1
@@ -260,8 +249,6 @@ def test_managed_safe_point_handles_commands_before_the_stop_signal():
         assert acks(daemon) == []
 
 
-# --------------------------------------------------------------------------
-# continuation
 
 
 def test_continuation_or(monkeypatch):
@@ -271,8 +258,6 @@ def test_continuation_or(monkeypatch):
     assert continuation_or(lambda: pytest.fail("resolver must not run")) == "ckpt://kairo"
 
 
-# --------------------------------------------------------------------------
-# ProgressReporter
 
 
 def managed_environment(monkeypatch, url: str) -> None:
@@ -295,7 +280,7 @@ def test_progress_reporter_tracks_phases_and_detail():
     progress.set(2)
     progress.add()
     progress.detail(rows=10, skipped=None)
-    progress.phase("shard", total=5)  # same unit: keeps its count
+    progress.phase("shard", total=5)
     assert progress.envelope.as_dict() == {
         "unit": "shard", "current": 3, "total": 5, "detail": {"rows": 10},
     }
@@ -335,13 +320,11 @@ def test_progress_reporting_never_raises(monkeypatch):
         session = session_for(daemon.url)
         progress = ProgressReporter(session, "step")
         progress.add(1)
-        progress.close()  # the final heartbeat fails: swallowed
+        progress.close()
         progress.close()
     assert session.retired
 
 
-# --------------------------------------------------------------------------
-# CommandJournal with safe_point
 
 
 def test_journal_makes_redelivered_suspends_publish_one_checkpoint(tmp_path: Path):
@@ -369,8 +352,6 @@ def test_journal_makes_redelivered_suspends_publish_one_checkpoint(tmp_path: Pat
     }
 
 
-# --------------------------------------------------------------------------
-# DistributedAdapter (single process, no torch needed)
 
 
 @pytest.fixture
@@ -462,15 +443,11 @@ def test_closing_a_started_session_sends_a_final_heartbeat():
             wait_until(lambda: daemon.paths("POST").count("/api/worker/heartbeat") >= 1)
             session.set_progress({"unit": "step", "current": 7, "total": 8})
         beats = [r.body for r in daemon.requests if r.path == "/api/worker/heartbeat"]
-    # The first heartbeat when the session starts, the final one on close.
     assert len(beats) == 2
     assert beats[-1]["progress"]["current"] == 7
 
 
 def test_unanswered_publication_is_sent_again_before_anything_else():
-    # The checkpointed acknowledgement may be recorded with only its answer
-    # lost; Kairo then does not deliver the command again, so the worker must
-    # send the same acknowledgement again rather than carry on.
     routes = worker_routes({"GET /api/worker/commands": suspend(),
                             "POST /api/worker/commands/cmd_1/acks": [OK, OK, UNAVAILABLE, OK]})
     with serve(FakeDaemon(routes)) as daemon:
@@ -504,8 +481,6 @@ def test_distributed_publication_without_an_answer_is_sent_again_before_anything
     assert daemon.paths("GET").count("/api/worker/commands") == 1
 
 
-# --------------------------------------------------------------------------
-# checkpoint_now (issue #49: a run that ran to its end publishes its last state)
 
 WORKER_CHECKPOINT = (201, {"command": {"id": "cmd_w", "kind": "checkpoint", "origin": "worker",
                                        "reason": "after the last step", "delivery_count": 1}})

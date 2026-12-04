@@ -12,8 +12,6 @@ import (
 	"kairo/internal/store"
 )
 
-// fakeQuiescence serves one exited attempt as a quiescence candidate and
-// records its finalization.
 type fakeQuiescence struct {
 	Coordinator
 	mu        sync.Mutex
@@ -37,8 +35,6 @@ func (f *fakeQuiescence) FinalizeQuiescence(context.Context, string, string, int
 	return nil
 }
 
-// An attempt whose registered processes exited is not released while a
-// process it started without registering it still runs.
 func TestQuiescenceWaitsForWhatTheAttemptLeftRunning(t *testing.T) {
 	cmd, handle, child := startTestTree(t, helperOrphan)
 	attemptID := "att-" + helperOrphan
@@ -53,7 +49,7 @@ func TestQuiescenceWaitsForWhatTheAttemptLeftRunning(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	pid := cmd.Process.Pid // the launcher's: its process group's number
+	pid := cmd.Process.Pid
 	fake := &fakeQuiescence{candidate: store.QuiescenceCandidate{
 		Attempt: store.Attempt{ID: attemptID, State: "exited", CoordinationEpoch: 1, PID: &pid},
 		Lease:   store.Lease{ID: "lea", CoordinationEpoch: 1, State: "releasing"},
@@ -88,9 +84,6 @@ func TestQuiescenceWaitsForWhatTheAttemptLeftRunning(t *testing.T) {
 	}
 }
 
-// What an exited attempt left running is asked to stop once it has been seen
-// for leftoverGrace, killed leftoverKillAfter later, and the lease released
-// once nothing is left.
 func TestQuiescenceEndsWhatTheAttemptLeftRunning(t *testing.T) {
 	savedGrace, savedKill := leftoverGrace, leftoverKillAfter
 	leftoverGrace, leftoverKillAfter = 0, 2*time.Second
@@ -105,7 +98,7 @@ func TestQuiescenceEndsWhatTheAttemptLeftRunning(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	pid := cmd.Process.Pid // the launcher's: its process group's number
+	pid := cmd.Process.Pid
 	fake := &fakeQuiescence{candidate: store.QuiescenceCandidate{
 		Attempt: store.Attempt{ID: attemptID, State: "exited", CoordinationEpoch: 1, PID: &pid},
 		Lease:   store.Lease{ID: "lea", CoordinationEpoch: 1, State: "releasing"},
@@ -120,8 +113,8 @@ func TestQuiescenceEndsWhatTheAttemptLeftRunning(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	pass() // seen
-	pass() // asked to stop: it ignores that
+	pass()
+	pass()
 	time.Sleep(300 * time.Millisecond)
 	if !processAlive(child) || fake.finalized != 0 || !strings.Contains(logs.String(), "asking what the exited attempt left running to stop") {
 		t.Fatalf("after the ask: child alive %v, finalized %d\n%s", processAlive(child), fake.finalized, logs.String())

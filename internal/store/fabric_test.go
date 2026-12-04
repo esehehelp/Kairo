@@ -14,10 +14,6 @@ func fabricKey(b byte) string {
 	return base64.StdEncoding.EncodeToString([]byte(strings.Repeat(string(rune(b)), 32)))
 }
 
-// A node is given the lowest free address of the fabric's prefix once, and
-// keeps it whatever it says of itself later; it is told the other nodes
-// that have a key, never itself. A malformed key or endpoint, or a prefix
-// that no longer holds its address, is refused.
 func TestANodesFabricAddressIsGivenOnceAndKept(t *testing.T) {
 	store := openCoordinationStore(t)
 	ctx := context.Background()
@@ -35,7 +31,6 @@ func TestANodesFabricAddressIsGivenOnceAndKept(t *testing.T) {
 	if err != nil || b.Address != "10.66.0.2" || len(b.Peers) != 1 || b.Peers[0].NodeID != "a" || b.Peers[0].Address != "10.66.0.1" {
 		t.Fatalf("b: %+v %v", b, err)
 	}
-	// a says it is elsewhere now: same address, b's endpoints in its view
 	a, err = store.SyncFabric(ctx, "a", FabricPlan{Prefix: prefix}, FabricSelf{PublicKey: fabricKey('a'), ListenPort: 51821, Endpoints: []string{"198.51.100.1:51821"}})
 	if err != nil || a.Address != "10.66.0.1" || len(a.Peers) != 1 || len(a.Peers[0].Endpoints) != 2 {
 		t.Fatalf("a again: %+v %v", a, err)
@@ -61,10 +56,6 @@ func TestANodesFabricAddressIsGivenOnceAndKept(t *testing.T) {
 	}
 }
 
-// A node's links are recorded as it sees them; a large transfer it received
-// moves the link from the sender halfway (a small one is not counted); a
-// path that changes forgets the bandwidth over the old one. The planner
-// takes a transfer's speed from the link that way, before any bench.
 func TestDirectedLinksAreMeasuredByTransfersAndForgottenWithTheirPath(t *testing.T) {
 	store := openCoordinationStore(t)
 	ctx := context.Background()
@@ -77,7 +68,6 @@ func TestDirectedLinksAreMeasuredByTransfersAndForgottenWithTheirPath(t *testing
 		}
 	}
 	rtt := 0.6
-	// a sees b directly; b received 64 MiB from a in 2 s, and 1 MiB (not counted)
 	if err := store.RecordFabricLinks(ctx, "a", FabricLinksReport{Peers: []FabricPeerSeen{{Node: "b", Path: FabricPathDirect, Endpoint: "192.0.2.2:51820", RTTMillis: &rtt}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +84,6 @@ func TestDirectedLinksAreMeasuredByTransfersAndForgottenWithTheirPath(t *testing
 	if err != nil || perf.link("a", "b") != 32<<20 || perf.link("b", "a") != defaultLinkBytesPerSecond {
 		t.Fatalf("a->b %v, b->a %v, %v", perf.link("a", "b"), perf.link("b", "a"), err)
 	}
-	// a's path to b goes through a relay now: what was measured is forgotten
 	if err := store.RecordFabricLinks(ctx, "a", FabricLinksReport{Peers: []FabricPeerSeen{{Node: "b", Path: FabricPathRelay, Endpoint: "198.51.100.9:41000"}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -106,12 +95,6 @@ func TestDirectedLinksAreMeasuredByTransfersAndForgottenWithTheirPath(t *testing
 	}
 }
 
-// A pair whose link has had no fresh handshake two reports running is
-// given a relay: a node offering relay ports that has fresh handshakes with
-// both. Each side then reaches the other at the relay's endpoint and its
-// own side's port, tried after its endpoints; the relay is told the pair
-// with the hosts it sees each side at. A node is also handed the endpoints
-// its other peers see a peer at.
 func TestAPairWithNoPathIsGivenARelay(t *testing.T) {
 	store := openCoordinationStore(t)
 	ctx := context.Background()
@@ -130,14 +113,12 @@ func TestAPairWithNoPathIsGivenARelay(t *testing.T) {
 		}
 	}
 	fresh := time.Now().UTC().Format(time.RFC3339Nano)
-	// r reaches both (seeing them at their NAT mappings)
 	if err := store.RecordFabricLinks(ctx, "r", FabricLinksReport{Peers: []FabricPeerSeen{
 		{Node: "a", Path: FabricPathDirect, Endpoint: "198.51.100.1:3001", HandshakeAt: fresh},
 		{Node: "b", Path: FabricPathDirect, Endpoint: "198.51.100.2:3002", HandshakeAt: fresh},
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	// a reaches b on no path, twice
 	for range 2 {
 		if err := store.RecordFabricLinks(ctx, "a", FabricLinksReport{Peers: []FabricPeerSeen{{Node: "b", Path: FabricPathDirect}}}); err != nil {
 			t.Fatal(err)
@@ -173,7 +154,6 @@ func TestAPairWithNoPathIsGivenARelay(t *testing.T) {
 	if pr := peer(a, "r"); pr.RelayEndpoint != "" {
 		t.Fatalf("a's view of r: %+v", pr)
 	}
-	// b is elsewhere now: its pairs try a direct path again
 	selves["b"] = FabricSelf{PublicKey: fabricKey('b'), ListenPort: 51820, Endpoints: []string{"192.0.2.77:51820"}}
 	view("b")
 	if pb := peer(view("a"), "b"); pb.RelayEndpoint != "" {
@@ -184,11 +164,6 @@ func TestAPairWithNoPathIsGivenARelay(t *testing.T) {
 	}
 }
 
-// A node that runs FRR is told the fabric's ASN, VXLAN port and route
-// reflectors: the first nodes that run FRR and report their links, those
-// with endpoints first; a node that runs none is told no routing. Segments
-// are made on nodes that run FRR, each its own VNI and /24, and each node is
-// told the ones it is on.
 func TestRoutingNodesAreToldTheReflectorsAndTheirSegments(t *testing.T) {
 	store := openCoordinationStore(t)
 	ctx := context.Background()
@@ -220,7 +195,6 @@ func TestRoutingNodesAreToldTheReflectorsAndTheirSegments(t *testing.T) {
 	for _, id := range ids {
 		address[id] = view(id).Address
 	}
-	// no node reported yet: no reflector
 	if r := view("b").Routing; r == nil || len(r.Reflectors) != 0 || r.ASN != DefaultFabricASN || r.VXLANPort != 4790 {
 		t.Fatalf("before any report: %+v", r)
 	}
@@ -245,7 +219,6 @@ func TestRoutingNodesAreToldTheReflectorsAndTheirSegments(t *testing.T) {
 	if view("d").Routing != nil {
 		t.Fatal("a node without FRR was told routing")
 	}
-	// segments
 	if _, err := store.CreateFabricSegment(ctx, "10.67.0.0/16", []string{"b", "d"}, 0); !errors.Is(err, ErrFabric) {
 		t.Fatalf("a segment on a node without FRR: %v", err)
 	}
@@ -276,17 +249,12 @@ func TestRoutingNodesAreToldTheReflectorsAndTheirSegments(t *testing.T) {
 	if err != nil || len(listed) != 1 || listed[0].VNI != 10001 || !slices.Equal(listed[0].Nodes, []string{"c"}) {
 		t.Fatalf("listed %+v %v", listed, err)
 	}
-	// the freed VNI and subnet are given again
 	s3, err := store.CreateFabricSegment(ctx, "10.67.0.0/16", []string{"b"}, 0)
 	if err != nil || s3.VNI != 10000 || s3.Subnet != "10.67.0.0/24" {
 		t.Fatalf("again: %+v %v", s3, err)
 	}
 }
 
-// What no node sees of a link is refused, the report whole: a handshake
-// time that is not one or is ahead of the daemon's clock (it would keep the
-// link up for good, and every view comparing it fail), an endpoint that is
-// not an address and port, a round trip or a transfer that is no measure.
 func TestALinkReportThatIsNoMeasureIsRefused(t *testing.T) {
 	now := time.Now()
 	ok := func(p FabricPeerSeen) FabricLinksReport { return FabricLinksReport{Peers: []FabricPeerSeen{p}} }

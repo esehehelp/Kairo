@@ -34,8 +34,6 @@ func (f *fakeRaws) AuthorizeRawRead(_ context.Context, _, sha256, token string) 
 	return read, nil
 }
 
-// keepingNode is another node's agent keeping body as raw file sha256 in
-// its raw cache, serving it with token (its transfer endpoint).
 func keepingNode(t *testing.T, sha256, token string, body []byte) *httptest.Server {
 	t.Helper()
 	root := t.TempDir()
@@ -54,11 +52,6 @@ func keepingNode(t *testing.T, sha256, token string, body []byte) *httptest.Serv
 	return srv
 }
 
-// A raw file identified before and kept on another node is read from that
-// node's agent (its transfer endpoint, with the token the daemon issued),
-// not from upstream; a node refusing the token, or giving other bytes, is
-// passed over, as is one giving more than it; with none giving it right,
-// upstream is read.
 func TestARawFileComesFromAnotherNodeKeepingIt(t *testing.T) {
 	content := bytes.Repeat([]byte("kept on another node\n"), 20000)
 	identity, err := loader.Identify(bytes.NewReader(content), "raw.txt", loader.DefaultChunkBytes)
@@ -81,7 +74,6 @@ func TestARawFileComesFromAnotherNodeKeepingIt(t *testing.T) {
 	wrong := keepingNode(t, identity.SHA256, "wrong", other)
 	long := keepingNode(t, identity.SHA256, "long", append(bytes.Clone(content), "more"...))
 	addr := func(s *httptest.Server) string { return strings.TrimPrefix(s.URL, "https://") }
-	// the two nodes' agents share the test servers' CA: one client trusts both
 	pool := good.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
 	pool.AddCert(wrong.Certificate())
 	pool.AddCert(long.Certificate())
@@ -122,7 +114,6 @@ func TestARawFileComesFromAnotherNodeKeepingIt(t *testing.T) {
 		t.Fatalf("partials left: %d", len(entries))
 	}
 
-	// no node gives it right: upstream
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}

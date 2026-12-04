@@ -9,15 +9,6 @@ import (
 	"strings"
 )
 
-// Help, usage errors and exit codes.
-//
-// Every command prints its usage to stdout and exits 0 when asked for help
-// (help, -h, --help); a mistyped command prints the usage to stderr, with a
-// suggestion when one is close, and exits 2.
-
-// cliError carries an exit code. An empty message prints nothing (the
-// command already said what happened); raw prints the message without the
-// "kairo: " prefix (usage texts).
 type cliError struct {
 	code int
 	msg  string
@@ -26,7 +17,6 @@ type cliError struct {
 
 func (e *cliError) Error() string { return e.msg }
 
-// errHelpShown: a command printed its help; the process exits 0.
 var errHelpShown = errors.New("help shown")
 
 const exitUsage = 2
@@ -35,7 +25,6 @@ func usageError(format string, args ...any) error {
 	return &cliError{code: exitUsage, msg: fmt.Sprintf(format, args...)}
 }
 
-// exitCode is the process exit code for the error run returned.
 func exitCode(err error) int {
 	var ce *cliError
 	if errors.As(err, &ce) {
@@ -44,7 +33,6 @@ func exitCode(err error) int {
 	return 1
 }
 
-// reportError prints err as main does; it is separate for tests.
 func reportError(w io.Writer, err error) {
 	var ce *cliError
 	if errors.As(err, &ce) {
@@ -67,7 +55,6 @@ func isHelpArg(arg string) bool {
 	return false
 }
 
-// command is a subcommand of a group: its usage and its handler.
 type command struct {
 	name    string
 	args    string
@@ -75,23 +62,19 @@ type command struct {
 	run     func([]string) error
 }
 
-// commandGroup is a top-level command with subcommands.
 type commandGroup struct {
-	name string
-	note string // printed under the usage line
-	subs []command
-	// aliases maps names people type for a subcommand to a suggestion.
+	name    string
+	note    string
+	subs    []command
 	aliases map[string]string
 }
 
-// topCommand is a command of kairo: a group of subcommands or a leaf
-// command (args and help are a leaf's synopsis and --help summary).
 type topCommand struct {
 	name    string
-	summary string // its line in kairo's usage
+	summary string
 	args    string
 	help    string
-	run     func([]string) error // a group's dispatches to its subcommands
+	run     func([]string) error
 	group   *commandGroup
 }
 
@@ -110,16 +93,12 @@ var topAliases = map[string]string{
 const remoteNote = "API commands take --api URL (default $KAIRO_API, else " + defaultAPIURL + "); the token comes from\n" +
 	"$KAIRO_TOKEN, $KAIRO_TOKEN_FILE or <user config dir>/kairo/token, the CA from $KAIRO_CA_FILE or <user config dir>/kairo/ca.pem."
 
-// topCommands are kairo's commands, in the order of its usage, with their
-// subcommands and handlers. It is set in init: the handlers read it back.
 var topCommands []*topCommand
 
-// bind is f with its first argument (the subcommand's action) given.
 func bind(f func(string, []string) error, action string) func([]string) error {
 	return func(args []string) error { return f(action, args) }
 }
 
-// scope is the pause or resume of a project, a queue or a task.
 func scope(kind, action string) func([]string) error {
 	return func(args []string) error { return scopeAction(kind, action, args) }
 }
@@ -347,7 +326,6 @@ func init() {
 	}
 }
 
-// findCommand is the top-level command name, nil if there is none.
 func findCommand(name string) *topCommand {
 	for _, c := range topCommands {
 		if c.name == name {
@@ -357,7 +335,6 @@ func findCommand(name string) *topCommand {
 	return nil
 }
 
-// findLeaf is the leaf command name (one with its own --help), nil if there is none.
 func findLeaf(name string) *topCommand {
 	if c := findCommand(name); c != nil && c.group == nil && c.help != "" {
 		return c
@@ -408,7 +385,6 @@ func (g *commandGroup) usage() string {
 	return b.String()
 }
 
-// unknownCommand is the error for a mistyped command in group g (nil: top level).
 func unknownCommand(g *commandGroup, name string) error {
 	var known []string
 	var aliases map[string]string
@@ -436,13 +412,10 @@ func unknownCommand(g *commandGroup, name string) error {
 	return &cliError{code: exitUsage, msg: msg + "\n" + text, raw: true}
 }
 
-// missingCommand is the error for a group given without a subcommand.
 func missingCommand(g *commandGroup) error {
 	return &cliError{code: exitUsage, msg: g.usage(), raw: true}
 }
 
-// suggest returns the alias for name, else the closest known name within
-// edit distance 2, else "".
 func suggest(name string, known []string, aliases map[string]string) string {
 	lower := strings.ToLower(name)
 	if s, ok := aliases[lower]; ok {
@@ -480,7 +453,6 @@ func editDistance(a, b string) int {
 	return prev[len(b)]
 }
 
-// dispatch runs the subcommand args[0] of g.
 func dispatch(g *commandGroup, args []string) error {
 	if len(args) == 0 {
 		return missingCommand(g)
@@ -501,7 +473,6 @@ func dispatch(g *commandGroup, args []string) error {
 	return c.run(args[1:])
 }
 
-// helpCommand: kairo help [COMMAND [SUB]].
 func helpCommand(args []string) error {
 	if len(args) == 0 {
 		fmt.Fprint(os.Stdout, topUsage())
@@ -516,9 +487,6 @@ func helpCommand(args []string) error {
 	return run(append([]string{args[0], "help"}, args[1:]...))
 }
 
-// newFlags makes the flag set of command "group sub" (or a leaf command):
-// --help prints its usage and flags to stdout; parse errors are returned,
-// not printed.
 func newFlags(name string) *flag.FlagSet {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -526,7 +494,6 @@ func newFlags(name string) *flag.FlagSet {
 	return fs
 }
 
-// commandSynopsis is "kairo NAME ARGS" and the summary of a command.
 func commandSynopsis(name string) (string, string) {
 	if leaf := findLeaf(name); leaf != nil {
 		return "kairo " + name + " " + leaf.args, leaf.help
@@ -560,7 +527,6 @@ func printFlagHelp(fs *flag.FlagSet) {
 	}
 }
 
-// commandNotes are details printed by a command's --help.
 var commandNotes = map[string]string{
 	"task wait": "Prints \"HH:MM:SS TASK STATE\" on first sight and \"HH:MM:SS TASK OLD -> NEW [note]\" on every change.\n" +
 		"Exit codes: 0 all reached the target (and, for terminal, succeeded); 1 all ended but some did not\n" +
@@ -588,8 +554,6 @@ var commandNotes = map[string]string{
 		"least energy per unit of work. Drift compares a kind with the device's previous bench, never with a specification.",
 }
 
-// parseFlags parses args interleaving flags and positionals; on --help it
-// prints the command's usage and returns errHelpShown.
 func parseFlags(fs *flag.FlagSet, args []string) ([]string, error) {
 	positional, err := parseInterleaved(fs, args)
 	if errors.Is(err, flag.ErrHelp) {

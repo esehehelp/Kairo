@@ -11,12 +11,6 @@ import (
 	"kairo/internal/store/data"
 )
 
-// A run snapshot with a copy on a durable store beside its run's output's
-// copy is checked against it, once, by the executor serving the store:
-// covered, it is dropped (its copies then removed as a dropped object's,
-// its file list sent first); not, kept. A snapshot whose run has no output
-// yet is not checked, nor is a report taken from an executor not serving
-// the store.
 func TestARunSnapshotItsOutputCoversIsDropped(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -44,7 +38,7 @@ func TestARunSnapshotItsOutputCoversIsDropped(t *testing.T) {
 	object("obj_out", data.ObjectOutput, "exe_1")
 	object("obj_s1", data.ObjectRunSnapshot, "exe_1~1")
 	object("obj_s2", data.ObjectRunSnapshot, "exe_1~2")
-	object("obj_s9", data.ObjectRunSnapshot, "exe_9~1") // its run has no output yet
+	object("obj_s9", data.ObjectRunSnapshot, "exe_9~1")
 	checks := func() map[string]*data.CoverCheck {
 		t.Helper()
 		orders, err := store.CopiesToMake(ctx, "durable-exec")
@@ -75,7 +69,6 @@ func TestARunSnapshotItsOutputCoversIsDropped(t *testing.T) {
 	if err := store.RecordCoverage(ctx, "durable-exec", "obj_s2", "e-durable", "obj_out", false); err != nil {
 		t.Fatal(err)
 	}
-	// covered by an output dropped since it was checked: kept
 	object("obj_s3", data.ObjectRunSnapshot, "exe_1~3")
 	if _, err := store.testExec(`UPDATE data_objects SET dropped_at='2026-11-29T00:00:00Z' WHERE id='obj_out'`); err != nil {
 		t.Fatal(err)

@@ -68,7 +68,6 @@ func TestStoreValidation(t *testing.T) {
 		{"negative reserve", store(base + "root = \"D:/k\"\nreserve_free_bytes = -1\n"), "reserve_free_bytes is negative"},
 		{"nested", store(base+"root = \"D:/k\"\n") + store("id = \"t\"\nclass = \"durable\"\nnode = \"win\"\nfilesystem = \"D:\"\nroot = \"d:\\\\K\\\\inner\"\n"), "nested roots"},
 		{"unknown field", store(base + "root = \"D:/k\"\nsize = 3\n"), "unknown machine field"},
-		// One place spelled twice is refused, whatever executor either names.
 		{"dot spelling", store(base+"root = \"D:/k\"\n") + durable("D:/./k//"), "nested roots"},
 		{"case", store(base+"root = \"D:/k\"\n") + durable("d:/K"), "nested roots"},
 		{"with and without executor", store(base+"root = \"D:/k\"\n") + named("D:/k/inner"), "nested roots"},
@@ -79,7 +78,6 @@ func TestStoreValidation(t *testing.T) {
 		{"POSIX whitespace", store(base + "root = \"/srv/my scratch\"\n"), "whitespace or a backslash"},
 		{"POSIX backslash", store(base + "root = \"/srv/a\\\\b\"\n"), "whitespace or a backslash"},
 		{"control character", store(base + "root = \"D:/k\\u0001\"\n"), "control character"},
-		// A store is moved by a rename: within its drive, and not into itself.
 		{"moved from a POSIX path", store(base + "root = \"D:/_k\"\nmoved_from = \"/srv/k\"\n"), "not paths of one kind"},
 		{"moved into itself", store(base + "root = \"D:/k/inner\"\nmoved_from = \"D:/k\"\n"), "one inside the other"},
 		{"moved from a relative path", store(base + "root = \"D:/_k\"\nmoved_from = \"k\"\n"), "moved_from: root \"k\" is not an absolute path"},
@@ -91,7 +89,6 @@ func TestStoreValidation(t *testing.T) {
 			}
 		})
 	}
-	// One root on two nodes is two places; two roots side by side are too.
 	other := store("id = \"t\"\nclass = \"durable\"\nnode = \"host-a-train\"\nfilesystem = \"/\"\nroot = \"/k\"\n")
 	if _, err := Parse(nodes + store(base+"root = \"/k\"\n") + other); err != nil {
 		t.Fatalf("one root on two nodes: %v", err)
@@ -99,8 +96,6 @@ func TestStoreValidation(t *testing.T) {
 	if _, err := Parse(nodes + store(base+"root = \"D:/k\"\n") + durable("D:/kept")); err != nil {
 		t.Fatalf("roots side by side: %v", err)
 	}
-	// moved_from: on the drive, another (copied there), or where the store
-	// is already (no move)
 	for _, from := range []string{"D:/kairo-store", "d:/_K", "F:/_kairo-volatile"} {
 		spec, err := Parse(nodes + store(base+"root = \"D:/_k\"\nmoved_from = \""+from+"\"\n"))
 		if err != nil || spec.Stores[0].MovedFrom != from {
@@ -109,8 +104,6 @@ func TestStoreValidation(t *testing.T) {
 	}
 }
 
-// A path recorded under one root is the same path under another, in its own
-// separators; one not under the root is not rebased.
 func TestRebasePath(t *testing.T) {
 	for _, c := range []struct{ p, from, to, want string }{
 		{`D:\kairo-store\scratch\att_1`, "D:/kairo-store", "D:/_kairo-volatile", `D:\_kairo-volatile\scratch\att_1`},
@@ -135,8 +128,6 @@ func TestRebasePath(t *testing.T) {
 	}
 }
 
-// durable is a second store, t, durable on node win at root; named one
-// naming executor win-local.
 func durable(root string) string {
 	return "[[stores]]\nid = \"t\"\nclass = \"durable\"\nnode = \"win\"\nfilesystem = \"D:\"\nroot = \"" + root + "\"\n"
 }

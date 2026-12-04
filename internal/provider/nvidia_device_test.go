@@ -11,9 +11,6 @@ import (
 	"kairo/internal/store"
 )
 
-// inventory is a GPU's inventory fields from a CSV row "uuid, index,
-// memory.total, memory.free, utilization.gpu, temperature.gpu", plus extra
-// field=value pairs.
 func inventory(row string, extra ...string) map[string]string {
 	gpu := map[string]string{}
 	for i, v := range strings.Split(row, ",") {
@@ -26,8 +23,6 @@ func inventory(row string, extra ...string) map[string]string {
 	return gpu
 }
 
-// queryAnswer answers a --query-gpu run as nvidia-smi does: a CSV row per
-// GPU with the fields asked, "[N/A]" for those the GPU lacks.
 func queryAnswer(args []string, gpus ...map[string]string) []byte {
 	fields := strings.Split(strings.TrimPrefix(args[0], "--query-gpu="), ",")
 	var out strings.Builder
@@ -45,7 +40,6 @@ func queryAnswer(args []string, gpus ...map[string]string) []byte {
 	return []byte(out.String())
 }
 
-// exitError is a command's exit status, as extcmd wraps an *exec.ExitError.
 type exitError int
 
 func (e exitError) Error() string { return fmt.Sprintf("exit status %d", int(e)) }
@@ -54,8 +48,6 @@ func (e exitError) ExitCode() int { return int(e) }
 func f(v float64) *float64 { return &v }
 func i(v int64) *int64     { return &v }
 
-// An RTX 3080 as driver 610 reports it (the values of a real query), next to
-// a GPU that lacks much of it: a missing field is absent, never an error.
 func TestNVIDIAReadsPowerClocksAndStatePerGPU(t *testing.T) {
 	var asked []string
 	p := &NVIDIA{ProviderID: "p", NodeID: "n", Command: func(_ context.Context, args ...string) ([]byte, error) {
@@ -94,7 +86,6 @@ func TestNVIDIAReadsPowerClocksAndStatePerGPU(t *testing.T) {
 	if *a.Utilization != 97 || *a.TemperatureC != 66 || *a.TotalBytes != 10240<<20 {
 		t.Fatalf("inventory of the first GPU: %+v", a)
 	}
-	// power.draw stands in for the average; whatever is not reported is nil.
 	want = store.DeviceSample{PowerW: f(61.5), SMClockMHz: i(210)}
 	if b.Device == nil || !sameSample(*b.Device, want) {
 		t.Fatalf("sparse GPU sample %s, want %s", sampleText(b.Device), sampleText(&want))
@@ -129,9 +120,6 @@ func sampleText(s *store.DeviceSample) string {
 
 func sameSample(a, b store.DeviceSample) bool { return sampleText(&a) == sampleText(&b) }
 
-// A driver that does not know a field rejects the whole query (exit status
-// 2): the provider falls back to the older field names, then to the
-// inventory alone, and keeps asking for what worked.
 func TestNVIDIAFallsBackToFieldsTheDriverKnows(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -182,7 +170,6 @@ func TestNVIDIAFallsBackToFieldsTheDriverKnows(t *testing.T) {
 			}
 		})
 	}
-	// Any other failure fails the observation without trying other fields.
 	runs := 0
 	p := &NVIDIA{ProviderID: "p", NodeID: "n", Command: func(context.Context, ...string) ([]byte, error) {
 		runs++

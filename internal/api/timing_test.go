@@ -10,8 +10,6 @@ import (
 	"time"
 )
 
-// A request slower than SlowRequest is logged with its route and status,
-// never its path; a fast one is not.
 func TestSlowRequestsAreLogged(t *testing.T) {
 	var logs bytes.Buffer
 	s := &Server{SlowRequest: 50 * time.Millisecond, Logger: slog.New(slog.NewTextHandler(&logs, nil))}

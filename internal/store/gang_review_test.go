@@ -7,10 +7,6 @@ import (
 	"testing"
 )
 
-// A member that loses its lease after another member was launched, before
-// its own launch, ends as a launch that failed: the launched member is
-// stopped and the gang is restarted, not left waiting for a member that can
-// never be placed alone.
 func TestAMemberLostBeforeItsLaunchRestartsTheGang(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupGangInventory(t, store)
@@ -36,7 +32,6 @@ func TestAMemberLostBeforeItsLaunchRestartsTheGang(t *testing.T) {
 	if err := store.ActivateLaunch(ctx, leader.Attempt.ID, leader.Lease.ID, leader.Lease.CoordinationEpoch, leader.AuthorizationToken, 200, "launcher"); err != nil {
 		t.Fatal(err)
 	}
-	// exec-b's agent comes back without rank 1's reservation
 	if _, err := store.MarkExecutorUnknown(ctx, "exec-b"); err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +49,6 @@ func TestAMemberLostBeforeItsLaunchRestartsTheGang(t *testing.T) {
 		t.Fatal(err)
 	}
 	finishGangRank(t, store, gangRankLaunch{"exec-a", leader}, 137)
-	// once the lost member's lease is released (never by time alone)
 	if err := store.ReconcileResource(ctx, "gpu-b", true); err != nil {
 		t.Fatal(err)
 	}
@@ -63,8 +57,6 @@ func TestAMemberLostBeforeItsLaunchRestartsTheGang(t *testing.T) {
 	}
 }
 
-// A member that took a suspend but published nothing is stopped when a peer
-// is lost (the round can no longer end); one that published is not.
 func TestAMemberWaitingOnASuspendIsStoppedWhenAPeerIsLost(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupGangInventory(t, store)
@@ -95,8 +87,6 @@ func TestAMemberWaitingOnASuspendIsStoppedWhenAPeerIsLost(t *testing.T) {
 	}
 }
 
-// Withdrawing a member of a gang that has not started withdraws every
-// member; a gang is not rerun from a checkpoint.
 func TestAGangIsWithdrawnWholeAndNotRerunFromACheckpoint(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupGangInventory(t, store)

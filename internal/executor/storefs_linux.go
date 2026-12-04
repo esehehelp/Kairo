@@ -1,5 +1,3 @@
-//go:build linux
-
 package executor
 
 import (
@@ -12,10 +10,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// chmodDir sets the mode of name, a directory under r, through a handle that
-// can only be that directory (O_PATH|O_NOFOLLOW|O_DIRECTORY, opened in its
-// parent): a link or a file put in its place, a hard link to a file outside
-// say, is refused, never changed.
 func chmodDir(r *os.Root, name string, mode fs.FileMode) error {
 	dir, base := path.Split(filepath.ToSlash(name))
 	parent, err := r.Open(filepath.FromSlash(path.Clean("./" + dir)))

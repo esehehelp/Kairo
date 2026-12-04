@@ -20,9 +20,6 @@ import (
 	"kairo/internal/store/dbtx"
 )
 
-// migrations are the schema's numbered steps (NNNN_name.sql), applied in
-// order; schema_version records the ones a database has.
-//
 //go:embed migrations/*.sql
 var migrationFiles embed.FS
 
@@ -33,64 +30,30 @@ var (
 	ErrExecutionStarted      = errors.New("execution has already started")
 	ErrStaleEpoch            = dbtx.ErrStaleEpoch
 	ErrOrchestrationConflict = errors.New("logical task was already declared with different immutable content")
-	// ErrNoSchema: OpenExisting found no Kairo schema in the database.
-	ErrNoSchema = errors.New("the database holds no Kairo schema")
-	// ErrForeignDatabase: the database has tables but no Kairo schema.
-	ErrForeignDatabase = errors.New("the database is not empty and holds no Kairo schema; use an empty database")
-	// ErrGangNotReady: a gang rank is prepared but not every rank is yet; the
-	// executor keeps its prepared reservation and asks again.
-	ErrGangNotReady = errors.New("gang placement is not prepared on every rank yet")
-	// ErrGangAborted: the gang placement was given up; the executor must clean
-	// up and release its reservation.
-	ErrGangAborted = errors.New("gang placement was aborted")
+	ErrNoSchema              = errors.New("the database holds no Kairo schema")
+	ErrForeignDatabase       = errors.New("the database is not empty and holds no Kairo schema; use an empty database")
+	ErrGangNotReady          = errors.New("gang placement is not prepared on every rank yet")
+	ErrGangAborted           = errors.New("gang placement was aborted")
 )
 
-// LockStatement makes a transaction writable and takes the decision lock
-// (dbtx.LockStatement), for tools that write with a connection of their own.
 var LockStatement = dbtx.LockStatement
 
-// maxConns bounds the pool. Writers wait for each other on the decision
-// lock, so more connections only serve more concurrent reads.
 const maxConns = 16
 
-// dataStore is the data lifecycle's part of the store (store/data), embedded
-// in Store by this name.
 type dataStore = data.Store
 
-// Store is Kairo's record and its decisions. The data lifecycle is
-// store/data's (its methods are the Store's); the rest is this package's.
-// A Store is made by Open or OpenExisting: its zero value has no data
-// lifecycle.
 type Store struct {
 	*dataStore
-	// db is the pool. Its connections are read-only by default
-	// (default_transaction_read_only): read through it directly or with
-	// beginRead; write through beginWrite or exec, except as documented
-	// by beginUnlockedWrite.
-	db     *sql.DB
-	policy SchedulingPolicy
-	// lastPass is when ReserveNext last completed a whole planning pass
-	// (UnixNano; 0: never), which lets a poll with nothing to plan skip one.
+	db       *sql.DB
+	policy   SchedulingPolicy
 	lastPass atomic.Int64
-	// runs is the run history the planner estimates run times from
-	// (estimate.go).
-	runs runHistoryCache
-	// perf is what hardware benches measured, for the planner's estimate of
-	// where a continuation ends soonest (nodeperf.go).
-	perf perfCache
-	// thermal is when a disk is hot (thermal.go).
-	thermal ThermalPolicy
+	runs     runHistoryCache
+	perf     perfCache
+	thermal  ThermalPolicy
 }
 
-// Open connects to the PostgreSQL database dsn (a postgres:// URL or a
-// key=value connection string). An empty database gets the schema; a Kairo
-// database gets the migrations it lacks.
 func Open(dsn string) (*Store, error) { return open(dsn, true, nil) }
 
-// OpenExisting is Open for tools that must not create a database of their
-// own (a token in a database the daemon does not use would never
-// authenticate): it fails with ErrNoSchema when the database holds no Kairo
-// schema.
 func OpenExisting(dsn string) (*Store, error) { return open(dsn, false, nil) }
 
 func open(dsn string, create bool, tracer pgx.QueryTracer) (*Store, error) {
@@ -118,8 +81,6 @@ func open(dsn string, create bool, tracer pgx.QueryTracer) (*Store, error) {
 	return s, nil
 }
 
-// Migrations returns the schema's numbered steps in order (the import tool
-// creates the schema with them).
 func Migrations() ([]string, error) {
 	names, err := migrationFiles.ReadDir("migrations")
 	if err != nil {
@@ -145,9 +106,6 @@ func Migrations() ([]string, error) {
 	return out, nil
 }
 
-// migrate checks the database and brings its schema up to date, in one
-// transaction under the decision lock (two daemons starting at once migrate
-// one after the other).
 func migrate(ctx context.Context, db *sql.DB, create bool) error {
 	tx, err := beginWriteDB(ctx, db)
 	if err != nil {
@@ -160,15 +118,10 @@ func migrate(ctx context.Context, db *sql.DB, create bool) error {
 	return tx.Commit()
 }
 
-// CreateSchema creates the schema in an empty database within tx, which
-// must be writable (the import tool's transaction).
 func CreateSchema(ctx context.Context, tx *sql.Tx) error {
 	return CreateSchemaAt(ctx, tx, 0)
 }
 
-// CreateSchemaAt is CreateSchema up to migration version (0: every one):
-// the import tool copies into the schema its source had, then migrates it
-// (MigrateTx) as a daemon would.
 func CreateSchemaAt(ctx context.Context, tx *sql.Tx, version int) error {
 	var versioned bool
 	if err := tx.QueryRowContext(ctx, `SELECT to_regclass('schema_version') IS NOT NULL`).Scan(&versioned); err != nil {
@@ -180,7 +133,6 @@ func CreateSchemaAt(ctx context.Context, tx *sql.Tx, version int) error {
 	return migrateTo(ctx, tx, true, version)
 }
 
-// MigrateTx brings the schema of tx's database up to date.
 func MigrateTx(ctx context.Context, tx *sql.Tx) error {
 	return migrateTx(ctx, tx, false)
 }
@@ -189,8 +141,6 @@ func migrateTx(ctx context.Context, tx *sql.Tx, create bool) error {
 	return migrateTo(ctx, tx, create, 0)
 }
 
-// migrateTo applies the migrations the database lacks up to target (0:
-// every one).
 func migrateTo(ctx context.Context, tx *sql.Tx, create bool, target int) error {
 	steps, err := Migrations()
 	if err != nil {
@@ -237,8 +187,6 @@ func migrateTo(ctx context.Context, tx *sql.Tx, create bool, target int) error {
 	return nil
 }
 
-// checkDatabase refuses a database whose text does not compare byte by byte
-// (identifiers and some timestamps are compared as text) or is not UTF-8.
 func checkDatabase(ctx context.Context, tx *sql.Tx) error {
 	var encoding string
 	var bytewise bool
@@ -251,31 +199,22 @@ func checkDatabase(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
-// beginWrite begins a writing transaction. It takes the decision lock first,
-// so decisions never overlap.
 func (s *Store) beginWrite(ctx context.Context) (*sql.Tx, error) { return beginWriteDB(ctx, s.db) }
 
-// beginUnlockedWrite begins a writing transaction without the decision
-// lock (dbtx.BeginUnlockedWrite says for what).
 func (s *Store) beginUnlockedWrite(ctx context.Context) (*sql.Tx, error) {
 	return dbtx.BeginUnlockedWrite(ctx, s.db)
 }
 
-// beginWriteDB is beginWrite on a pool (Open migrates through it).
 func beginWriteDB(ctx context.Context, db *sql.DB) (*sql.Tx, error) { return dbtx.BeginWrite(ctx, db) }
 
-// beginRead begins a read-only transaction whose statements all see one
-// snapshot; it takes no lock.
 func (s *Store) beginRead(ctx context.Context) (*sql.Tx, error) { return dbtx.BeginRead(ctx, s.db) }
 
-// exec runs one writing statement in its own transaction (beginWrite).
 func (s *Store) exec(ctx context.Context, query string, args ...any) (sql.Result, error) {
 	return dbtx.Exec(ctx, s.db, query, args...)
 }
 
 func (s *Store) Close() error { return s.db.Close() }
 
-// The shared SQL helpers (dbtx), by the names the store uses.
 func now() string                    { return dbtx.Now() }
 func bind(args *[]any, v any) string { return dbtx.Bind(args, v) }
 func uniqueViolation(err error) bool { return dbtx.UniqueViolation(err) }

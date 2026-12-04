@@ -1,7 +1,3 @@
--- What the agent serving a store last saw of it: whether the store is usable
--- (its root exists and is on its declared filesystem), the filesystem's total
--- and free bytes, and the bytes Kairo knows there by class. One row a store,
--- replaced at every report.
 CREATE TABLE store_observations(
  store_id TEXT PRIMARY KEY,
  executor_id TEXT NOT NULL,
@@ -16,10 +12,6 @@ CREATE TABLE store_observations(
  cache_bytes BIGINT NOT NULL DEFAULT 0
 );
 
--- An attempt's scratch directory, <root>/scratch/<attempt id> on a volatile
--- store of its executor (KAIRO_SCRATCH). active while the attempt runs; then
--- deleted (the attempt succeeded) or kept (it failed or was lost). The root
--- and path are those at creation: a later declaration does not move them.
 CREATE TABLE attempt_scratch(
  attempt_id TEXT PRIMARY KEY REFERENCES attempts(id),
  store_id TEXT NOT NULL,

@@ -1,20 +1,3 @@
-"""How well can a job's run time be predicted before it starts?
-
-Replays the trace in arrival order. Each job is predicted only from jobs that
-had already finished when it was declared: the median of the last runs that
-share its most specific key, falling back to coarser keys:
-
-    L4 project, queue, program, subcommand/script, config with digits masked
-    L3 project, queue, program, subcommand/script
-    L2 project, queue, task name with digits and hashes masked
-    L1 project, queue
-    L0 project
-
-Prints the error per level and writes the predictions for sim.py --estimates.
-
-    python sim/predict.py local/sim/trace.json --out local/sim/estimates.json
-"""
-
 import argparse
 import heapq
 import json
@@ -43,7 +26,6 @@ def mask(text):
 
 def keys(j):
     argv = [a for a in j["argv"] if isinstance(a, str)]
-    # A PowerShell -Command string: take the words of its last statement.
     if any(a.lower() == "-command" for a in argv):
         words = re.split(r"[\s;&|]+", argv[-1])
         argv = [w.strip("'\"") for w in words if w and not w.startswith("$")]

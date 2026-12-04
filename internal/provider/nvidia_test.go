@@ -32,8 +32,6 @@ func TestNVIDIAOnlyTreatsComputeProcessesAsClaims(t *testing.T) {
 	}
 }
 
-// A run that never returns must fail the observation, naming the command that
-// hung, after its timeout; no GPU is involved (the command is a fake).
 func TestNVIDIAHungCommandFailsTheObservationNamingIt(t *testing.T) {
 	for _, tc := range []struct{ hungArg, wantName string }{{"--query-gpu", "nvidia-smi inventory"}, {"pmon", "nvidia-smi pmon"}} {
 		t.Run(tc.hungArg, func(t *testing.T) {
@@ -101,9 +99,6 @@ func TestNVIDIAIdleVRAMFailsClosedAsUnattributedActivity(t *testing.T) {
 	}
 }
 
-// Each GPU process claim carries the lineage the provider found for it, which
-// lets the daemon recognise the work of the attempt holding the GPU; a process
-// whose identity is unknown gets none.
 func TestNVIDIAClaimsCarryTheProcessLineage(t *testing.T) {
 	var asked []string
 	p := &NVIDIA{ProviderID: "p", NodeID: "n",
@@ -145,9 +140,6 @@ func TestNVIDIAClaimsCarryTheProcessLineage(t *testing.T) {
 	}
 }
 
-// A GPU that drives a desktop shows the desktop's processes as graphics
-// (C+G) with no per-process memory under WDDM: on Windows their memory is not
-// unattributed activity, elsewhere it still fails closed.
 func TestNVIDIADesktopGraphicsExplainVRAMOnlyWhereAsked(t *testing.T) {
 	for _, tc := range []struct {
 		name      string

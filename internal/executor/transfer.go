@@ -25,58 +25,24 @@ import (
 	"kairo/internal/store"
 )
 
-// A packed object is copied to the durable store by an executor serving it
-// (store.CopiesToMake): read on this node when the pack is on a store this
-// executor serves, else fetched from the pack's agent (PackServer) over
-// HTTPS with the token the daemon issued, an interrupted fetch resumed with
-// a range request. The pack and its file list go to
-// <root>/objects/<YYYYMM>/<object id>.tar.zst(.files.tsv), each written as
-// .partial; once both are whole they are synced and read back from disk
-// around the cache (hashUncached), and only if the size and sha256 match
-// the pack's are they renamed, the directory synced (on Windows, each file
-// flushed) and the copy recorded verified, once the files under their final
-// names are the ones read back. A copy that does not match has its .partial
-// files removed and is fetched again later (roundProblem); so has one renamed
-// but not recorded that does not match. These, and only these, are what
-// Kairo ever deletes on a durable store: its own writes, never recorded,
-// never something kept there. A pack whose .partial is whole already is not
-// fetched again; a source that yields more than the pack's size, or a fetch
-// that receives nothing for stallTimeout, fails.
-
 const (
-	objectsDirName = "objects"
-	// copyInterval: how often what is to be copied is asked for.
-	copyInterval = time.Minute
-	// copyRoundTimeout bounds one copying round.
+	objectsDirName   = "objects"
+	copyInterval     = time.Minute
 	copyRoundTimeout = 12 * time.Hour
-	// maxListBytes bounds a fetched file list.
-	maxListBytes = 1 << 30
+	maxListBytes     = 1 << 30
 )
 
-// stallTimeout: a fetch that receives nothing for this long is given up (a
-// variable for tests).
 var stallTimeout = 5 * time.Minute
 
 var (
-	// errCopyMismatch: a copy read back does not match the pack.
 	errCopyMismatch = errors.New("the copy read back does not match the pack")
 )
 
-// makeCopies copies, in the background, what the daemon says is to be copied
-// now (at most every copyInterval), once the daemon has answered for stores.
 func (e *storeWorker) makeCopies() {
 	e.startRound(&e.copies, copyInterval, copyRoundTimeout, e.copyDue)
 }
 
-// copyDue makes every copy the daemon says is due on a usable durable store
-// this executor serves at the ordered root, one at a time, and records each.
-// A failure is warned once per object (again when it changes) and tried
-// again later (roundProblem).
 func (e *storeWorker) copyDue(ctx context.Context) {
-	// Asked again after each copy: what came due meanwhile (an object
-	// nowhere durable yet, which goes before any replica) is not left
-	// behind a long copy. A copy or description tried once in this round is
-	// not tried again in it.
 	tried := map[string]bool{}
 	for ctx.Err() == nil {
 		orders, err := e.Store.CopiesToMake(ctx, e.ID)
@@ -154,17 +120,8 @@ func (e *storeWorker) copyDue(ctx context.Context) {
 	}
 }
 
-// descriptionSuffix names a durable copy's description beside it
-// (store/descriptions.go).
 const descriptionSuffix = ".object.json"
 
-// shedCopy removes a copy of a durable store below its reserve
-// (store/shed.go), or of a dropped object (store/data_drop.go: the file list
-// beside it sent first when the daemon has not kept it yet): claimed first,
-// so a copy the daemon no longer lets go is left alone; its files then
-// removed through the store's handles, an inventory of the store waiting
-// meanwhile (storeLock). Files a failed removal leaves are adopted again by
-// the next inventory.
 func (e *storeWorker) shedCopy(ctx context.Context, s servedStore, o store.CopyOrder) {
 	if _, isLocal := s.fs.(localStoreFS); !isLocal {
 		return
@@ -201,10 +158,6 @@ func (e *storeWorker) shedCopy(ctx context.Context, s servedStore, o store.CopyO
 	e.Logger.Info("copy shed: its store is below its reserve", "object_id", o.ObjectID, "store_id", o.StoreID, "pack_bytes", o.PackBytes)
 }
 
-// checkCoverage checks the copy of a run snapshot against its run's output's
-// copy on the same store (store/snapshot_coverage.go): covered when every
-// file of the snapshot's list (its path, size and sha256) is in the
-// output's.
 func (e *storeWorker) checkCoverage(ctx context.Context, s servedStore, o store.CopyOrder) {
 	snapshot, err := readCopyList(s.decl.Root, o.Month, o.ObjectID)
 	var output string
@@ -212,8 +165,6 @@ func (e *storeWorker) checkCoverage(ctx context.Context, s servedStore, o store.
 		output, err = readCopyList(s.decl.Root, o.CoveredBy.OutputMonth, o.CoveredBy.OutputID)
 	}
 	if err == nil {
-		// each list as recorded, or it covers nothing (one read short, or
-		// changed on disk, would cover what it no longer lists)
 		covered := listSHA(snapshot) == o.CoveredBy.ManifestSHA256 && listSHA(output) == o.CoveredBy.OutputManifestSHA256 && listCovers(output, snapshot)
 		err = e.Store.RecordCoverage(ctx, e.ID, o.ObjectID, o.StoreID, o.CoveredBy.OutputID, covered)
 	}
@@ -224,15 +175,11 @@ func (e *storeWorker) checkCoverage(ctx context.Context, s servedStore, o store.
 	e.copyProblem(o.ObjectID, "", nil)
 }
 
-// listSHA is the sha256 of a file list, as hex.
 func listSHA(list string) string {
 	sum := sha256.Sum256([]byte(list))
 	return hex.EncodeToString(sum[:])
 }
 
-// listCovers reports whether every file of file list inner (its path, size
-// and sha256: not its mtime) is in file list outer; a list of no file covers
-// nothing (it holds links only, or was read short).
 func listCovers(outer, inner string) bool {
 	key := func(line string) (string, bool) {
 		fields := strings.Split(line, "\t")
@@ -260,9 +207,6 @@ func listCovers(outer, inner string) bool {
 	return files > 0
 }
 
-// readCopyList reads the file list beside the copy of id made in month on
-// the durable store at root (<id>.tar.zst.files.tsv), of at most
-// agentops.MaxIdentityList bytes.
 func readCopyList(root, month, id string) (string, error) {
 	if !machine.ValidMonth(month) || !machine.ScratchIDValid(id) {
 		return "", fmt.Errorf("%w: object %q, month %q", errOutsideRoot, id, month)
@@ -287,8 +231,6 @@ func readCopyList(root, month, id string) (string, error) {
 	return string(body), nil
 }
 
-// removeObjectCopy removes the copy of id made in month on the durable store
-// at root: <id>.tar.zst, its file list and its description.
 func removeObjectCopy(root, month, id string) error {
 	if !machine.ValidMonth(month) || !machine.ScratchIDValid(id) {
 		return fmt.Errorf("%w: object %q, month %q", errOutsideRoot, id, month)
@@ -306,9 +248,6 @@ func removeObjectCopy(root, month, id string) error {
 	return nil
 }
 
-// describeCopy writes o's description beside its copy on s
-// (<root>/objects/<month>/<object id>.tar.zst.object.json), synced: what the
-// copy is, readable without the daemon. The copy must be there.
 func describeCopy(s servedStore, o store.CopyOrder) error {
 	if o.Description == nil {
 		return errors.New("no description to write")
@@ -344,9 +283,6 @@ func describeCopy(s servedStore, o store.CopyOrder) error {
 	return syncRenamed(dir, name)
 }
 
-// copyOne writes and reads back one copy (see above) and returns what to
-// record. A copy already renamed (recorded after all, or not yet) is read
-// back as it is.
 func (e *storeWorker) copyOne(ctx context.Context, s servedStore, o store.CopyOrder, served map[string]servedStore) (store.CopyMade, error) {
 	made := store.CopyMade{ObjectID: o.ObjectID, StoreID: o.StoreID, ExecutorID: e.ID}
 	if !validScratchID(o.ObjectID) || !machine.ValidMonth(o.Month) {
@@ -378,11 +314,6 @@ func (e *storeWorker) copyOne(ctx context.Context, s servedStore, o store.CopyOr
 	return verifyCopy(dir, dirPath, packName+partialSuffix, listName+partialSuffix, o, made, true)
 }
 
-// verifyCopy reads the pack and list named back around the cache and checks
-// them against the order; partial ones that match are renamed (the list
-// first) and the renames synced; ones that do not match, partial or renamed
-// but not recorded (an order is only for a copy not recorded), are removed.
-// What is under the final names must then be the files read back.
 func verifyCopy(dir *os.Root, dirPath, packName, listName string, o store.CopyOrder, made store.CopyMade, partial bool) (store.CopyMade, error) {
 	var err error
 	var listRead, packRead os.FileInfo
@@ -426,10 +357,6 @@ func verifyCopy(dir *os.Root, dirPath, packName, listName string, o store.CopyOr
 		if os.SameFile(there, read) && there.Size() == read.Size() && there.ModTime().Equal(read.ModTime()) {
 			continue
 		}
-		// Not the file read back: written over meanwhile, or on a filesystem
-		// whose file ids do not survive a rename (exFAT, where an id is where
-		// the file's directory entry is). Read it back again under its final
-		// name: what is there must be what the order says.
 		sum, n, _, err := hashUncachedFile(dir, name, filepath.Join(dirPath, name))
 		if err != nil {
 			return made, err
@@ -441,8 +368,6 @@ func verifyCopy(dir *os.Root, dirPath, packName, listName string, o store.CopyOr
 	return made, nil
 }
 
-// openMade opens (making them) the directories names under r, one at a
-// time, each a plain directory.
 func openMade(r *os.Root, names ...string) (*os.Root, error) {
 	cur := r
 	for i, name := range names {
@@ -464,14 +389,10 @@ func openMade(r *os.Root, names ...string) (*os.Root, error) {
 	return cur, nil
 }
 
-// fetch writes the list (whole, again) and the pack (resumed when part of it
-// is there) as .partial files in dir, synced.
 func (e *storeWorker) fetch(ctx context.Context, o store.CopyOrder, served map[string]servedStore, dir *os.Root, packName, listName string) error {
 	return e.fetchAs(ctx, o, served, dir, packName, listName, packName, listName)
 }
 
-// fetchAs is fetch writing the pack and list read as packName and listName
-// under names of its own (localPack, localList).
 func (e *storeWorker) fetchAs(ctx context.Context, o store.CopyOrder, served map[string]servedStore, dir *os.Root, packName, listName, localPack, localList string) error {
 	var open func(name string, offset int64) (io.ReadCloser, int64, error)
 	if o.Source.Local {
@@ -502,12 +423,6 @@ func (e *storeWorker) fetchAs(ctx context.Context, o store.CopyOrder, served map
 	return writeFrom(ctx, dir, localPack+partialSuffix, open, packName, true, o.PackBytes)
 }
 
-// writeFrom writes the source file name into partial in dir: from where an
-// earlier write stopped when resume is set (the partial is extended), else
-// from the start. The source says where it starts (offset); one that starts
-// anywhere else than asked makes the write start over from there. size, when
-// known (not negative), is the source's: a partial that long is whole
-// already, one longer starts over, and the source may yield no more.
 func writeFrom(ctx context.Context, dir *os.Root, partial string, open func(string, int64) (io.ReadCloser, int64, error), name string, resume bool, size int64) error {
 	var have int64
 	if fi, err := dir.Lstat(partial); err == nil {
@@ -520,7 +435,7 @@ func writeFrom(ctx context.Context, dir *os.Root, partial string, open func(stri
 		}
 	}
 	if size >= 0 && have == size && have > 0 {
-		return nil // whole already: read back as it is
+		return nil
 	}
 	if size >= 0 && have > size {
 		have = 0
@@ -563,7 +478,6 @@ func writeFrom(ctx context.Context, dir *os.Root, partial string, open func(stri
 	return f.Close()
 }
 
-// ctxReader stops a copy when its context ends.
 type ctxReader struct {
 	ctx context.Context
 	r   io.Reader
@@ -576,8 +490,6 @@ func (c ctxReader) Read(p []byte) (int, error) {
 	return c.r.Read(p)
 }
 
-// openLocalPack opens <root>/packs/name of a store this executor serves, a
-// regular file reached through handles, at offset.
 func openLocalPack(root, name string, offset int64) (io.ReadCloser, int64, error) {
 	f, err := openPackFile(root, name)
 	if err != nil {
@@ -592,8 +504,6 @@ func openLocalPack(root, name string, offset int64) (io.ReadCloser, int64, error
 	return f, offset, nil
 }
 
-// openLocalObject opens a durable copy, <root>/objects/<month>/name of a
-// store this executor serves, at offset.
 func openLocalObject(root, month, name string, offset int64) (io.ReadCloser, int64, error) {
 	f, err := openObjectFile(root, month, name)
 	if err != nil {
@@ -608,8 +518,6 @@ func openLocalObject(root, month, name string, offset int64) (io.ReadCloser, int
 	return f, offset, nil
 }
 
-// openPackFile opens <root>/packs/name: the root reached one directory at a
-// time, the file a regular file (not a link) and the one checked.
 func openPackFile(root, name string) (*os.File, error) {
 	if !strings.HasSuffix(name, packSuffix) && !strings.HasSuffix(name, packSuffix+manifestSuffix) ||
 		!validScratchID(strings.TrimSuffix(strings.TrimSuffix(name, manifestSuffix), packSuffix)) {
@@ -644,9 +552,6 @@ func openPackFile(root, name string) (*os.File, error) {
 	return f, nil
 }
 
-// fetchRemote asks the pack's agent for name from offset (a range request
-// when offset > 0) and returns the body with where it starts. The request is
-// given up once nothing has arrived for stallTimeout.
 func (e *storeWorker) fetchRemote(ctx context.Context, o store.CopyOrder, name string, offset int64) (io.ReadCloser, int64, error) {
 	rctx, cancel := context.WithCancel(ctx)
 	stall := time.AfterFunc(stallTimeout, cancel)
@@ -680,7 +585,6 @@ func (e *storeWorker) fetchRemote(ctx context.Context, o store.CopyOrder, name s
 		}
 		return body, offset, nil
 	case resp.StatusCode == http.StatusRequestedRangeNotSatisfiable:
-		// The partial is longer than the pack: start over.
 		body.Close()
 		return e.fetchRemote(ctx, o, name, 0)
 	}
@@ -689,14 +593,8 @@ func (e *storeWorker) fetchRemote(ctx context.Context, o store.CopyOrder, name s
 	return nil, 0, fmt.Errorf("fetch %s from %s: %s: %s", name, o.Source.Addr, resp.Status, strings.TrimSpace(string(text)))
 }
 
-// TransferObserved hears what a fetch from another agent's transfer
-// endpoint (addr) took: its bytes and its time (nil: nobody listens). The
-// fabric measures its links by it (issue #47).
 var TransferObserved func(addr string, bytes int64, took time.Duration)
 
-// watchedBody is a fetched body whose request is given up once nothing has
-// arrived for stallTimeout; what it read, and in what time, is told to
-// TransferObserved when it is closed.
 type watchedBody struct {
 	io.ReadCloser
 	stall  *time.Timer
@@ -725,31 +623,16 @@ func (w *watchedBody) Close() error {
 	return err
 }
 
-// copyProblem is roundProblem for copies.
 func (e *storeWorker) copyProblem(objectID, message string, err error) {
 	e.roundProblem(&e.copies, objectID, message, err)
 }
 
-// PackServer hands this node's packs to the agents copying them to a durable
-// store: GET /packs/<object id>.tar.zst and /packs/<object id>.tar.zst.files.tsv
-// with "Authorization: Bearer <token>", each request asked of the daemon
-// (store.AuthorizePackRead), which says which store holds the pack; the pack
-// is read from that store as this agent's executors serve it, through
-// handles, with range requests answered. It hands the raw files its raw
-// caches keep the same way (GET /raw/<sha256>, rawpeers.go). Anything else
-// is 404, and a request the daemon does not authorize 403, saying nothing
-// more.
 type PackServer struct {
-	Store     Coordinator
-	NodeID    string
-	Executors []*Local
-	Logger    *slog.Logger
-	// NoBench refuses network benches (an observe-only agent runs no work
-	// and serves none).
-	NoBench bool
-	// FabricPeer reports whether a request's address is on the fabric
-	// (nil: none is): only such a peer is served a sample (GET
-	// /fabric/sample), which times the link from this node to it.
+	Store      Coordinator
+	NodeID     string
+	Executors  []*Local
+	Logger     *slog.Logger
+	NoBench    bool
 	FabricPeer func(host string) bool
 	samples    int
 
@@ -758,7 +641,6 @@ type PackServer struct {
 	benchConns int
 }
 
-// warn logs a refusal at most once a minute per object.
 func (p *PackServer) warn(objectID, message string, args ...any) {
 	p.mu.Lock()
 	if p.warned == nil {
@@ -778,17 +660,10 @@ func (p *PackServer) warn(objectID, message string, args ...any) {
 	p.Logger.Warn(message, append([]any{"object_id", objectID}, args...)...)
 }
 
-// benchNetConnLimit bounds one network bench connection (a kind's
-// measurement is minutes).
 const benchNetConnLimit = 30 * time.Minute
 
-// benchNetMaxConns bounds the network bench connections served at once.
 const benchNetMaxConns = 16
 
-// serveBenchNet hands a network bench's connection to the bench's server
-// (bench.ServeConn), once the daemon says its token is that of a live
-// network bench measuring this node (store.AuthorizeBenchNet): the bench
-// measures the path transfers take, TLS included.
 func (p *PackServer) serveBenchNet(w http.ResponseWriter, r *http.Request, runID string) {
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok || token == "" || runID == "" || strings.Contains(runID, "/") || !strings.EqualFold(r.Header.Get("Upgrade"), bench.PackUpgrade) {
@@ -804,7 +679,6 @@ func (p *PackServer) serveBenchNet(w http.ResponseWriter, r *http.Request, runID
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	// as many connections as kairo bench serve takes
 	p.mu.Lock()
 	full := p.benchConns >= benchNetMaxConns
 	if !full {
@@ -841,7 +715,6 @@ func (p *PackServer) serveBenchNet(w http.ResponseWriter, r *http.Request, runID
 	}
 }
 
-// bufferedConn reads what the HTTP server had buffered before the rest.
 type bufferedConn struct {
 	net.Conn
 	r io.Reader
@@ -850,7 +723,6 @@ type bufferedConn struct {
 func (c *bufferedConn) Read(b []byte) (int, error) { return c.r.Read(b) }
 
 func (p *PackServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// a sample a peer fetches, or sends (fabricsample.go)
 	if r.URL.Path == FabricSamplePath {
 		p.serveFabricSample(w, r)
 		return
@@ -906,7 +778,6 @@ func (p *PackServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	open := func() (*os.File, error) { return openPackFile(root, name) }
 	if read.Month != "" {
-		// a durable copy, for a fetch (store/placements.go)
 		open = func() (*os.File, error) { return openObjectFile(root, read.Month, name) }
 	}
 	f, err := open()
@@ -925,7 +796,6 @@ func (p *PackServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, name, fi.ModTime(), f)
 }
 
-// hashOf is the sha256 (hex) and size of what r yields.
 func hashOf(r io.Reader) (string, int64, error) {
 	h := sha256.New()
 	n, err := io.Copy(h, r)

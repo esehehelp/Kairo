@@ -10,10 +10,6 @@ import (
 	"kairo/internal/machine"
 )
 
-// The daemon declares one control-snapshot task per interval, in a container
-// on the node of the first durable store, running the agent's kairo there and
-// reserving nothing (so it never suspends anything to fit); none while no
-// durable store or no container executor is there to run it.
 func TestControlSnapshotTaskOnceASlotOnTheFirstDurableStoresNode(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -88,12 +84,9 @@ func TestControlSnapshotTaskOnceASlotOnTheFirstDurableStoresNode(t *testing.T) {
 	}
 }
 
-// The control snapshot runs in a container: a durable store's node that
-// runs no containers is passed over for the next one's. (The bench driver
-// still runs on a host: a containers-only node reports no bench.)
 func TestControlSnapshotRunsOnANodeThatRunsContainers(t *testing.T) {
 	store := openCoordinationStore(t)
-	setupSchedulerInventory(t, store) // node "node": a host executor only
+	setupSchedulerInventory(t, store)
 	addTestDisk(t, store, "node", "D:")
 	ctx := context.Background()
 	if err := store.UpsertNode(ctx, Node{ID: "ctr", Name: "ctr", OS: "linux", Architecture: "amd64", Enabled: true}); err != nil {

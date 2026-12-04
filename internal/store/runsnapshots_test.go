@@ -11,9 +11,6 @@ import (
 	"kairo/internal/store/data"
 )
 
-// A running run's output directory is snapshotted every interval and after
-// each checkpoint it publishes, one snapshot at a time, each from the time of
-// the previous one; none once the policy says never.
 func TestARunningRunsOutputIsSnapshotted(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -75,7 +72,6 @@ func TestARunningRunsOutputIsSnapshotted(t *testing.T) {
 	if got = snapshots(); len(got) != 0 {
 		t.Fatalf("snapshotted again within the interval: %+v", got)
 	}
-	// A checkpoint later in the same second still calls for another snapshot.
 	firstAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
 	since := firstAt.Format(time.RFC3339Nano)
 	if _, err := store.testExec(`UPDATE data_objects SET created_at=$1 WHERE id=$2`, since, first.ObjectID); err != nil {
@@ -102,7 +98,6 @@ func TestARunningRunsOutputIsSnapshotted(t *testing.T) {
 	if got = snapshots(); len(got) != 0 {
 		t.Fatalf("snapshotted again for a checkpoint already covered: %+v", got)
 	}
-	// its directory is the run's: never claimed for deletion
 	if err := store.SettleDeletion(ctx, data.ObjectDeletion{ObjectID: first.ObjectID, ExecutorID: "executor", State: data.SourceDeleting}); err == nil {
 		t.Fatal("a run snapshot's directory was claimed for deletion")
 	}

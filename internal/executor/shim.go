@@ -17,35 +17,18 @@ import (
 	"kairo/internal/store"
 )
 
-// An attempt runs under a shim: this binary run as shimArg, the attempt's
-// launcher (its pid, process group, job object and creation time are the
-// attempt's). The shim waits for the go-ahead on its stdin (the agent has
-// put it in the attempt's job object, handing it a handle to the job so the
-// job keeps its name while it runs, and recorded the attempt), starts the
-// attempt's command (its runner) as its child, lets what it is sent to
-// stop it go by (the command, in its process group, is sent the same), and writes the command's exit code to the
-// attempt's exit file before it exits with it. An agent is thus not the
-// parent of the work: one restarted while the attempt runs adopts it
-// (AdoptableAttempts, Local.Adopt) and learns its exit from the exit file.
-//
-//	kairo __kairo-shim --exit FILE -- PATH ARGV0 ARGV...
 const shimArg = "__kairo-shim"
 
-// Exit codes of a shim that ran no command: no go-ahead (the agent went
-// away first; nothing ran, and no exit is written), or one it could not
-// confine or start (written, with why on its stderr).
 const (
 	shimNoGoAhead   = 125
 	shimNotConfined = 126
 	shimNotStarted  = 127
 )
 
-// shimExit is an exit file's content.
 type shimExit struct {
 	ExitCode int `json:"exit_code"`
 }
 
-// runShim runs the shim when args name it and does not return then.
 func runShim(args []string) {
 	if len(args) < 2 || args[1] != shimArg {
 		return
@@ -54,9 +37,6 @@ func runShim(args []string) {
 }
 
 func shim(args []string, goAhead io.Reader) int {
-	// A graceful stop reaches the attempt's whole process group (SIGTERM,
-	// CTRL_BREAK): the command decides what to do with it; the shim stays
-	// to write its exit.
 	stop := make(chan os.Signal, 8)
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	go func() {
@@ -101,14 +81,8 @@ func shim(args []string, goAhead io.Reader) int {
 	return writeShimExit(exitFile, cmd.ProcessState.ExitCode())
 }
 
-// exitLimit bounds what is read of an exit file (a written one is a few
-// bytes).
 const exitLimit = 4096
 
-// writeShimExit writes code to path (whole or not at all) and returns it:
-// to a file made new beside it (not one there before, whatever that is),
-// renamed over path (an entry there, a link too, is replaced, not
-// followed).
 func writeShimExit(path string, code int) int {
 	body, _ := json.Marshal(shimExit{ExitCode: code})
 	tmp := path + ".tmp"
@@ -129,23 +103,17 @@ func writeShimExit(path string, code int) int {
 	return code
 }
 
-// AttemptRecord is what an agent keeps on disk of an attempt it launched
-// (in recordsDir), to adopt it once restarted.
 type AttemptRecord struct {
 	AttemptID  string `json:"attempt_id"`
 	ExecutorID string `json:"executor_id"`
 	LeaseID    string `json:"lease_id"`
 	Epoch      int64  `json:"epoch"`
 	RunID      string `json:"run_id,omitempty"`
-	// PID and Identity are the shim's (the attempt's launcher).
-	PID      int    `json:"pid"`
-	Identity string `json:"process_identity"`
-	// Job names the attempt's job object (Windows).
-	Job string `json:"job,omitempty"`
+	PID        int    `json:"pid"`
+	Identity   string `json:"process_identity"`
+	Job        string `json:"job,omitempty"`
 }
 
-// recordsDir is where the agent writing logs to logDir keeps its attempt
-// records and their exit files.
 func recordsDir(logDir string) string { return filepath.Join(logDir, "running") }
 
 func recordPath(logDir, attemptID string) string {
@@ -171,20 +139,16 @@ func writeRecord(logDir string, r AttemptRecord) error {
 	return os.Rename(path+".tmp", path)
 }
 
-// forgetRecord removes an attempt's record and exit file.
 func forgetRecord(logDir, attemptID string) {
 	for _, p := range []string{recordPath(logDir, attemptID), exitPath(logDir, attemptID), exitPath(logDir, attemptID) + ".tmp"} {
 		_ = os.Remove(p)
 	}
 }
 
-// readExit returns the exit the attempt's shim wrote, if it did.
 func readExit(logDir, attemptID string) (int, bool) {
 	return readExitFile(exitPath(logDir, attemptID))
 }
 
-// readExitFile returns the exit written to path, if one was: a regular file
-// of at most exitLimit bytes (readRegular).
 func readExitFile(path string) (int, bool) {
 	body, err := readRegular(path, exitLimit)
 	if err != nil {
@@ -197,10 +161,6 @@ func readExitFile(path string) (int, bool) {
 	return e.ExitCode, true
 }
 
-// AdoptableAttempts lists the attempts recorded in logDir for executors
-// whose shim still runs, or is gone having written its exit; the record of
-// any other (its shim killed, the node rebooted) is removed: the daemon
-// marks that attempt lost. Records of other executors are left alone.
 func AdoptableAttempts(logDir string, executors map[string]bool, logger *slog.Logger) []AttemptRecord {
 	paths, _ := filepath.Glob(filepath.Join(recordsDir(logDir), "*.json"))
 	var out []AttemptRecord
@@ -226,7 +186,6 @@ func AdoptableAttempts(logDir string, executors map[string]bool, logger *slog.Lo
 			continue
 		}
 		if err != nil {
-			// Not known gone: kept, and watched until it is known.
 			logger.Warn("attempt's shim liveness unknown; adopting it", "attempt_id", r.AttemptID, "error", err)
 		}
 		out = append(out, r)
@@ -234,7 +193,6 @@ func AdoptableAttempts(logDir string, executors map[string]bool, logger *slog.Lo
 	return out
 }
 
-// Adopted turns records into what the daemon is told the agent adopts.
 func Adopted(records []AttemptRecord) []store.AdoptedAttempt {
 	out := make([]store.AdoptedAttempt, len(records))
 	for i, r := range records {
@@ -243,12 +201,8 @@ func Adopted(records []AttemptRecord) []store.AdoptedAttempt {
 	return out
 }
 
-// adoptPoll is how often an adopted attempt's shim is checked for its exit.
 var adoptPoll = time.Second
 
-// Adopt takes over the attempts of this executor in records that the daemon
-// kept (adopted): it watches each shim until it exits and then records the
-// exit as a launch does; the record of every other one is removed.
 func (e *Local) Adopt(records []AttemptRecord, adopted []string) {
 	kept := map[string]bool{}
 	for _, id := range adopted {
@@ -288,8 +242,6 @@ func (e *Local) Adopt(records []AttemptRecord, adopted []string) {
 	}
 }
 
-// watchAdopted waits for an adopted attempt's shim to exit, then records the
-// exit it wrote (-1 when it wrote none: killed).
 func (e *Local) watchAdopted(r AttemptRecord) {
 	var warned bool
 	for {
@@ -311,10 +263,6 @@ func (e *Local) watchAdopted(r AttemptRecord) {
 	e.finishAttempt(r, exit, nil)
 }
 
-// shimCommand wraps cmd, an attempt's launcher (its runner) as built for
-// it, in its shim: the shim gets cmd's environment, directory and process
-// attributes (its own process group or console group, which the command
-// then shares); goAhead lets the command start.
 func shimCommand(cmd *exec.Cmd, exitFile string) (shim *exec.Cmd, goAhead *os.File, err error) {
 	self, err := os.Executable()
 	if err != nil {
@@ -330,7 +278,6 @@ func shimCommand(cmd *exec.Cmd, exitFile string) (shim *exec.Cmd, goAhead *os.Fi
 	return shim, w, nil
 }
 
-// sendGoAhead lets a shim start its command.
 func sendGoAhead(w *os.File) error {
 	_, err := w.Write([]byte{1})
 	return errors.Join(err, w.Close())

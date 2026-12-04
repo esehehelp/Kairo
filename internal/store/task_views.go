@@ -1,10 +1,5 @@
 package store
 
-// Read views of declared tasks: a project's status (optionally filtered) and
-// the detail of one task. A view costs a fixed number of queries whatever the
-// number of tasks: filters are applied in SQL, and dependencies and executions
-// are read for every selected task at once.
-
 import (
 	"context"
 	"database/sql"
@@ -19,17 +14,14 @@ import (
 	"kairo/internal/store/dbtx"
 )
 
-// TaskStates are the states a declared task can be in.
 var TaskStates = []string{"pending", "running", "succeeded", "failed", "blocked", "stopped", "cancelled"}
 
-// TaskFilter selects the tasks of a project status; every set field must
-// match. The zero value selects every task.
 type TaskFilter struct {
-	Names  []string  // exact task names
-	Prefix string    // task name prefix
-	States []string  // task states
-	Live   bool      // only pending or running tasks
-	Since  time.Time // only tasks updated at or after this time
+	Names  []string
+	Prefix string
+	States []string
+	Live   bool
+	Since  time.Time
 }
 
 func (f TaskFilter) validate() error {
@@ -41,8 +33,6 @@ func (f TaskFilter) validate() error {
 	return nil
 }
 
-// where returns the conditions of the filter on orchestration_tasks alias o,
-// for a query whose $1 is the project's scope id, and the query's arguments.
 func (f TaskFilter) where(projectID string) (string, []any) {
 	var conditions []string
 	args := []any{projectID}
@@ -67,18 +57,11 @@ func (f TaskFilter) where(projectID string) (string, []any) {
 	return ` AND ` + strings.Join(conditions, ` AND `), args
 }
 
-// gateCloserColumns reads who closed admission gate g and when: the first
-// pause operation at the gate's current generation (NULL for an open gate).
 const gateCloserColumns = `(SELECT p.actor FROM pause_operations p WHERE g.state='closed' AND p.scope_id=g.scope_id AND p.scope_generation=g.generation ORDER BY p.created_at,p.id LIMIT 1),
  (SELECT p.created_at FROM pause_operations p WHERE g.state='closed' AND p.scope_id=g.scope_id AND p.scope_generation=g.generation ORDER BY p.created_at,p.id LIMIT 1)`
 
-// latestLeaseJoin joins the latest lease of execution e as l: until an attempt
-// runs the execution, the executor holding that lease is the one it waits on.
 const latestLeaseJoin = ` LEFT JOIN leases l ON l.id=(SELECT id FROM leases WHERE execution_id=e.id ORDER BY created_at DESC LIMIT 1)`
 
-// taskExecutionColumns reads a TaskExecution (scanTaskExecution) from
-// orchestration_task_executions te, execution_requests e, attempts a and the
-// latest lease l (latestLeaseJoin).
 const taskExecutionColumns = `te.execution_ordinal,te.execution_id,te.reason,e.state,e.terminal_cause,a.exit_code,a.exit_signal,a.id,
  COALESCE(a.executor_id,l.executor_id),
  e.submitted_at,e.started_at,e.terminal_at,a.started_at,a.exited_at,
@@ -100,9 +83,6 @@ func scanTaskExecution(rows *sql.Rows, extra ...any) (TaskExecution, error) {
 	return v, nil
 }
 
-// progressSummary is an attempt's progress without its detail: an object
-// loses its "detail" member (compacted, the other members in their order);
-// anything else valid is kept as it is; invalid JSON is nil.
 func progressSummary(progress string) json.RawMessage {
 	if !json.Valid([]byte(progress)) {
 		return nil
@@ -120,7 +100,6 @@ func progressSummary(progress string) json.RawMessage {
 	return writeJSONObject(kept)
 }
 
-// eachRow runs a query and calls scan on each of its rows.
 func eachRow(ctx context.Context, q queryer, query string, args []any, scan func(*sql.Rows) error) error {
 	return dbtx.EachRow(ctx, q, query, args, scan)
 }
@@ -129,8 +108,6 @@ func (s *Store) GetProjectStatus(ctx context.Context, project string) (ProjectSt
 	return s.QueryProjectStatus(ctx, project, TaskFilter{})
 }
 
-// QueryProjectStatus is a project's status with only the tasks the filter
-// selects; StateCounts still counts every task.
 func (s *Store) QueryProjectStatus(ctx context.Context, project string, filter TaskFilter) (ProjectStatus, error) {
 	if err := filter.validate(); err != nil {
 		return ProjectStatus{}, err
@@ -173,8 +150,6 @@ func (s *Store) QueryProjectStatus(ctx context.Context, project string, filter T
 	return status, nil
 }
 
-// taskStatuses reads the tasks of a project that the filter selects, with
-// their dependencies and executions.
 func (s *Store) taskStatuses(ctx context.Context, projectID string, filter TaskFilter) ([]TaskStatus, error) {
 	where, args := filter.where(projectID)
 	tasks := []TaskStatus{}
@@ -212,8 +187,6 @@ func (s *Store) taskStatuses(ctx context.Context, projectID string, filter TaskF
 	if err != nil {
 		return nil, err
 	}
-	// A live task is paused while a gate of one of its scopes (project,
-	// queue, task) is closed; the innermost closed one is reported.
 	err = eachRow(ctx, s.db, `SELECT o.task_scope_id,s.kind,`+gateCloserColumns+` FROM orchestration_tasks o JOIN coordination_scopes ts ON ts.id=o.task_scope_id
 		JOIN coordination_scopes s ON s.id IN(o.project_scope_id,ts.parent_id,o.task_scope_id) JOIN admission_gates g ON g.scope_id=s.id AND g.state='closed'
 		WHERE o.project_scope_id=$1 AND o.state IN('pending','running')`+where+` ORDER BY o.task_scope_id,CASE s.kind WHEN 'project' THEN 0 WHEN 'queue' THEN 1 ELSE 2 END`, args, func(rows *sql.Rows) error {
@@ -286,9 +259,6 @@ func (s *Store) runningStreamEpochs(ctx context.Context, tasks []TaskStatus, ind
 	})
 }
 
-// TaskDetail is one task with its declaration, its neighbours in the DAG, its
-// admission gates and every execution with its attempts, gang ranks and what
-// it waits for.
 type TaskDetail struct {
 	TaskStatus
 	Spec         json.RawMessage       `json:"spec"`
@@ -296,8 +266,7 @@ type TaskDetail struct {
 	Dependents   []TaskRef             `json:"dependents"`
 	Executions   []TaskExecutionDetail `json:"executions"`
 	Gates        []TaskGate            `json:"gates"`
-	// Image is the image the task is bound to, pinned by digest (images.go).
-	Image string `json:"image,omitempty"`
+	Image        string                `json:"image,omitempty"`
 }
 
 type TaskRef struct {
@@ -306,31 +275,21 @@ type TaskRef struct {
 }
 
 type TaskGate struct {
-	Scope string `json:"scope"` // project, queue or task
-	State string `json:"state"` // open or closed
-	// A closed gate: who closed it and when (the pause operation that closed
-	// it at its current generation).
+	Scope    string `json:"scope"`
+	State    string `json:"state"`
 	ClosedBy string `json:"closed_by,omitempty"`
 	ClosedAt string `json:"closed_at,omitempty"`
 }
 
 type TaskExecutionDetail struct {
 	TaskExecution
-	Attempts []AttemptDetail `json:"attempts"`
-	Gang     []TaskGangRank  `json:"gang,omitempty"`
-	Outputs  []TaskOutput    `json:"outputs,omitempty"`
-	// Waiting says why an execution that has not started waits, besides its
-	// dependencies.
-	Waiting []WaitReason `json:"waiting,omitempty"`
-	// FromCheckpoint is the checkpoint it goes on from (a continuation, a
-	// rerun from one): where it starts, its streams' positions among it.
+	Attempts       []AttemptDetail `json:"attempts"`
+	Gang           []TaskGangRank  `json:"gang,omitempty"`
+	Outputs        []TaskOutput    `json:"outputs,omitempty"`
+	Waiting        []WaitReason    `json:"waiting,omitempty"`
 	FromCheckpoint *CheckpointView `json:"from_checkpoint,omitempty"`
 }
 
-// CheckpointView is a checkpoint an attempt published (a command
-// acknowledged checkpointed): the reference it gave and, of an attempt
-// reading streams, where each stood (README: Loader, positions and
-// checkpoints).
 type CheckpointView struct {
 	CommandID       string          `json:"command_id"`
 	Kind            string          `json:"kind"`
@@ -340,7 +299,6 @@ type CheckpointView struct {
 	At              string          `json:"at"`
 }
 
-// TaskOutput is a run's output from one store, with its verified copies.
 type TaskOutput struct {
 	ID          string       `json:"id"`
 	ExecutionID string       `json:"execution_id"`
@@ -355,27 +313,18 @@ type OutputCopy struct {
 	Path    string `json:"path"`
 }
 
-// AttemptDetail is an attempt with its log paths and node. The API fills in
-// the current sizes of the logs.
 type AttemptDetail struct {
 	AttemptView
-	StdoutBytes    *int64  `json:"stdout_bytes,omitempty"`
-	StderrBytes    *int64  `json:"stderr_bytes,omitempty"`
-	NodeID         *string `json:"node_id,omitempty"`
-	ServiceAddress string  `json:"service_address,omitempty"`
-	// LogProblems are what went wrong with the attempt's logs while it ran.
-	LogProblems []LogProblem `json:"log_problems,omitempty"`
-	// Energy is what the GPUs of its lease used while it ran, once a sample
-	// of them has counted for it.
-	Energy *AttemptEnergy `json:"energy,omitempty"`
-	// RAMPeakBytes is the most RAM its processes were seen to use (sampled by
-	// its executor every 15 s: a short peak between samples is missed).
-	RAMPeakBytes *int64 `json:"ram_peak_bytes,omitempty"`
-	StoppedBy    string `json:"stopped_by,omitempty"`
-	// Checkpoints are the checkpoints it published, oldest first.
-	Checkpoints []CheckpointView `json:"checkpoints,omitempty"`
-	// Streams are what the loaders of its streams said last.
-	Streams []data.AttemptStream `json:"streams,omitempty"`
+	StdoutBytes    *int64               `json:"stdout_bytes,omitempty"`
+	StderrBytes    *int64               `json:"stderr_bytes,omitempty"`
+	NodeID         *string              `json:"node_id,omitempty"`
+	ServiceAddress string               `json:"service_address,omitempty"`
+	LogProblems    []LogProblem         `json:"log_problems,omitempty"`
+	Energy         *AttemptEnergy       `json:"energy,omitempty"`
+	RAMPeakBytes   *int64               `json:"ram_peak_bytes,omitempty"`
+	StoppedBy      string               `json:"stopped_by,omitempty"`
+	Checkpoints    []CheckpointView     `json:"checkpoints,omitempty"`
+	Streams        []data.AttemptStream `json:"streams,omitempty"`
 }
 
 type TaskGangRank struct {
@@ -385,14 +334,10 @@ type TaskGangRank struct {
 	AttemptID   *string `json:"attempt_id,omitempty"`
 	ExecutorID  *string `json:"executor_id,omitempty"`
 	NodeID      *string `json:"node_id,omitempty"`
-	// Address is the member's on its latest placement's segment (CIDR),
-	// VNI that segment's.
-	Address string `json:"address,omitempty"`
-	VNI     *int   `json:"vni,omitempty"`
+	Address     string  `json:"address,omitempty"`
+	VNI         *int    `json:"vni,omitempty"`
 }
 
-// WaitReason is an admission block of the execution, or a closed admission
-// gate of one of its scopes (reason_code scope_gate_closed).
 type WaitReason struct {
 	ReasonCode string          `json:"reason_code"`
 	Scope      string          `json:"scope,omitempty"`
@@ -400,8 +345,6 @@ type WaitReason struct {
 	CreatedAt  string          `json:"created_at,omitempty"`
 }
 
-// GetTaskDetail reads one task in a fixed number of queries: the attempts,
-// outputs, gang ranks and admission blocks of all its executions are read at once.
 func (s *Store) GetTaskDetail(ctx context.Context, project, name string) (TaskDetail, error) {
 	task, err := loadTaskTx(ctx, s.db, project, name)
 	if err != nil {
@@ -475,8 +418,6 @@ func (s *Store) GetTaskDetail(ctx context.Context, project, name string) (TaskDe
 			list[i].Streams = streams[list[i].ID]
 		}
 	}
-	// The task's executions are in its project, queue and task scopes: a
-	// closed gate of the task holds back each of them that has not started.
 	var closed []WaitReason
 	for _, gate := range detail.Gates {
 		if gate.State == "closed" {
@@ -507,9 +448,6 @@ func (s *Store) GetTaskDetail(ctx context.Context, project, name string) (TaskDe
 	return detail, nil
 }
 
-// taskCheckpoints are the checkpoints the attempts of a task's executions
-// published, by attempt and by command, and the checkpoint (its command) each
-// execution goes on from.
 func (s *Store) taskCheckpoints(ctx context.Context, taskScopeID string) (map[string][]CheckpointView, map[string]CheckpointView, map[string]string, error) {
 	byAttempt, byCommand, startsFrom := map[string][]CheckpointView{}, map[string]CheckpointView{}, map[string]string{}
 	err := eachRow(ctx, s.db, `SELECT c.id,c.kind,c.origin,c.attempt_id,c.payload_json,c.updated_at FROM commands c JOIN execution_requests e ON e.id=c.execution_id
@@ -543,8 +481,6 @@ func (s *Store) taskCheckpoints(ctx context.Context, taskScopeID string) (map[st
 	return byAttempt, byCommand, startsFrom, err
 }
 
-// taskOutputs are the outputs of a task's executions; each rank of an old
-// gang (its rows stay) had its own.
 func (s *Store) taskOutputs(ctx context.Context, taskScopeID string) (map[string][]TaskOutput, error) {
 	out := map[string][]TaskOutput{}
 	err := eachRow(ctx, s.db, `SELECT o.execution_id,e.id,d.id,d.state,d.lifecycle,
@@ -585,7 +521,6 @@ func (s *Store) taskRefs(ctx context.Context, query, taskScopeID string) ([]Task
 	return out, err
 }
 
-// taskAttemptDetails lists the attempts of a task's executions by execution.
 func (s *Store) taskAttemptDetails(ctx context.Context, taskScopeID string) (map[string][]AttemptDetail, error) {
 	out := map[string][]AttemptDetail{}
 	err := eachRow(ctx, s.db, `SELECT x.node_id,u.ram_bytes,COALESCE(sa.address,''),COALESCE((SELECT 'Kairo, '||y.reason FROM yield_terminations y WHERE y.attempt_id=a.id),
@@ -605,8 +540,6 @@ func (s *Store) taskAttemptDetails(ctx context.Context, taskScopeID string) (map
 	return out, err
 }
 
-// taskGangRanks lists the ranks of the gangs a task's executions lead, by
-// leader.
 func (s *Store) taskGangRanks(ctx context.Context, taskScopeID string) (map[string][]TaskGangRank, error) {
 	out := map[string][]TaskGangRank{}
 	err := eachRow(ctx, s.db, `SELECT g.leader_execution_id,m.rank,m.execution_id,e.state,a.id,COALESCE(a.executor_id,l.executor_id),x.node_id,
@@ -627,8 +560,6 @@ func (s *Store) taskGangRanks(ctx context.Context, taskScopeID string) (map[stri
 	return out, err
 }
 
-// taskAdmissionBlocks lists the admission blocks of a task's executions that
-// have not started, by execution.
 func (s *Store) taskAdmissionBlocks(ctx context.Context, taskScopeID string) (map[string][]WaitReason, error) {
 	out := map[string][]WaitReason{}
 	err := eachRow(ctx, s.db, `SELECT b.execution_id,b.reason_code,b.detail_json,b.created_at FROM orchestration_task_executions te JOIN execution_requests e ON e.id=te.execution_id JOIN admission_blocks b ON b.execution_id=e.id

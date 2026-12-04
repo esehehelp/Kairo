@@ -13,8 +13,6 @@ import (
 	"kairo/internal/pgtest"
 )
 
-// statementCounter counts the statements sent to the server (each one
-// round trip once prepared: begin, the lock, every query, commit).
 type statementCounter struct{ n atomic.Int64 }
 
 func (c *statementCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
@@ -24,11 +22,6 @@ func (c *statementCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ p
 
 func (c *statementCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// benchCluster is the installation the store benchmarks run on: 4 nodes
-// with 2 GPUs each, every GPU held by a running execution, and 200 waiting
-// executions (4 projects) that each want a GPU. A planning pass places
-// nothing, so every pass is the same full pass: load the model, try every
-// candidate, record the waits.
 func benchCluster(b *testing.B) (*planCluster, *Launch, *statementCounter) {
 	b.Helper()
 	counter := &statementCounter{}
@@ -79,12 +72,10 @@ func benchCluster(b *testing.B) (*planCluster, *Launch, *statementCounter) {
 	return c, running, counter
 }
 
-// perOp reports the statements (round trips) one operation took.
 func perOp(b *testing.B, counter *statementCounter, before int64) {
 	b.ReportMetric(float64(counter.n.Load()-before)/float64(b.N), "stmts/op")
 }
 
-// BenchmarkPlannerPass: one full planning pass (ReserveNext placing nothing).
 func BenchmarkPlannerPass(b *testing.B) {
 	c, _, counter := benchCluster(b)
 	before := counter.n.Load()
@@ -97,7 +88,6 @@ func BenchmarkPlannerPass(b *testing.B) {
 	perOp(b, counter, before)
 }
 
-// BenchmarkHeartbeat: an attempt's heartbeat (the hottest worker API call).
 func BenchmarkHeartbeat(b *testing.B) {
 	c, launch, counter := benchCluster(b)
 	progress := json.RawMessage(`{"unit":"step","current":5}`)
@@ -111,7 +101,6 @@ func BenchmarkHeartbeat(b *testing.B) {
 	perOp(b, counter, before)
 }
 
-// BenchmarkListExecutions: the execution list of the API (100 rows).
 func BenchmarkListExecutions(b *testing.B) {
 	c, _, counter := benchCluster(b)
 	before := counter.n.Load()
@@ -124,8 +113,6 @@ func BenchmarkListExecutions(b *testing.B) {
 	perOp(b, counter, before)
 }
 
-// BenchmarkObservationBatch: one provider poll of a node (cpu, ram, disk
-// and two GPUs with power samples), as a node agent reports it.
 func BenchmarkObservationBatch(b *testing.B) {
 	c, _, counter := benchCluster(b)
 	resources, err := c.store.ListResourceStatus(c.ctx)
@@ -159,8 +146,6 @@ func BenchmarkObservationBatch(b *testing.B) {
 	perOp(b, counter, before)
 }
 
-// BenchmarkRoundTrip: one statement to the server and back (what each
-// stmts/op above costs on top of the work).
 func BenchmarkRoundTrip(b *testing.B) {
 	store := openCoordinationStore(b)
 	b.ResetTimer()

@@ -1,11 +1,3 @@
-// Package dumpdelta keeps a database dump as the difference from an
-// earlier one (README: Kairo keeps itself). A dump is cut into chunks where
-// its content says (a rolling hash: the cuts move with the bytes, not with
-// their offsets, so an insert shifts no later chunk), each named by its
-// sha256. A base is a whole dump and the table of its chunks (where each
-// is in it); a delta is the dump's recipe, ranges of the base and of its
-// own new bytes, and those new bytes: the chunks the base does not have.
-// The dump is rebuilt from the base and the delta alone (Rebuild).
 package dumpdelta
 
 import (
@@ -20,25 +12,17 @@ import (
 	"strings"
 )
 
-// Chunk sizes: none shorter than minChunk (but the last), none longer than
-// maxChunk, about avgChunk (measured on Kairo's own dumps: an average of
-// 40 KB made a delta of 2.4% where one of 165 KB made 4.1%, its table 1 MB
-// for a dump of 900 MB).
 const (
 	minChunk = 4 << 10
 	avgChunk = 16 << 10
 	maxChunk = 64 << 10
-	// a cut where the hash's low bits are all zero
-	cutMask = 1<<14 - 1
+	cutMask  = 1<<14 - 1
 )
 
-// gear is the rolling hash's table: fixed (the cuts of a dump must be the
-// same whenever it is cut).
 var gear = func() [256]uint64 {
 	var t [256]uint64
 	x := uint64(0x9e3779b97f4a7c15)
 	for i := range t {
-		// splitmix64
 		x += 0x9e3779b97f4a7c15
 		z := x
 		z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
@@ -48,8 +32,6 @@ var gear = func() [256]uint64 {
 	return t
 }()
 
-// Cut reads r to its end and calls fn with each chunk in order (the slice
-// is fn's only until it returns).
 func Cut(r io.Reader, fn func(chunk []byte) error) error {
 	br := bufio.NewReaderSize(r, 1<<20)
 	buf := make([]byte, 0, maxChunk)
@@ -76,17 +58,14 @@ func Cut(r io.Reader, fn func(chunk []byte) error) error {
 	}
 }
 
-// Chunk is where a chunk is in a dump, and its sha256.
 type Chunk struct {
 	Hash [32]byte
 	Off  int64
 	Len  int64
 }
 
-// chunkRecord is a chunk's encoded size: its hash, offset and length.
 const chunkRecord = 32 + 8 + 4
 
-// EncodeChunks is a chunk table as bytes (a base's, kept with it).
 func EncodeChunks(chunks []Chunk) []byte {
 	out := make([]byte, 0, len(chunks)*chunkRecord)
 	for _, c := range chunks {
@@ -97,7 +76,6 @@ func EncodeChunks(chunks []Chunk) []byte {
 	return out
 }
 
-// DecodeChunks reads what EncodeChunks wrote.
 func DecodeChunks(b []byte) ([]Chunk, error) {
 	if len(b)%chunkRecord != 0 {
 		return nil, fmt.Errorf("a chunk table of %d bytes", len(b))
@@ -114,8 +92,6 @@ func DecodeChunks(b []byte) ([]Chunk, error) {
 	return out, nil
 }
 
-// Base copies the dump r to w whole and returns its chunk table, sha256
-// (hex) and size: a base for later deltas.
 func Base(r io.Reader, w io.Writer) (chunks []Chunk, sum string, n int64, err error) {
 	h := sha256.New()
 	err = Cut(r, func(c []byte) error {
@@ -130,15 +106,11 @@ func Base(r io.Reader, w io.Writer) (chunks []Chunk, sum string, n int64, err er
 	return chunks, hex.EncodeToString(h.Sum(nil)), n, err
 }
 
-// Op is a step of a recipe: Len bytes from Off of the base (FromBase) or of
-// the delta's new bytes.
 type Op struct {
 	FromBase bool
 	Off, Len int64
 }
 
-// Recipe is how a dump is made again: of the base (BaseSHA256, BaseBytes)
-// and new bytes, by its ops; the dump made is SHA256, Bytes long.
 type Recipe struct {
 	BaseSHA256 string
 	BaseBytes  int64
@@ -148,8 +120,6 @@ type Recipe struct {
 	Ops        []Op
 }
 
-// Delta reads the dump r, writing to newOut the chunks base (its table) does
-// not have (each once), and returns its recipe.
 func Delta(r io.Reader, base []Chunk, baseSHA256 string, baseBytes int64, newOut io.Writer) (Recipe, error) {
 	inBase := make(map[[32]byte]Chunk, len(base))
 	for _, c := range base {
@@ -194,11 +164,8 @@ func Delta(r io.Reader, base []Chunk, baseSHA256 string, baseBytes int64, newOut
 	return rec, err
 }
 
-// recipeVersion begins a recipe's text.
 const recipeVersion = "kairo dump delta 1"
 
-// Write writes the recipe as text: a header, then an op a line ("b OFF
-// LEN" of the base, "n OFF LEN" of the new bytes).
 func (r Recipe) Write(w io.Writer) error {
 	bw := bufio.NewWriter(w)
 	fmt.Fprintf(bw, "%s\nbase %s %d\ndump %s %d\nnew %d\n", recipeVersion, r.BaseSHA256, r.BaseBytes, r.SHA256, r.Bytes, r.NewBytes)
@@ -212,7 +179,6 @@ func (r Recipe) Write(w io.Writer) error {
 	return bw.Flush()
 }
 
-// ReadRecipe reads what Recipe.Write wrote.
 func ReadRecipe(r io.Reader) (Recipe, error) {
 	var rec Recipe
 	s := bufio.NewScanner(r)
@@ -257,8 +223,6 @@ func ReadRecipe(r io.Reader) (Recipe, error) {
 	return rec, nil
 }
 
-// Rebuild writes the dump rec makes of base and newBytes to w, checking the
-// base's and the dump's sha256 and sizes.
 func Rebuild(rec Recipe, base io.ReaderAt, baseBytes int64, newBytes io.ReaderAt, w io.Writer) error {
 	if baseBytes != rec.BaseBytes {
 		return fmt.Errorf("the base is %d bytes, the recipe's %d", baseBytes, rec.BaseBytes)

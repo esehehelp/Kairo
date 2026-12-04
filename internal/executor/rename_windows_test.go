@@ -1,5 +1,3 @@
-//go:build windows
-
 package executor
 
 import (
@@ -12,9 +10,6 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// A directory whose file something holds open without FILE_SHARE_DELETE (a
-// scanner looking at a file just written) cannot be renamed until it lets
-// go: renameSettled tries again until then (issue #2).
 func TestRenameSettledWaitsForAHeldFile(t *testing.T) {
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, "tree.partial"), 0o755); err != nil {

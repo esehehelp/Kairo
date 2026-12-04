@@ -6,10 +6,6 @@ import (
 	"testing"
 )
 
-// The data lifecycle's states are exactly those the database allows (the
-// latest CHECK constraint of each column, migrations 0011-0025), every one
-// can be reached from a record not there, and every change leads to a state
-// of the record.
 func TestTheDataLifecycleWalks(t *testing.T) {
 	allowed := map[lifecycleRecord][]string{
 		recObject:    {"packing", "packed", "abandoned"},
@@ -44,7 +40,6 @@ func TestTheDataLifecycleWalks(t *testing.T) {
 		if !slices.Equal(have, want) {
 			t.Errorf("%s states %v, the database allows %v", r, have, want)
 		}
-		// every state reached from a record not there
 		reached := map[string]bool{noRecord: true}
 		for frontier := []string{noRecord}; len(frontier) > 0; {
 			from := frontier[0]
@@ -67,16 +62,14 @@ func TestTheDataLifecycleWalks(t *testing.T) {
 	}
 }
 
-// What the lifecycle refuses is said, naming the record and both states;
-// staying in a state is no change.
 func TestTheDataLifecycleRefusesWhatItDoesNotHave(t *testing.T) {
 	for _, c := range []struct {
 		r        lifecycleRecord
 		from, to string
 	}{
-		{recSource, SourceEvicted, SourcePresent}, // made again is another object
+		{recSource, SourceEvicted, SourcePresent},
 		{recSource, SourceDeleted, SourcePresent},
-		{recScratch, "active", "deleted"}, // deleted only once claimed
+		{recScratch, "active", "deleted"},
 		{recCopy, "verified", "copying"},
 		{recObject, "packed", "packing"},
 		{recRunOutput, "deleted", "active"},

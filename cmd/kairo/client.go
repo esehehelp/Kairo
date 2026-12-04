@@ -22,25 +22,19 @@ import (
 
 const defaultAPIURL = "https://127.0.0.1:7474"
 
-// errNoToken is returned when a request needs a token and none was found.
 var errNoToken = errors.New("no Kairo token: set KAIRO_TOKEN, KAIRO_TOKEN_FILE or run `kairo token create ... --save`")
 
 func apiFlag(fs *flag.FlagSet) *string {
-	// The token and CA resolution is in `kairo help` (remoteNote).
 	return fs.String("api", "", "Kairo API URL (default: $KAIRO_API, else "+defaultAPIURL+"; token and CA: see kairo help)")
 }
 
-// apiClient is the one HTTP client of every CLI command: it talks to one
-// Kairo API with one bearer token and one TLS trust.
 type apiClient struct {
 	baseURL string
 	token   string
 	http    *http.Client
-	// ctx, when set, cancels requests (Ctrl+C while following or waiting).
-	ctx context.Context
+	ctx     context.Context
 }
 
-// kairoConfigDir is <user config dir>/kairo, where the token and CA live.
 func kairoConfigDir() (string, error) {
 	dir, err := os.UserConfigDir()
 	if err != nil {
@@ -49,19 +43,13 @@ func kairoConfigDir() (string, error) {
 	return filepath.Join(dir, "kairo"), nil
 }
 
-// apiSettings is where an operator client finds the daemon: its URL, token
-// and the CA it trusts (sdk/conformance/operator_resolution.json).
 type apiSettings struct {
-	url   string
-	token string // "" when none was found: a request needing one fails
-	// caPath is the CA file trusted ("" for the system roots); caPEM its content.
+	url    string
+	token  string
 	caPath string
 	caPEM  []byte
 }
 
-// resolveSettings resolves the API URL, token and CA (see apiFlag) without
-// any network traffic. A missing token is only an error once a request needs
-// one.
 func resolveSettings(apiFlag string) (apiSettings, error) {
 	base := apiFlag
 	if base == "" {
@@ -92,7 +80,6 @@ func resolveSettings(apiFlag string) (apiSettings, error) {
 	return apiSettings{url: base, token: token, caPath: caPath, caPEM: caPEM}, nil
 }
 
-// newAPIClient resolves the settings (resolveSettings) and builds the client.
 func newAPIClient(apiFlag string) (*apiClient, error) {
 	settings, err := resolveSettings(apiFlag)
 	if err != nil {
@@ -106,8 +93,7 @@ func newAPIClient(apiFlag string) (*apiClient, error) {
 		baseURL: settings.url,
 		token:   settings.token,
 		http: &http.Client{
-			Timeout: 30 * time.Second,
-			// Never proxied, never redirected: the token goes to this URL only.
+			Timeout:   30 * time.Second,
 			Transport: &http.Transport{Proxy: nil, TLSClientConfig: tlsConfig, ForceAttemptHTTP2: true},
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
@@ -145,8 +131,6 @@ func resolveToken() (string, error) {
 	return strings.TrimSpace(string(data)), nil
 }
 
-// resolveCA returns the CA file to trust and its content, or "" and nil for
-// the system roots.
 func resolveCA() (string, []byte, error) {
 	if path := os.Getenv("KAIRO_CA_FILE"); path != "" {
 		data, err := os.ReadFile(path)
@@ -170,10 +154,6 @@ func resolveCA() (string, []byte, error) {
 	return path, data, nil
 }
 
-// tokenTransportAllowed reports whether a bearer token may be sent to u:
-// https always, http only to a loopback host; never another scheme, a URL
-// without a host or one carrying user:password
-// (sdk/conformance/token_transport.json).
 func tokenTransportAllowed(u *url.URL) bool {
 	if u.Host == "" || u.User != nil {
 		return false
@@ -188,9 +168,6 @@ func tokenTransportAllowed(u *url.URL) bool {
 	}
 }
 
-// isLoopback reports whether host (brackets removed) is "localhost" in any
-// case or a loopback IP literal, IPv4-mapped ones included. Nothing else
-// matches: no DNS lookups, no zone suffixes (sdk/conformance/loopback.json).
 func isLoopback(host string) bool {
 	if strings.EqualFold(host, "localhost") {
 		return true
@@ -202,13 +179,11 @@ func isLoopback(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// do sends one request and returns the status and body whatever the status.
 func (c *apiClient) do(method, path string, body any) (int, []byte, error) {
 	status, _, payload, err := c.send(method, path, body)
 	return status, payload, err
 }
 
-// send is do with the response headers.
 func (c *apiClient) send(method, path string, body any) (int, http.Header, []byte, error) {
 	if c.token == "" && path != "/health" {
 		return 0, nil, nil, errNoToken
@@ -247,7 +222,6 @@ func (c *apiClient) send(method, path string, body any) (int, http.Header, []byt
 	return resp.StatusCode, resp.Header, payload, nil
 }
 
-// callJSON is call that decodes the body of the 2xx response into target.
 func (c *apiClient) callJSON(method, path string, body, target any) error {
 	payload, err := c.call(method, path, body)
 	if err != nil {
@@ -259,8 +233,6 @@ func (c *apiClient) callJSON(method, path string, body, target any) error {
 	return nil
 }
 
-// call returns the body of a 2xx response, and an error naming the status and
-// the server's message otherwise.
 func (c *apiClient) call(method, path string, body any) ([]byte, error) {
 	status, payload, err := c.do(method, path, body)
 	if err != nil {
@@ -272,7 +244,6 @@ func (c *apiClient) call(method, path string, body any) ([]byte, error) {
 	return payload, nil
 }
 
-// print writes the body of a 2xx response to stdout.
 func (c *apiClient) print(method, path string, body any) error {
 	payload, err := c.call(method, path, body)
 	if err != nil {
@@ -282,38 +253,29 @@ func (c *apiClient) print(method, path string, body any) error {
 	return err
 }
 
-// apiError is a non-2xx response.
 type apiError struct {
 	Status        int
 	Code, Message string
-	// RouteMissing: the daemon's mux, not a handler, answered: the daemon does
-	// not know the route, so it is likely older than this CLI.
-	RouteMissing bool
-	text         string
+	RouteMissing  bool
+	text          string
 }
 
 func (e *apiError) Error() string { return e.text }
 
-// notFound reports whether err is a 404 for a missing entity (not a missing route).
 func notFound(err error) bool {
 	var ae *apiError
 	return errors.As(err, &ae) && ae.Status == http.StatusNotFound && !ae.RouteMissing
 }
 
-// routeMissing reports whether err says the daemon does not know the route.
 func routeMissing(err error) bool {
 	var ae *apiError
 	return errors.As(err, &ae) && ae.RouteMissing
 }
 
-// olderDaemonHint is added when the daemon does not know a route.
 func olderDaemonHint() string {
 	return "the daemon may be older than this CLI (cli " + buildinfo.Version() + "); restart it from the same build"
 }
 
-// httpError turns a non-2xx response into "HTTP 403 forbidden: <message>".
-// Handlers answer {"error", "code"}; the daemon's mux answers an unknown route
-// with a plain-text 404 (a 405 for a known path with another method).
 func httpError(status int, payload []byte) error {
 	var wire struct {
 		Error string `json:"error"`

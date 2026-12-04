@@ -8,12 +8,6 @@ import (
 	"fmt"
 )
 
-// ReconcilePauseOperations advances durable scope-pause operations using only
-// execution-coordination facts. It never decides whether an execution should
-// be retried, resumed, or considered successful.
-//
-// When actuate is false (observe-only mode), admission remains closed but a
-// running execution is reported as a blocker instead of receiving a command.
 func (s *Store) ReconcilePauseOperations(ctx context.Context, actuate bool) error {
 	operations, err := s.ListPauseOperations(ctx, PauseOperationFilter{Unfinished: true, Limit: 1000})
 	if err != nil {
@@ -29,29 +23,22 @@ func (s *Store) ReconcilePauseOperations(ctx context.Context, actuate bool) erro
 
 type pauseTargetFacts struct {
 	checkpointable bool
-	// persistent: a persistent task's execution, killed by a pause
-	// (persistent.go)
-	persistent    bool
-	attemptID     *string
-	attemptState  *string
-	leaseID       *string
-	leaseState    *string
-	authorization *string
-	liveProcesses int
+	persistent     bool
+	attemptID      *string
+	attemptState   *string
+	leaseID        *string
+	leaseState     *string
+	authorization  *string
+	liveProcesses  int
 }
 
 func (s *Store) reconcilePauseOperation(ctx context.Context, operation PauseOperation, actuate bool) error {
-	// Discover only while this operation still owns the closed-gate generation.
-	// Resume increments the generation and opens admission; the old operation
-	// continues converging its captured targets but must not sweep up executions
-	// admitted after resume.
 	scope, err := s.GetScope(ctx, operation.ScopeID)
 	if err != nil {
 		return err
 	}
 	var targets []PauseTarget
 	if scope.Admission == "closed" && scope.Generation == operation.ScopeGeneration {
-		// A forced pause also ends what has not started (forcestop.go).
 		if operation.Force != nil && actuate {
 			if err = s.forceSweepWithdrawals(ctx, operation); err != nil {
 				return err
@@ -70,8 +57,6 @@ func (s *Store) reconcilePauseOperation(ctx context.Context, operation PauseOper
 		}
 	}
 
-	// Re-read targets because the per-target transactions above may have moved
-	// them, or the executor may have finalized quiescence concurrently.
 	targets, err = s.ListPauseTargets(ctx, operation.ID)
 	if err != nil {
 		return err
@@ -93,9 +78,6 @@ func (s *Store) reconcilePauseOperation(ctx context.Context, operation PauseOper
 			}
 		}
 	}
-	// A forced pause is done once its executors have also confirmed that no
-	// process of the stopped trees is left (they report it right after the
-	// lease release, which only proves the registered processes gone).
 	if operation.Force != nil && state == "quiesced" {
 		var confirming int
 		if err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM force_stops WHERE operation_id=$1 AND state='signalled'`, operation.ID).Scan(&confirming); err != nil {
@@ -133,7 +115,6 @@ func (s *Store) reconcilePauseTarget(ctx context.Context, operation PauseOperati
 		update.LeaseID = facts.leaseID
 	}
 
-	// Waiting requests are not targets: closing the admission gate is sufficient.
 	if facts.leaseID == nil || facts.leaseState == nil {
 		if facts.attemptState != nil && *facts.attemptState != "quiesced" {
 			update.State = "blocked"
@@ -152,18 +133,11 @@ func (s *Store) reconcilePauseTarget(ctx context.Context, operation PauseOperati
 		update.State = "quiesced"
 		return s.setPauseTargetIfChanged(ctx, target, update)
 	}
-	// A project-side rejection is durable coordination evidence. Retrying the
-	// same suspend request automatically would reinterpret project policy and can
-	// produce an unbounded rejected-command loop.
-	// A forced pause does not need the checkpoint, so a rejection does not block it.
 	if operation.Force == nil && target.BlockerReason != nil && *target.BlockerReason == "checkpoint_rejected" {
 		update.State = "blocked"
 		update.BlockerReason = target.BlockerReason
 		return s.setPauseTargetIfChanged(ctx, target, update)
 	}
-	// Observe-only mode may close admission, but it must not change any extant
-	// lease -- including a reservation that looks safe to revoke from the DB.
-	// Provider Prepare may already be in flight outside the transaction.
 	if !actuate {
 		update.State = "blocked"
 		update.BlockerReason = stringPointer("observe_only")
@@ -175,8 +149,6 @@ func (s *Store) reconcilePauseTarget(ctx context.Context, operation PauseOperati
 		return s.setPauseTargetIfChanged(ctx, target, update)
 	}
 
-	// A reservation or an issued-but-unconsumed launch authorization is purely a
-	// coordination right. Revoke it atomically; no physical process is touched.
 	if *facts.leaseState == "reserved" || *facts.leaseState == "prepared" || *facts.leaseState == "revocation_requested" {
 		if *facts.leaseState == "revocation_requested" && target.State == "revoking" {
 			return nil
@@ -188,8 +160,6 @@ func (s *Store) reconcilePauseTarget(ctx context.Context, operation PauseOperati
 		if revoked {
 			return nil
 		}
-		// Activation won the race. Re-read on the next pass and use the running
-		// execution path; never infer absence after authorization was consumed.
 		update.State = "revoking"
 		return s.setPauseTargetIfChanged(ctx, target, update)
 	}
@@ -209,19 +179,12 @@ func (s *Store) reconcilePauseTarget(ctx context.Context, operation PauseOperati
 		}
 		return s.setPauseTargetIfChanged(ctx, target, update)
 	case "exited", "quiescing":
-		// Forced: a suspend in progress is not waited for, and processes an
-		// exited launcher left behind are killed too, registered or not: the
-		// lease is not released yet, and what holds it may be a process
-		// nobody registered (its executor finds it in the attempt's tree).
 		if operation.Force != nil && (facts.liveProcesses > 0 || *facts.attemptState == "exited") {
 			return s.forceStopTarget(ctx, operation, target, facts, update)
 		}
 		update.State = "quiescing"
 		return s.setPauseTargetIfChanged(ctx, target, update)
 	case "authorized":
-		// An issued authorization with no registered process can still be revoked.
-		// A consumed authorization is deliberately treated as in-doubt until the
-		// activation transaction or executor observation resolves it.
 		if facts.authorization == nil || *facts.authorization == "issued" {
 			revoked, err := s.revokeUnlaunchedPauseTarget(ctx, operation, target)
 			if err != nil {
@@ -243,8 +206,6 @@ func (s *Store) reconcilePauseTarget(ctx context.Context, operation PauseOperati
 		if operation.Force != nil {
 			return s.forceStopTarget(ctx, operation, target, facts, update)
 		}
-		// a persistent execution may be killed at any time: its task runs
-		// again once the gate opens
 		if facts.persistent {
 			if err := s.killPersistent(ctx, *facts.attemptID, target.ExecutionID, "scope "+operation.ScopeID+" paused"); err != nil {
 				return err
@@ -271,9 +232,6 @@ func (s *Store) reconcilePauseTarget(ctx context.Context, operation PauseOperati
 	}
 }
 
-// forceStopTarget makes sure the target's attempt has a force stop and reports
-// the target quiescing until its lease is released, or blocked when no
-// executor picks the force stop up.
 func (s *Store) forceStopTarget(ctx context.Context, operation PauseOperation, target PauseTarget, facts pauseTargetFacts, update PauseTargetUpdate) error {
 	if err := s.requestForceStop(ctx, operation, target.ExecutionID, *facts.attemptID); err != nil {
 		return err
@@ -336,10 +294,6 @@ func (s *Store) loadPauseTargetFacts(ctx context.Context, target PauseTarget) (p
 	return facts, nil
 }
 
-// revokeUnlaunchedPauseTarget fences a coordination right in one transaction.
-// It deliberately does not release the lease or infer process absence: provider
-// Prepare may be in flight. The executor must acknowledge cleanup through
-// ReleaseReservation before the pause target can become quiesced.
 func (s *Store) revokeUnlaunchedPauseTarget(ctx context.Context, operation PauseOperation, target PauseTarget) (bool, error) {
 	if target.LeaseID == nil {
 		return false, nil

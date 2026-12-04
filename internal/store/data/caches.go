@@ -12,34 +12,10 @@ import (
 	"kairo/internal/store/dbtx"
 )
 
-// Project caches (issue #54 (c); the owner's decision of 2026-11-30): a
-// project's cache directory on a volatile store, <root>/cache/<project scope
-// id> (executor/confine.go: what its attempts keep for one another, such as
-// a venv or compiled kernels), is Kairo's to remove, but only while no lease
-// of the project is live on the store's node:
-//   - when the store is short of room (evictions.go), the least recently
-//     used first, after what was brought there and the raw files (each had
-//     again by a copy) and before temporal data (made again only by its
-//     task);
-//   - whatever the room, one unused for cacheUnusedFor.
-//
-// Its executor reports each cache's bytes with the store (StoreObservation
-// Caches; project_caches). A cache was last used when an attempt of its
-// project last had its scratch on the store (the cache is made on the store
-// the scratch is: attempt_scratch's times), or, with no such attempt, when
-// it was first found (a cache from before the reports began is as old as
-// its project's last attempt there, not as new as the first report).
-
-// EvictCache: a project's cache directory (ObjectID its project scope id).
 const EvictCache = "cache"
 
-// cacheUnusedFor is how long a cache goes unused before it is removed
-// whatever the room.
 const cacheUnusedFor = 14 * 24 * time.Hour
 
-// recordCachesObservedTx keeps what a report found of the store's project
-// caches: each one's bytes (-1: found, not measured this time) and, after a
-// whole scan, forgets those not found.
 func recordCachesObservedTx(ctx context.Context, tx *sql.Tx, obs StoreObservation, t string) error {
 	found := make([]string, 0, len(obs.Caches))
 	for project, bytes := range obs.Caches {
@@ -63,7 +39,6 @@ func recordCachesObservedTx(ctx context.Context, tx *sql.Tx, obs StoreObservatio
 	return err
 }
 
-// validCacheID: a project scope id as a cache directory is named.
 func validCacheID(id string) bool {
 	if id == "" || len(id) > 128 {
 		return false
@@ -76,7 +51,6 @@ func validCacheID(id string) bool {
 	return true
 }
 
-// cacheCandidate is a project cache on a store as eviction sees it.
 type cacheCandidate struct {
 	order    EvictionOrder
 	lastUsed time.Time
@@ -84,8 +58,6 @@ type cacheCandidate struct {
 	keptAt   sql.NullString
 }
 
-// cachesOnStoreTx are the project caches on store d that executor serves, in
-// state, the least recently used first.
 func cachesOnStoreTx(ctx context.Context, q dbtx.Queryer, d machine.Store, executorID, state string) ([]cacheCandidate, error) {
 	var out []cacheCandidate
 	err := dbtx.EachRow(ctx, q, `SELECT c.project_scope_id,c.bytes,c.kept_at,
@@ -112,8 +84,6 @@ func cachesOnStoreTx(ctx context.Context, q dbtx.Queryer, d machine.Store, execu
 	return out, err
 }
 
-// claimCacheTx claims a cache for eviction (evicting), with its event: false
-// when it is no longer there to claim.
 func claimCacheTx(ctx context.Context, tx *sql.Tx, o EvictionOrder, why string) (bool, error) {
 	claim, err := tx.ExecContext(ctx, `UPDATE project_caches SET state='evicting' WHERE store_id=$1 AND project_scope_id=$2 AND state='present'`, o.StoreID, o.ObjectID)
 	if err != nil {
@@ -125,9 +95,6 @@ func claimCacheTx(ctx context.Context, tx *sql.Tx, o EvictionOrder, why string) 
 	return true, dbtx.AppendEvent(ctx, tx, "eviction_ordered", nil, "cache", o.ObjectID, nil, map[string]any{"kind": o.Kind, "store_id": o.StoreID, "bytes": o.Bytes, "why": why})
 }
 
-// unusedCacheEvictionsTx claims, on store d, the caches unused for
-// cacheUnusedFor whose project has no live lease on the node: they go
-// whatever the room.
 func unusedCacheEvictionsTx(ctx context.Context, tx *sql.Tx, d machine.Store, executorID string) ([]EvictionOrder, error) {
 	caches, err := cachesOnStoreTx(ctx, tx, d, executorID, "present")
 	if err != nil {
@@ -150,7 +117,6 @@ func unusedCacheEvictionsTx(ctx context.Context, tx *sql.Tx, d machine.Store, ex
 	return out, nil
 }
 
-// keptLately: kept instead of evicted within evictRetryAfter.
 func keptLately(keptAt sql.NullString) bool {
 	if !keptAt.Valid {
 		return false
@@ -159,10 +125,6 @@ func keptLately(keptAt sql.NullString) bool {
 	return err != nil || at.After(time.Now().Add(-evictRetryAfter))
 }
 
-// settleCacheEvictionTx settles an executor's eviction of a cache: evicted,
-// it is forgotten (made again by the project's next attempt there); kept, it
-// is present again and not ordered again for evictRetryAfter. done: nothing
-// more to record (forgotten already, or not being evicted).
 func settleCacheEvictionTx(ctx context.Context, tx *sql.Tx, settled EvictionSettled, t string) (nodeID string, bytes int64, done bool, err error) {
 	var executorID, state string
 	err = tx.QueryRowContext(ctx, `SELECT c.executor_id,c.state,c.bytes,x.node_id FROM project_caches c JOIN executors x ON x.id=c.executor_id

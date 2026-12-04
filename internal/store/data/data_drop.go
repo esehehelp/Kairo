@@ -13,32 +13,6 @@ import (
 	"kairo/internal/store/dbtx"
 )
 
-// Dropping data (kairo data drop): what can be made again (a corpus or a mix
-// a project's tools build from raw data) or fetched again from where it came
-// from (raw data) is not for the durable stores to keep. Kairo keeps its
-// identity only, the file list its pack had (path, bytes, sha256 and mtime of
-// each file), and removes the bytes everywhere: every copy on a durable
-// store, every place it was brought to, whatever room those stores have. The
-// object is temporal data from then on (lifecycle temporal, dropped_at) that
-// no task makes again: an execution naming it waits until the project makes
-// it again or fetches it again, and imports it.
-//
-// The file list is on the durable stores only (<copy>.files.tsv): the
-// executor serving a store with a copy is told to send it (CopyOrder
-// SendList) before removing its copy, and the daemon keeps it once its sha256
-// is the one recorded (KeepIdentity); no copy is removed before (ClaimShed
-// refuses). Copies are removed as shed copies are (shed.go), not while a
-// replica or a fetch reads them; places it was brought to are evicted
-// (evictions.go), not while an input names it.
-//
-// An object is not dropped while an execution not yet ended, or a task
-// pending or running, names it as an input (PinnedSourceTx), nor while it is
-// being brought somewhere; nor is anything but packed, durable data a run
-// left or that was imported.
-
-// DropRequest selects a project's objects to drop: by id or name, by name
-// prefix, or the outputs of tasks whose name has a prefix. Without Confirm
-// nothing changes: the answer says what would be dropped.
 type DropRequest struct {
 	Project    string   `json:"project"`
 	Objects    []string `json:"objects,omitempty"`
@@ -48,8 +22,6 @@ type DropRequest struct {
 	Confirm    bool     `json:"confirm,omitempty"`
 }
 
-// DroppedObject is an object a drop selected: dropped now (or before), or
-// refused with why; the copies and places its bytes are in.
 type DroppedObject struct {
 	ObjectID   string `json:"object_id"`
 	Kind       string `json:"kind"`
@@ -62,10 +34,8 @@ type DroppedObject struct {
 	Refused    string `json:"refused,omitempty"`
 }
 
-// ErrDropRefused: a drop that selects nothing, or names what is not there.
 var ErrDropRefused = errors.New("data not dropped")
 
-// DropData drops the objects req selects (or says what it would drop).
 func (s *Store) DropData(ctx context.Context, req DropRequest, actor string) ([]DroppedObject, error) {
 	if req.Project == "" || len(req.Objects) == 0 && req.NamePrefix == "" && req.TaskPrefix == "" {
 		return nil, fmt.Errorf("%w: a drop names a project and the objects, a name prefix or a task prefix", ErrDropRefused)
@@ -167,10 +137,6 @@ func (s *Store) DropData(ctx context.Context, req DropRequest, actor string) ([]
 	return out, tx.Commit()
 }
 
-// dropShedOrdersTx are the copies of dropped objects on durable store s
-// (served by the executor asking) to remove now: not one a replica or a
-// fetch reads; each saying whether the file list beside it is to be sent
-// first (the object's identity not kept yet).
 func dropShedOrdersTx(ctx context.Context, tx *sql.Tx, s machine.Store) ([]CopyOrder, error) {
 	var out []CopyOrder
 	err := dbtx.EachRow(ctx, tx, `SELECT c.object_id,c.month,c.root,COALESCE(d.pack_bytes,0),d.manifest IS NULL FROM object_copies c JOIN data_objects d ON d.id=c.object_id
@@ -188,14 +154,8 @@ func dropShedOrdersTx(ctx context.Context, tx *sql.Tx, s machine.Store) ([]CopyO
 	return out, err
 }
 
-// ErrIdentityRefused: a file list sent for a dropped object that is not the
-// one recorded for it.
 var ErrIdentityRefused = errors.New("file list not kept")
 
-// KeepIdentity keeps the file list an executor read beside its copy of a
-// dropped object on durable store storeID, as the object's identity, if its
-// sha256 is the one recorded for the object's pack's list. Keeping it again
-// is no error.
 func (s *Store) KeepIdentity(ctx context.Context, executorID, objectID, storeID, list string) error {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
@@ -247,9 +207,6 @@ func (s *Store) KeepIdentity(ctx context.Context, executorID, objectID, storeID,
 	return tx.Commit()
 }
 
-// dropEvictionsTx claims for eviction what was brought to volatile store d
-// (served by executorID) of dropped objects, whatever room d has: not what an
-// input names.
 func dropEvictionsTx(ctx context.Context, tx *sql.Tx, d machine.Store, executorID string) ([]EvictionOrder, error) {
 	var candidates []EvictionOrder
 	err := dbtx.EachRow(ctx, tx, `SELECT p.object_id,COALESCE(p.bytes,0) FROM object_placements p JOIN data_objects o ON o.id=p.object_id

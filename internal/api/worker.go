@@ -9,11 +9,6 @@ import (
 	"kairo/internal/store"
 )
 
-// The worker API is called by the processes of an attempt with the attempt
-// token handed to them at launch (KAIRO_ATTEMPT_TOKEN). The token stands for
-// the attempt and for the lease and epoch it was issued under, so the store's
-// epoch fencing applies exactly as before.
-
 func workerIdentity(r *http.Request) store.WorkerIdentity {
 	return *principalOf(r).Worker
 }
@@ -51,9 +46,6 @@ func (s *Server) workerAck(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]bool{"ok": true})
 }
 
-// workerCheckpoint is a worker asking for a checkpoint of its own attempt
-// now (store.RequestCheckpoint): the checkpoint command, to be handled at
-// once and acknowledged as any other.
 func (s *Server) workerCheckpoint(w http.ResponseWriter, r *http.Request) {
 	worker := workerIdentity(r)
 	var body struct {
@@ -71,9 +63,6 @@ func (s *Server) workerCheckpoint(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]any{"command": command})
 }
 
-// protectCheckpoint keeps the checkpoint an attempt just published
-// (store.ProtectCheckpoint); the acknowledgement stands whatever becomes of
-// it.
 func (s *Server) protectCheckpoint(ctx context.Context, attemptID string, payload json.RawMessage) {
 	var body struct {
 		ContinuationRef string `json:"continuation_ref"`

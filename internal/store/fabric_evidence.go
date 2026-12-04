@@ -9,21 +9,6 @@ import (
 	"time"
 )
 
-// Placement from the fabric's evidence (issue #47, phase 5). A gang may say
-// what its members' links must be: a round trip of at most max_rtt_ms, at
-// least min_mib_per_second each way, and metered links or not. It is placed
-// only where measurements say every pair of its members' nodes meets that:
-// the round trip from the probes (fresh: rttFresh), the bandwidth from
-// transfers or samples each way. A link without the measurement holds the
-// gang (fabric_unmeasured) and is asked for one: its destination fetches a
-// sample from its source (FabricView.Measure); a link measured short of it
-// holds it too (fabric_links_short).
-
-// FabricMeasure is a peer a node is asked to time a link with: to fetch a
-// sample from it (the link from it), or with Send to send it one (the link
-// to it: a peer that serves none, as a Windows node's transfer endpoint off
-// the fabric, measures both ways itself); its address on the fabric and
-// the port its transfer endpoint serves samples on.
 type FabricMeasure struct {
 	Node    string `json:"node"`
 	Address string `json:"address"`
@@ -31,29 +16,22 @@ type FabricMeasure struct {
 	Send    bool   `json:"send,omitempty"`
 }
 
-// rttFresh: a link's round trip measured this recently is evidence.
 const rttFresh = 10 * time.Minute
 
-// measureAsked: a link asked for a sample this recently, and not measured
-// since, is still asked for one.
 const measureAsked = 15 * time.Minute
 
-// gangLinks is what a gang says its members' links must be.
 type gangLinks struct {
-	maxRTT   float64 // ms; 0: any
-	minBytes float64 // bytes per second each way; 0: any
+	maxRTT   float64
+	minBytes float64
 	metered  bool
 }
 
 func (g *gangLinks) any() bool { return g == nil || (g.maxRTT == 0 && g.minBytes == 0 && g.metered) }
 
-// linkEvidence is what was measured of a directed link (-1: nothing).
 type linkEvidence struct {
 	rtt, bytesPerSecond float64
 }
 
-// loadLinkEvidence reads what was measured of the links between routing
-// nodes, and which nodes are metered.
 func (m *planModel) loadLinkEvidence(ctx context.Context, tx *sql.Tx) error {
 	m.links, m.metered = map[[2]string]linkEvidence{}, map[string]bool{}
 	if err := eachRow(ctx, tx, `SELECT node_id FROM fabric_nodes WHERE metered`, nil, func(rows *sql.Rows) error {
@@ -86,8 +64,6 @@ func (m *planModel) loadLinkEvidence(ctx context.Context, tx *sql.Tx) error {
 	})
 }
 
-// linkVerdict says whether the pair a, b meets want: met, measured short of
-// it, or not measured (missing: the directed links to ask a sample of).
 type linkVerdict struct {
 	met, short bool
 	missing    [][2]string
@@ -111,7 +87,6 @@ func (m *planModel) linkMeets(a, b string, want *gangLinks) linkVerdict {
 	var v linkVerdict
 	unknown := false
 	if want.maxRTT > 0 {
-		// a round trip is the same either way: the lower measured
 		rtt := math.Inf(1)
 		for _, e := range []linkEvidence{ab, ba} {
 			if e.rtt >= 0 {
@@ -143,11 +118,6 @@ func (m *planModel) linkMeets(a, b string, want *gangLinks) linkVerdict {
 	return v
 }
 
-// measureRequestsTx are the links node is asked to time: each asked for a
-// measurement recently and not measured since. One to node it fetches a
-// sample of from its source, when that serves samples (its transfer
-// endpoint is on the fabric: it has a probe port); one from node whose
-// destination serves samples and node does not, it sends a sample to.
 func measureRequestsTx(ctx context.Context, tx *sql.Tx, node string) ([]FabricMeasure, error) {
 	since := time.Now().Add(-measureAsked).UTC().Format(time.RFC3339Nano)
 	var out []FabricMeasure
@@ -171,8 +141,6 @@ func measureRequestsTx(ctx context.Context, tx *sql.Tx, node string) ([]FabricMe
 	return out, err
 }
 
-// saveMeasureRequestsTx asks for samples of links (src, dst): asked again
-// only once the last ask is no longer in force.
 func saveMeasureRequestsTx(ctx context.Context, tx *sql.Tx, links map[[2]string]bool) error {
 	stale := time.Now().Add(-measureAsked).UTC().Format(time.RFC3339Nano)
 	for l := range links {
@@ -185,8 +153,6 @@ func saveMeasureRequestsTx(ctx context.Context, tx *sql.Tx, links map[[2]string]
 	return nil
 }
 
-// describe is what a gang says its members' links must be, as a wait says
-// it.
 func (g *gangLinks) describe() string {
 	var parts []string
 	if g.maxRTT > 0 {

@@ -15,44 +15,13 @@ import (
 	"kairo/internal/store/selectors"
 )
 
-// Landing a run's output directory where an execution is to run (README:
-// Data stores, landing a run's output). Every attempt of a run finds what
-// its run wrote in its output directory (/kairo/output in its container): a
-// continuation finds its checkpoint there. The directory is on a volatile
-// store of one node. An execution that needs it on another node has it
-// brought there first (an output landing, output_landings):
-//
-//   - move: a continuation the planner sends to another node than the one
-//     holding its run's directory, where it is expected to end sooner
-//     (store/outputhome.go). The directory is packed where it is, as an object of
-//     kind output-move (temporal: never copied to a durable store; its
-//     transfer_state is its pack's), and the executor of the store it goes
-//     to fetches the pack, checks it against its file list and unpacks it as
-//     <root>/outputs/<run id> there (placed). From then on that is the run's
-//     directory: the one it left is moved (run_outputs; moved it stays, and
-//     active again should the run land back there), and the agent there
-//     removes it with the pack (done).
-//   - checkpoint: a rerun from a checkpoint (task rerun --from-checkpoint)
-//     is a run of its own, and its checkpoint is in the output of the run
-//     that published it. Once that run's output object is packed it is
-//     brought the same way (from a verified durable copy, or from its pack
-//     while that is still where it was made), unpacked as the rerun's output
-//     directory on the node the rerun is planned onto (done once placed).
-//
-// A landing not placed by its deadline (landingDeadline), or whose execution
-// ends first, is given up (failed): the continuation of a move then runs
-// where the directory is; a rerun waits, saying why (output_unavailable).
-
-// ObjectOutputMove is the kind of a run's output directory packed to be
-// moved to another node.
 const ObjectOutputMove = "output-move"
 
-// The states (output_landings.state) and reasons of a landing.
 const (
-	LandingWaiting  = "waiting"  // a checkpoint's: the run's output not packed yet
-	LandingPacking  = "packing"  // a move's: the directory being packed where it is
-	LandingBringing = "bringing" // being fetched and unpacked where it goes
-	LandingPlaced   = "placed"   // a move's, in place: what it left there still to remove
+	LandingWaiting  = "waiting"
+	LandingPacking  = "packing"
+	LandingBringing = "bringing"
+	LandingPlaced   = "placed"
 	LandingDone     = "done"
 	LandingFailed   = "failed"
 
@@ -60,35 +29,24 @@ const (
 	LandingCheckpoint = "checkpoint"
 )
 
-// landingLive is the states of a landing not placed yet.
 const landingLive = `('waiting','packing','bringing')`
 
-// moveSourceID is the source id of a move's object: the run, and the
-// continuation it moves for (a run may move from the same store again).
 func moveSourceID(runID, executionID string) string { return runID + "~" + executionID }
 
-// runOfMove is the run a move's source id names.
 func runOfMove(sourceID string) string {
 	run, _, _ := strings.Cut(sourceID, "~")
 	return run
 }
 
-// landingDeadline is how long a landing of bytes may take before it is
-// given up: an hour, or four times bringing it at 50 MB/s when longer.
 func landingDeadline(bytes int64) time.Duration {
 	return max(time.Hour, 4*time.Duration(float64(max(bytes, 0))/50e6*float64(time.Second)))
 }
 
-// OutputHome is where a run's output directory is: active on a volatile
-// store, with its executor, node and last measured size.
 type OutputHome struct {
 	RunID, StoreID, ExecutorID, NodeID, Root, Path string
 	Bytes                                          int64
 }
 
-// RunOutputHomeTx is where runID's output directory is now (its latest
-// active one on a store still declared as it was made); ok is false when it
-// has none.
 func RunOutputHomeTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, runID string) (OutputHome, bool, error) {
 	h := OutputHome{RunID: runID}
 	err := q.QueryRowContext(ctx, `SELECT o.store_id,o.executor_id,x.node_id,o.root,o.path,COALESCE(o.bytes,0) FROM run_outputs o JOIN executors x ON x.id=o.executor_id
@@ -102,10 +60,6 @@ func RunOutputHomeTx(ctx context.Context, q dbtx.Queryer, declared []machine.Sto
 	return h, OutputOwnership(declared, h.NodeID, h.StoreID, h.Root, h.Path, runID) == "", nil
 }
 
-// landingStoreTx is the volatile store of node a landing goes to, and the
-// executor that brings it: the store the execution names (if a store of the
-// node an executor of it serves), else the one with the most room (one
-// pool, placementStoreWithRoomTx).
 func landingStoreTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, node, named, objectID string) (machine.Store, string, bool, error) {
 	if named == "" {
 		return placementStoreWithRoomTx(ctx, q, declared, node, objectID)
@@ -122,10 +76,6 @@ func landingStoreTx(ctx context.Context, q dbtx.Queryer, declared []machine.Stor
 	return machine.Store{}, "", false, nil
 }
 
-// OrderOutputMoveTx orders the output directory of a continuation's run
-// moved from home to node to: packed where it is (an output-move object),
-// then brought (a move landing). estimate is the planner's reasons, kept
-// with it. ok is false when node has no volatile store to bring it to.
 func OrderOutputMoveTx(ctx context.Context, tx *sql.Tx, executionID, projectID string, home OutputHome, to string, estimate any) (bool, error) {
 	declared, err := DeclaredStores(ctx, tx)
 	if err != nil {
@@ -170,8 +120,6 @@ func OrderOutputMoveTx(ctx context.Context, tx *sql.Tx, executionID, projectID s
 		"run_id": home.RunID, "from_node": home.NodeID, "from_store": home.StoreID, "to_node": to, "to_store": target.ID, "bytes": home.Bytes, "object_id": objectID, "estimate": json.RawMessage(body)})
 }
 
-// movePackedTx records a move's pack made (RecordPack): it is to be brought
-// now.
 func movePackedTx(ctx context.Context, tx *sql.Tx, objectID string, project *string) error {
 	if err := checkTransition(recTransfer, transferPacking, transferPacked); err != nil {
 		return err
@@ -184,15 +132,11 @@ func movePackedTx(ctx context.Context, tx *sql.Tx, objectID string, project *str
 		return err
 	}
 	if n, _ := result.RowsAffected(); n == 0 {
-		return nil // given up meanwhile: its pack goes (dropTransfersTx)
+		return nil
 	}
 	return dbtx.AppendEvent(ctx, tx, "output_move_packed", project, "object", objectID, nil, nil)
 }
 
-// landingFetchOrdersTx is what executorID is to bring as runs' output
-// directories now (FetchesToMake): each landing being brought by it, from
-// where its object's pack can be read (as for a fetch), with a token for a
-// read from another node's agent.
 func landingFetchOrdersTx(ctx context.Context, tx *sql.Tx, me executorInfo, executorID string, byID map[string]machine.Store) ([]FetchOrder, error) {
 	type row struct {
 		order                                    FetchOrder
@@ -220,12 +164,9 @@ func landingFetchOrdersTx(ctx context.Context, tx *sql.Tx, me executorInfo, exec
 	for _, x := range rows {
 		d, ok := byID[x.order.StoreID]
 		if !ok || d.Class != machine.StoreVolatile || !me.Serves(d, executorID) {
-			continue // brought only to the store as it is still declared, by an executor serving it
+			continue
 		}
 		x.order.Root = d.Root
-		// a move's pack is read where it was made, while it is there; a
-		// run's output from a verified durable copy, or its pack until its
-		// source is settled (as for a fetch)
 		var sources []CopySource
 		addPack := x.kind == ObjectOutputMove && x.transfer == transferPacked || x.kind != ObjectOutputMove && (x.sourceState == SourcePresent || x.sourceState == SourceDeleting)
 		if x.kind != ObjectOutputMove {
@@ -271,7 +212,7 @@ func landingFetchOrdersTx(ctx context.Context, tx *sql.Tx, me executorInfo, exec
 			}
 		}
 		if chosen == nil {
-			continue // nowhere to read it from now
+			continue
 		}
 		o := x.order
 		o.Source = *chosen
@@ -296,8 +237,6 @@ func landingFetchOrdersTx(ctx context.Context, tx *sql.Tx, me executorInfo, exec
 	return out, nil
 }
 
-// authorizeLandingRead is AuthorizePackRead for a landing's fetch: the pack
-// (or durable copy) it was issued to read on nodeID.
 func authorizeLandingRead(ctx context.Context, q dbtx.Queryer, nodeID, objectID, token string) (PackRead, string, error) {
 	var read PackRead
 	var month sql.NullString
@@ -308,12 +247,6 @@ func authorizeLandingRead(ctx context.Context, q dbtx.Queryer, nodeID, objectID,
 	return read, expires, err
 }
 
-// recordLandingTx records a run's output directory an executor brought for
-// a landing (RecordFetch with a run), unpacked at <root>/outputs/<run id> of
-// the store it was ordered to: the run's directory there from now on
-// (run_outputs, active, no attempt yet). A move's directory where it was is
-// moved, to be removed with the move's pack (done once it is); a
-// checkpoint's landing is done.
 func recordLandingTx(ctx context.Context, tx *sql.Tx, made FetchMade) error {
 	var executionID, reason, state, executorID, objectID, projectID string
 	var fromStore, storeID sql.NullString
@@ -346,7 +279,7 @@ func recordLandingTx(ctx context.Context, tx *sql.Tx, made FetchMade) error {
 		return fmt.Errorf("run %s's output: impossible size", made.RunID)
 	}
 	if state != LandingBringing {
-		return nil // placed already, or given up (its directory is then counted as unrecorded)
+		return nil
 	}
 	if why := OutputOwnership(declared, nodeID, made.StoreID, root, made.Path, made.RunID); why != "" {
 		return fmt.Errorf("output directory of run %s refused: %s", made.RunID, why)
@@ -366,8 +299,6 @@ func recordLandingTx(ctx context.Context, tx *sql.Tx, made FetchMade) error {
 	case err != nil:
 		return err
 	default:
-		// the run moved away from this store before (its directory removed
-		// since: a move is made only once the run's last one is done)
 		if err := checkTransition(recRunOutput, existing, "active"); err != nil {
 			return err
 		}
@@ -393,9 +324,6 @@ func recordLandingTx(ctx context.Context, tx *sql.Tx, made FetchMade) error {
 		"run_id": made.RunID, "reason": reason, "object_id": made.ObjectID, "store_id": made.StoreID, "path": made.Path, "bytes": made.Bytes})
 }
 
-// moveDropsSourceTx reports whether removing a move's pack (PacksToMake)
-// removes the directory it moved too: once placed where it went (the
-// directory left behind is moved).
 func moveDropsSourceTx(ctx context.Context, q dbtx.Queryer, objectID string) (bool, error) {
 	var placed bool
 	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM output_landings l JOIN data_objects d ON d.id=l.object_id
@@ -404,9 +332,6 @@ func moveDropsSourceTx(ctx context.Context, q dbtx.Queryer, objectID string) (bo
 	return placed, err
 }
 
-// moveDroppedTx records a move's pack removed (recordTransferTx), and with
-// it the directory it moved (made.SourceRemoved): that holds nothing now
-// (it stays moved), and the move is done.
 func moveDroppedTx(ctx context.Context, tx *sql.Tx, made PackMade, project *string) error {
 	if !made.SourceRemoved {
 		return nil
@@ -425,10 +350,6 @@ func moveDroppedTx(ctx context.Context, tx *sql.Tx, made PackMade, project *stri
 	return dbtx.AppendEvent(ctx, tx, "output_move_done", project, "object", made.ObjectID, nil, map[string]any{"run_id": runID, "store_id": storeID})
 }
 
-// LaunchStoreTx is the store an attempt's scratch, output and cache go on:
-// the one its execution names, else the store holding its run's output
-// directory (landed there, or written there by an earlier attempt) when the
-// launching executor serves it, else "" (the executor's first).
 func LaunchStoreTx(ctx context.Context, q dbtx.Queryer, named sql.NullString, runID, executorID string) (string, error) {
 	if named.Valid && named.String != "" {
 		return named.String, nil
@@ -453,9 +374,6 @@ func LaunchStoreTx(ctx context.Context, q dbtx.Queryer, named sql.NullString, ru
 	return "", nil
 }
 
-// ReconcileOutputLandings makes the landings of reruns from a checkpoint,
-// orders brought the ones whose output is packed now, and gives up the ones
-// past their deadline or whose execution ended first.
 func (s *Store) ReconcileOutputLandings(ctx context.Context) error {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
@@ -466,8 +384,6 @@ func (s *Store) ReconcileOutputLandings(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// Reruns from a checkpoint another run published: their run's output
-	// starts as that run's.
 	type rerun struct{ executionID, projectID, selector, commandID string }
 	var reruns []rerun
 	err = dbtx.EachRow(ctx, tx, `SELECT e.id,e.project_scope_id,e.executor_selector_json,e.input_checkpoint_command_id FROM execution_requests e
@@ -502,7 +418,7 @@ func (s *Store) ReconcileOutputLandings(ctx context.Context) error {
 		}
 		node := selectors.Node(r.selector)
 		if fromRun == runID || node == "" {
-			continue // a continuation of its run: its directory is its run's
+			continue
 		}
 		if _, has, err := RunOutputHomeTx(ctx, tx, declared, runID); err != nil || has {
 			if err != nil {
@@ -518,8 +434,6 @@ func (s *Store) ReconcileOutputLandings(ctx context.Context) error {
 			return err
 		}
 	}
-	// Waiting for the output of the run that published the checkpoint:
-	// brought once packed.
 	type waiting struct{ executionID, fromRun, node, named string }
 	var waits []waiting
 	err = dbtx.EachRow(ctx, tx, `SELECT l.execution_id,l.from_run_id,l.node_id,COALESCE(e.store_id,'') FROM output_landings l JOIN execution_requests e ON e.id=l.execution_id WHERE l.state=$1`,
@@ -556,7 +470,6 @@ func (s *Store) ReconcileOutputLandings(ctx context.Context) error {
 			return err
 		}
 	}
-	// Given up: past the deadline, or its execution ended before it landed.
 	type live struct {
 		executionID, projectID, state, executionState, created string
 		bytes                                                  int64

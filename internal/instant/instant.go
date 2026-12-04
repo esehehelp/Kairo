@@ -1,7 +1,3 @@
-// Package instant is a point in time as an execution declares it
-// (not_before, start_by, finish_by): a TOML offset date-time or an RFC 3339
-// string, kept as RFC 3339 with the offset it was written with, so a time
-// shown back reads as it was declared.
 package instant
 
 import (
@@ -11,12 +7,8 @@ import (
 	"time"
 )
 
-// Instant is an RFC 3339 time with an explicit offset (seconds precision), or
-// "" for none. A local date-time (no offset) is refused: the daemon and the
-// CLI may be in different zones.
 type Instant string
 
-// UnmarshalTOML takes a TOML offset date-time or a string.
 func (i *Instant) UnmarshalTOML(value any) error {
 	switch v := value.(type) {
 	case time.Time:
@@ -37,8 +29,6 @@ func (i *Instant) UnmarshalTOML(value any) error {
 	}
 }
 
-// Normalize checks an RFC 3339 time and returns it at seconds precision with
-// its offset kept ("" stays "").
 func Normalize(value string) (string, error) {
 	value = strings.TrimSpace(value)
 	if value == "" {
@@ -51,12 +41,10 @@ func Normalize(value string) (string, error) {
 	return t.Truncate(time.Second).Format(time.RFC3339), nil
 }
 
-// Time parses a normalized instant; ok is false for "" (or garbage).
 func (i Instant) Time() (time.Time, bool) {
 	return Parse(string(i))
 }
 
-// Parse parses an RFC 3339 time; ok is false for "" or garbage.
 func Parse(value string) (time.Time, bool) {
 	if value == "" {
 		return time.Time{}, false
@@ -65,8 +53,6 @@ func Parse(value string) (time.Time, bool) {
 	return t, err == nil
 }
 
-// CheckOrder refuses a start_by or finish_by before not_before, and a
-// finish_by before start_by. Every argument is normalized or "".
 func CheckOrder(notBefore, startBy, finishBy string) error {
 	nb, hasNB := Parse(notBefore)
 	sb, hasSB := Parse(startBy)

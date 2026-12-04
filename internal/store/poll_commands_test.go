@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// A poll with nothing to deliver is answered from a read; a command its worker never
-// acknowledges is still counted on every delivery, but its delivery history
-// stops growing a row per poll.
 func TestPollCommandsAnswersEmptyPollsAndBoundsDeliveryHistory(t *testing.T) {
 	store, _, launch := startCooperativeExecution(t, "poll-bounded")
 	ctx := context.Background()
@@ -42,10 +39,6 @@ func TestPollCommandsAnswersEmptyPollsAndBoundsDeliveryHistory(t *testing.T) {
 	}
 }
 
-// A worker that calls between its launch and its activation (the executor
-// has started it but not yet recorded it running) is answered, not fenced:
-// no command, its heartbeat and its process recorded. Once its attempt has
-// ended it is fenced.
 func TestAWorkerCallingBeforeItsActivationIsNotFenced(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)

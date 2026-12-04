@@ -11,8 +11,6 @@ import (
 	"kairo/internal/store"
 )
 
-// declareHost registers node "work" and the controller's node "ctl", declares
-// host "h" over "work" with "ctl" as its controller, and returns ctl's token.
 func declareHost(t *testing.T, d *testDaemon) string {
 	t.Helper()
 	ctx := context.Background()
@@ -41,7 +39,6 @@ func TestControllerPollsItsDevicesAndReports(t *testing.T) {
 	if status != http.StatusOK || json.Unmarshal(body, &poll) != nil || len(poll.Devices) != 1 || poll.Devices[0].DeviceID != "cpu" {
 		t.Fatalf("poll: %d %s", status, body)
 	}
-	// Another node's token may neither poll nor report for ctl.
 	other := d.token(t, "work", store.RoleNode, "work")
 	if status, _ = d.call(t, "POST", "/api/agent/device-settings", other, map[string]string{"node_id": "ctl"}); status != http.StatusForbidden {
 		t.Fatalf("poll for another node: %d", status)
@@ -51,7 +48,6 @@ func TestControllerPollsItsDevicesAndReports(t *testing.T) {
 	if status, body = d.call(t, "POST", "/api/agent/device-report", token, map[string]any{"node_id": "ctl", "reports": []store.DeviceReport{report}}); status != http.StatusOK {
 		t.Fatalf("report: %d %s", status, body)
 	}
-	// The operator sets a manual setting; the controller sees it.
 	status, body = d.call(t, "POST", "/api/hardware/h/cpu/settings", d.admin, map[string]any{"settings": map[string]int{"max_freq_mhz": 4000}})
 	var result store.DeviceSettingResult
 	if status != http.StatusOK || json.Unmarshal(body, &result) != nil || result.Generation != 1 || result.Effective.Owner.Ref != "operator" {
@@ -77,7 +73,6 @@ func TestControllerPollsItsDevicesAndReports(t *testing.T) {
 	if status, body = d.call(t, "DELETE", "/api/hardware/h/cpu/settings", d.admin, nil); status != http.StatusOK || !strings.Contains(string(body), `"cleared":true`) {
 		t.Fatalf("reset: %d %s", status, body)
 	}
-	// A read token may look but not set.
 	reader := d.token(t, "dashboard", store.RoleRead, "")
 	if status, _ = d.call(t, "GET", "/api/hardware", reader, nil); status != http.StatusOK {
 		t.Fatalf("read hardware: %d", status)

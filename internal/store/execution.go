@@ -57,9 +57,6 @@ func normalizeExecutionSpec(spec ExecutionSpec) (ExecutionSpec, []byte, string, 
 	if !json.Valid(spec.ExecutorSelector) || json.Unmarshal(spec.ExecutorSelector, &selector) != nil || selector == nil {
 		return ExecutionSpec{}, nil, "", errors.New("executor selector must be a JSON object")
 	}
-	// An execution in an image runs on an executor that runs containers,
-	// and only it does (selectorMatches): the selector says which, from the
-	// image, never from the caller.
 	delete(selector, "container")
 	delete(selector, selectors.SecretsAttribute)
 	if spec.Image = strings.TrimSpace(spec.Image); spec.Image != "" {
@@ -101,8 +98,6 @@ func normalizeExecutionSpec(spec ExecutionSpec) (ExecutionSpec, []byte, string, 
 		if err != nil {
 			return ExecutionSpec{}, nil, "", err
 		}
-		// a rank's own selector says whether it runs in a container as
-		// the execution's does (from the image, never from the caller)
 		for i := range gang.Ranks {
 			r := &gang.Ranks[i]
 			if len(r.ExecutorSelector) == 0 {
@@ -123,8 +118,6 @@ func normalizeExecutionSpec(spec ExecutionSpec) (ExecutionSpec, []byte, string, 
 		}
 		spec.Gang = &gang
 	}
-	// The execution's env reaches every rank, so it is checked against a GPU
-	// any rank leases; a rank's env against its own.
 	if spec.Env, err = envspec.Normalize(spec.Env, anyRankLeasesGPU(spec)); err != nil {
 		return ExecutionSpec{}, nil, "", err
 	}
@@ -148,9 +141,6 @@ func normalizeExecutionSpec(spec ExecutionSpec) (ExecutionSpec, []byte, string, 
 	if err = instant.CheckOrder(spec.NotBefore, spec.StartBy, spec.FinishBy); err != nil {
 		return ExecutionSpec{}, nil, "", err
 	}
-	// Gang, Env, ScratchTmpdir, the times and Persistent are left out of the
-	// digest when absent, so an execution without them keeps the digest it
-	// had before they existed.
 	digestValue := struct {
 		Scope                ScopePath
 		Argv                 []string
@@ -247,8 +237,6 @@ func normalizeCapacity(c *CapacityRequest) error {
 	return nil
 }
 
-// anyRankLeasesGPU reports whether the execution, or any rank of its gang,
-// asks for an exclusive GPU.
 func anyRankLeasesGPU(spec ExecutionSpec) bool {
 	if spec.Gang == nil {
 		return len(spec.Exclusive) != 0
@@ -261,9 +249,6 @@ func anyRankLeasesGPU(spec ExecutionSpec) bool {
 	return false
 }
 
-// normalizeGangSpec checks a gang and puts its rank overrides in rank order with
-// canonical selectors and requests. Rank envs are checked by the caller, which
-// knows each rank's resources.
 func normalizeGangSpec(gang GangSpec) (GangSpec, error) {
 	if gang.Size < 2 || gang.Size > MaxGangSize {
 		return GangSpec{}, fmt.Errorf("gang size must be from 2 to %d", MaxGangSize)
@@ -321,9 +306,6 @@ func normalizeGangSpec(gang GangSpec) (GangSpec, error) {
 	return gang, nil
 }
 
-// rankSpec is the execution of one gang rank: the gang's spec with that rank's
-// overrides applied (its exclusive and capacity replace the gang's) and its env
-// merged over the gang's.
 func rankSpec(spec ExecutionSpec, rank int) ExecutionSpec {
 	out := spec
 	out.Gang = nil
@@ -385,9 +367,6 @@ func (s *Store) SubmitExecution(ctx context.Context, input ExecutionSpec) (Execu
 	return execution, idempotent, err
 }
 
-// submitExecutionTx inserts a normalized execution (every rank of a gang), or
-// finds the one already submitted with its client request ID and digest
-// (idempotent).
 func submitExecutionTx(ctx context.Context, tx *sql.Tx, spec ExecutionSpec, digest string) (string, bool, error) {
 	project, _, err := ensureScopeTx(ctx, tx, "project", nil, spec.Scope.Project)
 	if err != nil {
@@ -489,8 +468,6 @@ func submitExecutionTx(ctx context.Context, tx *sql.Tx, spec ExecutionSpec, dige
 		return "", false, err
 	}
 	if spec.Gang != nil {
-		// Members carry the leader's request ID and digest with their rank, so a
-		// resubmitted gang is idempotent through its leader alone.
 		gangID, stamp := id.New("gng"), now()
 		var maxRTT, minBytes any
 		if spec.Gang.MaxRTTMillis > 0 {
@@ -598,7 +575,6 @@ func scanExecution(row interface{ Scan(...any) error }) (ExecutionRequest, error
 	return execution, nil
 }
 
-// decodeEnv reads an execution's env_json (NULL when it declares no env).
 func decodeEnv(column sql.NullString) (map[string]string, error) {
 	if !column.Valid || column.String == "" {
 		return nil, nil
@@ -629,9 +605,6 @@ func (s *Store) ListExecutions(ctx context.Context, filter ExecutionFilter) ([]E
 	return out, err
 }
 
-// ListExecutionsPage lists executions oldest first (by submission), up to
-// the filter's limit (100 by default, at most 1000) after its cursor; next is
-// the cursor to read the rest from, "" when there is no more.
 func (s *Store) ListExecutionsPage(ctx context.Context, filter ExecutionFilter) (out []ExecutionRequest, next string, err error) {
 	query := executionSelect
 	conditions := make([]string, 0, 3)
@@ -696,7 +669,6 @@ func (s *Store) ListExecutionsPage(ctx context.Context, filter ExecutionFilter) 
 	return out, next, nil
 }
 
-// listLimit is a list's page size: 100 by default, at most 1000.
 func listLimit(limit int) int {
 	if limit <= 0 {
 		return 100
@@ -709,8 +681,6 @@ func (s *Store) listExecutionResources(ctx context.Context, executionID string) 
 	return resources[executionID], err
 }
 
-// executionResources returns the resource requests of each execution (an
-// empty list for one without any), in one query.
 func (s *Store) executionResources(ctx context.Context, executionIDs []string) (map[string][]ResourceRequest, error) {
 	out := make(map[string][]ResourceRequest, len(executionIDs))
 	for _, id := range executionIDs {
@@ -736,8 +706,6 @@ func (s *Store) WithdrawExecution(ctx context.Context, executionID string) error
 		return err
 	}
 	defer tx.Rollback()
-	// a gang's member is withdrawn with every other member (none is placed
-	// alone): all of them, or none when one has started
 	ids := []string{executionID}
 	if gangID, _, _, err := gangOfExecutionTx(ctx, tx, executionID); err != nil {
 		return err
@@ -763,9 +731,6 @@ func (s *Store) WithdrawExecution(ctx context.Context, executionID string) error
 	return tx.Commit()
 }
 
-// withdrawExecutionTx ends an execution that has not started (terminal cause
-// withdrawn_before_start). It reports whether this call withdrew it; an
-// execution withdrawn earlier is not an error.
 func withdrawExecutionTx(ctx context.Context, tx *sql.Tx, executionID string) (bool, error) {
 	var state, projectID string
 	var startedAt, terminalCause sql.NullString

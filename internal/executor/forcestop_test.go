@@ -16,17 +16,15 @@ import (
 	"kairo/internal/store"
 )
 
-// The test binary doubles as the processes of a test attempt (and, on
-// Windows, as the CTRL_BREAK helper, like the kairo binary in production).
 const (
-	helperTree       = "__test-tree"        // start a sleeping child, then sleep
-	helperStubborn   = "__test-stubborn"    // like helperTree, both catching CTRL_BREAK / SIGTERM and going on
-	helperSleep      = "__test-sleep"       // sleep
-	helperSleepStubb = "__test-sleep-stubb" // sleep ignoring interrupts
-	helperOrphan     = "__test-orphan"      // start a sleeping child and exit at once
-	helperOrphanStub = "__test-orphan-stub" // start a child ignoring interrupts and exit at once
-	helperPrint      = "__test-print"       // print a line to stdout and stderr, exit 1
-	helperExitWhen   = "__test-exit-when"   // exit 7 once the file named next exists
+	helperTree       = "__test-tree"
+	helperStubborn   = "__test-stubborn"
+	helperSleep      = "__test-sleep"
+	helperSleepStubb = "__test-sleep-stubb"
+	helperOrphan     = "__test-orphan"
+	helperOrphanStub = "__test-orphan-stub"
+	helperPrint      = "__test-print"
+	helperExitWhen   = "__test-exit-when"
 )
 
 func TestMain(m *testing.M) {
@@ -74,9 +72,6 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// startTestTree starts a launcher and its child the way the executor
-// launches an attempt, and returns the launcher, its tree handle and the
-// child's pid.
 func startTestTree(t *testing.T, mode string) (*exec.Cmd, *treeHandle, int) {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], mode)
@@ -108,7 +103,7 @@ func startTestTree(t *testing.T, mode string) (*exec.Cmd, *treeHandle, int) {
 		t.Fatalf("child pid: %q", line[:n])
 	}
 	go func() { _ = cmd.Wait() }()
-	time.Sleep(500 * time.Millisecond) // let the child install its signal handling
+	time.Sleep(500 * time.Millisecond)
 	return cmd, tree, child
 }
 
@@ -153,8 +148,6 @@ func TestForceStopGracefulStopEndsTheWholeTree(t *testing.T) {
 	}
 }
 
-// fakeForceStops serves one force stop order to the executor and records its
-// acknowledgements, like the daemon would.
 type fakeForceStops struct {
 	Coordinator
 	mu    sync.Mutex
@@ -192,7 +185,6 @@ func TestForceStopKillsWhatIgnoresTheGracefulStop(t *testing.T) {
 	if len(fake.acks) != 1 || fake.acks[0] != "signalled" {
 		t.Fatalf("acks after first tick: %v", fake.acks)
 	}
-	// within the grace period nothing is killed
 	time.Sleep(1500 * time.Millisecond)
 	e.carryOutForceStops(ctx)
 	if !processAlive(child) {
@@ -226,13 +218,9 @@ func TestForceStopKillsWhatIgnoresTheGracefulStop(t *testing.T) {
 	}
 }
 
-// The launcher exits and leaves a child behind (a wrapper that outlives its
-// work, or the reverse): the force stop still finds and kills the child.
 func TestForceStopKillsWhatTheLauncherLeftBehind(t *testing.T) {
 	cmd, handle, child := startTestTree(t, helperOrphan)
 	e := &Local{ID: "e", Logger: slog.Default()}
-	// the launcher's process group (its pid) is the attempt's, also once it
-	// is gone, as the attempt's registered pid gives it (attemptTree)
 	tree := processTree{attemptID: "att-" + helperOrphan, pid: cmd.Process.Pid, group: cmd.Process.Pid, handle: handle}
 	deadline := time.Now().Add(10 * time.Second)
 	for {

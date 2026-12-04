@@ -10,44 +10,26 @@ import (
 	"kairo/internal/store"
 )
 
-// An executor serves the stores declared on its node: a store naming it as
-// executor, and a store naming none. It makes each root if missing and checks it is on the
-// declared filesystem (a store that fails is not used, and is reported
-// unusable), and reports each one's filesystem total and free and the bytes
-// of the Kairo scratch directories under its root. A daemon without stores
-// (404) leaves the executor without any, warned once.
-
 const (
-	// storeRefreshInterval: how often the node's stores are asked for again.
 	storeRefreshInterval = 5 * time.Minute
-	// storeReportInterval: how often what the stores hold is reported.
-	storeReportInterval = 5 * time.Minute
-	// storeReportTimeout bounds one report round (sizing scratch trees).
-	storeReportTimeout = 30 * time.Minute
+	storeReportInterval  = 5 * time.Minute
+	storeReportTimeout   = 30 * time.Minute
 )
 
-// servedStore is a store this executor serves.
 type servedStore struct {
-	decl    machine.Store
-	fs      storeFS
-	usable  bool
-	problem string
-	// movedFrom: the store was moved here from there (storemove.go), which
-	// its observations say until the daemon records it here.
+	decl      machine.Store
+	fs        storeFS
+	usable    bool
+	problem   string
 	movedFrom string
 }
 
-// fsForStores is how this executor reaches its stores' roots.
 func (e *storeWorker) fsForStores() storeFS { return localStoreFS{} }
 
-// serves reports whether this executor serves a store of its node: one that
-// names it, or names no executor.
 func (e *storeWorker) serves(s machine.Store) bool {
 	return s.Executor == "" || s.Executor == e.ID
 }
 
-// refreshStores asks for the node's stores (at most every
-// storeRefreshInterval) and makes ready the ones this executor serves.
 func (e *storeWorker) refreshStores(ctx context.Context) {
 	if !e.storesAt.IsZero() && time.Since(e.storesAt) < storeRefreshInterval {
 		return
@@ -82,8 +64,6 @@ func (e *storeWorker) refreshStores(ctx context.Context) {
 		} else if _, local := fs.(localStoreFS); local {
 			dropMoveMarker(decl.Root)
 		}
-		// A durable store's root is never made: one missing may be a disk
-		// not mounted, and what went there would be on another.
 		if err := fs.Ensure(ctx, decl.Root, decl.Filesystem, decl.Class != machine.StoreDurable); err != nil {
 			s.usable, s.problem = false, err.Error()
 			e.Logger.Warn("store not usable", "executor_id", e.ID, "store_id", decl.ID, "root", decl.Root, "error", err)
@@ -95,17 +75,13 @@ func (e *storeWorker) refreshStores(ctx context.Context) {
 	e.stores = served
 	e.storesKnown = true
 	e.mu.Unlock()
-	e.storeReportAt = time.Time{} // report what is new soon
+	e.storeReportAt = time.Time{}
 }
 
-// refuseSharedPlaces makes unusable a volatile store whose root is, on disk,
-// where another served store's root is, or inside or around it (a bind
-// mount, which the declared paths cannot show): its scratch would be
-// another store's data.
 func refuseSharedPlaces(ctx context.Context, served []servedStore) {
 	places := make([]string, len(served))
 	for i, s := range served {
-		places[i], _ = s.fs.Place(ctx, s.decl.Root) // a root not there yet has none
+		places[i], _ = s.fs.Place(ctx, s.decl.Root)
 	}
 	for i := range served {
 		s := &served[i]
@@ -122,16 +98,12 @@ func refuseSharedPlaces(ctx context.Context, served []servedStore) {
 	}
 }
 
-// servedStores is a copy of the stores this executor serves.
 func (e *storeWorker) servedStores() []servedStore {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return append([]servedStore(nil), e.stores...)
 }
 
-// reportStores reports every served store (at most every
-// storeReportInterval), in the background: sizing scratch trees may take a
-// while and must not hold the tick.
 func (e *storeWorker) reportStores() {
 	e.mu.Lock()
 	due := !e.storeReporting && time.Since(e.storeReportAt) >= storeReportInterval && len(e.stores) != 0
@@ -161,7 +133,6 @@ func (e *storeWorker) reportStores() {
 	}()
 }
 
-// observeStore is what a served store holds now.
 func (e *storeWorker) observeStore(ctx context.Context, s servedStore) store.StoreObservation {
 	obs := store.StoreObservation{StoreID: s.decl.ID, ExecutorID: e.ID, Root: s.decl.Root, Usable: s.usable, Problem: s.problem, MovedFrom: s.movedFrom}
 	if !s.usable {
@@ -169,7 +140,6 @@ func (e *storeWorker) observeStore(ctx context.Context, s servedStore) store.Sto
 	}
 	obs.RootIdentity, _ = dirIdentity(s.decl.Root)
 	e.scanStore(ctx, s, &obs)
-	// Sample after the scan so free space reflects changes made while scanning.
 	if total, free, err := s.fs.Usage(ctx, s.decl.Root); err == nil {
 		obs.TotalBytes, obs.FreeBytes = &total, &free
 	} else {
@@ -178,7 +148,6 @@ func (e *storeWorker) observeStore(ctx context.Context, s servedStore) store.Sto
 	return obs
 }
 
-// scanStore measures what Kairo holds in scratch and output directories.
 func (e *storeWorker) scanStore(ctx context.Context, s servedStore, obs *store.StoreObservation) {
 	started := time.Now()
 	ids, unread, err := s.fs.List(ctx, s.decl.Root)
@@ -193,16 +162,13 @@ func (e *storeWorker) scanStore(ctx context.Context, s servedStore, obs *store.S
 		if size, ok := e.scratchSize(ctx, s, id); ok {
 			obs.Scratch[id] = size
 		} else {
-			obs.Scratch[id] = -1 // found, not measured this time
+			obs.Scratch[id] = -1
 		}
 	}
 	for _, id := range unread {
-		obs.Scratch[id] = -1 // there, but not read: not taken as missing
+		obs.Scratch[id] = -1
 	}
-	// The whole of <root>/scratch was read (and the report is not cut by its
-	// deadline): a record not found is missing.
 	obs.ScratchScanned = ctx.Err() == nil
-	// The run output directories, the same way.
 	if runs, unread, err := s.fs.ListKind(ctx, s.decl.Root, kindOutput); err == nil {
 		obs.Outputs = map[string]int64{}
 		for _, id := range runs {
@@ -219,15 +185,10 @@ func (e *storeWorker) scanStore(ctx context.Context, s servedStore, obs *store.S
 	} else if obs.Problem == "" {
 		obs.Problem = "outputs: " + err.Error()
 	}
-	// and the project caches (caches.go)
 	e.scanCaches(ctx, s, obs)
 	obs.ScanSeconds = time.Since(started).Seconds()
 }
 
-// scratchSize measures a scratch directory: an attempt running here at every
-// report, any other (kept, or not yet settled) once per executor instance,
-// nothing being written there any more. ok is false when it could not be
-// measured now.
 func (e *storeWorker) scratchSize(ctx context.Context, s servedStore, id string) (int64, bool) {
 	running := e.attemptRunsHere(id)
 	e.mu.Lock()

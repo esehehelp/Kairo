@@ -241,12 +241,6 @@ func TestTaskDeclarationIsImmutable(t *testing.T) {
 	}
 }
 
-// What is wrong with one task stays with it: a task whose execution its
-// submission would refuse (a RAM and its streams' memory adding up past what
-// is counted) is blocked with why when planned, and a plan made before plans
-// were checked so is abandoned, its task blocked; a statement refused while
-// one task is planned undoes that task's plan only. The tasks of another
-// project are planned and submitted in the same pass.
 func TestAnInvalidTaskIsBlockedNotThePass(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -265,19 +259,15 @@ func TestAnInvalidTaskIsBlockedNotThePass(t *testing.T) {
 		}
 		return id
 	}
-	// orchestrated's prepare: its RAM and a stream's memory past int64
 	if _, err := store.testExec(`UPDATE orchestration_tasks SET execution_template_json=jsonb_set(jsonb_set(execution_template_json::jsonb,'{capacity,ram_bytes}','9223372036854000000'),
 		'{stream_decls}','[{"name":"mix","stream":{"memory_bytes":1073741824},"files":{}}]')::text WHERE task_scope_id=$1`, scope("orchestrated", "prepare")); err != nil {
 		t.Fatal(err)
 	}
-	// planned-before's prepare: a plan of negative RAM, planned before
-	// plans were checked
 	if _, err := store.testExec(`INSERT INTO orchestration_decisions(decision_key,task_scope_id,execution_ordinal,reason,trigger_json,execution_spec_json,state,created_at)
 		VALUES('bad-plan',$1,0,'initial','{}',$2,'planned','2026-11-28T00:00:00Z')`, scope("planned-before", "prepare"),
 		`{"client_request_id":"bad-plan","scope":{"project":"planned-before","queue":"data","task":"prepare"},"argv":["python","prepare.py"],"cwd":"/work","executor_selector":{"labels":{"environment":"wsl2"}},"capacity":{"cpu_millis":0,"ram_bytes":-1073741824,"strength":"","disks":null}}`); err != nil {
 		t.Fatal(err)
 	}
-	// refused's prepare: the database refuses its plan
 	for _, query := range []string{
 		`CREATE FUNCTION refuse_plan() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused for the test'; END; $$`,
 		`CREATE TRIGGER refuse_plan BEFORE INSERT ON orchestration_decisions FOR EACH ROW WHEN (NEW.task_scope_id='` + scope("refused", "prepare") + `') EXECUTE FUNCTION refuse_plan()`,
@@ -318,7 +308,6 @@ func TestAnInvalidTaskIsBlockedNotThePass(t *testing.T) {
 	if p := status("other")["prepare"]; p.State != "running" || len(p.Executions) != 1 {
 		t.Fatalf("the other project's task: %+v", p)
 	}
-	// blocked, the too-big task is not met again by the next pass
 	if _, err := store.testExec(`DROP TRIGGER refuse_plan ON orchestration_decisions`); err != nil {
 		t.Fatal(err)
 	}

@@ -51,8 +51,6 @@ func TestRemainingExpectsAnOverrunToTakeAsLongAgain(t *testing.T) {
 	}
 }
 
-// ran records a run of spec on node a that took d and exited 0, for
-// estimates.
 func (c *planCluster) ran(spec ExecutionSpec, d time.Duration) {
 	c.t.Helper()
 	c.submit(spec)
@@ -68,7 +66,6 @@ func (c *planCluster) ran(spec ExecutionSpec, d time.Duration) {
 	c.setAttemptTimes(launch.Attempt.ID, end.Add(-d), end)
 }
 
-// started moves the start of a running attempt back by d.
 func (c *planCluster) started(launch *Launch, ago time.Duration) {
 	c.t.Helper()
 	c.setAttemptTimes(launch.Attempt.ID, time.Now().UTC().Add(-ago), time.Time{})
@@ -86,9 +83,6 @@ func (c *planCluster) setAttemptTimes(attemptID string, started, exited time.Tim
 	c.store.runs.invalidate()
 }
 
-// A blocked execution holds what it can use from when it is expected to
-// start; work expected to end by then runs on it, longer work and work
-// without an estimate wait.
 func TestPlannerBackfillsWorkThatEndsBeforeAHeldExecutionStarts(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 2, 16000, 64, 500)
@@ -97,7 +91,7 @@ func TestPlannerBackfillsWorkThatEndsBeforeAHeldExecutionStarts(t *testing.T) {
 	c.ran(planSpec("long-1", "p3", 0, 1000, 1), 5*time.Hour)
 
 	c.submit(planSpec("train-2", "p1", 1, 2000, 8))
-	c.started(c.start("exec-a"), 30*time.Minute) // 1h30m left
+	c.started(c.start("exec-a"), 30*time.Minute)
 	big := c.submit(planSpec("big", "p2", 2, 4000, 8))
 	long := c.submit(planSpec("long-2", "p3", 1, 1000, 1))
 	fresh := c.submit(planSpec("fresh", "p4", 1, 1000, 1))
@@ -116,7 +110,6 @@ func TestPlannerBackfillsWorkThatEndsBeforeAHeldExecutionStarts(t *testing.T) {
 	c.expectReserved("exec-a", eval)
 }
 
-// A run past its estimate is expected to run as long again as it has.
 func TestPlannerExpectsAnOverrunningRunToTakeAsLongAgain(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 2, 16000, 64, 500)
@@ -199,7 +192,6 @@ func TestPlannerFallsBackToHistoryWhenProgressIsOldOrFlat(t *testing.T) {
 	}
 }
 
-// ranUsing records a run like ran whose attempt was seen to use ram bytes.
 func (c *planCluster) ranUsing(spec ExecutionSpec, d time.Duration, ram int64) {
 	c.t.Helper()
 	c.submit(spec)
@@ -218,12 +210,6 @@ func (c *planCluster) ranUsing(spec ExecutionSpec, d time.Duration, ram int64) {
 	c.setAttemptTimes(launch.Attempt.ID, end.Add(-d), end)
 }
 
-// A running lease's RAM reservation counts up to what runs like it were seen
-// to take (half again, plus 512 MiB), once three such runs were sampled and
-// its own use is known now: one that reserved 8 GiB and whose like took
-// 300 MiB leaves the rest to others. With two runs, its use not known, or a
-// GPU held (CUDA's pinned host memory is not in the samples), it counts in
-// full.
 func TestPlannerCountsRAMUpToWhatRunsLikeItTook(t *testing.T) {
 	run := func(t *testing.T, history int, sampled bool, gpus int) (*planCluster, ExecutionRequest) {
 		c := newPlanCluster(t)
@@ -240,7 +226,6 @@ func TestPlannerCountsRAMUpToWhatRunsLikeItTook(t *testing.T) {
 			}
 		}
 		c.observe("a-ram", 64*gib, 10*gib)
-		// 10 GiB free: 9 GiB fits once compress-9 counts ~1 GiB, not 8
 		return c, c.submit(planSpec("other", "p2", 0, 1000, 9))
 	}
 	t.Run("three runs like it", func(t *testing.T) {
@@ -277,7 +262,6 @@ func TestExpectedRAMNeedsThreeRunsOfASpecificKey(t *testing.T) {
 	}
 }
 
-// A task's attempts carry the most RAM they were seen to use.
 func TestTaskDetailShowsTheRAMAnAttemptWasSeenToUse(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)

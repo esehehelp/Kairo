@@ -12,8 +12,6 @@ import (
 
 const testImagePin = "docker.io/library/python@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b"
 
-// An execution in an image goes only to an executor with a container
-// runtime, and such an executor takes nothing else.
 func TestSelectorMatchesContainers(t *testing.T) {
 	host, ctr := `{"environment":"linux"}`, `{"environment":"linux","runtime":"incus"}`
 	for _, c := range []struct {
@@ -32,9 +30,6 @@ func TestSelectorMatchesContainers(t *testing.T) {
 	}
 }
 
-// An execution's image must be pinned to a digest; it sets the selector's
-// "container", which a caller cannot set (nor clear) itself, and it is in the
-// digest only when set.
 func TestAnExecutionImageIsPinnedAndSelectsContainers(t *testing.T) {
 	spec := schedulerExecutionSpec("img")
 	spec.ExecutorSelector = json.RawMessage(`{"labels":{},"container":true}`)
@@ -59,9 +54,6 @@ func TestAnExecutionImageIsPinnedAndSelectsContainers(t *testing.T) {
 	}
 }
 
-// A task declared with an image is bound to the digest its apply resolved,
-// its executions run in it on the container executor of the node (the host
-// executor beside it does not take them) and the launch names it.
 func TestATaskRunsInItsImage(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)

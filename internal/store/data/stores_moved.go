@@ -12,22 +12,6 @@ import (
 	"kairo/internal/store/dbtx"
 )
 
-// Moving a store (Data stores, moving a store): a store declared again at
-// another root with moved_from naming the root it is at is being moved. Its
-// data stays recorded at the old root (so nothing reads, writes or deletes it
-// there or at the new one: every decision reads only what is recorded at the
-// declared root) until the executor serving it has renamed the old root to
-// the new one and says so in a store observation; then every record of it is
-// rebased onto the new root in one transaction and the move is over.
-// Meanwhile executions naming the store are not admitted (store_moving) nor
-// authorized, and its executor is told to wait (machine.Store.MoveWait) while
-// anything still uses the old root.
-
-// checkStoreMove takes from, the stored declaration of a store (existed:
-// one is stored), and to, the declaration applied, and settles to's
-// moved_from: a move under way stays (and the store's root cannot change
-// meanwhile), one naming where the store is already says nothing, and a new
-// move must name where the store is and change nothing but its root.
 func checkStoreMove(from machine.Store, existed bool, to *machine.Store) error {
 	key := machine.StoreRootKey
 	if existed && from.MovedFrom != "" {
@@ -47,7 +31,7 @@ func checkStoreMove(from machine.Store, existed bool, to *machine.Store) error {
 	case !existed:
 		return fmt.Errorf("store %s: moved_from %s: the store is not declared yet, so nothing of it is anywhere to move", to.ID, to.MovedFrom)
 	case key(to.Root) == key(from.Root):
-		to.MovedFrom = "" // there already: moved, or never anywhere else
+		to.MovedFrom = ""
 		return nil
 	case key(to.MovedFrom) != key(from.Root):
 		return fmt.Errorf("store %s: moved_from %s is not where the store is (%s)", to.ID, to.MovedFrom, from.Root)
@@ -60,13 +44,6 @@ func checkStoreMove(from machine.Store, existed bool, to *machine.Store) error {
 	return nil
 }
 
-// storeMoveWait is what still uses store d where it is being moved from
-// (empty: nothing, its executor may move it): executions naming it, or with
-// their scratch there, holding a lease (running, about to, or lost and not
-// yet reconciled: their processes may still write there); scratch being
-// deleted; objects being packed, deleted, evicted or packed for transfer
-// there; copies being made there; objects being brought there or evicted, or
-// fetched from it.
 func storeMoveWait(ctx context.Context, q dbtx.Queryer, d machine.Store) (string, error) {
 	from := machine.StoreRootKey(d.MovedFrom)
 	var parts []string
@@ -108,7 +85,6 @@ func storeMoveWait(ctx context.Context, q dbtx.Queryer, d machine.Store) (string
 	return strings.Join(parts, "; "), nil
 }
 
-// StoresBeingMoved are the declared stores being moved, by id.
 func StoresBeingMoved(declared []machine.Store) map[string]machine.Store {
 	out := map[string]machine.Store{}
 	for _, d := range declared {
@@ -119,8 +95,6 @@ func StoresBeingMoved(declared []machine.Store) map[string]machine.Store {
 	return out
 }
 
-// StoreBeingMovedTx says why an execution naming storeID is not launched now
-// (empty: it may be): its store is being moved.
 func StoreBeingMovedTx(ctx context.Context, tx *sql.Tx, storeID string) (string, error) {
 	if storeID == "" {
 		return "", nil
@@ -135,10 +109,6 @@ func StoreBeingMovedTx(ctx context.Context, tx *sql.Tx, storeID string) (string,
 	return "", nil
 }
 
-// completeStoreMoveTx ends the move of store declared (being moved, its
-// declaration row locked): every record of it at the old root (and every
-// fetch source naming it there) is rebased onto the new root, and its
-// declaration no longer says moved_from.
 func completeStoreMoveTx(ctx context.Context, tx *sql.Tx, declared machine.Store) error {
 	from, to := declared.MovedFrom, declared.Root
 	rebased := 0
@@ -168,8 +138,6 @@ func completeStoreMoveTx(ctx context.Context, tx *sql.Tx, declared machine.Store
 			if err := rows.Scan(dest...); err != nil {
 				return err
 			}
-			// the root first: a record made at another root (one this
-			// store had before) is not this move's
 			if !values[0].Valid || machine.StoreRootKey(values[0].String) != machine.StoreRootKey(from) {
 				return nil
 			}
@@ -181,8 +149,6 @@ func completeStoreMoveTx(ctx context.Context, tx *sql.Tx, declared machine.Store
 				case !v.Valid:
 					c.values = append(c.values, nil)
 				default:
-					// a path not under the root (an imported object's
-					// source, say) stays as it is
 					p, ok := machine.RebasePath(v.String, from, to)
 					if !ok {
 						p = v.String
@@ -224,11 +190,6 @@ func completeStoreMoveTx(ctx context.Context, tx *sql.Tx, declared machine.Store
 	return dbtx.AppendEvent(ctx, tx, "store_moved", nil, "store", declared.ID, nil, map[string]any{"from": from, "to": to, "records": rebased})
 }
 
-// completeStoreMove ends the move of the store obs reports moved (its
-// executor renamed the old root to the declared one, MovedFrom), under the
-// decision lock (the rebased records are what decisions read): only while
-// the store is still being moved from there to the root obs is of, and only
-// from its node.
 func (s *Store) completeStoreMove(ctx context.Context, obs StoreObservation) error {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
@@ -249,7 +210,7 @@ func (s *Store) completeStoreMove(ctx context.Context, obs StoreObservation) err
 	}
 	if declared.MovedFrom == "" || !obs.Usable || obs.Root != declared.Root ||
 		machine.StoreRootKey(obs.MovedFrom) != machine.StoreRootKey(declared.MovedFrom) {
-		return nil // over already, or not this move: the observation says the rest
+		return nil
 	}
 	if wait, err := storeMoveWait(ctx, tx, declared); err != nil {
 		return err

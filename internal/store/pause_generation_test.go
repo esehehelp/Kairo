@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// A pause whose gate was reopened by a resume captures nothing that runs or
-// waits after the resume, also when it looked at the gate before the resume
-// committed: the check is made again where the targets are taken.
 func TestResumedPauseCapturesNothingAdmittedAfterTheResume(t *testing.T) {
 	store := openCoordinationStore(t)
 	ctx := context.Background()

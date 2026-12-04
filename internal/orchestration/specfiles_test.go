@@ -6,10 +6,6 @@ import (
 	"testing"
 )
 
-// A kairo_project.toml and a kairo_task.toml make the declaration one spec
-// file would hold, with the same digests; each holds only what is its own,
-// and a task file naming a project names the project file's. A task's
-// written digest does not change with the defaults, its digest does.
 func TestTheFilesOfASplitProjectComposeItsDeclaration(t *testing.T) {
 	project := `schema_version = 1
 [project]
@@ -81,9 +77,6 @@ cwd = "/work"
 	}
 }
 
-// [[tasks.execution.ports]]: the host port is the container's when not
-// given, each host port once, a port 1 to 65535; a task with none has the
-// digest it had before ports were declared.
 func TestPortsOfATask(t *testing.T) {
 	base := "schema_version = 1\n[project]\nname = \"p\"\n[[tasks]]\nname = \"svc\"\nqueue = \"q\"\npolicy = \"RunToCompletion@v1\"\ndepends_on = []\n[tasks.execution]\nschema_version = 2\nargv = [\"serve\"]\ncwd = \"/w\"\n"
 	v, err := Parse([]byte(base + "[[tasks.execution.ports]]\ncontainer = 8080\n[[tasks.execution.ports]]\ncontainer = 9000\nhost = 8180\n"))

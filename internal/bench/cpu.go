@@ -11,21 +11,16 @@ import (
 	"golang.org/x/sys/cpu"
 )
 
-// The cpu-compute kernel: per iteration, 8 independent FP64 FMA chains
-// (x = x*a + b, 2 ops each) and one xorshift64 step (3 shifts, 3 xors): 22
-// ops, all in registers. The chains converge to 1.0, never denormal or
-// infinite, so the speed does not depend on the data; the iterations per
-// thread scale with the core clock alone.
 const (
 	computeOpsPerIteration = 8*2 + 6
-	computeIterations      = 1 << 18 // per chunk, the unit the meter is credited in
+	computeIterations      = 1 << 18
 	fmaMul, fmaAdd         = 0.999999, 1e-6
 )
 
 type computeState struct {
 	f [8]float64
 	x uint64
-	_ [56]byte // keep each thread's state on its own cache line
+	_ [56]byte
 }
 
 func computeChunk(st *computeState) {
@@ -48,8 +43,6 @@ func computeChunk(st *computeState) {
 	st.x = x
 }
 
-// stopFlag is set when ctx ends; a worker loop polls it between chunks
-// (cheaper than ctx.Err).
 func stopFlag(ctx context.Context) *atomic.Bool {
 	var stop atomic.Bool
 	go func() {
@@ -65,7 +58,7 @@ func cpuDevice() map[string]any {
 		d["model"] = m
 	}
 	if runtime.GOARCH == "amd64" {
-		d["fma"] = cpu.X86.HasFMA // without it math.FMA runs in software
+		d["fma"] = cpu.X86.HasFMA
 	}
 	return d
 }
@@ -82,8 +75,6 @@ func prepareCompute(_ context.Context, cfg *Config, p *plan) error {
 	p.device = cpuDevice()
 	if pin >= 0 {
 		p.params["cpu"] = pin
-		// Try the pin on a thread that then exits (a locked goroutine's
-		// thread is not reused), so start can say whether it holds.
 		errc := make(chan error)
 		go func() {
 			runtime.LockOSThread()
@@ -102,7 +93,7 @@ func prepareCompute(_ context.Context, cfg *Config, p *plan) error {
 		errs := make(chan error, threads)
 		for t := range threads {
 			wg.Go(func() {
-				runtime.LockOSThread() // the thread exits with the goroutine
+				runtime.LockOSThread()
 				if pin >= 0 {
 					if err := pinThread(pin); err != nil {
 						errs <- err
@@ -127,17 +118,11 @@ func prepareCompute(_ context.Context, cfg *Config, p *plan) error {
 	return nil
 }
 
-// sink keeps the kernels' results alive.
 var sink atomic.Uint64
 
-// The cpu-stream kernel: STREAM triad a[i] = b[i] + s*c[i] over float64
-// arrays, each thread on its own contiguous slice. A pass over n
-// elements moves 3*8*n bytes (two reads, one write, as STREAM counts them;
-// write-allocate traffic is not counted).
 const (
-	streamChunk  = 1 << 15 // elements per credit
+	streamChunk  = 1 << 15
 	streamScalar = 3.0
-	// streamMargin is the memory left to the rest of the machine.
 	streamMargin = 2 * gib
 )
 
@@ -175,7 +160,7 @@ func prepareStream(ctx context.Context, cfg *Config, p *plan) error {
 	began := time.Now()
 	var wg sync.WaitGroup
 	for _, r := range parts {
-		wg.Go(func() { // first touch on the thread that will use the pages
+		wg.Go(func() {
 			for i := r[0]; i < r[1]; i++ {
 				a[i], b[i], c[i] = 0, 1, 2
 			}

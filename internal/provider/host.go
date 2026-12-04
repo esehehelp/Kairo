@@ -13,38 +13,22 @@ import (
 	"kairo/internal/store"
 )
 
-// Host reports a node's logical CPUs and physical memory (on Linux, including
-// a WSL2 distro or a container, what /proc/meminfo shows: the visible limit),
-// and its CPU package power where the machine has a readable meter.
 type Host struct {
 	ProviderID string
 	NodeID     string
 	TTL        time.Duration
-	// Meter reads the CPU package power; nil means cpupower.New().
-	Meter cpupower.Meter
-	// Owner tells its owner's use of the node's CPU and RAM (owneruse.go);
-	// nil tells none.
-	Owner *OwnerUse
-	// CPUTimes reads the node's CPU time (nil: readCPUTimes).
-	CPUTimes func() (cpuTimes, error)
+	Meter      cpupower.Meter
+	Owner      *OwnerUse
+	CPUTimes   func() (cpuTimes, error)
 
-	meterOnce sync.Once
-	// cpuReadings are the readings of the CPU time its owner's use is told
-	// by (owneruse.go)
+	meterOnce   sync.Once
 	cpuReadings cpuOwnerReadings
 	ramMu       sync.Mutex
-	// ramUnder is when the RAM available went under the floor (zero: it is
-	// not under it)
-	ramUnder time.Time
+	ramUnder    time.Time
 }
 
 func (p *Host) ID() string { return p.ProviderID }
 
-// snapshot is the node's cpu and ram as observed now, the cpu with the CPU
-// package power when the meter has a reading, the ram with the floor kept
-// free for its owner now (evidence floor_bytes: admission leaves it free)
-// and, while less than that is available, since when (under_floor_since:
-// the daemon then suspends work on the node, store/memorypressure.go).
 func (p *Host) snapshot(ramTotal, ramFree int64) Snapshot {
 	t := time.Now().UTC()
 	ttl := p.TTL
@@ -88,10 +72,6 @@ func (p *Host) snapshot(ramTotal, ramFree int64) Snapshot {
 	return Snapshot{Resources: resources, Observations: observations, Claims: p.ownerClaims(resources[0].ID)}
 }
 
-// ownerClaims are the owner_use claims of the node's CPU (owneruse.go),
-// from its CPU time over the last ownerWindow. Its RAM has none: less
-// available than the floor says nothing of who took it (issue #45), and is
-// told with the RAM's observation instead (snapshot).
 func (p *Host) ownerClaims(cpuID string) []store.ExternalClaim {
 	if !p.Owner.observed() {
 		return nil

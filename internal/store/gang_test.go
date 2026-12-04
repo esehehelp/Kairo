@@ -11,12 +11,8 @@ import (
 	"time"
 )
 
-// gangSegmentPrefix is where the tests' gangs' segments take their subnets.
 const gangSegmentPrefix = "10.67.0.0/16"
 
-// setupGangInventory: two nodes with one GPU each, a Windows one and a Linux
-// one, both on the fabric and routing (where a gang's members may go), the
-// daemon giving gangs segments of gangSegmentPrefix.
 func setupGangInventory(t *testing.T, store *Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -46,9 +42,6 @@ func setupGangInventory(t *testing.T, store *Store) {
 	refreshGangGPUs(t, store)
 }
 
-// reachGangNodes has node-a and node-b report a handshake with each other
-// now (they reach each other on the fabric), or their latest ten minutes
-// ago (a partition).
 func reachGangNodes(t *testing.T, store *Store, reach bool) {
 	t.Helper()
 	at := time.Now().UTC()
@@ -74,8 +67,6 @@ func refreshGangGPUs(t *testing.T, store *Store) {
 	}
 }
 
-// gangProject declares a two-rank task: rank 0 in WSL on node-a, rank 1 on
-// Linux node-b with its own argv and cwd.
 func gangProject(t *testing.T, store *Store, checkpointable bool) {
 	t.Helper()
 	cp := "false"
@@ -85,8 +76,6 @@ func gangProject(t *testing.T, store *Store, checkpointable bool) {
 	gangProjectDeclared(t, store, cp, "", "")
 }
 
-// gangProjectDeclared is gangProject with checkpointable (and preemptible)
-// set to cp and the lines extra added to [tasks.execution].
 func gangProjectDeclared(t *testing.T, store *Store, cp, extra, gangExtra string) {
 	t.Helper()
 	parsed := projectSpec(t, `schema_version = 1
@@ -132,8 +121,6 @@ type gangRankLaunch struct {
 	launch   *Launch
 }
 
-// launchGang reserves, prepares, authorizes and activates both ranks, rank 1's
-// executor asking first.
 func launchGang(t *testing.T, store *Store) (rank0, rank1 gangRankLaunch) {
 	t.Helper()
 	ctx := context.Background()
@@ -211,8 +198,6 @@ func TestGangPlacesRanksOnDistinctNodesAndLaunchesThemTogether(t *testing.T) {
 	if a.Gang.MasterAddr != "10.67.0.1" || a.Gang.MasterPort != GangDefaultPort || b.Gang.MasterAddr != a.Gang.MasterAddr || a.Gang.Size != 2 {
 		t.Fatalf("rendezvous: %+v / %+v", a.Gang, b.Gang)
 	}
-	// the generation's segment: a VNI of its own, an address each, on both
-	// nodes
 	if a.Gang.VNI != firstGangVNI || b.Gang.VNI != a.Gang.VNI || a.Gang.Subnet != "10.67.0.0/24" || a.Gang.MTU != DefaultSegmentMTU ||
 		a.Gang.Address != "10.67.0.1/24" || b.Gang.Address != "10.67.0.2/24" || strings.Join(b.Gang.Addresses, ",") != "10.67.0.1/24,10.67.0.2/24" {
 		t.Fatalf("segment: %+v / %+v", a.Gang, b.Gang)
@@ -230,7 +215,6 @@ func TestGangPlacesRanksOnDistinctNodesAndLaunchesThemTogether(t *testing.T) {
 	if a.Resources[0].ID != "gpu-a" || b.Resources[0].ID != "gpu-b" {
 		t.Fatalf("resources: %+v / %+v", a.Resources, b.Resources)
 	}
-	// nothing more to hand out, and the running gang stays as it is
 	if r, err := store.ReserveNext(ctx, "exec-b"); err != nil || r != nil {
 		t.Fatalf("second delivery: %+v %v", r, err)
 	}
@@ -257,7 +241,6 @@ func TestGangPlacesRanksOnDistinctNodesAndLaunchesThemTogether(t *testing.T) {
 	if task := gangTaskState(t, store); task.State != "succeeded" {
 		t.Fatalf("task after both ranks exited 0: %+v", task)
 	}
-	// the generation ended: its segment goes
 	if err := store.ReconcileGangs(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -266,8 +249,6 @@ func TestGangPlacesRanksOnDistinctNodesAndLaunchesThemTogether(t *testing.T) {
 	}
 }
 
-// A gang's members go only to nodes that route on the fabric, and none
-// without the daemon's segment prefix.
 func TestGangWaitsForTheFabric(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupGangInventory(t, store)
@@ -293,7 +274,6 @@ func TestGangWaitsForTheFabric(t *testing.T) {
 	if _, err := store.testExec(`UPDATE fabric_nodes SET routing=true WHERE node_id='node-b'`); err != nil {
 		t.Fatal(err)
 	}
-	// a partition: the nodes do not reach each other
 	reachGangNodes(t, store, false)
 	wait("fabric_partitioned")
 	reachGangNodes(t, store, true)
@@ -302,8 +282,6 @@ func TestGangWaitsForTheFabric(t *testing.T) {
 	}
 }
 
-// Each generation's segment has a VNI no earlier one had, and a subnet
-// further on.
 func TestEachGangGenerationHasANewSegment(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupGangInventory(t, store)
@@ -317,7 +295,6 @@ func TestEachGangGenerationHasANewSegment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// it is never prepared: aborted, and placed again
 	if _, err = store.testExec(`UPDATE gang_placements SET created_at=$1`, time.Now().UTC().Add(-2*GangPrepareTimeout).Format(time.RFC3339Nano)); err != nil {
 		t.Fatal(err)
 	}
@@ -354,7 +331,7 @@ func TestGangRankFailureTerminatesTheOthersAndFailsTheTask(t *testing.T) {
 	if err := store.ReconcileGangs(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.ReconcileGangs(ctx); err != nil { // idempotent
+	if err := store.ReconcileGangs(ctx); err != nil {
 		t.Fatal(err)
 	}
 	terms, err := store.ListQuarantineTerminations(ctx, "exec-a")
@@ -370,9 +347,6 @@ func TestGangRankFailureTerminatesTheOthersAndFailsTheTask(t *testing.T) {
 	}
 }
 
-// An abort for a rank that was never prepared says, for each rank, where it
-// waits, whether its lease was delivered and when its executor last polled; the
-// daemon logs the same reason.
 func TestGangAbortNamesEachRankExecutorDeliveryAndLastPoll(t *testing.T) {
 	var logs bytes.Buffer
 	previous := slog.Default()
@@ -389,7 +363,6 @@ func TestGangAbortNamesEachRankExecutorDeliveryAndLastPoll(t *testing.T) {
 	if err = store.MarkLeasePrepared(ctx, rb.Lease.ID, rb.Lease.CoordinationEpoch); err != nil {
 		t.Fatal(err)
 	}
-	// exec-b polls; exec-a never received its rank, so it has not polled.
 	if _, err = store.testExec(`UPDATE executors SET last_seen_at=$1 WHERE id='exec-b'`, "2026-10-06T19:23:00Z"); err != nil {
 		t.Fatal(err)
 	}
@@ -423,7 +396,6 @@ func TestGangPlacementNotPreparedInTimeIsAbortedAndPlacedAgain(t *testing.T) {
 	if err = store.MarkLeasePrepared(ctx, rb.Lease.ID, rb.Lease.CoordinationEpoch); err != nil {
 		t.Fatal(err)
 	}
-	// exec-a never shows up
 	if _, err = store.testExec(`UPDATE gang_placements SET created_at=$1`, time.Now().UTC().Add(-2*GangPrepareTimeout).Format(time.RFC3339Nano)); err != nil {
 		t.Fatal(err)
 	}
@@ -467,9 +439,6 @@ func TestGangSpecIsValidatedAndDigestOnlyChangesWithAGang(t *testing.T) {
 	}
 }
 
-// A gang runs in an image: every member's execution has it, and every
-// member's selector (its own one too) asks for an executor that runs
-// containers.
 func TestAGangInAnImageRunsEveryMemberInAContainer(t *testing.T) {
 	store := openCoordinationStore(t)
 	ctx := context.Background()
@@ -504,8 +473,6 @@ func TestAGangInAnImageRunsEveryMemberInAContainer(t *testing.T) {
 	}
 }
 
-// A gang with no segment to be had (every subnet of the prefix taken) waits:
-// the pass, and every other execution's reservation, goes on.
 func TestAGangWithNoSegmentToBeHadWaits(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupGangInventory(t, store)

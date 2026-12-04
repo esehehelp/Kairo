@@ -13,8 +13,6 @@ import (
 	"kairo/internal/store"
 )
 
-// outputTree makes run's output directory under root (its marker, a
-// checkpoint and a log) and returns its path.
 func outputTree(t *testing.T, root, run string) string {
 	t.Helper()
 	dir, err := (localStoreFS{}).CreateKind(context.Background(), root, kindOutput, run)
@@ -32,11 +30,6 @@ func outputTree(t *testing.T, root, run string) string {
 	return dir
 }
 
-// A run's output directory brought here (a move, or a rerun's checkpoint)
-// is fetched and checked as an input is, then put in place as
-// <root>/outputs/<run id> with its marker: what the run's next attempt here
-// finds. Nothing is left in <root>/inputs; one already there for the run is
-// taken as it is, and a directory of another run in its place is refused.
 func TestARunsOutputDirectoryIsBroughtInPlace(t *testing.T) {
 	ctx := context.Background()
 	base := t.TempDir()
@@ -78,20 +71,17 @@ func TestARunsOutputDirectoryIsBroughtInPlace(t *testing.T) {
 	if err != nil || named != "exe_run" {
 		t.Fatalf("marker %q %v", named, err)
 	}
-	// the run's next attempt here finds it
 	if dir, err := (localStoreFS{}).CreateKind(ctx, to, kindOutput, "exe_run"); err != nil || dir != landed {
 		t.Fatalf("found %q %v", dir, err)
 	}
 	if entries, err := os.ReadDir(filepath.Join(to, inputsDirName)); err != nil || len(entries) != 0 {
 		t.Fatalf("left in inputs: %v %v", entries, err)
 	}
-	// asked again (not recorded, say): taken as it is
 	fake.made = nil
 	e.storeWork().fetchDue(ctx)
 	if len(fake.made) != 1 || fake.made[0].Path != landed {
 		t.Fatalf("again: %+v\n%s", fake.made, logs.String())
 	}
-	// another run's directory in its place is refused
 	other := order
 	other.RunID = "exe_other"
 	if _, err := (localStoreFS{}).CreateKind(ctx, to, kindOutput, "exe_mine"); err != nil {
@@ -105,7 +95,6 @@ func TestARunsOutputDirectoryIsBroughtInPlace(t *testing.T) {
 	}
 }
 
-// fakeDrops records the packs removed.
 type fakeDrops struct {
 	Coordinator
 	mu   sync.Mutex
@@ -121,9 +110,6 @@ func (f *fakeDrops) RecordPack(_ context.Context, made store.PackMade) error {
 	return nil
 }
 
-// Once a moved directory has landed where it went, the pack made to move it
-// and the directory it left are removed (DropSource); without DropSource
-// (the move given up) the directory stays.
 func TestAMovedDirectoryIsRemovedWithItsPack(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()

@@ -16,20 +16,16 @@ import (
 	"kairo/internal/store"
 )
 
-// testFilesystem is the filesystem identity dir is on, as a filesystem
-// provider names it: its drive on Windows, the mount point covering it on
-// Linux.
 func testFilesystem(dir string) string {
 	if runtime.GOOS == "windows" {
 		return filepath.VolumeName(dir)
 	}
 	if m := mountOf(dir); m != "" {
-		return m // a declared filesystem must be a mount point
+		return m
 	}
 	return dir
 }
 
-// otherFilesystem is a filesystem identity dir is not on.
 func otherFilesystem() string {
 	if runtime.GOOS == "windows" {
 		return "Q:"
@@ -37,7 +33,6 @@ func otherFilesystem() string {
 	return "/proc"
 }
 
-// fakeStores serves the node's stores and records what is reported of them.
 type fakeStores struct {
 	Coordinator
 	mu       sync.Mutex
@@ -66,13 +61,11 @@ func storesExecutor(t *testing.T, st Coordinator, logs *bytes.Buffer) *Local {
 	return e
 }
 
-// A daemon older than stores (404) leaves the executor without stores,
-// warned once, and it goes on.
 func TestStoresUnavailableAreWarnedOnce(t *testing.T) {
 	var logs bytes.Buffer
 	e := storesExecutor(t, &fakeStores{err: errors.New("agent API 404: 404 page not found")}, &logs)
 	for i := 0; i < 3; i++ {
-		e.storeWork().storesAt = e.storeWork().storesAt.AddDate(-1, 0, 0) // due again
+		e.storeWork().storesAt = e.storeWork().storesAt.AddDate(-1, 0, 0)
 		e.storeWork().refreshStores(context.Background())
 	}
 	if n := strings.Count(logs.String(), "cannot read this node's stores"); n != 1 {
@@ -83,10 +76,6 @@ func TestStoresUnavailableAreWarnedOnce(t *testing.T) {
 	}
 }
 
-// An executor serves its node's stores: one naming it, and one naming no
-// executor (not one naming another executor). It makes a missing volatile
-// root, never a durable one (a disk not mounted), and checks the root's
-// filesystem; a store on another one is unusable.
 func TestStoresServedMadeAndChecked(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.Mkdir(filepath.Join(dir, "wrong-root"), 0o755); err != nil {
@@ -135,7 +124,7 @@ func (f *observedStoreFS) List(context.Context, string) ([]string, []string, err
 
 func (f *observedStoreFS) ListKind(_ context.Context, _ string, kind dirKind) ([]string, []string, error) {
 	if kind != kindOutput {
-		return nil, nil, nil // (no project caches)
+		return nil, nil, nil
 	}
 	return []string{"run_1"}, nil, nil
 }
@@ -170,7 +159,6 @@ func TestStoreUsageIsSampledAfterScanningScratchAndOutputs(t *testing.T) {
 	}
 }
 
-// placedFS is a storeFS whose roots are where places says.
 type placedFS struct {
 	storeFS
 	places map[string]string
@@ -178,8 +166,6 @@ type placedFS struct {
 
 func (p placedFS) Place(_ context.Context, root string) (string, error) { return p.places[root], nil }
 
-// A volatile store whose root is, on disk, another served store's (a bind
-// mount), or inside or around it, is not used; the other store is.
 func TestVolatileStoreSharingAPlaceIsRefused(t *testing.T) {
 	fs := placedFS{places: map[string]string{"/data/d": "8:2:/d", "/data/v": "8:2:/d", "/data/w": "8:2:/d/sub", "/srv/k": "8:1:/srv/k", "/elsewhere": ""}}
 	served := []servedStore{
@@ -200,8 +186,6 @@ func TestVolatileStoreSharingAPlaceIsRefused(t *testing.T) {
 	}
 }
 
-// Scan counts only the directories Kairo made under <root>/scratch (their
-// marker names them), never through a link.
 func TestScanCountsOnlyKairosScratch(t *testing.T) {
 	root := t.TempDir()
 	mk := func(name, marker string, size int) string {
@@ -229,7 +213,7 @@ func TestScanCountsOnlyKairosScratch(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(outside, "big"), make([]byte, 1000), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_ = os.Symlink(outside, filepath.Join(root, scratchDirName, "att_4")) // (may need a privilege on Windows)
+	_ = os.Symlink(outside, filepath.Join(root, scratchDirName, "att_4"))
 	sizes, err := localStoreFS{}.Scan(context.Background(), root)
 	if err != nil {
 		t.Fatal(err)

@@ -1,14 +1,3 @@
-// Package machine parses the machine declaration accepted by `kairo machine
-// apply`: which node holds which GPU, and which physical host holds which
-// nodes. The declaration is the authority on GPU ownership; providers only
-// observe what is there. A GPU declared for several nodes is SHARED: nodes on
-// one host (containers that all see the card) may each schedule it, and a
-// lease on it through any of them excludes the others.
-//
-// A host declares only policy and authority: how much slower than its maximum
-// its devices may run (max_slowdown), which controller may change their
-// settings, and which devices are never to be changed. Models, clocks and
-// power are observed, never declared.
 package machine
 
 import (
@@ -23,42 +12,23 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
-// CPU is the device id of a host's CPU package(s).
 const CPU = "cpu"
 
-// MaxSlowdownLimit bounds max_slowdown: [0, MaxSlowdownLimit).
 const MaxSlowdownLimit = 0.5
 
-// Spec is a whole machine declaration. It replaces the previous one: a GPU
-// left out is no longer declared for any node, a host left out no longer
-// exists.
 type Spec struct {
-	Nodes []Node `toml:"nodes" json:"nodes"`
-	Hosts []Host `toml:"hosts" json:"hosts,omitempty"`
-	// Stores are the places Kairo keeps data in. Absent from the JSON when
-	// none is declared, so a daemon that predates them takes the rest.
+	Nodes  []Node  `toml:"nodes" json:"nodes"`
+	Hosts  []Host  `toml:"hosts" json:"hosts,omitempty"`
 	Stores []Store `toml:"stores" json:"stores,omitempty"`
 }
 
-// Store classes: a durable store keeps what is put there for good (Kairo
-// never deletes from it); a volatile one is fast scratch space that may be
-// lost or emptied.
 const (
 	StoreDurable  = "durable"
 	StoreVolatile = "volatile"
 )
 
-// StoreBackendLocalFS is a directory tree on a filesystem of the node (the
-// only backend so far).
 const StoreBackendLocalFS = "local-fs"
 
-// Store is a place Kairo keeps data in: a root directory, owned by Kairo, on
-// a filesystem of a node. Filesystem is the identity of the node's disk
-// resource the root is on (its admission accounting). Executor, when set,
-// names the one executor of the node that serves the store; a store without
-// one is served by every executor of the node.
-// ReserveFreeBytes is the free space a durable store keeps (filling it stops
-// before), shown only for a volatile one.
 type Store struct {
 	ID               string `toml:"id" json:"id"`
 	Class            string `toml:"class" json:"class"`
@@ -68,25 +38,13 @@ type Store struct {
 	Filesystem       string `toml:"filesystem" json:"filesystem"`
 	Backend          string `toml:"backend" json:"backend"`
 	ReserveFreeBytes int64  `toml:"reserve_free_bytes" json:"reserve_free_bytes,omitempty"`
-	// MovedFrom: the root the store's data is at now, to be moved to Root
-	// (the same filesystem; Kairo renames it there and records it there:
-	// Data stores, moving a store). Left in the declaration once moved, it
-	// says nothing more.
-	MovedFrom string `toml:"moved_from" json:"moved_from,omitempty"`
-	// Drain: a durable store being emptied (Data stores, draining a
-	// store): it takes no copy, and its copies go once the object has a
-	// good copy on a durable store not drained (one is made there first
-	// for an object that has none). Drained, the store can be undeclared.
-	Drain bool `toml:"drain" json:"drain,omitempty"`
-	// MoveWait is never declared: what a node is told of a store being moved
-	// (NodeStores) while the move must wait (what still uses the store where
-	// it is), empty once its executor may move it.
-	MoveWait string `toml:"-" json:"move_wait,omitempty"`
+	MovedFrom        string `toml:"moved_from" json:"moved_from,omitempty"`
+	Drain            bool   `toml:"drain" json:"drain,omitempty"`
+	MoveWait         string `toml:"-" json:"move_wait,omitempty"`
 
 	MoveIdentity string `toml:"-" json:"move_identity,omitempty"`
 }
 
-// Normalized is s with its backend defaulted.
 func (s Store) Normalized() Store {
 	if s.Backend == "" {
 		s.Backend = StoreBackendLocalFS
@@ -94,9 +52,6 @@ func (s Store) Normalized() Store {
 	return s
 }
 
-// StoreRootIsAbsolute reports whether root is an absolute path on either
-// family of node: a drive path (E:/kairo, E:\kairo) or a POSIX one
-// (/srv/kairo). The declaration is read where the CLI runs, not on the node.
 func StoreRootIsAbsolute(root string) bool {
 	if strings.HasPrefix(root, "/") {
 		return true
@@ -105,12 +60,6 @@ func StoreRootIsAbsolute(root string) bool {
 		(root[0] >= 'a' && root[0] <= 'z' || root[0] >= 'A' && root[0] <= 'Z')
 }
 
-// validateStores: ids are unique, class and backend known, the root one
-// spelling of one place (checkStoreRoot), the node and filesystem given, the
-// reserve not negative, and no two stores of one node at one place or one
-// inside the other (StoreRootKey), whatever executors they name: a root
-// declared with and without an executor is refused rather than taken as two
-// places.
 func (s Spec) validateStores() error {
 	ids := map[string]bool{}
 	roots := map[string][]Store{}
@@ -162,10 +111,6 @@ func (s Spec) validateStores() error {
 	return nil
 }
 
-// checkMove checks that a store's data at from can be moved to root: one
-// family of path, neither inside the other (on one filesystem the move is a
-// rename, to another a copy). From the same place as root it is no move at
-// all, which is not refused.
 func checkMove(from, root string) error {
 	f, r := StoreRootKey(from), StoreRootKey(root)
 	switch {
@@ -186,37 +131,25 @@ func OnVolume(root, volume string) bool {
 }
 
 type Node struct {
-	ID string `toml:"id" json:"id"`
-	// GPUs are NVIDIA UUIDs as nvidia-smi -L prints them (GPU-...).
+	ID   string   `toml:"id" json:"id"`
 	GPUs []string `toml:"gpus" json:"gpus"`
 }
 
-// Host is a physical machine: the nodes (containers) on it, the controller
-// node that may change its devices' settings (none: observe only), and the
-// slowdown from maximum performance its devices may be run at (0: leave the
-// hardware at its defaults).
 type Host struct {
-	ID          string   `toml:"id" json:"id"`
-	Nodes       []string `toml:"nodes" json:"nodes"`
-	Controller  string   `toml:"controller" json:"controller,omitempty"`
-	MaxSlowdown float64  `toml:"max_slowdown" json:"max_slowdown,omitempty"`
-	Devices     []Device `toml:"devices" json:"devices,omitempty"`
-	// Containers maps a node of the host that is a Proxmox container to its
-	// vmid: after Kairo deletes on that node, the host's controller trims it
-	// (pct fstrim), so what was deleted goes back to the host's thin pool.
-	Containers map[string]int `toml:"containers" json:"containers,omitempty"`
+	ID          string         `toml:"id" json:"id"`
+	Nodes       []string       `toml:"nodes" json:"nodes"`
+	Controller  string         `toml:"controller" json:"controller,omitempty"`
+	MaxSlowdown float64        `toml:"max_slowdown" json:"max_slowdown,omitempty"`
+	Devices     []Device       `toml:"devices" json:"devices,omitempty"`
+	Containers  map[string]int `toml:"containers" json:"containers,omitempty"`
 }
 
-// Device overrides the host's policy for one of its devices: a GPU UUID, or
-// CPU. A field left out takes the host's value; control defaults to true.
 type Device struct {
 	ID          string   `toml:"id" json:"id"`
 	MaxSlowdown *float64 `toml:"max_slowdown" json:"max_slowdown,omitempty"`
-	// Control false: its settings are never changed and it is never benched.
-	Control *bool `toml:"control" json:"control,omitempty"`
+	Control     *bool    `toml:"control" json:"control,omitempty"`
 }
 
-// Parse reads a machines TOML file; unknown fields are an error.
 func Parse(body string) (Spec, error) {
 	var spec Spec
 	metadata, err := toml.Decode(body, &spec)
@@ -229,8 +162,6 @@ func Parse(body string) (Spec, error) {
 	return spec, spec.Validate()
 }
 
-// Validate checks that every node is named once and lists a GPU once, and
-// that hosts partition nodes and devices consistently (see validateHosts).
 func (s Spec) Validate() error {
 	nodes := map[string]bool{}
 	for _, node := range s.Nodes {
@@ -258,10 +189,6 @@ func (s Spec) Validate() error {
 	return s.validateStores()
 }
 
-// validateHosts: host ids are unique, a node is on at most one host, a
-// controller controls one host, max_slowdown is in [0, 0.5), and a device is
-// listed once and is CPU or a GPU declared for one of the host's nodes. A
-// GPU whose nodes are on two hosts is an error.
 func (s Spec) validateHosts() error {
 	hosts := map[string]bool{}
 	hostOf := map[string]string{}
@@ -359,7 +286,6 @@ func checkSlowdown(v float64) error {
 	return nil
 }
 
-// GPUs maps each declared GPU UUID to its nodes, sorted (several: a shared GPU).
 func (s Spec) GPUs() map[string][]string {
 	out := map[string][]string{}
 	for _, node := range s.Nodes {
@@ -373,8 +299,6 @@ func (s Spec) GPUs() map[string][]string {
 	return out
 }
 
-// NodeIDs are the declared nodes, those of hosts and their controllers,
-// sorted and without duplicates.
 func (s Spec) NodeIDs() []string {
 	var out []string
 	for _, node := range s.Nodes {
@@ -393,33 +317,23 @@ func (s Spec) NodeIDs() []string {
 	return slices.Compact(out)
 }
 
-// Normalized is h with its nodes and devices sorted, for comparing
-// declarations.
 func (h Host) Normalized() Host {
 	h.Nodes = slices.Sorted(slices.Values(h.Nodes))
 	h.Devices = slices.SortedFunc(slices.Values(h.Devices), func(a, b Device) int { return strings.Compare(a.ID, b.ID) })
 	return h
 }
 
-// DevicePolicy is the effective policy of one device of a host: its override,
-// else the host's value.
 type DevicePolicy struct {
-	HostID   string `json:"host_id"`
-	DeviceID string `json:"device_id"`
-	// Kind is "gpu" or "cpu".
+	HostID      string  `json:"host_id"`
+	DeviceID    string  `json:"device_id"`
 	Kind        string  `json:"kind"`
 	MaxSlowdown float64 `json:"max_slowdown"`
 	Control     bool    `json:"control"`
-	// Controller is the host's controller node; nil: nothing may be changed.
-	Controller *string `json:"controller,omitempty"`
+	Controller  *string `json:"controller,omitempty"`
 }
 
-// Controllable reports whether the device's settings may be changed: it is
-// under control and its host names a controller.
 func (p DevicePolicy) Controllable() bool { return p.Control && p.Controller != nil }
 
-// DevicePolicies are the effective policies of every host's devices: each GPU
-// declared for one of its nodes, then CPU, by host.
 func (s Spec) DevicePolicies() []DevicePolicy {
 	gpus := s.GPUs()
 	var out []DevicePolicy

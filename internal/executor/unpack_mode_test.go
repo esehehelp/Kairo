@@ -9,10 +9,6 @@ import (
 	"testing"
 )
 
-// A data object's file packed executable stays executable where it is
-// unpacked (an input brought to another node, a continuation's output moved),
-// for whoever the attempt runs as; the rest stays as written. Only a code
-// snapshot takes a "#!" file packed without execute bits for executable.
 func TestAnUnpackedFileKeepsItsExecuteBits(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()

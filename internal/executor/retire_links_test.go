@@ -12,9 +12,6 @@ import (
 	"kairo/internal/store"
 )
 
-// retireWith packs run exe_1's output directory on a volatile store, made
-// by before (and changed by after, once packed), then has its deletion
-// settled: what was settled, and the directory.
 func retireWith(t *testing.T, before, after func(t *testing.T, dir string)) ([]store.ObjectDeletion, string) {
 	t.Helper()
 	ctx := context.Background()
@@ -40,8 +37,6 @@ func retireWith(t *testing.T, before, after func(t *testing.T, dir string)) ([]s
 	return fake.settled, dir
 }
 
-// A source an operator released (kept once: its pack and file list are gone)
-// is deleted without being checked against its pack.
 func TestAReleasedSourceIsDeletedWithoutItsPack(t *testing.T) {
 	ctx := context.Background()
 	volatile := filepath.Join(t.TempDir(), "volatile")
@@ -72,9 +67,6 @@ func TestAReleasedSourceIsDeletedWithoutItsPack(t *testing.T) {
 	}
 }
 
-// A symbolic link is packed as one, so a source holding the links it was
-// packed with is deleted once copied; one whose link points elsewhere since
-// is kept.
 func TestASourceWithTheLinksItWasPackedWithIsDeleted(t *testing.T) {
 	link := func(target string) func(t *testing.T, dir string) {
 		return func(t *testing.T, dir string) {

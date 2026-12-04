@@ -15,23 +15,18 @@ import (
 	"kairo/internal/orchestration"
 )
 
-// specInput is a project's declaration as an apply reads it (issues #51,
-// #52): from a directory's kairo_project.toml and kairo_task.toml, or from
-// one spec file holding both.
 type specInput struct {
-	source   []byte // the declaration as one spec file would hold it
-	specPath string // what relative source roots are resolved from
-	taskPath string // the kairo_task.toml read, if any
+	source   []byte
+	specPath string
+	taskPath string
 	files    []orchestration.SpecFile
 }
 
-// specHost is the host an apply reads its files on.
 func specHost() string {
 	host, _ := os.Hostname()
 	return host
 }
 
-// specFileAt is the file at path, as the daemon remembers it.
 func specFileAt(path string) (orchestration.SpecFile, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
@@ -40,12 +35,6 @@ func specFileAt(path string) (orchestration.SpecFile, error) {
 	return orchestration.SpecFile{Role: orchestration.SpecRoleOf(abs), Host: specHost(), Path: filepath.ToSlash(abs)}, nil
 }
 
-// loadSpec reads the declaration at arg: a directory (default: the current
-// one) holding a kairo_project.toml and a kairo_task.toml (either may be
-// named instead of the directory), or a spec file holding both. A
-// kairo_task.toml with no kairo_project.toml beside it (another repository
-// of the project) names its project, whose kairo_project.toml is read where
-// the daemon says the project is declared from on this host.
 func loadSpec(arg string, client func() (*apiClient, error)) (specInput, error) {
 	if arg == "" {
 		arg = "."
@@ -123,8 +112,6 @@ func loadSpec(arg string, client func() (*apiClient, error)) (specInput, error) 
 	return in, nil
 }
 
-// projectFileOf is where project's kairo_project.toml is on this host, as the
-// daemon remembers it.
 func projectFileOf(client func() (*apiClient, error), project string) (string, error) {
 	c, err := client()
 	if err != nil {
@@ -143,8 +130,6 @@ func projectFileOf(client func() (*apiClient, error), project string) (string, e
 	return "", fmt.Errorf("project %s is declared from no %s on this host (%s): kairo project files %s", project, orchestration.ProjectFileName, host, project)
 }
 
-// projectSpecFiles are the files project is declared from (none for a project
-// the daemon does not know yet).
 func projectSpecFiles(client *apiClient, project string) ([]orchestration.SpecFile, error) {
 	status, body, err := client.do(http.MethodGet, "/api/projects/"+url.PathEscape(project)+"/files", nil)
 	if err != nil {
@@ -165,7 +150,6 @@ func projectSpecFiles(client *apiClient, project string) ([]orchestration.SpecFi
 	return parsed.Files, nil
 }
 
-// specFilesChange is the body of POST /api/projects/{project}/files.
 type specFilesChange struct {
 	Add  []orchestration.SpecFile    `json:"add,omitempty"`
 	Drop []orchestration.SpecFile    `json:"drop,omitempty"`
@@ -180,9 +164,6 @@ func printSpecFiles(files []orchestration.SpecFile) {
 	}
 }
 
-// projectFiles: kairo project files PROJECT [--add FILE]... [--drop FILE]...
-// [--move OLD=NEW]... shows, or changes, the files the project is declared
-// from (an apply from any other file is refused). FILEs are on this host.
 func projectFiles(args []string) error {
 	fs := newFlags("project files")
 	api := apiFlag(fs)

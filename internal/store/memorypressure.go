@@ -9,38 +9,12 @@ import (
 	"time"
 )
 
-// Memory pressure (README: Owner use; issue #45). A node whose owner's use
-// Kairo gives way to keeps part of its RAM free for its owner: the floor its
-// host provider puts with the RAM's observation (evidence floor_bytes).
-// Admission leaves the floor free (planner.go). Less than the floor can
-// still be available, as work grows or something else takes RAM (the owner,
-// a service, a kernel leak); the provider then tells since when (evidence
-// under_floor_since). Who took it is not known, so it is no claim of the
-// owner's: nothing is held off the node for it beyond what admission
-// already leaves free. Once it has gone on for memoryPressureAfter, the work
-// on the node that may give way gives its RAM back, one at a time: a
-// persistent execution first (killed, persistent.go), then the attempt that
-// can checkpoint holding the most (a suspend of origin memory_pressure); the
-// next only once the last has ended and an observation made after its end
-// still finds the node under its floor (memoryPressureSettled).
-
-// OriginMemoryPressure is the origin of a suspend for a node's memory
-// pressure.
 const OriginMemoryPressure = "memory_pressure"
 
-// memoryPressureAfter: a node under its RAM floor for less long gives nothing
-// back (a container starting, a short peak).
 const memoryPressureAfter = 30 * time.Second
 
-// memoryPressureSettled bounds how far back a suspend for memory pressure is
-// looked at: one older has long ended.
 const memoryPressureSettled = time.Hour
 
-// ReconcileMemoryPressure suspends, on each node under its RAM floor for
-// memoryPressureAfter, the attempt holding the most RAM there that can
-// checkpoint, unless one suspended there for it has not yet ended, or ended
-// after the node's observation was made (what it gave back is not seen yet).
-// It returns the suspends it asked for.
 func (s *Store) ReconcileMemoryPressure(ctx context.Context) (int, error) {
 	t := time.Now().UTC()
 	type pressed struct {
@@ -77,8 +51,6 @@ func (s *Store) ReconcileMemoryPressure(ctx context.Context) (int, error) {
 	}
 	asked := 0
 	for _, n := range nodes {
-		// the last one's RAM given back and seen: its attempt ended before
-		// this observation (a rejected suspend gave nothing back)
 		var unsettled bool
 		if err := s.db.QueryRowContext(ctx, `SELECT `+givingWayOn,
 			OriginMemoryPressure, n.node, t.Add(-memoryPressureSettled).Format(time.RFC3339Nano), n.observed).Scan(&unsettled); err != nil {

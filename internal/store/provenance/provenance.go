@@ -1,15 +1,3 @@
-// Package provenance is the store's record of what a task runs: its code
-// snapshot and its container image (README: Code snapshots, Containers).
-//
-// kairo project apply packs the files of each source a task names
-// ([sources.NAME] paths under its root); the daemon keeps the pack and its
-// file list (api/sources.go) and records it here (source_snapshots; one row
-// per distinct set of files: its id is the sha256 of its file list without
-// mtimes). A task declared then is bound to that snapshot
-// (orchestration_tasks.source_snapshot_id) and to the digest its image
-// named (orchestration_tasks.image_ref) for good: a later apply binds only
-// the tasks it declares, and a rerun runs what it was declared with. Its
-// executions (execution_requests.source_snapshot_id, image_ref) run in them.
 package provenance
 
 import (
@@ -25,8 +13,6 @@ import (
 	"kairo/internal/store/dbtx"
 )
 
-// SourceSnapshot is a code snapshot as recorded: what it holds, and where
-// and how it was made (the origin's git state is for reference only).
 type SourceSnapshot struct {
 	ID           string   `json:"id"`
 	PackBytes    int64    `json:"pack_bytes"`
@@ -47,8 +33,6 @@ type SourceSnapshot struct {
 	Tasks        []string `json:"tasks,omitempty"`
 }
 
-// LaunchSource is the snapshot an attempt runs in: what its executor fetches
-// and checks.
 type LaunchSource struct {
 	ID         string `json:"id"`
 	PackBytes  int64  `json:"pack_bytes"`
@@ -56,13 +40,10 @@ type LaunchSource struct {
 	ListSHA256 string `json:"list_sha256"`
 }
 
-// ErrSourceInvalid is a snapshot that does not hold what it says.
 var ErrSourceInvalid = errors.New("invalid code snapshot")
 
 var sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-// CheckSourceSnapshot checks what a snapshot says of itself: its id is its
-// file list's, the list has the sha256 given, and the pack is possible.
 func CheckSourceSnapshot(snap SourceSnapshot) error {
 	id, err := sourcesnap.ID(snap.List)
 	if err != nil {
@@ -80,9 +61,6 @@ func CheckSourceSnapshot(snap SourceSnapshot) error {
 	return nil
 }
 
-// RecordSourceSnapshot records a snapshot the daemon now keeps (its pack
-// checked against its file list by the caller). Its id must be its list's;
-// recording one already recorded is no error (the first record stays).
 func RecordSourceSnapshot(ctx context.Context, db *sql.DB, snap SourceSnapshot) error {
 	if err := CheckSourceSnapshot(snap); err != nil {
 		return err
@@ -92,8 +70,6 @@ func RecordSourceSnapshot(ctx context.Context, db *sql.DB, snap SourceSnapshot) 
 		return err
 	}
 	defer tx.Rollback()
-	// the project by name: its first apply sends its snapshots before it
-	// exists
 	var projectID *string
 	if snap.Project != "" {
 		var scope string
@@ -135,8 +111,6 @@ func scanSource(rows interface{ Scan(...any) error }, snap *SourceSnapshot, extr
 	return nil
 }
 
-// SourceSnapshotByID is a snapshot with its file list and the tasks bound to
-// it; dbtx.ErrNotFound for none.
 func SourceSnapshotByID(ctx context.Context, q dbtx.Queryer, id string) (SourceSnapshot, error) {
 	var snap SourceSnapshot
 	err := scanSource(q.QueryRowContext(ctx, `SELECT `+sourceColumns+`,s.list FROM source_snapshots s WHERE s.id=$1`, id), &snap, &snap.List)
@@ -157,8 +131,6 @@ func SourceSnapshotByID(ctx context.Context, q dbtx.Queryer, id string) (SourceS
 	return snap, err
 }
 
-// ListSourceSnapshots lists at most limit snapshots newest first (of one
-// project when project is not ""), without their file lists.
 func ListSourceSnapshots(ctx context.Context, q dbtx.Queryer, project string, limit int) ([]SourceSnapshot, error) {
 	query := `SELECT ` + sourceColumns + ` FROM source_snapshots s`
 	args := []any{}
@@ -178,13 +150,10 @@ func ListSourceSnapshots(ctx context.Context, q dbtx.Queryer, project string, li
 	return out, err
 }
 
-// LaunchSourceOf is the snapshot an execution runs in (nil for none).
 func LaunchSourceOf(ctx context.Context, q dbtx.Queryer, executionID string) (*LaunchSource, error) {
 	return launchSnapshot(ctx, q, executionID, "source_snapshot_id")
 }
 
-// LaunchStreamSourceOf is the snapshot an execution's streams' stages run
-// in when it is not the one its program runs in (nil for that one).
 func LaunchStreamSourceOf(ctx context.Context, q dbtx.Queryer, executionID string) (*LaunchSource, error) {
 	return launchSnapshot(ctx, q, executionID, "stream_snapshot_id")
 }
@@ -202,7 +171,6 @@ func launchSnapshot(ctx context.Context, q dbtx.Queryer, executionID, column str
 	return &src, nil
 }
 
-// TaskSource is the snapshot a task is bound to ("" for none).
 func TaskSource(ctx context.Context, q dbtx.Queryer, taskScopeID string) (string, error) {
 	var id sql.NullString
 	err := q.QueryRowContext(ctx, `SELECT source_snapshot_id FROM orchestration_tasks WHERE task_scope_id=$1`, taskScopeID).Scan(&id)
@@ -212,16 +180,12 @@ func TaskSource(ctx context.Context, q dbtx.Queryer, taskScopeID string) (string
 	return id.String, err
 }
 
-// SourceKnown reports whether a snapshot is recorded.
 func SourceKnown(ctx context.Context, q dbtx.Queryer, id string) (bool, error) {
 	var known bool
 	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM source_snapshots WHERE id=$1)`, id).Scan(&known)
 	return known, err
 }
 
-// TaskImage is the image a task is bound to, pinned by digest ("" for
-// none). Only an executor with a container runtime takes an execution in an
-// image, and such an executor takes nothing else (store/selectors).
 func TaskImage(ctx context.Context, q dbtx.Queryer, taskScopeID string) (string, error) {
 	var ref sql.NullString
 	err := q.QueryRowContext(ctx, `SELECT image_ref FROM orchestration_tasks WHERE task_scope_id=$1`, taskScopeID).Scan(&ref)
@@ -231,7 +195,6 @@ func TaskImage(ctx context.Context, q dbtx.Queryer, taskScopeID string) (string,
 	return ref.String, err
 }
 
-// LaunchImage is the image an execution runs in ("" for none).
 func LaunchImage(ctx context.Context, q dbtx.Queryer, executionID string) (string, error) {
 	var ref sql.NullString
 	err := q.QueryRowContext(ctx, `SELECT image_ref FROM execution_requests WHERE id=$1`, executionID).Scan(&ref)

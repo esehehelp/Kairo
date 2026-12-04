@@ -10,17 +10,11 @@ import (
 	"strconv"
 )
 
-// Port is a port an execution's container listens on (Container), published
-// on its node's loopback at Host (issue #56): what runs on the node itself
-// reaches it there, nothing else does. Host is Container when not given. A
-// host port is the node's: two executions publishing one do not run on a
-// node at once (planner.go, port_in_use).
 type Port struct {
 	Container int `json:"container"`
 	Host      int `json:"host,omitempty"`
 }
 
-// normalizePorts checks ports and gives each its host port, sorted by it.
 func normalizePorts(ports []Port) ([]Port, error) {
 	if len(ports) == 0 {
 		return nil, nil
@@ -44,7 +38,6 @@ func normalizePorts(ports []Port) ([]Port, error) {
 	return out, nil
 }
 
-// portsJSON is ports as stored (NULL for none).
 func portsJSON(ports []Port) (any, error) {
 	if len(ports) == 0 {
 		return nil, nil
@@ -67,7 +60,6 @@ func decodePorts(raw sql.NullString) ([]Port, error) {
 	return ports, nil
 }
 
-// launchPortsTx are the ports executionID publishes.
 func launchPortsTx(ctx context.Context, q queryer, executionID string) ([]Port, error) {
 	var raw sql.NullString
 	err := q.QueryRowContext(ctx, `SELECT ports_json FROM execution_requests WHERE id=$1`, executionID).Scan(&raw)
@@ -80,5 +72,4 @@ func launchPortsTx(ctx context.Context, q queryer, executionID string) ([]Port, 
 	return decodePorts(raw)
 }
 
-// portKey names host port host of node, as the planner holds it.
 func portKey(node string, host int) string { return node + "\x00" + strconv.Itoa(host) }

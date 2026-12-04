@@ -21,14 +21,11 @@ import (
 	"kairo/internal/store"
 )
 
-// testSourcePack is a snapshot of files (path to content): its pack and meta.
 func testSourcePack(t *testing.T, files map[string]string, paths ...string) ([]byte, SourceUpload) {
 	t.Helper()
 	return testSourcePackAt(t, 1, files, paths...)
 }
 
-// testSourcePackAt is testSourcePack of files whose mtime is mtime (ns):
-// the same snapshot, another pack and file list.
 func testSourcePackAt(t *testing.T, mtime int64, files map[string]string, paths ...string) ([]byte, SourceUpload) {
 	t.Helper()
 	var pack bytes.Buffer
@@ -90,15 +87,10 @@ func (d *testDaemon) sendSource(t *testing.T, token string, meta SourceUpload, p
 	return resp.StatusCode, raw
 }
 
-// A snapshot sent is kept once its pack holds just what its file list says
-// (sent again: not read again); one whose pack does not is refused; it is
-// listed and shown with its file list, and an agent fetches its pack and
-// list.
 func TestCodeSnapshotsAreSentCheckedAndFetched(t *testing.T) {
 	d := newTestDaemon(t, false)
 	files := map[string]string{"src/a.py": "print('a')\n", "pyproject.toml": "[project]\n"}
 	pack, meta := testSourcePack(t, files, "pyproject.toml", "src/a.py")
-	// a pack that holds another file than listed
 	otherPack, _ := testSourcePack(t, map[string]string{"pyproject.toml": "[project]\n", "src/a.py": "print('b')\n"}, "pyproject.toml", "src/a.py")
 	bad := meta
 	sum := sha256.Sum256(otherPack)
@@ -140,9 +132,6 @@ func TestCodeSnapshotsAreSentCheckedAndFetched(t *testing.T) {
 	}
 }
 
-// The same snapshot sent twice at once as two packs (the same files, other
-// mtimes): one is kept, and the pack and list an agent fetches are the ones
-// recorded.
 func TestASnapshotSentTwiceAtOnceKeepsTheFilesItRecords(t *testing.T) {
 	d := newTestDaemon(t, false)
 	files := map[string]string{"src/a.py": "print('a')\n", "pyproject.toml": "[project]\n"}

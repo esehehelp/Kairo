@@ -79,8 +79,6 @@ func TestSuspendCheckpointExitAndQuiescenceAreDistinctFacts(t *testing.T) {
 	if commands, pollErr := store.PollCommands(ctx, launch.Attempt.ID, launch.Lease.ID, epoch); pollErr != nil || len(commands) != 0 {
 		t.Fatalf("checkpointed command was redelivered: %+v %v", commands, pollErr)
 	}
-	// A duplicate terminal ACK is recorded for audit but cannot replace the
-	// already-published opaque continuation.
 	if err = store.AckCommand(ctx, launch.Attempt.ID, launch.Lease.ID, epoch, commandID, "checkpointed", json.RawMessage(`{"continuation_ref":"checkpoint://different"}`)); err != nil {
 		t.Fatal(err)
 	}
@@ -246,9 +244,6 @@ func TestDelayedRejectedAckCannotReactivateExitedLease(t *testing.T) {
 	}
 }
 
-// A node whose agent is gone is fenced: its attempt lost, its execution
-// terminal, its lease stale (so that reconcile can free the GPU); not while
-// an executor of it still polls, and not a node without executors.
 func TestFencingANodeMakesTheLeasesOfItsSilentExecutorsStale(t *testing.T) {
 	store, execution, launch := startCooperativeExecution(t, "fence")
 	ctx := context.Background()
@@ -288,11 +283,6 @@ func TestFencingANodeMakesTheLeasesOfItsSilentExecutorsStale(t *testing.T) {
 	}
 }
 
-// What the wslc VM holds of a GPU (Windows: none of its processes shows) is
-// the work of the attempt running there while one runs: an unattributed
-// claim the VM's memory explains is taken off then, and only then. With
-// the attempt ended, its lease being released, it is what was left running
-// there: the GPU is not quiet until it goes.
 func TestTheWSLCVMsMemoryIsKairosOnlyWhileAnAttemptRunsOnTheGPU(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)

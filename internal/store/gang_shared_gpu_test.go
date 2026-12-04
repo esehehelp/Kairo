@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// Two ranks of a gang on two nodes that share their one GPU (two containers
-// of one host) cannot both have it: the gang is not placed, and the lease
-// guard refuses a second live lease of the device through its other row.
 func TestGangRanksNeverShareOnePhysicalGPU(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSharedGPU(t, store)
@@ -31,8 +28,6 @@ func TestGangRanksNeverShareOnePhysicalGPU(t *testing.T) {
 		t.Fatalf("live leases: %d %v", live, err)
 	}
 
-	// The guard: a live lease of the device through one node's row refuses
-	// another through the other node's.
 	var rows []string
 	r, err := store.db.Query(`SELECT id FROM resource_instances WHERE kind='gpu' AND stable_identity='GPU-S' ORDER BY id`)
 	if err != nil {

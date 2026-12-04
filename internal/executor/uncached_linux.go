@@ -1,5 +1,3 @@
-//go:build linux
-
 package executor
 
 import (
@@ -9,11 +7,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// hashUncachedFile is the sha256 (hex) and size of name in dir (a regular
-// file), read after the cache's pages of it were dropped (it was synced, so
-// they are clean): from the disk, not from what was just written; and the
-// file read, as its handle stats it. Dropping is best effort: a filesystem
-// with a cache of its own (ZFS's ARC) may still answer from memory.
 func hashUncachedFile(dir *os.Root, name, fullPath string) (string, int64, os.FileInfo, error) {
 	fi, err := dir.Lstat(name)
 	if err != nil {

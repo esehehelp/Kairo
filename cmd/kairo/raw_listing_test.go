@@ -10,8 +10,6 @@ import (
 	"kairo/internal/orchestration"
 )
 
-// A Hugging Face raw's files are listed at its commit, page after page:
-// those matching its patterns, with each LFS file's size and sha256.
 func TestHuggingFaceRawsAreListedAtTheirCommit(t *testing.T) {
 	commit := strings.Repeat("ab", 20)
 	sha := strings.Repeat("c", 64)

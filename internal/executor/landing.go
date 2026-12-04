@@ -13,23 +13,8 @@ import (
 	"kairo/internal/store"
 )
 
-// A run's output directory brought here (store/outputlandings.go: a
-// continuation moved to this node, or a rerun from another run's
-// checkpoint) is a packed object fetched and checked as an input is
-// (fetch.go), under names of its own in <root>/inputs (land-<run id>: the
-// same object may be an input on this store too), unpacked there with every
-// file checked against its list, given its marker, and renamed
-// <root>/outputs/<run id>: the run's output directory on this store, which
-// the run's next attempt here finds (outputs.go). One already there whose
-// marker names the run is taken as it is (brought before, recorded or not);
-// anything else there is refused.
-
-// landingPrefix names what is written in <root>/inputs while a run's output
-// directory is brought.
 const landingPrefix = "land-"
 
-// landOne brings a run's output directory (o.RunID; see above) and returns
-// what to record.
 func (e *storeWorker) landOne(ctx context.Context, s servedStore, o store.FetchOrder, served map[string]servedStore) (store.FetchMade, error) {
 	made := store.FetchMade{ObjectID: o.ObjectID, StoreID: o.StoreID, ExecutorID: e.ID, RunID: o.RunID}
 	if !validScratchID(o.ObjectID) || !validScratchID(o.RunID) || o.Source.Month != "" && !machine.ValidMonth(o.Source.Month) {
@@ -102,7 +87,6 @@ func (e *storeWorker) landOne(ctx context.Context, s servedStore, o store.FetchO
 	var skipped []string
 	made.Bytes, err = unpackChecked(ctx, dir, packName+partialSuffix, listName+partialSuffix, into, false, true, &skipped)
 	if err == nil {
-		// the pack leaves the marker out: the directory is the run's here
 		err = writeMarkerOf(into, kindOutput.marker, o.RunID)
 	}
 	into.Close()
@@ -122,9 +106,6 @@ func (e *storeWorker) landOne(ctx context.Context, s servedStore, o store.FetchO
 	return made, nil
 }
 
-// landedThere reports whether outs (<root>/outputs) holds runID's output
-// directory already: a plain directory whose marker names the run. Anything
-// else there is an error.
 func landedThere(outs *os.Root, runID string) (bool, error) {
 	fi, err := outs.Lstat(runID)
 	if errors.Is(err, fs.ErrNotExist) {

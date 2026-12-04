@@ -1,5 +1,3 @@
-//go:build windows
-
 package executor
 
 import (
@@ -19,20 +17,11 @@ import (
 	"kairo/internal/processidentity"
 )
 
-// treeHandle is what a launch on Windows keeps of the attempt's process tree:
-// a job object the launcher was assigned to right after it started (its
-// descendants join it), and whether the launcher leads its own console
-// process group (so CTRL_BREAK can be sent to that group alone).
 type treeHandle struct {
 	job   windows.Handle
 	group bool
 }
 
-// attachTree puts a just-started launcher into a new job object, named name
-// when not "" (an agent restarted meanwhile opens it again, openTree). The
-// job does not kill on close (the agent may restart while attempts run) and
-// allows explicit breakaway, so nothing changes for the attempt except that
-// the executor can later terminate everything in it at once.
 func attachTree(cmd *exec.Cmd, name string) (*treeHandle, error) {
 	h := &treeHandle{group: cmd.SysProcAttr != nil && cmd.SysProcAttr.CreationFlags&windows.CREATE_NEW_PROCESS_GROUP != 0}
 	var named *uint16
@@ -65,9 +54,6 @@ func attachTree(cmd *exec.Cmd, name string) (*treeHandle, error) {
 	}
 	h.job = job
 	if named != nil {
-		// A name lasts while a handle to the job is open: the launcher holds
-		// one (never used), so an agent restarted while it runs finds the
-		// job by name.
 		var held windows.Handle
 		if err = windows.DuplicateHandle(windows.CurrentProcess(), job, process, &held, jobObjectQuery, false, 0); err != nil {
 			return h, fmt.Errorf("hand the job object to the launcher: %w", err)
@@ -83,7 +69,6 @@ func (h *treeHandle) close() {
 	}
 }
 
-// jobBasicAccounting is JOBOBJECT_BASIC_ACCOUNTING_INFORMATION.
 type jobBasicAccounting struct {
 	TotalUserTime, TotalKernelTime, ThisPeriodTotalUserTime, ThisPeriodTotalKernelTime int64
 	TotalPageFaultCount, TotalProcesses, ActiveProcesses, TotalTerminatedProcesses     uint32
@@ -99,8 +84,6 @@ func (h *treeHandle) activeProcesses() (int, error) {
 
 var errNoGracefulStop = errors.New("no graceful stop channel to this attempt (launched before force stop support, or by an earlier executor instance)")
 
-// stopLauncherTree asks the attempt's runner to stop: CTRL_BREAK to the
-// launcher's console process group.
 func (e *Local) stopLauncherTree(ctx context.Context, t processTree) error {
 	if t.handle == nil || !t.handle.group || t.pid == 0 {
 		return errNoGracefulStop
@@ -108,8 +91,6 @@ func (e *Local) stopLauncherTree(ctx context.Context, t processTree) error {
 	return ctrlBreak(ctx, t.pid)
 }
 
-// killLauncherTree terminates the launcher's job object and process tree
-// (taskkill /T /F).
 func (e *Local) killLauncherTree(ctx context.Context, t processTree) error {
 	var errs []error
 	if t.handle != nil && t.handle.job != 0 {
@@ -129,8 +110,6 @@ func (e *Local) killLauncherTree(ctx context.Context, t processTree) error {
 	return errors.Join(errs...)
 }
 
-// launcherTreeAlive reports whether any process of the launcher's job or
-// the launcher itself is left.
 func (e *Local) launcherTreeAlive(ctx context.Context, t processTree) (bool, error) {
 	if t.handle != nil && t.handle.job != 0 {
 		n, err := t.handle.activeProcesses()
@@ -144,9 +123,6 @@ func (e *Local) launcherTreeAlive(ctx context.Context, t processTree) (bool, err
 	return t.launcherAlive()
 }
 
-// ctrlBreakHelperArg runs this binary as a helper that sends CTRL_BREAK to a
-// console process group. Attaching to another console is process-wide state,
-// so it is done in a separate short-lived process, never in the daemon.
 const ctrlBreakHelperArg = "__kairo-ctrl-break"
 
 func ctrlBreak(ctx context.Context, pid int) error {
@@ -164,8 +140,6 @@ func ctrlBreak(ctx context.Context, pid int) error {
 	return nil
 }
 
-// RunHelper runs a helper subcommand of this binary when args name one and
-// then exits; otherwise it returns. main calls it before anything else.
 func RunHelper(args []string) {
 	runShim(args)
 	runOCIHelper(args)
@@ -189,14 +163,10 @@ func sendCtrlBreak(pid int) error {
 	if r, _, err := kernel32.NewProc("AttachConsole").Call(uintptr(pid)); r == 0 {
 		return fmt.Errorf("attach to the console of %d: %w", pid, err)
 	}
-	// Ignore the event here; it is meant for the attempt's group only.
 	_, _, _ = kernel32.NewProc("SetConsoleCtrlHandler").Call(0, 1)
 	return windows.GenerateConsoleCtrlEvent(windows.CTRL_BREAK_EVENT, uint32(pid))
 }
 
-// launcherRunning reports whether pid (with that creation identity, when
-// known) is still running. An exited process whose object is kept open (by a
-// console host, say) does not count.
 func launcherRunning(pid int, identity string) (bool, error) {
 	if identity != "" {
 		liveness, err := processidentity.HostProcessLiveness(pid, identity)
@@ -219,5 +189,5 @@ func launcherRunning(pid int, identity string) (bool, error) {
 	if err = windows.GetExitCodeProcess(h, &code); err != nil {
 		return false, err
 	}
-	return code == 259, nil // STILL_ACTIVE
+	return code == 259, nil
 }

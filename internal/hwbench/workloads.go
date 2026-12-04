@@ -7,15 +7,10 @@ import (
 	"kairo/internal/store"
 )
 
-// workload is how a bench kind runs: which primitive (kairo-bench-gpu, or
-// kairo bench run), its workload and its flags. The primitives' own safety
-// limits (free space, written bytes, memory) are left at their defaults.
 type workload struct {
-	gpu   bool
-	name  string
-	flags []string
-	// untilEnd: the measurement is the whole run after the settle, up to its
-	// end record (disk-sustained writes until its write limit).
+	gpu      bool
+	name     string
+	flags    []string
 	untilEnd bool
 }
 
@@ -46,11 +41,6 @@ var workloads = map[string]workload{
 	"net-bandwidth-recv": {name: "net-bandwidth", flags: []string{"--dir", "recv", "--streams", "4"}},
 }
 
-// argv is the command line of kind for the run status describes, with
-// programs, ending by itself after seconds (the driver stops it sooner when
-// it is done). disk is where a storage bench writes ("": its filesystem);
-// peer is the network bench's server: the transfer endpoint of the node it
-// measures, whose certificate chains to packCA.
 func argv(kind string, status store.BenchStatus, programs store.NodeBench, disk, peer, packCA string, seconds int) ([]string, error) {
 	w, ok := workloads[kind]
 	if !ok {

@@ -14,45 +14,17 @@ import (
 	"kairo/internal/store/dbtx"
 )
 
-// Existing data comes under Kairo by being imported (kairo data import): a
-// directory on a node, outside every store of the node, becomes a data
-// object of kind import (source_id the object itself, source_path the
-// directory). It is packed by an executor of the node on
-// a volatile store it serves: the one on the directory's filesystem (the
-// store whose declared filesystem holds the path, the longest such), else
-// the first by id; into
-// <root>/packs/<object id>.tar.zst as an output directory is packed, the
-// directory reached through handles; it is then copied to a durable store
-// and read back like every object. The directory is not Kairo's: it is only
-// read, and deleted only when the import asked for it (delete_source), once
-// a good copy exists, under the rules of every deletion (deletions.go): each
-// regular file there must be in the pack with the size and mtime it was
-// packed with and nothing else may be there but directories, else it is
-// kept, and the executor deletes it only on the filesystem of the store the
-// pack was made on (never a durable store's). An import without
-// delete_source keeps the directory: once copied its pack goes and the
-// source is settled kept.
-
-// ObjectImport is the kind of an imported directory's object.
 const ObjectImport = "import"
 
-// ImportRequest asks for directories of a node to be imported into a
-// project: each path becomes one object, named Name (with several paths,
-// Name/<the directory's last component>; without Name, that component).
 type ImportRequest struct {
-	Project      string   `json:"project"`
-	Node         string   `json:"node"`
-	Paths        []string `json:"paths"`
-	Name         string   `json:"name,omitempty"`
-	DeleteSource bool     `json:"delete_source,omitempty"`
-	// RegenerableBy: the directories are made by this task of the project
-	// (declared regenerable): they are temporal data (temporal.go), not
-	// copied to a durable store, made again by that task when needed.
-	RegenerableBy string `json:"regenerable_by,omitempty"`
+	Project       string   `json:"project"`
+	Node          string   `json:"node"`
+	Paths         []string `json:"paths"`
+	Name          string   `json:"name,omitempty"`
+	DeleteSource  bool     `json:"delete_source,omitempty"`
+	RegenerableBy string   `json:"regenerable_by,omitempty"`
 }
 
-// ImportedObject is an object an import made: the directory, its name, the
-// store it is packed on and the executor that packs it.
 type ImportedObject struct {
 	ObjectID   string `json:"object_id"`
 	Name       string `json:"name"`
@@ -61,14 +33,10 @@ type ImportedObject struct {
 	ExecutorID string `json:"executor_id"`
 }
 
-// ErrImportRefused: an import that cannot be made as asked.
 var ErrImportRefused = errors.New("import refused")
 
-// maxImportPaths bounds the directories of one import.
 const maxImportPaths = 1000
 
-// checkDataName checks an object name: 1 to 200 characters, no control
-// character, no space at either end.
 func checkDataName(name string) error {
 	switch {
 	case name == "" || len(name) > 200:
@@ -81,12 +49,6 @@ func checkDataName(name string) error {
 	return nil
 }
 
-// importOwnership says why an imported directory is no longer to be packed
-// or deleted as ordered ("" while it is): the store its pack is made on is
-// still declared volatile on the node at the root, and the directory is
-// inside no store of the node and holds none, but for a durable store's
-// intake (intakeOf): what is put there is imported, and removed once copied,
-// inside the durable store, where nothing else deletes it meanwhile.
 func importOwnership(declared []machine.Store, nodeID, storeID, root, dir string) string {
 	var store *machine.Store
 	for i := range declared {
@@ -114,23 +76,17 @@ func importOwnership(declared []machine.Store, nodeID, storeID, root, dir string
 	return ""
 }
 
-// IntakeDir is the directory of a durable store's root an import may name
-// paths under (README: Data stores, intake).
 const IntakeDir = "intake"
 
-// intakeOf is the intake of the store at root.
 func intakeOf(root string) string {
 	return strings.TrimRight(root, `/\`) + "/" + IntakeDir
 }
 
-// inIntake: dir is strictly inside the intake of durable store s, not being
-// moved.
 func inIntake(s machine.Store, dir string) bool {
 	in := intakeOf(s.Root)
 	return s.Class == machine.StoreDurable && s.MovedFrom == "" && machine.PathUnder(dir, in) && machine.StoreRootKey(dir) != machine.StoreRootKey(in)
 }
 
-// driveOf is the drive letter of a drive path ("" for a POSIX one), folded.
 func driveOf(p string) string {
 	if len(p) >= 2 && p[1] == ':' {
 		return strings.ToLower(p[:1])
@@ -138,13 +94,6 @@ func driveOf(p string) string {
 	return ""
 }
 
-// ImportData orders the directories of an import packed: each must be
-// absolute in the namespace of the node's packing store (a drive path on a
-// Windows store, a POSIX path on a Linux one), outside every store of the
-// node and holding none, and not inside or around a directory being
-// imported now (packed, or copied and its directory not yet deleted or
-// kept). With DeleteSource a drive path must be on the packing store's
-// drive (on Linux the executor checks the filesystem).
 func (s *Store) ImportData(ctx context.Context, req ImportRequest) ([]ImportedObject, error) {
 	if len(req.Paths) == 0 || len(req.Paths) > maxImportPaths {
 		return nil, fmt.Errorf("%w: an import names 1 to %d directories, not %d", ErrImportRefused, maxImportPaths, len(req.Paths))
@@ -182,8 +131,6 @@ func (s *Store) ImportData(ctx context.Context, req ImportRequest) ([]ImportedOb
 	if err != nil {
 		return nil, err
 	}
-	// the packing store and its executor: the stores an executor of the
-	// node packs on, by id, with that executor (none being moved)
 	type packer = placementStore
 	packers, err := placementStoresTx(ctx, tx, declared, req.Node)
 	if err != nil {
@@ -200,11 +147,6 @@ func (s *Store) ImportData(ctx context.Context, req ImportRequest) ([]ImportedOb
 	if err != nil {
 		return nil, err
 	}
-	// packerOf is the store a directory is packed on: the one on its
-	// filesystem while it has room (its free bytes over its reserve), else
-	// the one with the most room, the first by id among equals (issue #53: a
-	// directory on a drive with no store went to the first by id, which had
-	// none)
 	packerOf := func(dir string) packer {
 		var own *packer
 		bestLen := -1
@@ -223,11 +165,10 @@ func (s *Store) ImportData(ctx context.Context, req ImportRequest) ([]ImportedOb
 			}
 		}
 		if room[best.store.ID] <= 0 && own != nil {
-			return *own // none has room: it waits where it is, and moves once one has
+			return *own
 		}
 		return best
 	}
-	// directories being imported on the node now
 	type importing struct {
 		objectID, dir, project, name, storeID, executorID, sourceState string
 		deleteSource                                                   bool
@@ -269,9 +210,6 @@ func (s *Store) ImportData(ctx context.Context, req ImportRequest) ([]ImportedOb
 			if !machine.RootsOverlap(dir, b.dir) {
 				continue
 			}
-			// The same directory, imported by the project without
-			// delete_source and not settled yet: asked again with it, that
-			// import now deletes it once copied (nothing is packed again).
 			if req.DeleteSource && !b.deleteSource && b.sourceState == "present" && b.project == projectID &&
 				machine.StoreRootKey(dir) == machine.StoreRootKey(b.dir) {
 				if _, err = tx.ExecContext(ctx, `UPDATE data_objects SET delete_source=TRUE,updated_at=$1 WHERE id=$2 AND source_state='present'`, t, b.objectID); err != nil {
@@ -318,41 +256,32 @@ func (s *Store) ImportData(ctx context.Context, req ImportRequest) ([]ImportedOb
 	return out, tx.Commit()
 }
 
-// DataObject is a data object as kairo data list shows it: what it was made
-// from (a run's output directory, a kept scratch, an imported directory),
-// its pack, its verified copies and what became of its source.
 type DataObject struct {
-	ID           string  `json:"id"`
-	Kind         string  `json:"kind"`
-	Name         *string `json:"name,omitempty"`
-	Project      *string `json:"project,omitempty"`
-	Node         string  `json:"node"`
-	StoreID      string  `json:"store_id"`
-	SourceID     string  `json:"source_id"`
-	SourcePath   string  `json:"source_path"`
-	State        string  `json:"state"`
-	SourceState  string  `json:"source_state"`
-	SourceReason *string `json:"source_reason,omitempty"`
-	DeleteSource bool    `json:"delete_source"`
-	Lifecycle    string  `json:"lifecycle"`
-	// RegeneratedAs: the object made again that stands for this one;
-	// RegenerationProblem: how what was made again differs (regenerate.go).
+	ID                  string  `json:"id"`
+	Kind                string  `json:"kind"`
+	Name                *string `json:"name,omitempty"`
+	Project             *string `json:"project,omitempty"`
+	Node                string  `json:"node"`
+	StoreID             string  `json:"store_id"`
+	SourceID            string  `json:"source_id"`
+	SourcePath          string  `json:"source_path"`
+	State               string  `json:"state"`
+	SourceState         string  `json:"source_state"`
+	SourceReason        *string `json:"source_reason,omitempty"`
+	DeleteSource        bool    `json:"delete_source"`
+	Lifecycle           string  `json:"lifecycle"`
 	RegeneratedAs       *string `json:"regenerated_as,omitempty"`
 	RegenerationProblem *string `json:"regeneration_problem,omitempty"`
-	// PackProblem: why it is not packed yet, as the executor to pack it
-	// last said (issue #53).
-	PackProblem  *string `json:"pack_problem,omitempty"`
-	Files        *int64  `json:"files,omitempty"`
-	ContentBytes *int64  `json:"content_bytes,omitempty"`
-	PackBytes    *int64  `json:"pack_bytes,omitempty"`
-	Copies       int     `json:"copies"`
-	CopyPath     *string `json:"copy_path,omitempty"`
-	CreatedAt    string  `json:"created_at"`
-	PackedAt     *string `json:"packed_at,omitempty"`
+	PackProblem         *string `json:"pack_problem,omitempty"`
+	Files               *int64  `json:"files,omitempty"`
+	ContentBytes        *int64  `json:"content_bytes,omitempty"`
+	PackBytes           *int64  `json:"pack_bytes,omitempty"`
+	Copies              int     `json:"copies"`
+	CopyPath            *string `json:"copy_path,omitempty"`
+	CreatedAt           string  `json:"created_at"`
+	PackedAt            *string `json:"packed_at,omitempty"`
 }
 
-// DataObjectFilter narrows kairo data list. Task and Execution select run
-// outputs; Limit is the most objects to return (newest first; 0: 200).
 type DataObjectFilter struct {
 	Project   string
 	Kind      string
@@ -361,14 +290,11 @@ type DataObjectFilter struct {
 	Limit     int
 }
 
-// DataObjects lists data objects, newest first.
 func (s *Store) DataObjects(ctx context.Context, filter DataObjectFilter) ([]DataObject, error) {
 	limit := filter.Limit
 	if limit <= 0 {
 		limit = 200
 	}
-	// (a run's output directory packed to move it is not data Kairo keeps:
-	// listed only when asked for by its kind, outputlandings.go)
 	where := `WHERE ($1='' OR p.external_key=$1) AND ($2='' AND d.kind<>'output-move' OR d.kind=$2)`
 	args := []any{filter.Project, filter.Kind, limit}
 	if filter.Task != "" || filter.Execution != "" {

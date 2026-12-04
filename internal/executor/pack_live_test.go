@@ -12,10 +12,6 @@ import (
 	"time"
 )
 
-// An imported directory still being written is packed: a file written lately
-// is packed from a copy, as last read when it never stops changing, so the
-// pack holds a prefix of what the file becomes; a file gone before it is read
-// is left out.
 func TestAnImportBeingWrittenIsPackedAsRead(t *testing.T) {
 	tries, delay := liveTries, liveRetryDelay
 	liveTries, liveRetryDelay = 2, time.Millisecond

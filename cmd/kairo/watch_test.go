@@ -7,7 +7,6 @@ import (
 	"time"
 )
 
-// waitFixture: a pending, b running, c succeeded a day ago.
 func waitFixture() *contractAPI {
 	f := newContractAPI()
 	f.setTask("a", map[string]any{"queue": "q", "state": "pending", "updated_at": stamp(base.Add(-time.Hour)), "executions": []any{}})
@@ -196,7 +195,6 @@ func TestTaskWaitReportsAStallOnce(t *testing.T) {
 	if err != nil || strings.Join(lines(out), "\n") != strings.Join(want, "\n") {
 		t.Fatalf("stall: %v\n%s", err, out)
 	}
-	// The sizes come from the log route, without log bytes or task detail.
 	for _, r := range f.seen() {
 		if strings.Contains(r, "/tasks/") || (strings.Contains(r, "/log?") && !strings.HasSuffix(r, "&tail=0")) {
 			t.Fatalf("stall check request: %s", r)
@@ -242,8 +240,6 @@ func TestProjectWatchStreamsChangesAndExitsWhenIdle(t *testing.T) {
 	if exitCode(err) != 1 || strings.Join(lines(out), "\n") != strings.Join(want, "\n") {
 		t.Fatalf("watch: %v\n%s", err, out)
 	}
-	// Each poll asks for the live tasks and for those updated since the latest
-	// update it saw, less a minute (the first: since one interval ago).
 	var sinces []string
 	live := 0
 	for _, r := range f.seen() {

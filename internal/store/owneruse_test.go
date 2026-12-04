@@ -8,8 +8,6 @@ import (
 	"time"
 )
 
-// ownerSeen reports, as node's host provider, its owner's use of resourceID
-// (none: not seen now), with an observation of resourceID.
 func (c *planCluster) ownerSeen(node, resourceID string, seen bool) {
 	c.t.Helper()
 	stamp := time.Now().UTC()
@@ -34,7 +32,6 @@ func (c *planCluster) ownerClaimActive(id string) bool {
 	return active
 }
 
-// suspendsFor is the attempts asked to suspend for their owner's use.
 func (c *planCluster) suspendsFor() []string {
 	c.t.Helper()
 	rows, err := c.store.db.Query(`SELECT a.execution_id FROM commands m JOIN attempts a ON a.id=m.attempt_id WHERE m.kind='suspend' AND m.origin=$1 ORDER BY m.created_at`, ClaimOwnerUse)
@@ -62,8 +59,6 @@ func (c *planCluster) reconcileOwners() int {
 	return n
 }
 
-// The work holding a GPU its owner uses, that can checkpoint, is asked to
-// suspend once; nothing new is placed on that GPU meanwhile (owner_use).
 func TestTheOwnersUseOfAGPUMakesItsWorkGiveWay(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 1, 8000, 32, 100)
@@ -82,7 +77,6 @@ func TestTheOwnersUseOfAGPUMakesItsWorkGiveWay(t *testing.T) {
 	if n := c.reconcileOwners(); n != 0 {
 		t.Fatalf("asked again: %d", n)
 	}
-	// node b's GPU its owner uses too: nothing new goes there
 	c.ownerSeen("b", "gpu-GPU-b-0", true)
 	next := c.submit(planSpec("next", "p", 1, 1000, 1))
 	if got := c.reserve("exec-b"); got != nil {
@@ -97,9 +91,6 @@ func TestTheOwnersUseOfAGPUMakesItsWorkGiveWay(t *testing.T) {
 	}
 }
 
-// An observed owner's use holds ownerUseHold after it was last seen, even
-// once its provider no longer reports it; then it ends. One set by hand
-// holds until owner-done or its until, whatever the providers report.
 func TestTheOwnersUseHoldsForAWhileAfterItWasLastSeen(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 1, 8000, 32, 100)
@@ -116,7 +107,6 @@ func TestTheOwnersUseHoldsForAWhileAfterItWasLastSeen(t *testing.T) {
 	if c.ownerClaimActive("owner-gpu-GPU-a-0") {
 		t.Fatal("held past its hold")
 	}
-	// gone quiet: the reconcile ends it
 	c.ownerSeen("a", "gpu-GPU-a-0", true)
 	if _, err := c.store.testExec(`UPDATE external_claims SET last_observed_at=$1 WHERE id='owner-gpu-GPU-a-0'`, stale); err != nil {
 		t.Fatal(err)
@@ -126,7 +116,6 @@ func TestTheOwnersUseHoldsForAWhileAfterItWasLastSeen(t *testing.T) {
 		t.Fatal("held past its hold with its provider quiet")
 	}
 
-	// by hand
 	if _, err := c.store.UseNodeAsOwner(c.ctx, "a", OwnerUseRequest{GPUs: []string{"GPU-x"}}); !errors.Is(err, ErrOwnerUseRefused) {
 		t.Fatalf("a GPU the node lacks: %v", err)
 	}
@@ -160,9 +149,6 @@ func TestTheOwnersUseHoldsForAWhileAfterItWasLastSeen(t *testing.T) {
 	}
 }
 
-// Its owner's use of a node's CPU suspends the work there that holds the
-// most of it, one at a time while it goes on; the node takes nothing new.
-// Set by hand, every piece of work there that can checkpoint gives way.
 func TestTheOwnersUseOfACPUMakesTheBiggestGiveWayFirst(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 0, 8000, 32, 100)
@@ -197,9 +183,6 @@ func TestTheOwnersUseOfACPUMakesTheBiggestGiveWayFirst(t *testing.T) {
 	}
 }
 
-// A persistent execution gives way to its node's owner first, killed: the
-// cooperative work there is suspended only while the owner's use goes on
-// once it is gone.
 func TestTheOwnersUseKillsPersistentWorkFirst(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 0, 8000, 32, 100)

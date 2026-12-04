@@ -8,9 +8,6 @@ import (
 	"kairo/internal/pgtest"
 )
 
-// The stores migrations (0007-0009) take a database of before them as it
-// is: its executions keep their state and get scratch_tmpdir off, and it
-// has no stores, observations or scratch until they are declared.
 func TestStoresMigrationsKeepAPopulatedDatabase(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

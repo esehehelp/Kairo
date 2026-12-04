@@ -19,29 +19,6 @@ import (
 	"github.com/klauspost/compress/zstd"
 )
 
-// A format is how a file's bytes are records: its framing and, before it,
-// its compression.
-//
-//   - text: each line, without its "\n" (nor a "\r" before it)
-//   - jsonl: each line; with a field, that string field of the line's JSON
-//     object (a line without it is an error)
-//   - lenbin: each record a 4-byte little-endian length, then that many bytes
-//   - file: the whole file, one record
-//   - csv, tsv: each row after the header row; with a field, that column's
-//     value; without, the row as a JSON object (by the header's names)
-//   - parquet: each row, row group by row group; with a field, that
-//     top-level string or binary column's value; without, the row as a JSON
-//     object
-//   - arrow: each row of an Arrow IPC file or stream (what Hugging Face
-//     datasets saves), batch by batch; a field as for parquet
-//   - webdataset: each sample of a tar: the consecutive members of one key
-//     (the member's path up to the first dot of its name), encoded as a
-//     sample (EncodeSample); with a field, the bytes of that member alone
-//     (the field names its extension, as "jpg" or "json")
-//
-// Compression is a suffix of the format (jsonl.zst), else the file name's
-// extension: .zst, .gz, .bz2, or none. Parquet and Arrow files are read at
-// random (they compress inside), so they take none.
 const (
 	FramingText       = "text"
 	FramingJSONL      = "jsonl"
@@ -54,24 +31,17 @@ const (
 	FramingWebDataset = "webdataset"
 )
 
-// Framings are the framings a format names.
 var Framings = []string{FramingText, FramingJSONL, FramingLenBin, FramingFile, FramingCSV, FramingTSV, FramingParquet, FramingArrow, FramingWebDataset}
 
-// RandomAccess: files of this format are read at random (their index is at
-// their end), not as a stream.
 func RandomAccess(format string) bool {
 	framing, _, _ := strings.Cut(format, ".")
 	return framing == FramingParquet || framing == FramingArrow
 }
 
-// fieldFramings are the framings a field is of.
 var fieldFramings = map[string]bool{FramingJSONL: true, FramingCSV: true, FramingTSV: true, FramingParquet: true, FramingArrow: true, FramingWebDataset: true}
 
-// maxRecordBytes bounds one record.
 const maxRecordBytes = 256 << 20
 
-// format is a parsed format: its framing, its compression ("" to take the
-// file's extension) and the JSON field (jsonl).
 type format struct {
 	framing     string
 	compression string
@@ -104,8 +74,6 @@ func parseFormat(s, field string) (format, error) {
 	return f, nil
 }
 
-// CountKey is what a file's record count is kept under: its framing, the
-// compression it is read with (the format's, else its name's) and the field.
 func CountKey(format, field, fileName string) (string, error) {
 	f, err := parseFormat(format, field)
 	if err != nil {
@@ -114,8 +82,6 @@ func CountKey(format, field, fileName string) (string, error) {
 	return f.framing + "|" + f.compressionOf(fileName) + "|" + field, nil
 }
 
-// CountRecords is how many records r (a file named name, its bytes as
-// stored) holds read as format and field say.
 func CountRecords(r io.Reader, name, format, field string) (int64, error) {
 	f, err := parseFormat(format, field)
 	if err != nil {
@@ -137,8 +103,6 @@ func CountRecords(r io.Reader, name, format, field string) (int64, error) {
 	}
 }
 
-// RecordsKey is what a SourceSpec's Records keeps a file's count under: its
-// sha256 and the CountKey of how the source reads it.
 func RecordsKey(sha256, format, field, fileName string) (string, error) {
 	key, err := CountKey(format, field, fileName)
 	if err != nil {
@@ -147,7 +111,6 @@ func RecordsKey(sha256, format, field, fileName string) (string, error) {
 	return sha256 + "|" + key, nil
 }
 
-// compressionOf is the compression of a file of this format named name.
 func (f format) compressionOf(name string) string {
 	if RandomAccess(f.framing) {
 		return ""
@@ -163,7 +126,6 @@ func (f format) compressionOf(name string) string {
 	return ""
 }
 
-// decompress is r decompressed as compression says; close releases it.
 func decompress(r io.Reader, compression string) (io.Reader, func(), error) {
 	switch compression {
 	case "zst":
@@ -184,13 +146,10 @@ func decompress(r io.Reader, compression string) (io.Reader, func(), error) {
 	return r, func() {}, nil
 }
 
-// recordReader gives a file's records in order, io.EOF after the last.
 type recordReader interface {
 	next() ([]byte, error)
 }
 
-// newRecordReader reads the records of a file named name from r (its bytes as
-// stored): close releases the decompressor.
 func newRecordReader(r io.Reader, name string, f format) (recordReader, func(), error) {
 	plain, closeFn, err := decompress(r, f.compressionOf(name))
 	if err != nil {
@@ -215,8 +174,6 @@ func newRecordReader(r io.Reader, name string, f format) (recordReader, func(), 
 	return &wholeReader{r: b, name: name}, closeFn, nil
 }
 
-// newRecordReaderAt reads the records of a file read at random (parquet,
-// arrow) named name, of size bytes; close releases it.
 func newRecordReaderAt(r io.ReaderAt, size int64, name string, f format) (recordReader, func(), error) {
 	switch f.framing {
 	case FramingParquet:
@@ -235,9 +192,6 @@ func newRecordReaderAt(r io.ReaderAt, size int64, name string, f format) (record
 	return nil, nil, fmt.Errorf("%s: a %s file is read as a stream", name, f.framing)
 }
 
-// CountRecordsAt is how many records the file r (named name, size bytes,
-// read at random) holds read as format and field say: a Parquet file's
-// count is its metadata's.
 func CountRecordsAt(r io.ReaderAt, size int64, name, format, field string) (int64, error) {
 	f, err := parseFormat(format, field)
 	if err != nil {
@@ -265,7 +219,6 @@ func CountRecordsAt(r io.ReaderAt, size int64, name, format, field string) (int6
 	}
 }
 
-// csvReader gives the rows of a CSV (or TSV) file after its header row.
 type csvReader struct {
 	r      *csv.Reader
 	name   string
@@ -335,13 +288,11 @@ func (c *csvReader) next() ([]byte, error) {
 	return b.Bytes(), nil
 }
 
-// webDatasetReader gives the samples of a tar: the consecutive members of
-// one key.
 type webDatasetReader struct {
 	t       *tar.Reader
 	name    string
 	field   string
-	pending *sampleMember // the first member of the next sample
+	pending *sampleMember
 	samples int64
 	ended   bool
 }
@@ -351,8 +302,6 @@ type sampleMember struct {
 	data     []byte
 }
 
-// sampleKey splits a member's path into its key (up to the first dot of
-// its name) and its extension (after it).
 func sampleKey(p string) (string, string) {
 	dir, base := path.Split(p)
 	stem, ext, _ := strings.Cut(base, ".")
@@ -433,10 +382,6 @@ func (w *webDatasetReader) next() ([]byte, error) {
 	return out, nil
 }
 
-// EncodeSample is a sample's members as one record: a 4-byte little-endian
-// count, then each member (by name, sorted) as a 4-byte length and its
-// name, a 4-byte length and its bytes. Members are "__key__" and each
-// extension. (The SDK's streams.sample decodes it.)
 func EncodeSample(parts map[string][]byte) []byte {
 	names := make([]string, 0, len(parts))
 	size := 4
@@ -475,7 +420,7 @@ func (l *lineReader) next() ([]byte, error) {
 			continue
 		}
 		if err == io.EOF && len(l.buf) > 0 {
-			err = nil // a last line without "\n"
+			err = nil
 		}
 		if err != nil {
 			return nil, err

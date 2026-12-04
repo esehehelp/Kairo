@@ -11,13 +11,6 @@ import (
 	"kairo/internal/store"
 )
 
-// procBackend runs an attempt's argv as a plain process, its launcher, in
-// the launcher's process group (its job object on Windows), as a
-// container's runner is run. It is for tests only: the tests of what Local
-// does for any backend (leases, the shim and adoption, force stops,
-// quiescence, logs) run their attempts with it, on an executor without a
-// kind (kindlessBackend). Production never uses it: every configured
-// executor has a container kind.
 type procBackend struct{ e *Local }
 
 func (b procBackend) launcher(launch *store.Launch) (*exec.Cmd, error) {
@@ -61,9 +54,6 @@ func (procBackend) sample(context.Context, []usageTarget) map[string]usageSample
 	return map[string]usageSample{}
 }
 
-// ForTestsRunKindlessAsProcesses makes executors without a kind run their
-// attempts as plain processes (procBackend): for tests only, here and in
-// other packages (an agent's end-to-end test).
 func ForTestsRunKindlessAsProcesses() {
 	kindlessBackend = func(e *Local) backend { return procBackend{e} }
 }

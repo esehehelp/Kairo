@@ -8,10 +8,6 @@ import (
 	"time"
 )
 
-// An attempt's progress is kept over its run: its first report, then one
-// every ProgressInterval while its count moves, one every
-// ProgressIdleInterval while it does not, and every change of unit or total;
-// an empty report is not kept. A heartbeat keeps it too.
 func TestAnAttemptsProgressIsKeptOverItsRun(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -31,7 +27,7 @@ func TestAnAttemptsProgressIsKeptOverItsRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	attempt := launch.Attempt.ID
-	base := time.Now().UTC().Add(-time.Hour).Truncate(time.Second) // before the heartbeat at the end
+	base := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
 	report := func(offset time.Duration, body string) {
 		t.Helper()
 		tx, err := store.beginWrite(ctx)
@@ -46,15 +42,15 @@ func TestAnAttemptsProgressIsKeptOverItsRun(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	report(0, `{}`)                                                       // empty: not kept
-	report(1*time.Second, `{"unit":"compile","current":0}`)               // first: kept
-	report(11*time.Second, `{"unit":"step","current":0,"total":1000}`)    // new phase: kept
-	report(21*time.Second, `{"unit":"step","current":10,"total":1000}`)   // 10 s after: not
-	report(41*time.Second, `{"unit":"step","current":120,"total":1000}`)  // 30 s after, moved: kept
-	report(81*time.Second, `{"unit":"step","current":120,"total":1000}`)  // did not move: not
-	report(341*time.Second, `{"unit":"step","current":120,"total":1000}`) // 5 min after: kept
-	report(351*time.Second, `{"unit":"step","current":130,"total":2000}`) // total changed: kept
-	report(352*time.Second, `{"unit":7,"current":"x","message":"odd"}`)   // other types: none of them, kept as said
+	report(0, `{}`)
+	report(1*time.Second, `{"unit":"compile","current":0}`)
+	report(11*time.Second, `{"unit":"step","current":0,"total":1000}`)
+	report(21*time.Second, `{"unit":"step","current":10,"total":1000}`)
+	report(41*time.Second, `{"unit":"step","current":120,"total":1000}`)
+	report(81*time.Second, `{"unit":"step","current":120,"total":1000}`)
+	report(341*time.Second, `{"unit":"step","current":120,"total":1000}`)
+	report(351*time.Second, `{"unit":"step","current":130,"total":2000}`)
+	report(352*time.Second, `{"unit":7,"current":"x","message":"odd"}`)
 	samples, err := store.AttemptProgress(ctx, attempt, time.Time{})
 	if err != nil {
 		t.Fatal(err)
@@ -85,14 +81,12 @@ func TestAnAttemptsProgressIsKeptOverItsRun(t *testing.T) {
 	if _, err := store.AttemptProgress(ctx, "att_none", time.Time{}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("an unknown attempt: %v", err)
 	}
-	// a heartbeat keeps its progress too
 	if err := store.Heartbeat(ctx, attempt, launch.Lease.ID, launch.Lease.CoordinationEpoch, []byte(`{"unit":"eval","current":1}`)); err != nil {
 		t.Fatal(err)
 	}
 	if all, _ := store.AttemptProgress(ctx, attempt, time.Time{}); len(all) != len(want)+1 || *all[len(all)-1].Unit != "eval" {
 		t.Fatalf("after a heartbeat: %+v", all)
 	}
-	// a NUL in its text is no text to PostgreSQL: left out, the heartbeat taken
 	if err := store.Heartbeat(ctx, attempt, launch.Lease.ID, launch.Lease.CoordinationEpoch, []byte(`{"unit":"eval-2","current":2,"message":"a\u0000b"}`)); err != nil {
 		t.Fatalf("a NUL in a message: %v", err)
 	}

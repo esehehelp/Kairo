@@ -14,12 +14,6 @@ import (
 	"time"
 )
 
-// Stage is a project process records go through, Workers of it (default 1)
-// side by side. Each reads records on its stdin, a 4-byte little-endian
-// length then the bytes, and writes for each, in order, its outputs the same
-// way (none or more) and then the 4 bytes ff ff ff ff. A stage gives the same
-// outputs for the same record: a stage that crashed is started again and
-// given again what it had not answered.
 type Stage struct {
 	Argv    []string `json:"argv"`
 	Dir     string   `json:"dir,omitempty"`
@@ -67,24 +61,16 @@ func (c *infoCache) of(from recordFrom) []byte {
 	return body
 }
 
-// endOfOutputs ends a record's outputs on a stage's stdout.
 const endOfOutputs = 0xffffffff
 
-// stageRestarts: crashes in a row, answering nothing in between, after
-// which a stage's failure is the stream's.
 const stageRestarts = 3
 
-// group is records that go through the stages together: the outputs of one
-// output of the order (its g), in order.
 type group struct {
 	g    int64
 	info []byte
 	recs [][]byte
 }
 
-// runStage puts each group of in through st: group i to worker i mod
-// Workers, their answers given back in the order of in. The output closes
-// after in closes (or on the error sent to errs).
 func runStage(ctx context.Context, st Stage, in <-chan group, errs chan<- error, stderr io.Writer) <-chan group {
 	workers := st.Workers
 	if workers < 1 {
@@ -107,7 +93,6 @@ func runStage(ctx context.Context, st Stage, in <-chan group, errs chan<- error,
 			close(w.out)
 		}()
 	}
-	// dispatch in order, round robin
 	go func() {
 		defer func() {
 			for _, c := range ins {
@@ -124,7 +109,6 @@ func runStage(ctx context.Context, st Stage, in <-chan group, errs chan<- error,
 			i++
 		}
 	}()
-	// merge in the same order
 	go func() {
 		defer close(out)
 		for i := 0; ; i++ {
@@ -148,7 +132,6 @@ func runStage(ctx context.Context, st Stage, in <-chan group, errs chan<- error,
 	return out
 }
 
-// stageWorker runs one process of a stage, started again when it fails.
 type stageWorker struct {
 	st     Stage
 	in     <-chan group
@@ -156,8 +139,8 @@ type stageWorker struct {
 	stderr io.Writer
 
 	mu      sync.Mutex
-	pending []group // written, not answered yet
-	closed  bool    // in closed: nothing more to write
+	pending []group
+	closed  bool
 }
 
 func (w *stageWorker) run(ctx context.Context) error {
@@ -196,8 +179,6 @@ func (w *stageWorker) pendingCount() int {
 	return n
 }
 
-// runProcess runs the process until in is done and answered (nil) or it
-// fails; answered counts the groups it answered.
 func (w *stageWorker) runProcess(ctx context.Context) (answered int, err error) {
 	pctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -218,7 +199,6 @@ func (w *stageWorker) runProcess(ctx context.Context) (answered int, err error) 
 	if err := cmd.Start(); err != nil {
 		return 0, err
 	}
-	// sent carries each group written, in order, to the reader
 	sent := make(chan group, 64)
 	writeErr := make(chan error, 1)
 	go func() {
@@ -258,13 +238,10 @@ func (w *stageWorker) runProcess(ctx context.Context) (answered int, err error) 
 	return answered, nil
 }
 
-// write gives the process what it had not answered, then the groups of in,
-// telling the reader each (sent, closed at the end).
 func (w *stageWorker) write(ctx context.Context, stdin io.WriteCloser, sent chan<- group) error {
 	defer close(sent)
 	bw := bufio.NewWriterSize(stdin, 1<<20)
 	put := func(g group) error {
-		// told first: the stage may answer a record while the next is written
 		select {
 		case sent <- g:
 		case <-ctx.Done():
@@ -328,10 +305,8 @@ func (w *stageWorker) write(ctx context.Context, stdin io.WriteCloser, sent chan
 	}
 }
 
-// maxOutputBytes bounds what one group's records give out.
 const maxOutputBytes = 1 << 30
 
-// readOutputs reads the outputs of n records.
 func readOutputs(r *bufio.Reader, n int) ([][]byte, error) {
 	var outs [][]byte
 	var total int64

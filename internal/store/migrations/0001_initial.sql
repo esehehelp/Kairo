@@ -1,26 +1,8 @@
--- Kairo coordination schema, version 1 (PostgreSQL).
---
--- Conventions, kept from the SQLite schema this replaces so an import is a
--- straight copy of every row:
---  * Times are TEXT: RFC 3339 UTC as the code writes them (time.RFC3339Nano,
---    or the fixed-width sampleStamp of device samples). The code compares
---    them as text in places, so the database must be created with the "C"
---    collation (Open refuses another one); comparisons that must be by time
---    cast to timestamptz.
---  * Flags (0/1 in SQLite) are BOOLEAN.
---  * JSON documents are TEXT holding the exact text the code wrote (digests
---    and comparisons depend on it); queries that look inside cast to jsonb.
---  * Integers are BIGINT; reals are DOUBLE PRECISION.
---
--- Changes are numbered migrations (migrations/NNNN_*.sql), applied in order
--- by Open; schema_version records which ones a database has.
-
 CREATE TABLE schema_version(
  version BIGINT PRIMARY KEY,
  applied_at TEXT NOT NULL
 );
 
--- Inventory and physical observations. These rows never imply ownership.
 CREATE TABLE nodes(
  id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, os TEXT NOT NULL, architecture TEXT NOT NULL,
  attributes_json TEXT NOT NULL DEFAULT '{}', enabled BOOLEAN NOT NULL DEFAULT TRUE,
@@ -54,7 +36,6 @@ CREATE TABLE external_claims(
  last_observed_at TEXT NOT NULL, cleared_at TEXT
 );
 
--- Project, queue, and task names are opaque coordination scopes only.
 CREATE TABLE coordination_scopes(
  id TEXT PRIMARY KEY,
  kind TEXT NOT NULL CHECK(kind IN('project','queue','task')),
@@ -73,8 +54,6 @@ CREATE TABLE admission_gates(
  updated_at TEXT NOT NULL
 );
 
--- One immutable request permits at most one process execution. Terminal never
--- means success or failure and can never transition back to waiting.
 CREATE TABLE execution_requests(
  id TEXT PRIMARY KEY,
  project_scope_id TEXT NOT NULL REFERENCES coordination_scopes(id),
@@ -95,7 +74,6 @@ CREATE TABLE execution_requests(
  authorized_at TEXT,
  started_at TEXT,
  terminal_at TEXT,
- -- The execution's declared environment, NULL when none.
  env_json TEXT,
  UNIQUE(project_scope_id,client_request_id),
  CHECK(NOT preemptible OR checkpointable)
@@ -120,7 +98,6 @@ CREATE TABLE admission_blocks(
  cleared_at TEXT
 );
 
--- Coordination facts.
 CREATE TABLE attempts(
  id TEXT PRIMARY KEY,
  execution_id TEXT NOT NULL UNIQUE REFERENCES execution_requests(id),
@@ -177,8 +154,6 @@ CREATE TABLE lease_gate_snapshots(
  generation BIGINT NOT NULL,
  PRIMARY KEY(lease_id,scope_id)
 );
--- resource_id is NULL for a capacity item (CPU, RAM, disk) that names no
--- resource; such items are distinct (NULLs are distinct in UNIQUE).
 CREATE TABLE lease_items(
  lease_id TEXT NOT NULL REFERENCES leases(id),
  resource_id TEXT REFERENCES resource_instances(id),
@@ -188,11 +163,7 @@ CREATE TABLE lease_items(
  prepared BOOLEAN NOT NULL DEFAULT FALSE,
  UNIQUE(lease_id,kind,resource_id,filesystem)
 );
--- Finding the leases of a device (every sample, and every sameDevice check)
--- starts from its resource rows.
 CREATE INDEX lease_items_resource_idx ON lease_items(resource_id);
--- A GPU is in at most one live lease. Writers are serialized (Store.write),
--- so the check cannot race another insert.
 CREATE FUNCTION exclusive_resource_lease_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF NEW.resource_id IS NOT NULL AND NEW.kind='gpu' AND EXISTS(
@@ -297,9 +268,6 @@ CREATE INDEX commands_attempt_idx ON commands(attempt_id,state,created_at);
 CREATE INDEX pause_operations_scope_idx ON pause_operations(scope_id,state,created_at);
 CREATE INDEX events_project_sequence_idx ON coordination_events(project_scope_id,sequence);
 
--- Orchestration: this layer gives selected coordination scopes generic
--- workflow meaning. The lower coordination schema and immutable execution
--- contract stay as they are.
 CREATE TABLE project_declarations(
  project_scope_id TEXT NOT NULL REFERENCES coordination_scopes(id),
  spec_digest TEXT NOT NULL,
@@ -321,7 +289,6 @@ CREATE TABLE orchestration_tasks(
  result_json TEXT,
  created_at TEXT NOT NULL,
  updated_at TEXT NOT NULL,
- -- The ordinal of the execution a rerun (task_control.go) asked for.
  rerun_ordinal BIGINT,
  UNIQUE(project_scope_id,name)
 );
@@ -338,7 +305,6 @@ CREATE TABLE orchestration_decisions(
  reason TEXT NOT NULL CHECK(reason IN('initial','continuation','quarantine_restart','gang_restart','rerun')),
  trigger_json TEXT NOT NULL,
  execution_spec_json TEXT NOT NULL,
- -- abandoned: a planned decision that must never be submitted.
  state TEXT NOT NULL CHECK(state IN('planned','submitted','abandoned')),
  execution_id TEXT REFERENCES execution_requests(id),
  created_at TEXT NOT NULL,
@@ -354,9 +320,6 @@ CREATE TABLE orchestration_task_executions(
  created_at TEXT NOT NULL,
  PRIMARY KEY(task_scope_id,execution_ordinal)
 );
--- Each rerun of a task (task_control.go): the ordinal its new execution gets,
--- the request that asked for it and the answer it got, so a repeated request
--- is answered again instead of rerunning twice.
 CREATE TABLE orchestration_task_reruns(
  task_scope_id TEXT NOT NULL REFERENCES orchestration_tasks(task_scope_id),
  execution_ordinal BIGINT NOT NULL CHECK(execution_ordinal>=0),
@@ -372,16 +335,12 @@ CREATE INDEX orchestration_tasks_project_idx ON orchestration_tasks(project_scop
 CREATE INDEX orchestration_decisions_state_idx ON orchestration_decisions(state,created_at);
 CREATE INDEX orchestration_task_dependents_idx ON orchestration_task_dependencies(dependency_task_scope_id);
 
--- Node quarantine: while a node (or every node, node_id '*') is quarantined,
--- its executors reserve nothing, checkpointable attempts on it are suspended
--- and the others are terminated.
 CREATE TABLE node_quarantines(
  node_id TEXT PRIMARY KEY,
  actor TEXT NOT NULL,
  reason TEXT NOT NULL,
  created_at TEXT NOT NULL
 );
--- A termination the node's executor must carry out on a non-checkpointable attempt.
 CREATE TABLE quarantine_terminations(
  attempt_id TEXT PRIMARY KEY REFERENCES attempts(id),
  execution_id TEXT NOT NULL REFERENCES execution_requests(id),
@@ -393,9 +352,6 @@ CREATE TABLE quarantine_terminations(
 );
 CREATE INDEX quarantine_terminations_executor_idx ON quarantine_terminations(executor_id,state);
 
--- Multi-node gang executions (gang.go). A gang is Size ordinary execution
--- requests, one per rank, that are placed together on distinct nodes, launched
--- only when every rank is prepared, and stopped together.
 CREATE TABLE execution_gangs(
  id TEXT PRIMARY KEY,
  leader_execution_id TEXT NOT NULL UNIQUE REFERENCES execution_requests(id),
@@ -409,9 +365,6 @@ CREATE TABLE gang_members(
  execution_id TEXT NOT NULL UNIQUE REFERENCES execution_requests(id),
  PRIMARY KEY(gang_id,rank)
 );
--- One placement: a lease per rank, created in one transaction. 'placed' until
--- the first rank is authorized ('launched'); 'aborted' when a rank could not be
--- prepared in time or lost its lease before launch.
 CREATE TABLE gang_placements(
  id TEXT PRIMARY KEY,
  gang_id TEXT NOT NULL REFERENCES execution_gangs(id),
@@ -433,8 +386,6 @@ CREATE TABLE gang_placement_leases(
  delivered_at TEXT,
  PRIMARY KEY(placement_id,rank)
 );
--- A termination of a running rank because another rank of its gang stopped.
--- Carried out by the rank's executor like a quarantine termination.
 CREATE TABLE gang_terminations(
  attempt_id TEXT PRIMARY KEY REFERENCES attempts(id),
  execution_id TEXT NOT NULL REFERENCES execution_requests(id),
@@ -449,18 +400,11 @@ CREATE INDEX gang_placement_leases_executor_idx ON gang_placement_leases(executo
 CREATE INDEX gang_placements_state_idx ON gang_placements(state,created_at);
 CREATE INDEX gang_terminations_executor_idx ON gang_terminations(executor_id,state);
 
--- Force stop (`pause --force`): a pause operation that ends the executions it
--- captures instead of asking them to checkpoint.
 CREATE TABLE force_stop_operations(
  operation_id TEXT PRIMARY KEY REFERENCES pause_operations(id),
  grace_seconds BIGINT NOT NULL CHECK(grace_seconds>=0),
  reason TEXT NOT NULL
 );
--- One row per execution a force stop ended. 'withdrawn': it had not started
--- and was withdrawn. Otherwise the executor of its attempt stops the process
--- tree: 'pending' (not picked up yet) -> 'signalled' (graceful stop sent, the
--- grace period runs from signalled_at) -> 'terminated' (no process of the tree
--- is left). Lease release still goes through the ordinary quiescence proof.
 CREATE TABLE force_stops(
  execution_id TEXT PRIMARY KEY REFERENCES execution_requests(id),
  operation_id TEXT NOT NULL REFERENCES pause_operations(id),
@@ -476,12 +420,6 @@ CREATE TABLE force_stops(
 CREATE INDEX force_stops_executor_idx ON force_stops(executor_id,state);
 CREATE INDEX force_stops_operation_idx ON force_stops(operation_id);
 
--- API authentication. Only token hashes are stored; the plaintext is shown
--- once when a token is created.
---
--- api_tokens: operator ('admin', 'read') and node agent ('node', bound to one
--- node) credentials. A node token may be created before its node registers,
--- so node_id is not a foreign key.
 CREATE TABLE api_tokens(
  id TEXT PRIMARY KEY,
  name TEXT NOT NULL,
@@ -494,9 +432,6 @@ CREATE TABLE api_tokens(
  CHECK((role='node')=(node_id IS NOT NULL))
 );
 CREATE UNIQUE INDEX api_tokens_active_name ON api_tokens(name) WHERE revoked_at IS NULL;
--- attempt_tokens: the credential of one attempt's processes, issued with its
--- launch authorization. The lease and epoch it was issued for are what the
--- worker API acts under, so an attempt fenced since (epoch bumped) is refused.
 CREATE TABLE attempt_tokens(
  attempt_id TEXT PRIMARY KEY REFERENCES attempts(id),
  lease_id TEXT NOT NULL REFERENCES leases(id),
@@ -505,19 +440,12 @@ CREATE TABLE attempt_tokens(
  issued_at TEXT NOT NULL
 );
 
--- Machine declaration (`kairo machine apply`): which node holds which GPU.
--- A GPU belongs to the nodes it is declared for; providers only observe. A
--- provider that reports a GPU declared for another node, or for none, does not
--- register it: the report is kept in undeclared_gpus for operators to see. A
--- GPU declared for several nodes is shared (one host's containers): each node
--- registers a row of its own and a lease on any of them excludes the others.
 CREATE TABLE machine_gpus(
  uuid TEXT NOT NULL,
  node_id TEXT NOT NULL REFERENCES nodes(id),
  declared_at TEXT NOT NULL,
  PRIMARY KEY(uuid,node_id)
 );
--- The GPUs a provider's latest poll reported but may not register.
 CREATE TABLE undeclared_gpus(
  provider_id TEXT NOT NULL REFERENCES resource_providers(id),
  uuid TEXT NOT NULL,
@@ -526,21 +454,12 @@ CREATE TABLE undeclared_gpus(
  last_observed_at TEXT NOT NULL,
  PRIMARY KEY(provider_id,uuid)
 );
--- Physical hosts (`[[hosts]]`): each row is a host's declaration as applied
--- (machine.Host, normalized): its nodes, the controller node that may change
--- its devices' settings, and their max_slowdown and control. Its devices are
--- derived from it and machine_gpus (machine.Spec.DevicePolicies).
 CREATE TABLE machine_hosts(
  id TEXT PRIMARY KEY,
  declaration_json TEXT NOT NULL,
  declared_at TEXT NOT NULL
 );
 
--- Admission planning (planner.go).
---
--- admission_waits: why each waiting execution is not running yet, as the last
--- planning pass found it. A row is rewritten only when the reason changes and
--- removed once the execution is reserved or no longer waits.
 CREATE TABLE admission_waits(
  execution_id TEXT PRIMARY KEY REFERENCES execution_requests(id),
  reason_code TEXT NOT NULL,
@@ -549,17 +468,12 @@ CREATE TABLE admission_waits(
  since TEXT NOT NULL,
  updated_at TEXT NOT NULL
 );
--- attempt_usage: what an attempt's process tree uses now, sampled by its
--- executor. Admission counts a lease's RAM as used, not twice, for the part
--- its attempt already uses; bytes written are kept for operators only.
 CREATE TABLE attempt_usage(
  attempt_id TEXT PRIMARY KEY REFERENCES attempts(id),
  ram_bytes BIGINT,
  disk_written_bytes BIGINT,
  observed_at TEXT NOT NULL
 );
--- node_alerts: conditions on a node that stop admission there (a filesystem
--- under its free-space watermark), one row while the condition holds.
 CREATE TABLE node_alerts(
  node_id TEXT NOT NULL REFERENCES nodes(id),
  kind TEXT NOT NULL,
@@ -569,10 +483,6 @@ CREATE TABLE node_alerts(
  PRIMARY KEY(node_id,kind,subject)
 );
 
--- Facts about an attempt's logs that may mean its output was lost: the
--- filesystem holding them ran low on or out of space while it ran, or a node
--- agent could not ship them to the daemon. One row per attempt, problem and
--- stream ('' for both); a repeat updates it.
 CREATE TABLE attempt_log_problems(
  attempt_id TEXT NOT NULL REFERENCES attempts(id),
  problem TEXT NOT NULL CHECK(problem IN('log_space_low','log_space_exhausted','log_forward_failed')),
@@ -585,15 +495,6 @@ CREATE TABLE attempt_log_problems(
  PRIMARY KEY(attempt_id,problem,stream)
 );
 
--- Device settings: the desired settings of a host's device (a GPU by UUID, or
--- "cpu"), set by an owner, and what the host's controller reports of it.
---
--- One setting per owner kind; the effective one is manual, else bench, else
--- policy. A bench setting, and a GPU's policy setting, belongs to a lease and
--- is removed when the lease is released, so no setting outlives its lease. A
--- host's CPU is shared by whatever runs on it: its policy setting belongs to
--- no lease and is removed when the host's policy no longer allows it. No
--- setting: the hardware's defaults.
 CREATE TABLE device_settings(
  host_id TEXT NOT NULL,
  device_id TEXT NOT NULL,
@@ -607,9 +508,6 @@ CREATE TABLE device_settings(
  CHECK(owner_kind='policy' OR (owner_kind='manual')=(lease_id IS NULL))
 );
 CREATE INDEX device_settings_lease_idx ON device_settings(lease_id);
--- A device's generation counts changes of its effective setting; the
--- controller reports the generation it applied, what is in place (applied_json,
--- '{}' for the defaults), its latest failure, and what the device supports.
 CREATE TABLE device_state(
  host_id TEXT NOT NULL,
  device_id TEXT NOT NULL,
@@ -625,7 +523,6 @@ CREATE TABLE device_state(
  reported_at TEXT,
  PRIMARY KEY(host_id,device_id)
 );
--- Controllers (`kairo controller`) by node: when each last polled.
 CREATE TABLE device_controllers(
  node_id TEXT PRIMARY KEY REFERENCES nodes(id),
  version TEXT NOT NULL DEFAULT '',
@@ -633,16 +530,6 @@ CREATE TABLE device_controllers(
  last_seen_at TEXT NOT NULL
 );
 
--- Device power and operating point (device_samples.go).
---
--- device_samples: what a provider read of a device at one time. A device is
--- its physical identity (a GPU's UUID; a node's CPU package is that node's
--- cpu resource; a host's CPU package as its controller reads it is
--- "host/<host>/cpu"), so the providers of a shared GPU add to one series;
--- resource_id is the row whose provider reported the sample (NULL for a
--- controller's sample, which has no resource row). Times are fixed-width UTC
--- (sampleStamp), so they order as text. A column is NULL when the device or
--- its driver does not report it.
 CREATE TABLE device_samples(
  id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
  device TEXT NOT NULL,
@@ -661,9 +548,6 @@ CREATE TABLE device_samples(
  pcie_width BIGINT
 );
 CREATE INDEX device_samples_device_idx ON device_samples(device,observed_at);
--- device_properties: what hardly changes of a device (a GPU's default, least
--- and greatest power limit, its greatest clocks and PCIe link), as last
--- reported.
 CREATE TABLE device_properties(
  device TEXT PRIMARY KEY,
  default_power_limit_w DOUBLE PRECISION,
@@ -675,14 +559,6 @@ CREATE TABLE device_properties(
  pcie_width_max BIGINT,
  observed_at TEXT NOT NULL
 );
--- attempt_energy: the energy the GPUs of an attempt's lease used while it
--- ran, added up as their samples arrive. gpu_seconds_covered is the
--- device-seconds integrated; partial is set once part of the run could not be
--- (a gap between samples, a sample without power, a run Kairo lost track of).
--- policy_*: the device-seconds the operating-point policy's setting was in
--- place on the attempt's GPUs, and the energy its bench profile says that
--- saved for the same work (policy_unestimated_seconds: a setting without a
--- profile to estimate from).
 CREATE TABLE attempt_energy(
  attempt_id TEXT PRIMARY KEY REFERENCES attempts(id),
  gpu_joules DOUBLE PRECISION NOT NULL DEFAULT 0,
@@ -694,15 +570,6 @@ CREATE TABLE attempt_energy(
  updated_at TEXT NOT NULL
 );
 
--- Hardware benches and the operating-point policy (hardware_bench.go,
--- device_policy.go). Kept indefinitely: a run is one row and a few hundred
--- points.
---
--- bench_runs: one `kairo hardware bench` of a host's device, run as an
--- ordinary execution (project kairo, queue hardware-bench) whose driver
--- reports through the worker API. state: waiting (not started), running,
--- finished (valid), invalid (finished, but a reference or a kind could not be
--- trusted), failed (the execution ended without results).
 CREATE TABLE bench_runs(
  id TEXT PRIMARY KEY,
  host_id TEXT NOT NULL,
@@ -729,13 +596,11 @@ CREATE TABLE bench_runs(
 );
 CREATE INDEX bench_runs_device_idx ON bench_runs(host_id,device_id,created_at);
 CREATE INDEX bench_runs_state_idx ON bench_runs(state);
--- The executions of a run: the run's own, and the members of a network gang.
 CREATE TABLE bench_run_executions(
  execution_id TEXT PRIMARY KEY REFERENCES execution_requests(id),
  run_id TEXT NOT NULL REFERENCES bench_runs(id),
  rank BIGINT NOT NULL
 );
--- bench_points: one measurement of a run: a kind (workload) at a setting.
 CREATE TABLE bench_points(
  run_id TEXT NOT NULL REFERENCES bench_runs(id),
  seq BIGINT NOT NULL,
@@ -748,8 +613,6 @@ CREATE TABLE bench_points(
  measured_at TEXT NOT NULL,
  PRIMARY KEY(run_id,seq)
 );
--- device_policy: the operating point the policy last chose for a device, with
--- its inputs (the history is in the device_policy_decision events).
 CREATE TABLE device_policy(
  host_id TEXT NOT NULL,
  device_id TEXT NOT NULL,

@@ -49,7 +49,7 @@ func TestQuantilesAreNearestRankWithinABucket(t *testing.T) {
 		h.record(v)
 	}
 	s := h.summary()
-	if s.Count != 1000 || s.MinNS != 1 || s.MaxNS != 1000 || s.MeanNS != 501 { // 500.5 rounds up
+	if s.Count != 1000 || s.MinNS != 1 || s.MaxNS != 1000 || s.MeanNS != 501 {
 		t.Fatalf("summary %+v", s)
 	}
 	for _, c := range []struct {
@@ -61,7 +61,6 @@ func TestQuantilesAreNearestRankWithinABucket(t *testing.T) {
 			t.Fatalf("q%v = %d, want %d within a bucket", c.q, got, c.want)
 		}
 	}
-	// Values under 128 are exact.
 	var small histogram
 	for _, v := range []uint64{5, 7, 9, 11} {
 		small.record(v)
@@ -69,13 +68,11 @@ func TestQuantilesAreNearestRankWithinABucket(t *testing.T) {
 	if small.quantile(0.5) != 7 || small.quantile(0.75) != 9 || small.quantile(0.99) != 11 {
 		t.Fatalf("small quantiles %d %d %d", small.quantile(0.5), small.quantile(0.75), small.quantile(0.99))
 	}
-	// One value: every quantile is it, clamped to min and max.
 	var one histogram
 	one.record(123456789)
 	if s := one.summary(); s.P50NS != 123456789 || s.P999NS != 123456789 {
 		t.Fatalf("one value: %+v", s)
 	}
-	// Merge equals recording into one.
 	var a, b, all histogram
 	for v := uint64(0); v < 3000; v += 7 {
 		a.record(v * 13)
@@ -155,7 +152,6 @@ func TestValidateRefusesBadParameters(t *testing.T) {
 		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Fatalf("%s: %v, want %q", c.workload, err, c.want)
 		}
-		// Run validates too, and writes nothing for a usage error.
 		var out bytes.Buffer
 		if err := Run(context.Background(), &out, cfg); err == nil || out.Len() != 0 {
 			t.Fatalf("%s: Run %v wrote %q", c.workload, err, out.String())
@@ -163,9 +159,6 @@ func TestValidateRefusesBadParameters(t *testing.T) {
 	}
 }
 
-// records parses a run's output and checks the contract: a start record
-// (or none for a refused run), intervals numbered from 0 that tile the run
-// on the monotonic clock, and an end record whose totals are their sums.
 func records(t *testing.T, out []byte) (start map[string]any, intervals []map[string]any, end map[string]any) {
 	t.Helper()
 	s := bufio.NewScanner(bytes.NewReader(out))
@@ -252,8 +245,6 @@ func short(c *Config) { c.Seconds, c.Interval = 0.2, 0.05 }
 func TestCPUComputeRecordsWork(t *testing.T) {
 	cfg := mustDefaults(t, "cpu-compute")
 	short(&cfg)
-	// long enough for three intervals on a slow shared runner, whose chunks
-	// can take longer than an interval (GitHub's Windows runner made 2 in 0.2 s)
 	cfg.Seconds = 0.6
 	cfg.Threads = 2
 	out, err := run(t, cfg)
@@ -338,7 +329,6 @@ func storageConfig(t *testing.T, workload string) Config {
 	if cfg.blockSize() == 4*kib {
 		cfg.FileSize = mib
 	}
-	// The test machine's free space does not matter: report plenty.
 	cfg.freeSpace = func(string) (int64, error) { return 100 * gib, nil }
 	return cfg
 }
@@ -379,7 +369,7 @@ func TestStorageRunsDeleteTheirFile(t *testing.T) {
 func TestStorageRefusesWithoutFreeSpace(t *testing.T) {
 	cfg := storageConfig(t, "disk-seq")
 	cfg.KeepFree = 5 * gib
-	cfg.freeSpace = func(string) (int64, error) { return 6*gib + 3*mib, nil } // 1 MiB short
+	cfg.freeSpace = func(string) (int64, error) { return 6*gib + 3*mib, nil }
 	out, err := run(t, cfg)
 	if !errors.As(err, new(*RefusedError)) || !strings.Contains(err.Error(), "keep-free") {
 		t.Fatalf("refusal: %v", err)
@@ -389,13 +379,13 @@ func TestStorageRefusesWithoutFreeSpace(t *testing.T) {
 		t.Fatalf("end %v", end)
 	}
 	dirEmpty(t, cfg.Path)
-	cfg.freeSpace = func(string) (int64, error) { return 6*gib + 4*mib, nil } // fits exactly
+	cfg.freeSpace = func(string) (int64, error) { return 6*gib + 4*mib, nil }
 	if _, err := run(t, cfg); err != nil {
 		t.Fatalf("exact fit: %v", err)
 	}
 
 	cfg = storageConfig(t, "disk-rand")
-	cfg.MaxWriteBytes = cfg.FileSize // the prefill alone would pass it
+	cfg.MaxWriteBytes = cfg.FileSize
 	if _, err := run(t, cfg); !errors.As(err, new(*RefusedError)) || !strings.Contains(err.Error(), "prefill") {
 		t.Fatalf("prefill over the cap: %v", err)
 	}
@@ -408,7 +398,7 @@ func TestStorageRefusesWithoutFreeSpace(t *testing.T) {
 
 func TestStorageStopsAtTheWriteCap(t *testing.T) {
 	cfg := storageConfig(t, "disk-seq")
-	cfg.Mode, cfg.Seconds, cfg.MaxWriteBytes = "write", 0, 9*mib // probe 1 + prefill 4 + 4 more
+	cfg.Mode, cfg.Seconds, cfg.MaxWriteBytes = "write", 0, 9*mib
 	out, err := run(t, cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -457,7 +447,6 @@ func TestStorageCancelRemovesTheFile(t *testing.T) {
 		t.Fatalf("end %v", end)
 	}
 	dirEmpty(t, cfg.Path)
-	// Cancelled before the run starts (during setup): an end record alone, nothing left.
 	ctx, cancel = context.WithCancel(context.Background())
 	cancel()
 	out.Reset()

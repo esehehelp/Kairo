@@ -1,5 +1,3 @@
-//go:build linux
-
 package executor
 
 import (
@@ -7,7 +5,6 @@ import (
 	"syscall"
 )
 
-// linkCount is how many names a file has.
 func linkCount(path string) (uint64, error) {
 	info, err := os.Stat(path)
 	if err != nil {

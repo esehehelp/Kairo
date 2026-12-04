@@ -14,19 +14,10 @@ import (
 	gpubench "kairo/bench/gpu"
 )
 
-// gpuNVCCFlags are bench/gpu/Makefile's (CUBLAS_STATIC=1): sm_80 SASS for
-// the A100, sm_86 SASS for Ampere plus compute_86 PTX for newer GPUs;
-// cudart and cuBLAS static, NVML opened at run time (the driver's, which
-// the container is handed).
 var gpuNVCCFlags = []string{"-O3", "-std=c++17",
 	"-gencode", "arch=compute_80,code=sm_80", "-gencode", "arch=compute_86,code=sm_86", "-gencode", "arch=compute_86,code=compute_86",
 	"-Xcompiler", "-Wall,-Wextra"}
 
-// BuildGPU builds kairo-bench-gpu from the source Kairo carries with the
-// container's CUDA toolkit (nvcc; the GPU bench runs in
-// store.BenchGPUImage), once per source: the program is kept in dir (the
-// project's cache directory on the node), named after the source's digest,
-// for the benches after this one. Its build string is that digest.
 func BuildGPU(ctx context.Context, dir string, log io.Writer) (string, error) {
 	if dir == "" {
 		return "", errors.New("no cache directory to keep kairo-bench-gpu in (KAIRO_CACHE_DIR)")
@@ -69,7 +60,6 @@ func BuildGPU(ctx context.Context, dir string, log io.Writer) (string, error) {
 	if err := cmd.Run(); err != nil {
 		return "", fmt.Errorf("build kairo-bench-gpu: %w", err)
 	}
-	// in place at once: another bench of the node may build it too
 	if err := os.Rename(out, program); err != nil {
 		return "", err
 	}

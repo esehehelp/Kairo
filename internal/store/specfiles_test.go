@@ -13,7 +13,6 @@ func specFile(path string) orchestration.SpecFile {
 	return orchestration.SpecFile{Role: orchestration.SpecRoleOf(path), Host: "operator-pc", Path: path}
 }
 
-// fromFiles is the declaration source as read from files.
 func fromFiles(t *testing.T, source string, files ...string) orchestration.Validated {
 	t.Helper()
 	spec := projectSpec(t, source)
@@ -23,12 +22,6 @@ func fromFiles(t *testing.T, source string, files ...string) orchestration.Valid
 	return spec
 }
 
-// A project is declared from the files its first apply read, and from no
-// other: a second spec file for it is refused, naming the one it has
-// (issue #51); a project split into kairo_project.toml and kairo_task.toml
-// takes no spec file holding both any more; another repository's
-// kairo_task.toml is taken once it is added; an apply within the daemon
-// names no file and is not checked.
 func TestAProjectIsDeclaredFromItsFilesOnly(t *testing.T) {
 	store := openCoordinationStore(t)
 	ctx := context.Background()
@@ -36,7 +29,6 @@ func TestAProjectIsDeclaredFromItsFilesOnly(t *testing.T) {
 	if _, err := store.ApplyProject(ctx, fromFiles(t, first, "D:/Dev/exp/kairo.toml")); err != nil {
 		t.Fatal(err)
 	}
-	// the same file spelled otherwise (case, slashes) is the same file
 	if _, err := store.ApplyProject(ctx, fromFiles(t, first, `d:\dev\EXP\kairo.toml`)); err != nil {
 		t.Fatalf("the same file spelled otherwise: %v", err)
 	}
@@ -49,7 +41,6 @@ func TestAProjectIsDeclaredFromItsFilesOnly(t *testing.T) {
 		t.Fatalf("an apply naming no file (the daemon's own): %v", err)
 	}
 
-	// split: the spec file moves to the pair
 	files, err := store.ChangeProjectSpecFiles(ctx, "experiments", SpecFilesChange{
 		Move: [][2]orchestration.SpecFile{{specFile("D:/Dev/exp/kairo.toml"), specFile("D:/Dev/exp/kairo_project.toml")}},
 		Add:  []orchestration.SpecFile{specFile("D:/Dev/exp/kairo_task.toml")},
@@ -65,7 +56,6 @@ func TestAProjectIsDeclaredFromItsFilesOnly(t *testing.T) {
 	if !errors.Is(err, ErrSpecFileRefused) || !strings.Contains(err.Error(), "it was split") {
 		t.Fatalf("the spec file it was split from: %v", err)
 	}
-	// even one registered still (added again, or brought by a merge)
 	if _, err := store.ChangeProjectSpecFiles(ctx, "experiments", SpecFilesChange{Add: []orchestration.SpecFile{specFile("D:/Dev/exp/kairo.toml")}}); err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +69,6 @@ func TestAProjectIsDeclaredFromItsFilesOnly(t *testing.T) {
 		t.Fatalf("a relative path: %v", err)
 	}
 
-	// another repository of the project: once added
 	other := []string{"D:/Dev/exp/kairo_project.toml", "D:/Dev/exp-dict/kairo_task.toml"}
 	if _, err := store.ApplyProject(ctx, fromFiles(t, first, other...)); !errors.Is(err, ErrSpecFileRefused) {
 		t.Fatalf("a task file not added: %v", err)
@@ -90,7 +79,6 @@ func TestAProjectIsDeclaredFromItsFilesOnly(t *testing.T) {
 	if _, err := store.ApplyProject(ctx, fromFiles(t, first, other...)); err != nil {
 		t.Fatalf("a task file added: %v", err)
 	}
-	// one kairo_project.toml per project
 	if _, err := store.ChangeProjectSpecFiles(ctx, "experiments", SpecFilesChange{Add: []orchestration.SpecFile{specFile("D:/Dev/exp-dict/kairo_project.toml")}}); !errors.Is(err, ErrSpecFileRefused) {
 		t.Fatalf("a second project file: %v", err)
 	}
@@ -103,18 +91,11 @@ func TestAProjectIsDeclaredFromItsFilesOnly(t *testing.T) {
 	if _, err := store.ProjectSpecFiles(ctx, "nobody"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("an unknown project: %v", err)
 	}
-	// a file's role is its name's
 	if _, err := store.ChangeProjectSpecFiles(ctx, "experiments", SpecFilesChange{Add: []orchestration.SpecFile{{Role: "task", Host: "operator-pc", Path: "D:/x/kairo.toml"}}}); !errors.Is(err, ErrSpecFileRefused) {
 		t.Fatalf("a role its name does not have: %v", err)
 	}
 }
 
-// A task already declared keeps the expansion it was declared with when only
-// the defaults changed since (written the same, expanded otherwise): it is
-// unchanged, not a conflict, and a new task gets the new defaults (issue
-// #52). A task written otherwise is still a conflict. A task declared before
-// its written digest was kept gets it from the next apply that finds it the
-// same.
 func TestATaskKeepsItsDeclarationWhenTheDefaultsChange(t *testing.T) {
 	store := openCoordinationStore(t)
 	ctx := context.Background()
@@ -122,7 +103,6 @@ func TestATaskKeepsItsDeclarationWhenTheDefaultsChange(t *testing.T) {
 	if _, err := store.ApplyProject(ctx, projectSpec(t, crossFileManifest(task))); err != nil {
 		t.Fatal(err)
 	}
-	// as one declared before declared digests were kept
 	if _, err := store.testExec(`UPDATE orchestration_tasks SET declared_digest=NULL`); err != nil {
 		t.Fatal(err)
 	}

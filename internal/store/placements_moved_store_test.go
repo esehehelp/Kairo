@@ -11,9 +11,6 @@ import (
 	"kairo/internal/store/data"
 )
 
-// A durable copy is read through whoever serves its store now: after the
-// store moved to another node (its disk mounted there), a fetch reads it
-// through that node's pack server, not through the agent that wrote it.
 func TestACopyIsReadThroughItsStoresServerNow(t *testing.T) {
 	store := importFixture(t)
 	ctx := context.Background()
@@ -64,8 +61,6 @@ func TestACopyIsReadThroughItsStoresServerNow(t *testing.T) {
 		Bytes: c.PackBytes, SHA256: c.PackSHA256, ManifestSHA256: c.ManifestSHA256}); err != nil {
 		t.Fatal(err)
 	}
-	// the durable store's disk now hangs on node3, and the pack's volatile
-	// store is no longer declared: the copy on node3 is the only source
 	spec := stores(machine.Store{ID: "z-durable", Class: machine.StoreDurable, Node: "node3", Root: "/srv/durable", Filesystem: "/"})
 	spec.Stores = storesWithout(spec.Stores, "d-scratch")
 	if _, err := store.ApplyMachines(ctx, spec, false); err != nil {
@@ -91,7 +86,6 @@ func TestACopyIsReadThroughItsStoresServerNow(t *testing.T) {
 	}
 }
 
-// storesWithout is stores without the one of id.
 func storesWithout(stores []machine.Store, id string) []machine.Store {
 	out := make([]machine.Store, 0, len(stores))
 	for _, s := range stores {

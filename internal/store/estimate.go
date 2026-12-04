@@ -1,32 +1,5 @@
 package store
 
-// Run-time estimates for backfill (planner.go). How long a run takes in all
-// (a Task's executions together, or a direct execution) is estimated from
-// the runs like it that succeeded before: the median of the latest
-// runHistoryDepth that share its most specific key, falling back to coarser
-// keys:
-//
-//   - project, queue, program, subcommand or script, config file (digits masked)
-//   - project, queue, program, subcommand or script
-//   - project, queue, Task name (digits and hashes masked)
-//   - project, queue
-//   - project
-//
-// A run past its estimate is expected to take as long again as it has run
-// so far.
-//
-// The RAM a running lease is expected to take is likewise read from the runs
-// like it that succeeded: the most its attempts used (attempt_usage) in the
-// latest runHistoryDepth runs of its most specific key with at least
-// ramHistoryMin of them, among the first three keys only (a queue or a
-// project mixes work of very different sizes), times 1.5 plus 512 MiB
-// (samples are 15 s apart and miss short peaks), never more than it
-// reserved (planner.go counts it so). Replayed on the installation's history, half the runs land within
-// twice their estimate and long runs are mostly underestimated, which
-// backfill tolerates: it only asks whether short work ends before the
-// execution it would delay could start, and an estimate corrected as a run
-// overruns it costs that execution little.
-
 import (
 	"context"
 	"database/sql"
@@ -40,36 +13,23 @@ import (
 )
 
 const (
-	// runHistoryDepth is how many of the latest runs per key an estimate is
-	// the median of.
-	runHistoryDepth = 5
-	// runHistoryMaxAge: the history is read again at least this often, and
-	// after any attempt exits.
+	runHistoryDepth  = 5
 	runHistoryMaxAge = 10 * time.Minute
-	// overrunFloor is the least an overrunning run is still expected to take.
-	overrunFloor = time.Minute
-	// suspendSettle is how long a lease with a live suspend command is
-	// expected to keep what it has (suspends measured take seconds to two
-	// minutes from the command to the lease's release).
-	suspendSettle = 2 * time.Minute
-	// ramHistoryMin is how many runs of a key the RAM they took is read
-	// from; ramHeadroom is added to the most of them, after half again.
-	ramHistoryMin = 3
-	ramHeadroom   = 512 << 20
+	overrunFloor     = time.Minute
+	suspendSettle    = 2 * time.Minute
+	ramHistoryMin    = 3
+	ramHeadroom      = 512 << 20
 
 	progressWindow  = time.Hour
 	progressMinSpan = 10 * time.Minute
 	progressFresh   = 2 * ProgressIdleInterval
 )
 
-// runHistory is the run time of the runs that succeeded, by estimate key,
-// and the most RAM their attempts were seen to use.
 type runHistory struct {
-	runs map[string][]float64 // key -> seconds of the latest runs, oldest first
-	ram  map[string][]int64   // key -> bytes of the latest runs that were sampled, oldest first
+	runs map[string][]float64
+	ram  map[string][]int64
 }
 
-// runHistoryCache keeps the history between passes.
 type runHistoryCache struct {
 	mu      sync.Mutex
 	history *runHistory
@@ -77,12 +37,8 @@ type runHistoryCache struct {
 	stale   atomic.Bool
 }
 
-// invalidate makes the next pass read the history again (an attempt exited).
 func (c *runHistoryCache) invalidate() { c.stale.Store(true) }
 
-// runHistory returns the history, read again when it is stale or old. A
-// read that fails leaves the previous history in use, or none: without
-// estimates, the planner holds as it did without backfill.
 func (s *Store) runHistory(ctx context.Context) *runHistory {
 	c := &s.runs
 	c.mu.Lock()
@@ -100,10 +56,6 @@ func (s *Store) runHistory(ctx context.Context) *runHistory {
 	return h
 }
 
-// loadRunHistory reads every run whose last execution exited 0 without a
-// signal: what its attempts ran in all (gang ranks other than 0 not
-// counted twice) and the keys of its last execution, in the order the runs
-// ended.
 func loadRunHistory(ctx context.Context, db *sql.DB) (*runHistory, error) {
 	h := &runHistory{runs: map[string][]float64{}, ram: map[string][]int64{}}
 	err := eachRow(ctx, db, `WITH runs AS MATERIALIZED (
@@ -153,8 +105,6 @@ func loadRunHistory(ctx context.Context, db *sql.DB) (*runHistory, error) {
 	return h, nil
 }
 
-// estimate is the run time of a run with keys: the median of the latest runs
-// of its most specific key that has any.
 func (h *runHistory) estimate(keys []string) (time.Duration, bool) {
 	if h == nil {
 		return 0, false
@@ -167,9 +117,6 @@ func (h *runHistory) estimate(keys []string) (time.Duration, bool) {
 	return 0, false
 }
 
-// expectedRAM is the RAM a run with keys is expected to take at most: the
-// most its like took, of the first of its three most specific keys with
-// ramHistoryMin runs sampled, times 1.5 plus ramHeadroom.
 func (h *runHistory) expectedRAM(keys []string) (int64, bool) {
 	if h == nil {
 		return 0, false
@@ -192,9 +139,6 @@ func median(values []float64) float64 {
 	return (sorted[n/2-1] + sorted[n/2]) / 2
 }
 
-// remaining is what a run estimated to take total is still expected to take
-// once it has run done: the rest of its estimate, or, past it, as long again
-// as it has run (at least overrunFloor).
 func remaining(total, done time.Duration) time.Duration {
 	if left := total - done; left > 0 {
 		return left
@@ -208,7 +152,6 @@ func decodeArgv(argvJSON string) []string {
 	return argv
 }
 
-// runners are words of a command line that only start what does the work.
 var runners = map[string]bool{
 	"uv": true, "uv.exe": true, "run": true, "--no-sync": true, "python": true, "python.exe": true, "python3": true, "-m": true,
 	"pwsh.exe": true, "pwsh": true, "-noprofile": true, "-command": true, "-c": true, "cmd": true, "/c": true,
@@ -223,8 +166,6 @@ var (
 	commandSplit = regexp.MustCompile(`[\s;&|]+`)
 )
 
-// commandBase is a command-line word without its directory, extension and
-// hashes: `scripts\train.py` is `train`, `bench-f8ce6a2` is `bench`.
 func commandBase(word string) string {
 	word = strings.TrimRight(strings.ReplaceAll(word, `\`, "/"), "/")
 	if i := strings.LastIndex(word, "/"); i >= 0 {
@@ -235,13 +176,10 @@ func commandBase(word string) string {
 	return maskedSuffix.ReplaceAllString(word, "")
 }
 
-// maskNumbers replaces hashes and digit runs with #.
 func maskNumbers(text string) string {
 	return digitRun.ReplaceAllString(hexWord.ReplaceAllString(strings.ToLower(text), "#"), "#")
 }
 
-// estimateKeys are a run's keys, most specific first. A PowerShell -Command
-// line is read as the words of its last statement.
 func estimateKeys(project, queue, task string, argv []string) []string {
 	for _, a := range argv {
 		if strings.EqualFold(a, "-command") && len(argv) != 0 {
@@ -292,17 +230,11 @@ func estimateKeys(project, queue, task string, argv []string) []string {
 	}
 }
 
-// planRun is what the planner needs to estimate one run: its keys and what
-// it has run so far.
 type planRun struct {
-	unit string // the Task scope, or the execution for a direct one
+	unit string
 	keys []string
 }
 
-// loadEstimates sets the estimated end of every live lease (m.leaseEnds),
-// the RAM it is expected to take (ramExpected), and the estimated run time
-// left of every candidate (endsIn), from history and from what each run's
-// earlier attempts ran, read in one query.
 func loadEstimates(ctx context.Context, tx *sql.Tx, m *planModel, candidates []*planCandidate, history *runHistory) error {
 	m.leaseEnds = map[string]time.Time{}
 	if history == nil {
@@ -337,7 +269,6 @@ func loadEstimates(ctx context.Context, tx *sql.Tx, m *planModel, candidates []*
 	if len(units) == 0 {
 		return nil
 	}
-	// What each run's finished attempts ran.
 	done := map[string]time.Duration{}
 	err := eachRow(ctx, tx, `SELECT COALESCE(e.task_scope_id,e.id),SUM(EXTRACT(EPOCH FROM (a.exited_at::timestamptz-a.started_at::timestamptz)))::double precision
 		FROM execution_requests e JOIN attempts a ON a.execution_id=e.id
@@ -367,14 +298,11 @@ func loadEstimates(ctx context.Context, tx *sql.Tx, m *planModel, candidates []*
 	}
 	for _, id := range m.leaseIDs {
 		l := m.leases[id]
-		// going, or a persistent execution's: killed for a finite one when it
-		// is in the way (room.go)
 		if l.suspending || l.terminating || l.persistent {
 			m.leaseEnds[id] = m.stamp.Add(suspendSettle)
 			continue
 		}
 		if l.attemptExited {
-			// Exited, still holding what it left running: no telling when.
 			continue
 		}
 		if end, ok := byProgress[l.attemptID]; ok {
@@ -393,8 +321,6 @@ func loadEstimates(ctx context.Context, tx *sql.Tx, m *planModel, candidates []*
 		m.leaseEnds[id] = m.stamp.Add(remaining(total, ran))
 	}
 	for i, c := range candidates {
-		// a persistent execution does not end: it uses nothing held for
-		// others (planner.overlayHolding)
 		if c.execution.Persistent {
 			continue
 		}

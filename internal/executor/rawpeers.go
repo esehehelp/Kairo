@@ -16,19 +16,8 @@ import (
 	"kairo/internal/store"
 )
 
-// Raw files over the LAN (issue #43; store/rawpeers.go). Before a raw file
-// identified before and kept nowhere on this node is read from upstream, the
-// daemon is asked which other nodes keep it (store.RawSources), each with a
-// token for that one read; the file is read from their agents' transfer
-// endpoints (GET /raw/<sha256>, PackServer.serveRaw) in turn, checked
-// chunk by chunk against its identity like upstream's bytes, and upstream is
-// read only when none gave it whole and right.
-
-// rawPeerPrefix is the transfer endpoint's path of a kept raw file.
 const rawPeerPrefix = "/raw/"
 
-// rawSources are the other nodes keeping url's file (none when the daemon
-// cannot say: upstream is read then).
 func (c *rawCache) rawSources(ctx context.Context, url string) []store.RawSource {
 	if c.w.PackClient == nil {
 		return nil
@@ -41,8 +30,6 @@ func (c *rawCache) rawSources(ctx context.Context, url string) []store.RawSource
 	return sources
 }
 
-// openAtPeer reads raw file sha256 from another node's agent; the request is
-// given up once nothing has arrived for stallTimeout.
 func (c *rawCache) openAtPeer(ctx context.Context, src store.RawSource, sha256 string) (io.ReadCloser, error) {
 	rctx, cancel := context.WithCancel(ctx)
 	stall := time.AfterFunc(stallTimeout, cancel)
@@ -70,10 +57,6 @@ func (c *rawCache) openAtPeer(ctx context.Context, src store.RawSource, sha256 s
 	return &watchedBody{ReadCloser: resp.Body, stall: stall, cancel: cancel}, nil
 }
 
-// fetchInto reads a file into a partial of the raw cache: from another node
-// keeping it when one does (a file identified before), else from upstream.
-// A node whose bytes are not the file's (or more than it) is passed over;
-// a disk full is not (upstream would not fit either).
 func (c *rawCache) fetchInto(ctx context.Context, declared, canonical loader.File, found bool, reserved int64) (loader.File, string, error) {
 	if found {
 		for _, src := range c.rawSources(ctx, declared.URL) {
@@ -95,9 +78,6 @@ func (c *rawCache) fetchInto(ctx context.Context, declared, canonical loader.Fil
 	})
 }
 
-// serveRaw hands a raw file this node keeps to another node's raw cache,
-// with the token the daemon issued for that read (store.AuthorizeRawRead,
-// which names the store keeping it); anything else is 404 or 403.
 func (p *PackServer) serveRaw(w http.ResponseWriter, r *http.Request, sha256 string) {
 	if !sha256Name.MatchString(sha256) {
 		http.NotFound(w, r)
@@ -142,8 +122,6 @@ func (p *PackServer) serveRaw(w http.ResponseWriter, r *http.Request, sha256 str
 	http.ServeContent(w, r, sha256, fi.ModTime(), f)
 }
 
-// openRawFile opens the raw file sha256 of the raw cache under root: a
-// regular file in <root>/raw, reached through no link (as packs are).
 func openRawFile(root, sha256 string) (*os.File, error) {
 	if !sha256Name.MatchString(sha256) {
 		return nil, fmt.Errorf("%w: raw file %q", errOutsideRoot, sha256)

@@ -7,11 +7,6 @@ import (
 	"io"
 )
 
-// SourceSpec is a source of a stream, its files resolved: the raw data (or
-// data object) named, its weight in the mix, its format, its files in
-// declared order and, when known, each file's record count read so (by
-// RecordsKey), which lets a stream start mid-way without reading what comes
-// before.
 type SourceSpec struct {
 	Name    string           `json:"name"`
 	Weight  int              `json:"weight"`
@@ -27,33 +22,26 @@ type recordFrom struct {
 	epoch  int64
 }
 
-// sourceStream gives a source's records, epoch after epoch: in each, its
-// files in declared order, or permuted by (seed, source, epoch) when the
-// stream shuffles files.
 type sourceStream struct {
-	spec    SourceSpec
-	index   int
-	format  format
-	fetch   *Fetcher
-	shuffle bool
-	seed    uint64
-	// learned hears a file's record count once it was read to its end;
-	// identified a file's identity once it was read the first time.
+	spec       SourceSpec
+	index      int
+	format     format
+	fetch      *Fetcher
+	shuffle    bool
+	seed       uint64
 	learned    func(source int, f File, records int64)
 	identified func(source int, f File)
 
-	// endEpoch: this source's records end where its epoch endEpoch would
-	// begin (0: they do not); nothing of that epoch is opened
 	endEpoch int64
 
 	epoch   int64
 	order   []int
-	file    int // the position in order of the file being read
+	file    int
 	reader  recordReader
 	closeFn func()
 	body    io.Closer
-	inFile  int64 // records given from that file
-	read    int64 // records given since the source's first
+	inFile  int64
+	read    int64
 }
 
 func newSourceStream(spec SourceSpec, index int, fetch *Fetcher, shuffle bool, seed uint64, learned func(int, File, int64), identified func(int, File)) (*sourceStream, error) {
@@ -66,7 +54,7 @@ func newSourceStream(spec SourceSpec, index int, fetch *Fetcher, shuffle bool, s
 	}
 	for _, file := range spec.Files {
 		if !file.Identified() {
-			continue // identified the first time it is read
+			continue
 		}
 		if err := file.check(); err != nil {
 			return nil, fmt.Errorf("source %s: %w", spec.Name, err)
@@ -81,7 +69,6 @@ func newSourceStream(spec SourceSpec, index int, fetch *Fetcher, shuffle bool, s
 	return &sourceStream{spec: spec, index: index, format: f, fetch: fetch, shuffle: shuffle, seed: seed, learned: learned, identified: identified}, nil
 }
 
-// orderOf is the order of the files in epoch e.
 func (s *sourceStream) orderOf(e int64) []int {
 	if s.shuffle {
 		return permutation(len(s.spec.Files), seedOf(s.seed, "files", uint64(s.index), uint64(e)))
@@ -93,21 +80,17 @@ func (s *sourceStream) orderOf(e int64) []int {
 	return order
 }
 
-// count is the record count of file i, when known.
-// errPastEnd: a position past a stream's end (a stream never stood there).
 var errPastEnd = errors.New("past the stream's end")
 
 func (s *sourceStream) count(i int) (int64, bool) {
 	f := s.spec.Files[i]
 	if !f.Identified() || f.AsPublished() != "" {
-		return 0, false // read (and checked), never passed over by a count
+		return 0, false
 	}
 	n, ok := s.spec.Records[s.recordsKey(f)]
 	return n, ok
 }
 
-// recordsKey is what a file's record count is kept under: its sha256 and
-// how this source reads it (RecordsKey).
 func (s *sourceStream) recordsKey(f File) string {
 	key, _ := RecordsKey(f.SHA256, s.spec.Format, s.spec.Field, f.Name)
 	return key
@@ -155,8 +138,6 @@ func (s *sourceStream) openFile(ctx context.Context) error {
 	return nil
 }
 
-// seek puts the source before its record n (counted from its first): whole
-// files of known record count are passed over; the rest are read.
 func (s *sourceStream) seek(ctx context.Context, n int64) error {
 	s.closeFile()
 	s.epoch, s.file, s.read = 0, 0, 0
@@ -214,10 +195,8 @@ func (s *sourceStream) seek(ctx context.Context, n int64) error {
 	return nil
 }
 
-// errSourceEnded: the source's last epoch gave its last record.
 var errSourceEnded = errors.New("source ended")
 
-// endFile: the file being read gave its last record.
 func (s *sourceStream) endFile() {
 	if r, ok := s.body.(interface{ Identity() (File, bool) }); ok {
 		if f, done := r.Identity(); done {
@@ -240,7 +219,6 @@ func (s *sourceStream) endFile() {
 	s.file++
 }
 
-// next is the source's next record and the epoch it is of.
 func (s *sourceStream) next(ctx context.Context) ([]byte, int64, error) {
 	if s.order == nil {
 		s.order = s.orderOf(s.epoch)

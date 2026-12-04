@@ -11,11 +11,6 @@ import (
 	"kairo/internal/sourcesnap"
 )
 
-// kairo task rerun --source current runs a failed task in the snapshot the
-// project's latest apply sent for its source (applying the same file again
-// with fixed code leaves the task as declared), and the execution records
-// it; a snapshot the daemon does not keep, or one of another source, is
-// refused (issue #15).
 func TestARerunRunsInTheLatestAppliedSnapshot(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -45,11 +40,9 @@ func TestARerunRunsInTheLatestAppliedSnapshot(t *testing.T) {
 	if task := projectTasks(t, store, "sumire")["train"]; task.State != "failed" {
 		t.Fatalf("train %s", task.State)
 	}
-	// the fix, applied: the task is unchanged, still bound to the first
 	if applied := apply(second); applied.Unchanged != 1 || len(applied.Created) != 0 {
 		t.Fatalf("second apply %+v", applied)
 	}
-	// a snapshot of another source of the project is not the task's
 	otherList := sourcesnap.ListHeader + "\nlib/b.py\t1\t" + strings.Repeat("cd", 32) + "\t1\n"
 	other, err := sourcesnap.ID(otherList)
 	if err != nil {

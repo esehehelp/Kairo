@@ -12,43 +12,19 @@ import (
 	"kairo/internal/store"
 )
 
-// Evicting (store/evictions.go): when a volatile store this executor serves
-// runs short of room, the daemon orders deleted from it what can be had
-// again, each already claimed (evicting): an object brought there
-// (<root>/inputs/<object id>, removed through the inputs directory's handle;
-// it can be brought again from its durable copy), or temporal data (a run's
-// output directory by the store's rules, as a copied source is deleted, or an
-// imported directory through its parent's handle; it can be made again by
-// its task), the latter only while it holds just what its identity lists
-// (checkPacked, checkPackedDir: each regular file listed with the size and
-// mtime it was identified with, nothing else but directories) and, for a
-// run's output, no attempt this executor launched still runs in it. Each is
-// settled evicted, or kept with why (changed since, not Kairo's, in use);
-// one that failed otherwise (unreadable now) stays claimed and is tried
-// again later.
-
 const (
 	evictInterval     = time.Minute
 	evictRoundTimeout = 6 * time.Hour
 )
 
-// errEvictInUse: an attempt this executor launched still runs in a temporal
-// run output directory.
 var errEvictInUse = errors.New("an attempt still runs in it")
 
 func (e *storeWorker) makeEvictions() {
 	e.startRound(&e.evictions, evictInterval, evictRoundTimeout, e.evictDue)
 }
 
-// evictAsksPerRound is how many times a round asks for evictions again when
-// it kept some it was ordered (a raw file an attempt still reads): the daemon
-// does not order those again for a while, so the next ask goes on to others
-// (issue #48).
 const evictAsksPerRound = 8
 
-// evictDue evicts every object the daemon orders from a usable volatile
-// store this executor serves at the ordered root, and settles each; while
-// it keeps some, it asks again, up to evictAsksPerRound times.
 func (e *storeWorker) evictDue(ctx context.Context) {
 	kept := map[string]bool{}
 	for range evictAsksPerRound {
@@ -58,9 +34,6 @@ func (e *storeWorker) evictDue(ctx context.Context) {
 	}
 }
 
-// evictOrdered evicts what the daemon orders now, but what this round kept
-// already (a daemon from before #48 orders it again at once); how many more
-// it kept.
 func (e *storeWorker) evictOrdered(ctx context.Context, keptBefore map[string]bool) (kept int) {
 	orders, err := e.Store.EvictionsToMake(ctx, e.ID)
 	if err != nil {
@@ -116,8 +89,6 @@ func (e *storeWorker) evictOrdered(ctx context.Context, keptBefore map[string]bo
 	return kept
 }
 
-// evictTemporal deletes a temporal object's directory (see above), then its
-// identity's file list.
 func (e *storeWorker) evictTemporal(ctx context.Context, s servedStore, o store.EvictionOrder) error {
 	root := s.decl.Root
 	if o.ObjectKind == store.ObjectImport {
@@ -150,9 +121,6 @@ func (e *storeWorker) evictTemporal(ctx context.Context, s servedStore, o store.
 	return err
 }
 
-// removeBrought removes <root>/inputs/<object id> through the inputs
-// directory's handle: a plain directory (a link there is refused), with what
-// is under it (a link under it removed itself). One gone is no error.
 func removeBrought(root, objectID string) error {
 	if !validScratchID(objectID) {
 		return fmt.Errorf("%w: object %q", errOutsideRoot, objectID)

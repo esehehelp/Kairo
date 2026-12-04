@@ -27,10 +27,6 @@ labels = { environment = "wsl2" }
 	return m
 }
 
-// A project merged into another takes all it has there, ids unchanged:
-// its tasks (a queue of the same name merged, another moved), executions
-// and data objects. A task name both have must be given a new name; the
-// merge is refused while anything of it runs or waits.
 func TestAProjectMergesIntoAnother(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -46,7 +42,6 @@ func TestAProjectMergesIntoAnother(t *testing.T) {
 	if err := store.ReconcileProjectTasks(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// still waiting: refused
 	if _, err := store.MergeProject(ctx, MergeRequest{From: "from", Into: "into", Renames: map[string]string{"shared": "shared-from"}}); !errors.Is(err, ErrMergeRefused) || !strings.Contains(err.Error(), "live executions") {
 		t.Fatalf("merged while waiting: %v", err)
 	}
@@ -63,14 +58,12 @@ func TestAProjectMergesIntoAnother(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// a task name both have
 	if _, err := store.MergeProject(ctx, MergeRequest{From: "from", Into: "into"}); !errors.Is(err, ErrMergeRefused) || !strings.Contains(err.Error(), "shared") {
 		t.Fatalf("unnamed collision: %v", err)
 	}
 	if _, err := store.MergeProject(ctx, MergeRequest{From: "from", Into: "into", Renames: map[string]string{"shared": "theirs"}}); !errors.Is(err, ErrMergeRefused) {
 		t.Fatalf("renamed onto a name in use: %v", err)
 	}
-	// dry run: told, nothing moved
 	dry, err := store.MergeProject(ctx, MergeRequest{From: "from", Into: "into", Renames: map[string]string{"shared": "shared-from"}, DryRun: true})
 	if err != nil || dry.Tasks != 2 || dry.Objects != 2 || dry.Renamed["shared"] != "shared-from" || dry.Queues["data"] != "merged" || dry.Queues["extra"] != "moved" ||
 		!slices.Equal(dry.SharedDataNames, []string{"same"}) {
@@ -105,19 +98,12 @@ func TestAProjectMergesIntoAnother(t *testing.T) {
 	if left, err := store.GetProjectStatus(ctx, "from"); err == nil && len(left.Tasks) != 0 {
 		t.Fatalf("left in from: %+v", left.Tasks)
 	}
-	// declared again in into, under their names there, they are the same
-	// tasks (the renamed one under its new name)
 	again, err := store.ApplyProject(ctx, projectSpec(t, mergeManifest("into", [2]string{"shared-from", "data"}, [2]string{"mine", "extra"})))
 	if err != nil || len(again.Created) != 0 || again.Unchanged != 2 {
 		t.Fatalf("declared again: %+v %v", again, err)
 	}
 }
 
-// A task renamed by a merge is renamed where the other tasks of its project
-// name it too: their dependencies and task inputs (an input names a task's
-// latest run by name: under the old name it would read INTO's task), in
-// their declarations and in what their runs are made from: a rerun reads the
-// renamed task.
 func TestAMergeRenamesWhatNamesARenamedTask(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -159,7 +145,6 @@ task = "shared"
 	if !strings.Contains(body, `"depends_on":["shared-from"]`) || !strings.Contains(body, `"task":"shared-from"`) || strings.Contains(body, `"shared"`) {
 		t.Fatalf("the declaration of uses: %s", body)
 	}
-	// run again, uses reads shared-from, not into's shared
 	if _, err := store.RerunTask(ctx, "into", "shared-from", "tester", "rerun-shared-from"); err != nil {
 		t.Fatal(err)
 	}

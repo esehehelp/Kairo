@@ -14,11 +14,6 @@ import (
 	"kairo/internal/store/selectors"
 )
 
-// An execution waiting on a node for temporal data that is not there has it
-// made again: its task, once succeeded, is rerun on that node, and the
-// output it leaves, holding the same files (mtimes aside), stands for what
-// was evicted (and takes its name). One made again that differs leaves a
-// problem its readers wait with; nothing is rerun for it.
 func TestTemporalDataIsMadeAgainWhereItIsRead(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -49,8 +44,6 @@ labels = { environment = "wsl2" }
 		return "path\tbytes\tsha256\tmtime_ns\nshard-0.bin\t4\t" + sha + "\t" + mtime + "\n"
 	}
 	same := strings.Repeat("ab", 32)
-	// run runs the task's next execution to exit 0 and records its output's
-	// identity with list.
 	run := func(list string) (string, string, *Launch) {
 		t.Helper()
 		if err := store.ReconcileProjectTasks(ctx); err != nil {
@@ -105,7 +98,6 @@ labels = { environment = "wsl2" }
 	if err != nil {
 		t.Fatal(err)
 	}
-	// a reader of it by id, on its node
 	submitReader := func(id string, in datainput.Input) ExecutionRequest {
 		t.Helper()
 		reader := schedulerExecutionSpec(id)
@@ -138,7 +130,6 @@ labels = { environment = "wsl2" }
 	if why := wait(byID); !strings.Contains(why, "to be made again on node by task build") {
 		t.Fatalf("wait: %q", why)
 	}
-	// ordered once: the task is rerun, planned onto the node
 	if err := store.ReconcileProjectTasks(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +147,6 @@ labels = { environment = "wsl2" }
 	if err := store.db.QueryRowContext(ctx, `SELECT e.executor_selector_json FROM execution_requests e JOIN orchestration_task_executions o ON o.execution_id=e.id WHERE o.execution_ordinal=1`).Scan(&selector); err != nil || selectors.Node(selector) != "node" {
 		t.Fatalf("rerun %s %v", selector, err)
 	}
-	// made again with the same files (another mtime): read in its place
 	secondRun, second, _ := run(listOf("2", same))
 	for _, in := range []datainput.Input{byID, {Name: "data", Data: "v8"}} {
 		if why := wait(in); why != "" {
@@ -170,7 +160,6 @@ labels = { environment = "wsl2" }
 	if why, err := data.PinnedSourceTx(ctx, store.db, second); err != nil || !strings.Contains(why, "reads it") {
 		t.Fatalf("what stands for an object read is not pinned: %q %v", why, err)
 	}
-	// evicted again, made again differing: a problem, not rerun again
 	evict(second, secondRun)
 	if why := wait(byID); !strings.Contains(why, "to be made again") {
 		t.Fatalf("wait: %q", why)
@@ -208,9 +197,6 @@ func TestFileListsCompareWithoutMtimes(t *testing.T) {
 	}
 }
 
-// Temporal data whose task cannot run where it is read (no executor there
-// has the task's labels) is not ordered made again there: its reader waits,
-// saying so.
 func TestTemporalDataIsNotOrderedMadeAgainWhereItsTaskCannotRun(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -276,7 +262,6 @@ labels = { environment = "wsl2" }
 	if _, err = store.testExec(`UPDATE run_outputs SET state='deleted' WHERE run_id=$1`, build.RunID); err != nil {
 		t.Fatal(err)
 	}
-	// the node's executor no longer has the task's labels
 	if _, err = store.testExec(`UPDATE executors SET attributes_json='{}' WHERE id='executor'`); err != nil {
 		t.Fatal(err)
 	}

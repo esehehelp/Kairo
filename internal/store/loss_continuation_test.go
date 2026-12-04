@@ -10,9 +10,6 @@ import (
 	"kairo/internal/store/selectors"
 )
 
-// lossProject applies the orchestrated project, its train task declared
-// continue_after_loss or not, runs prepare and launches train; with a
-// checkpoint, train publishes ref through a checkpoint command first.
 func lossProject(t *testing.T, store *Store, continueAfterLoss bool, ref string) *Launch {
 	t.Helper()
 	ctx := context.Background()
@@ -43,15 +40,12 @@ func lossProject(t *testing.T, store *Store, continueAfterLoss bool, ref string)
 			t.Fatal(err)
 		}
 	}
-	// the node loses power: its agent comes back without the attempt
 	if n, err := store.MarkExecutorUnknown(ctx, "executor"); err != nil || n != 1 {
 		t.Fatalf("mark unknown: %d %v", n, err)
 	}
 	return train
 }
 
-// trainExecutions are train's executions, latest first: the reason of the
-// decision that made each, its continuation and the node it is pinned to.
 func trainExecutions(t *testing.T, store *Store) []struct{ reason, continuation, node string } {
 	t.Helper()
 	rows, err := store.db.Query(`SELECT d.reason,COALESCE(e.input_continuation_ref,''),e.executor_selector_json FROM orchestration_decisions d
@@ -76,9 +70,6 @@ func trainExecutions(t *testing.T, store *Store) []struct{ reason, continuation,
 	return out
 }
 
-// A task declared continue_after_loss whose attempt is lost waits, running,
-// until nothing of the attempt can run (its lease released), then goes on
-// from its latest checkpoint on the node that published it (issue #18).
 func TestALostTaskContinuesFromItsLatestCheckpoint(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -105,15 +96,11 @@ func TestALostTaskContinuesFromItsLatestCheckpoint(t *testing.T) {
 	if next.Execution.InputContinuationRef == nil || *next.Execution.InputContinuationRef != "/srv/ckpt/step-200" {
 		t.Fatalf("continuation handed: %v", next.Execution.InputContinuationRef)
 	}
-	// it goes on in its run: its output directory, holding the checkpoint
-	// (/kairo/output in a container), is the one its run wrote
 	if next.RunID != train.RunID {
 		t.Fatalf("the continuation after a loss is in run %q, want its run %s", next.RunID, train.RunID)
 	}
 }
 
-// Without a published checkpoint a lost task declared continue_after_loss
-// is blocked, as is one not declared so (whatever it published).
 func TestALostTaskWithoutACheckpointOrTheDeclarationIsBlocked(t *testing.T) {
 	for _, c := range []struct {
 		name     string
@@ -153,10 +140,6 @@ func TestALostTaskWithoutACheckpointOrTheDeclarationIsBlocked(t *testing.T) {
 	}
 }
 
-// kairo task rerun --from-checkpoint: the rerun goes on from the latest (or
-// the named) checkpoint, on its node; a task that published none, a command
-// that is not one of its checkpoints, or a task that is not checkpointable is
-// refused.
 func TestARerunGoesOnFromACheckpoint(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)

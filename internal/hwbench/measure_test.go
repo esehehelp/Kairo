@@ -15,21 +15,18 @@ import (
 
 func TestSteadyStateFollowsTemperatureElseThroughput(t *testing.T) {
 	s := Steady{Window: 60}
-	// warming 1 °C per 10 s: 6 °C/min
 	for i := 1; i <= 120; i++ {
 		s.Add(float64(i), ptr(40+float64(i)/10), 100)
 	}
 	if s.Reached() {
 		t.Fatal("a device warming 6 °C/min is steady")
 	}
-	// then 0.2 °C/min for a minute
 	for i := 121; i <= 180; i++ {
 		s.Add(float64(i), ptr(52+float64(i-120)/300), 100)
 	}
 	if !s.Reached() {
 		t.Fatal("a device warming 0.2 °C/min is not steady")
 	}
-	// too little time yet is never steady
 	short := Steady{Window: 60}
 	for i := 1; i <= 30; i++ {
 		short.Add(float64(i), ptr(50.0), 100)
@@ -37,10 +34,9 @@ func TestSteadyStateFollowsTemperatureElseThroughput(t *testing.T) {
 	if short.Reached() {
 		t.Fatal("30 s of samples is steady over 60 s")
 	}
-	// without a temperature: the throughput's slope, as a share of itself
 	rising, flat := Steady{Window: 60}, Steady{Window: 60}
 	for i := 1; i <= 90; i++ {
-		rising.Add(float64(i), nil, 1000+float64(i)) // 6%/min
+		rising.Add(float64(i), nil, 1000+float64(i))
 		flat.Add(float64(i), nil, 1000+float64(i%2))
 	}
 	if rising.Reached() || !flat.Reached() {
@@ -70,23 +66,20 @@ func TestWindowMetricsAndInvalidation(t *testing.T) {
 	if m.Begin != "2026-10-27T10:00:00Z" || m.End != "2026-10-27T10:00:03Z" {
 		t.Fatalf("window %s - %s", m.Begin, m.End)
 	}
-	// 1700 MHz held by thermal slowdown under a 2000 MHz cap: the cap says nothing
 	if flags := thermalFlag(m, 2000); len(flags) != 1 || !invalidates(flags[0]) {
 		t.Fatalf("thermal: %v", flags)
 	}
 	if flags := thermalFlag(m, 1700); len(flags) != 0 {
 		t.Fatalf("the cap reached: %v", flags)
 	}
-	m.EventReasons = ptr(int64(0x4)) // software power cap: not thermal
+	m.EventReasons = ptr(int64(0x4))
 	if flags := thermalFlag(m, 2000); len(flags) != 0 {
 		t.Fatalf("power cap: %v", flags)
 	}
-	// an interval without its energy counter: no energy for the window
 	w.add(interval(3, 1e12, &NVML{PowerMW: stat(240e3)}))
 	if m = w.metrics(); m.Joules != nil || m.JoulesPerWork != nil || m.PowerW == nil {
 		t.Fatalf("missing energy: %+v", m)
 	}
-	// CPU package energy covering too little of the window is no energy
 	cpu := store.BenchMetrics{Seconds: 30, Work: 3e10}
 	if flags := withCPUEnergy(&cpu, store.CPUEnergy{Joules: 1000, SecondsCovered: 20, Seconds: 30}); len(flags) != 1 || invalidates(flags[0]) || cpu.Joules != nil {
 		t.Fatalf("uncovered: %v %+v", flags, cpu)

@@ -14,7 +14,6 @@ import (
 	"time"
 )
 
-// lockedBuffer is a log sink the test can read while the command logs to it.
 type lockedBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -32,7 +31,6 @@ func (b *lockedBuffer) String() string {
 	return b.buf.String()
 }
 
-// captureDefaultLog routes slog.Default to a buffer until the test ends.
 func captureDefaultLog(t *testing.T) *lockedBuffer {
 	t.Helper()
 	logs := &lockedBuffer{}
@@ -42,12 +40,9 @@ func captureDefaultLog(t *testing.T) *lockedBuffer {
 	return logs
 }
 
-// TestExtcmdHelperProcess is the child that the tests below run as the command:
-// this test binary, restarted with only this test selected.
 func TestExtcmdHelperProcess(t *testing.T) {
 	switch os.Getenv("KAIRO_EXTCMD_HELPER") {
 	case "print":
-		// os.Exit keeps the testing framework's "PASS" out of stdout.
 		fmt.Print("42")
 		os.Exit(0)
 	case "fail":

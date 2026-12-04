@@ -12,22 +12,6 @@ import (
 	"kairo/internal/store/dbtx"
 )
 
-// A durable store's directory is the truth of what it holds (README: Durable
-// inventory). Each executor serving one lists it now and then (the copies
-// <root>/objects/<YYYYMM>/<object id>.tar.zst with their file lists beside
-// them) and reports the listing (InventoryDurable). A copy the records do not
-// have there (the database restored from an older control snapshot, the copy
-// made after it) is adopted from its description, <copy>.object.json
-// (AdoptCopies): the object recorded as it was described, packed, its source
-// settled kept (where it is now is not known), and the copy verified. A
-// verified copy recorded there before the listing began and not in it is
-// marked damaged (check_problem), as a read-back that failed would mark it;
-// unless nothing at all was listed, or most of what was recorded is not
-// there, which is taken as the directory not being the store's (a disk not
-// mounted) and changes nothing.
-
-// DurableListing is what an executor found in a durable store's directory:
-// the copies there (object id to month), listed from ListedAt on.
 type DurableListing struct {
 	ExecutorID string            `json:"executor_id"`
 	StoreID    string            `json:"store_id"`
@@ -36,19 +20,13 @@ type DurableListing struct {
 	Copies     map[string]string `json:"copies"`
 }
 
-// DurableInventory is what a listing told: the copies the records lack there
-// (to adopt, with their descriptions), and the recorded ones not found.
 type DurableInventory struct {
 	Unknown []string `json:"unknown"`
 	Missing int      `json:"missing"`
 }
 
-// inventoryMissingShare: when more than this share of the verified copies
-// recorded on a store is not listed, the listing is not believed.
 const inventoryMissingShare = 0.5
 
-// checkInventoryStoreTx: executorID serves storeID, durable at root as
-// declared now.
 func checkInventoryStoreTx(ctx context.Context, tx *sql.Tx, executorID, storeID, root string) error {
 	me, err := ExecutorInfoTx(ctx, tx, executorID)
 	if err != nil {
@@ -69,7 +47,6 @@ func checkInventoryStoreTx(ctx context.Context, tx *sql.Tx, executorID, storeID,
 	return fmt.Errorf("%w: store %s", dbtx.ErrNotFound, storeID)
 }
 
-// InventoryDurable compares a listing of a durable store with the records.
 func (s *Store) InventoryDurable(ctx context.Context, l DurableListing) (DurableInventory, error) {
 	out := DurableInventory{Unknown: []string{}}
 	for id, month := range l.Copies {
@@ -151,17 +128,11 @@ func (s *Store) InventoryDurable(ctx context.Context, l DurableListing) (Durable
 	return out, tx.Commit()
 }
 
-// AdoptedCopy is a copy found on a durable store that the records lack, as
-// its description tells.
 type AdoptedCopy struct {
 	Month       string            `json:"month"`
 	Description ObjectDescription `json:"description"`
 }
 
-// AdoptCopies records copies executorID found on durable store storeID at
-// root that the records lack: the number recorded. A copy whose description
-// is not one of Kairo's, or that differs from the object recorded, is refused
-// (all of them: nothing is recorded).
 func (s *Store) AdoptCopies(ctx context.Context, executorID, storeID, root string, copies []AdoptedCopy) (int, error) {
 	for _, c := range copies {
 		d := c.Description

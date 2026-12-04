@@ -1,4 +1,3 @@
-# build outputs of build-windows.cmd / Makefile
 *.exe
 *.obj
 *.o

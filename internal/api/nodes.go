@@ -7,7 +7,6 @@ import (
 	"kairo/internal/store"
 )
 
-// nodeParam maps the path value "all" to the all-node quarantine.
 func nodeParam(r *http.Request) string {
 	if id := r.PathValue("id"); id != "all" {
 		return id
@@ -59,8 +58,6 @@ func (s *Server) releaseNodeQuarantine(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"released": true})
 }
 
-// fenceNode settles the leases of a node whose agent is gone for good
-// (store.FenceNode); the caller confirms it is.
 func (s *Server) fenceNode(w http.ResponseWriter, r *http.Request) {
 	if s.ObserveOnly {
 		writeError(w, errObserveOnly)
@@ -92,7 +89,6 @@ func (s *Server) fenceNode(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"node": id, "stale_leases": stale})
 }
 
-// retireNode: a node gone for good (store.RetireNode).
 func (s *Server) retireNode(w http.ResponseWriter, r *http.Request) {
 	if s.ObserveOnly {
 		writeError(w, errObserveOnly)
@@ -124,7 +120,6 @@ func (s *Server) retireNode(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"node": id, "released_leases": released})
 }
 
-// useNodeAsOwner records that the owner of a node uses it (store.UseNodeAsOwner).
 func (s *Server) useNodeAsOwner(w http.ResponseWriter, r *http.Request) {
 	var body store.OwnerUseRequest
 	if err := decodeOptional(r, &body); err != nil {
@@ -140,7 +135,6 @@ func (s *Server) useNodeAsOwner(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]any{"owner_use": uses})
 }
 
-// ownerDone ends what owner-use set on a node (store.OwnerDone).
 func (s *Server) ownerDone(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Actor string `json:"actor"`

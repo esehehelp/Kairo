@@ -8,20 +8,11 @@ import (
 	"time"
 )
 
-// The database's dump of an hourly control snapshot (README: Kairo keeps
-// itself) is whole once a day, a base, and the difference from the latest
-// base in between (dumpdelta): the base's chunk table is kept here for the
-// deltas after it. A base serves only once its run kept it (exit 0, its
-// output packed): a delta of a base no run kept could not be rebuilt.
-
-// Dump kinds.
 const (
 	ControlDumpBase  = "base"
 	ControlDumpDelta = "delta"
 )
 
-// controlBaseFor: a base serves this long; a delta that is more than
-// controlDeltaShare of its base makes the next dump a base.
 const (
 	controlBaseFor    = 24 * time.Hour
 	controlDeltaShare = 0.5
@@ -29,21 +20,15 @@ const (
 		AND EXISTS(SELECT 1 FROM data_objects d WHERE d.kind='output' AND d.source_id=%[1]s AND d.dropped_at IS NULL AND d.state IN('packing','packed'))`
 )
 
-// DumpBase is a base the next dumps are the difference from.
 type DumpBase struct {
 	ExecutionID string
-	// Task is its run's task (snapshot-<slot>): its output holds the base
-	Task      string
-	SHA256    string
-	Bytes     int64
-	Chunks    []byte
-	CreatedAt time.Time
+	Task        string
+	SHA256      string
+	Bytes       int64
+	Chunks      []byte
+	CreatedAt   time.Time
 }
 
-// CurrentDumpBase is the base the hourly snapshot at now diffs from: the
-// latest whose run kept it, younger than controlBaseFor, and whose latest
-// delta was no more than controlDeltaShare of it; nil when the dump is to be
-// whole.
 func (s *Store) CurrentDumpBase(ctx context.Context, now time.Time) (*DumpBase, error) {
 	var b DumpBase
 	var created string
@@ -73,8 +58,6 @@ func (s *Store) CurrentDumpBase(ctx context.Context, now time.Time) (*DumpBase, 
 	return &b, nil
 }
 
-// ControlDump is what an hourly snapshot's dump was: a base (with its chunk
-// table) or a delta of BaseExecutionID.
 type ControlDump struct {
 	ExecutionID     string
 	Kind            string
@@ -84,8 +67,6 @@ type ControlDump struct {
 	Chunks          []byte
 }
 
-// RecordControlDump records the dump handed to the hourly snapshot run
-// d.ExecutionID (handed again, the last one counts).
 func (s *Store) RecordControlDump(ctx context.Context, d ControlDump) error {
 	if d.Kind != ControlDumpBase && d.Kind != ControlDumpDelta || (d.Kind == ControlDumpBase) != (d.BaseExecutionID == "") || (d.Kind == ControlDumpBase) != (d.Chunks != nil) {
 		return fmt.Errorf("a control dump that is neither a base nor a delta of one: %s", d.Kind)

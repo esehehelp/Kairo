@@ -12,34 +12,8 @@ import (
 	"kairo/internal/store/selectors"
 )
 
-// Making temporal data again (temporal.go): an execution waiting on a node
-// for an input that is temporal data not on that node (evicted, or made
-// elsewhere) has it made again there by its producing task, once that task
-// has succeeded (a task pending or running is waited for; one that failed,
-// stopped, was cancelled or blocked is for its project to rerun, nothing is
-// retried): the task is rerun (event regeneration_ordered; its rerun request
-// "regenerate:<object id>", actor kairo) with its execution planned onto
-// that node, and the object remembers the rerun's ordinal
-// (regeneration_ordinal). It is ordered once per object.
-//
-// Each output a producing task's run leaves is compared, once identified,
-// with the objects of that task made again by it: its file list against
-// each one's (each file's path, size and sha256; not its mtime). One that
-// holds the same files is the object made again (regenerated_as; it takes
-// the object's name; event regenerated), read in its place by every input
-// that names the object, or its name. An output of a run ordered to make an
-// object again (an ordinal at or past regeneration_ordinal) that differs
-// leaves the object a problem (regeneration_problem; event
-// regeneration_differs) its readers wait with; a later run that matches
-// clears it. An output of another run (one rerun by hand, say) that holds
-// the same files as an evicted object is linked the same way.
-
-// regenerationRequest is the rerun request id ordering object made again.
 func regenerationRequest(objectID string) string { return "regenerate:" + objectID }
 
-// OrderRegenerations brings to its node (transfer.go), or orders made again
-// there, each temporal input an execution waits for there and lacks: brought
-// when its directory is present on another node, made again otherwise.
 func (s *Store) OrderRegenerations(ctx context.Context) error {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
@@ -78,7 +52,6 @@ func (s *Store) OrderRegenerations(ctx context.Context) error {
 			if src.problem != "" || !src.temporal || src.objectID == "" || src.On(node) {
 				continue
 			}
-			// brought from where it is, when it is anywhere (transfer.go)
 			brought, err := bringTemporalTx(ctx, tx, declared, src.objectID, node)
 			if err != nil {
 				return err
@@ -98,9 +71,6 @@ func (s *Store) OrderRegenerations(ctx context.Context) error {
 	return tx.Commit()
 }
 
-// regenerateTx reruns the task that makes a temporal object, planned onto
-// node, unless it was ordered already or the task has not succeeded (or
-// still holds a lease).
 func (s *Store) regenerateTx(ctx context.Context, tx *sql.Tx, objectID, node string) error {
 	var producer, projectID sql.NullString
 	var ordered sql.NullInt64
@@ -142,12 +112,6 @@ func (s *Store) regenerateTx(ctx context.Context, tx *sql.Tx, objectID, node str
 	return dbtx.AppendEvent(ctx, tx, "regeneration_ordered", project, "object", objectID, nil, map[string]any{"task": name, "ordinal": ordinal, "node": node})
 }
 
-// producerRunsOnTx reports whether the task that makes a temporal object can
-// run on node: an enabled executor there has the executor labels of its
-// latest execution (a task never run is given the benefit of the doubt).
-// Temporal data is not brought between nodes, so one made where its reader
-// cannot make it again (a dataset built from files on one machine only)
-// waits, saying so, rather than ordering a rerun that never starts.
 func producerRunsOnTx(ctx context.Context, q dbtx.Queryer, producer, node string) (bool, error) {
 	var selector string
 	err := q.QueryRowContext(ctx, `SELECT executor_selector_json FROM execution_requests WHERE task_scope_id=$1 ORDER BY submitted_at DESC,id DESC LIMIT 1`, producer).Scan(&selector)
@@ -178,10 +142,8 @@ func producerRunsOnTx(ctx context.Context, q dbtx.Queryer, producer, node string
 	return false, rows.Err()
 }
 
-// listedFile is a file as a file list has it, its mtime aside.
 type listedFile struct{ bytes, sha256 string }
 
-// parseFileList reads a file list (path, bytes, sha256, mtime_ns).
 func parseFileList(list string) map[string]listedFile {
 	out := map[string]listedFile{}
 	for i, line := range strings.Split(strings.TrimSuffix(list, "\n"), "\n") {
@@ -194,8 +156,6 @@ func parseFileList(list string) map[string]listedFile {
 	return out
 }
 
-// CompareFileLists says how list differs from want ("" when it holds the
-// same files: paths, sizes and sha256s).
 func CompareFileLists(want, list string) string {
 	a, b := parseFileList(want), parseFileList(list)
 	var missing, added, changed int
@@ -228,9 +188,6 @@ func CompareFileLists(want, list string) string {
 	return fmt.Sprintf("%d files missing, %d added, %d changed (%s)", missing, added, changed, first)
 }
 
-// linkRegenerationsTx compares a producing task's run's output, just
-// identified (objectID, its file list list), with the objects that task is
-// to make again (see above).
 func linkRegenerationsTx(ctx context.Context, tx *sql.Tx, objectID, runID, list string) error {
 	var producer sql.NullString
 	var ordinal sql.NullInt64
@@ -245,7 +202,7 @@ func linkRegenerationsTx(ctx context.Context, tx *sql.Tx, objectID, runID, list 
 		return err
 	}
 	if !exit.Valid || exit.Int64 != 0 || signal.String != "" {
-		return nil // a run that did not succeed made nothing again
+		return nil
 	}
 	type older struct {
 		id, manifest, sourceState string
@@ -301,9 +258,6 @@ func linkRegenerationsTx(ctx context.Context, tx *sql.Tx, objectID, runID, list 
 	return nil
 }
 
-// RegenerationWaitTx says, of a temporal object not on node, how it is to
-// be had there: a problem (hard) its reader cannot wait out, or what it
-// waits for.
 func RegenerationWaitTx(ctx context.Context, q dbtx.Queryer, objectID, node string) (string, bool, error) {
 	var producer, problem, dropped sql.NullString
 	var ordered sql.NullInt64

@@ -10,9 +10,6 @@ import (
 	"kairo/internal/store"
 )
 
-// The variables naming what Kairo hands an attempt name it where it is
-// mounted in the container: a path itself, or one under it (a published
-// checkpoint), the longest match first.
 func TestTranslatePaths(t *testing.T) {
 	paths := map[string]string{
 		"/srv/store/scratch/att_1":       "/kairo/scratch",
@@ -41,7 +38,6 @@ func TestTranslatePaths(t *testing.T) {
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
-	// an agent on Windows: its paths with either separator
 	got = translatePaths([]string{
 		`HOME=C:\_kairo-volatile\scratch\att_1\home`,
 		`KAIRO_CONTINUATION_REF=C:\_kairo-volatile\outputs\exe_1\ckpt\step_10.pt`,
@@ -61,8 +57,6 @@ func TestTranslatePaths(t *testing.T) {
 	}
 }
 
-// In the container the attempt's variables replace the image's of the same
-// name; with a GPU the driver's libraries come first and its programs last.
 func TestContainerEnv(t *testing.T) {
 	image := []string{"PATH=/usr/local/bin:/usr/bin", "LANG=C.UTF-8", "LD_LIBRARY_PATH=/opt/lib", "container=lxc"}
 	attempt := []string{"LANG=ja_JP.UTF-8", "KAIRO_ATTEMPT_ID=att_1"}
@@ -79,8 +73,6 @@ func TestContainerEnv(t *testing.T) {
 	}
 }
 
-// An execution in an image runs only on an executor that runs containers,
-// and such an executor runs nothing else; instance names are Incus names.
 func TestContainerLaunchesAreRefusedElsewhere(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	host := NewLocal("host", nil, t.TempDir(), logger)
@@ -100,8 +92,6 @@ func TestContainerLaunchesAreRefusedElsewhere(t *testing.T) {
 	}
 }
 
-// The OCI remote of a registry is found by its address, as Incus 7 lists
-// it (Addrs) and as Incus 6 did (Addr), the first by name.
 func TestFindOCIRemote(t *testing.T) {
 	list := `{"images":{"Addrs":["https://images.linuxcontainers.org"],"Protocol":"simplestreams"},
 		"kairo-docker-io":{"Addrs":["https://docker.io"],"Protocol":"oci"},
@@ -114,9 +104,6 @@ func TestFindOCIRemote(t *testing.T) {
 	}
 }
 
-// The attempt's user is the image's own for its uid when it has one; else
-// kairo (kairo-attempt where the image uses that name for another id), with
-// the lines its passwd and group lack.
 func TestTheAttemptUserIsNamedInTheImage(t *testing.T) {
 	base := "root:x:0:0:root:/root:/bin/bash\nnobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\n"
 	groups := "root:x:0:\nnogroup:x:65534:\n"
@@ -136,10 +123,6 @@ func TestTheAttemptUserIsNamedInTheImage(t *testing.T) {
 	}
 }
 
-// A continuation run in newer code than its checkpoint was made in runs its
-// streams' stages where the checkpoint's ran (issue #49): that snapshot is
-// handed to it besides its own, and its loaders run there with it as their
-// source; otherwise they run with the argv.
 func TestStreamStagesRunWhereTheCheckpointsRan(t *testing.T) {
 	program, stages := &store.LaunchSource{ID: "src_new"}, &store.LaunchSource{ID: "src_old"}
 	streams := []store.LaunchStream{{Name: "mix"}}

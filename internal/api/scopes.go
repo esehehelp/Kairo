@@ -62,11 +62,8 @@ func (s *Server) getScope(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) pauseScope(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		RequestID string `json:"request_id"`
-		Actor     string `json:"actor"`
-		// Force ends the captured executions instead of suspending them:
-		// graceful stop, then the process trees are killed after GraceSeconds
-		// (default 30).
+		RequestID    string `json:"request_id"`
+		Actor        string `json:"actor"`
 		Force        bool   `json:"force,omitempty"`
 		GraceSeconds *int   `json:"grace_seconds,omitempty"`
 		Reason       string `json:"reason,omitempty"`

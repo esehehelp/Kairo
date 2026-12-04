@@ -18,9 +18,6 @@ import (
 	"kairo/internal/store"
 )
 
-// taskRef names a task: PROJECT [QUEUE] TASK. The queue is "" until given or
-// looked up (resolveQueue); routes under /api/projects/{p}/tasks/{t} do not
-// need it.
 type taskRef struct {
 	project, queue, task string
 }
@@ -39,7 +36,6 @@ func (r taskRef) notFound() error {
 	return fmt.Errorf("task %s not found in project %s; give PROJECT QUEUE TASK for tasks submitted without a ProjectSpec", r.task, r.project)
 }
 
-// resolveQueue looks the task's queue up in the project's status.
 func (r *taskRef) resolveQueue(client *apiClient) error {
 	if r.queue != "" {
 		return nil
@@ -64,7 +60,6 @@ func (r taskRef) path() string {
 	return "/api/projects/" + url.PathEscape(r.project) + "/tasks/" + url.PathEscape(r.task)
 }
 
-// fetchTask is GET /api/projects/{p}/tasks/{t}: the parsed detail and the body.
 func fetchTask(client *apiClient, ref taskRef) (*taskDetail, []byte, error) {
 	payload, err := client.call(http.MethodGet, ref.path(), nil)
 	if notFound(err) {
@@ -73,7 +68,6 @@ func fetchTask(client *apiClient, ref taskRef) (*taskDetail, []byte, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	// The executions come in ordinal order.
 	var wire struct {
 		Task taskDetail `json:"task"`
 	}
@@ -83,8 +77,6 @@ func fetchTask(client *apiClient, ref taskRef) (*taskDetail, []byte, error) {
 	return &wire.Task, payload, nil
 }
 
-// sinceStamp turns --since (a duration ago, "3d", or an RFC 3339 time) into
-// an RFC 3339 time.
 func sinceStamp(value string) (string, error) {
 	if value == "" {
 		return "", nil
@@ -105,7 +97,6 @@ func sinceStamp(value string) (string, error) {
 	return nowFunc().Add(-d).UTC().Format(time.RFC3339), nil
 }
 
-// taskList: kairo task list PROJECT [filters].
 func taskList(args []string) error {
 	fs := newFlags("task list")
 	api := apiFlag(fs)
@@ -138,7 +129,6 @@ func taskList(args []string) error {
 	if *all || len(q.states) > 0 || q.live || q.since != "" {
 		resp, err = fetchProject(client, project, q)
 	} else {
-		// Default: what is live plus what changed in the last day.
 		resp, err = fetchLiveAndRecent(client, project, q, nowFunc().Add(-24*time.Hour))
 	}
 	if notFound(err) {
@@ -187,8 +177,6 @@ func taskList(args []string) error {
 	return nil
 }
 
-// writeTable aligns tab-separated rows and drops the padding after an empty
-// last column.
 func writeTable(w io.Writer, rows []string) error {
 	var buf bytes.Buffer
 	tw := tabwriter.NewWriter(&buf, 0, 0, 2, ' ', 0)
@@ -216,7 +204,6 @@ func dash(s string) string {
 	return s
 }
 
-// sortTasks: running first, then pending, then the rest by most recent update.
 func sortTasks(tasks []taskStatus) {
 	rank := func(state string) int {
 		switch state {
@@ -241,7 +228,6 @@ func sortTasks(tasks []taskStatus) {
 	})
 }
 
-// taskShow: kairo task show PROJECT [QUEUE] TASK [--json].
 func taskShow(args []string) error {
 	fs := newFlags("task show")
 	api := apiFlag(fs)
@@ -270,11 +256,6 @@ func taskShow(args []string) error {
 	return nil
 }
 
-// taskCancel: kairo task cancel PROJECT [QUEUE] TASK [--dry-run] cancels a
-// task that is not running: every execution of it that has not started is
-// withdrawn (gang ranks included) and the task ends cancelled, also while it
-// still waits for its dependencies. A running task is refused: pause it, or
-// end it with `task pause --force`.
 func taskCancel(args []string) error {
 	fs := newFlags("task cancel")
 	api := apiFlag(fs)
@@ -302,7 +283,6 @@ func taskCancel(args []string) error {
 		}
 		return withdrawTaskExecutions(client, ref, *dryRun)
 	case notFound(err) && ref.queue != "":
-		// Not a declared task: a task of plain executions.
 		return withdrawTaskExecutions(client, ref, *dryRun)
 	case notFound(err):
 		return fmt.Errorf("%w (%v)", ref.notFound(), err)
@@ -327,9 +307,6 @@ func taskCancel(args []string) error {
 	return nil
 }
 
-// withdrawTaskExecutions withdraws every unstarted execution of a task
-// through the execution API (daemons without the cancel route, and tasks of
-// plain executions).
 func withdrawTaskExecutions(client *apiClient, ref taskRef, dryRun bool) error {
 	query := url.Values{"project": {ref.project}, "queue": {ref.queue}, "task": {ref.task}, "limit": {"1000"}}
 	var listed struct {
@@ -369,8 +346,6 @@ func withdrawTaskExecutions(client *apiClient, ref taskRef, dryRun bool) error {
 	return nil
 }
 
-// taskRerun: kairo task rerun PROJECT [QUEUE] TASK runs an ended task that
-// did not succeed again, as the same declaration.
 func taskRerun(args []string) error {
 	fs := newFlags("task rerun")
 	api := apiFlag(fs)
@@ -443,11 +418,6 @@ func taskRerun(args []string) error {
 	return nil
 }
 
-// taskCheckpoint: kairo task checkpoint PROJECT [QUEUE] TASK [--wait]
-// [--timeout D] asks every running attempt of a task to publish a checkpoint
-// at its next safe point and carry on (store.CheckpointTask). With --wait it
-// prints each published checkpoint (or the attempt's refusal) once
-// acknowledged; exit 2 on timeout.
 func taskCheckpoint(args []string) error {
 	fs := newFlags("task checkpoint")
 	api := apiFlag(fs)

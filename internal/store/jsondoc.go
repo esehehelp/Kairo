@@ -6,17 +6,11 @@ import (
 	"strings"
 )
 
-// JSON documents are stored as the text the code wrote. These helpers change
-// one in Go, keeping the order of its members (what SQLite's JSON functions
-// did in SQL), and write it compact.
-
 type jsonMember struct {
 	key   string
 	value json.RawMessage
 }
 
-// jsonObject parses doc as an object into its members in order; ok is false
-// when doc is not a JSON object.
 func jsonObject(doc []byte) (members []jsonMember, ok bool) {
 	if !json.Valid(doc) || !strings.HasPrefix(strings.TrimSpace(string(doc)), "{") {
 		return nil, false
@@ -39,7 +33,6 @@ func jsonObject(doc []byte) (members []jsonMember, ok bool) {
 	return members, true
 }
 
-// writeJSONObject writes members as a compact object.
 func writeJSONObject(members []jsonMember) json.RawMessage {
 	var out bytes.Buffer
 	out.WriteByte('{')
@@ -58,9 +51,6 @@ func writeJSONObject(members []jsonMember) json.RawMessage {
 	return json.RawMessage(out.Bytes())
 }
 
-// jsonMergePatch applies patch to target (RFC 7396, as SQLite's json_patch):
-// an object patch sets its members (recursively), a null member removes one;
-// any other patch replaces target. New members come after the old ones.
 func jsonMergePatch(target, patch []byte) json.RawMessage {
 	patchMembers, ok := jsonObject(patch)
 	if !ok {

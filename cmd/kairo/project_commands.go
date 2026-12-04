@@ -11,7 +11,6 @@ import (
 	"kairo/internal/orchestration"
 )
 
-// projectValidate: kairo project validate FILE [--json].
 func projectValidate(args []string) error {
 	fs := newFlags("project validate")
 	api := apiFlag(fs)
@@ -27,8 +26,6 @@ func projectValidate(args []string) error {
 	if len(positional) == 1 {
 		arg = positional[0]
 	}
-	// the daemon only for a kairo_task.toml of another repository (where its
-	// project's kairo_project.toml is)
 	in, err := loadSpec(arg, func() (*apiClient, error) { return newAPIClient(*api) })
 	if err != nil {
 		return err
@@ -63,14 +60,11 @@ func projectValidate(args []string) error {
 	return err
 }
 
-// parseSpec parses a declaration as apply does: the files of each Hugging
-// Face raw listed at its commit before it is normalized.
 func parseSpec(source []byte) (orchestration.Validated, error) {
 	manifest, err := orchestration.Decode(source)
 	if err != nil {
 		return orchestration.Validated{}, err
 	}
-	// the files of each Hugging Face raw at its commit (raw_listing.go)
 	if err := resolveRawListings(&manifest); err != nil {
 		return orchestration.Validated{}, err
 	}
@@ -86,9 +80,6 @@ func parseSpec(source []byte) (orchestration.Validated, error) {
 	return orchestration.Normalize(manifest)
 }
 
-// readProjectSpec is the declaration an apply sends: parsed (parseSpec), and
-// every task in an image, as the daemon refuses it, before anything is
-// staged.
 func readProjectSpec(in specInput) (orchestration.Validated, error) {
 	validated, err := parseSpec(in.source)
 	if err != nil {
@@ -103,7 +94,6 @@ func readProjectSpec(in specInput) (orchestration.Validated, error) {
 	return validated, validated.Manifest.PlacementNamed()
 }
 
-// shortDigest is the first 12 hex digits of a digest.
 func shortDigest(digest string) string {
 	digest = strings.TrimPrefix(digest, "sha256:")
 	if len(digest) > 12 {
@@ -114,7 +104,6 @@ func shortDigest(digest string) string {
 
 const immutableHint = "a task's content is immutable once declared: give the changed task a new name, or use 'kairo task rerun' to run the same declaration again"
 
-// projectApply: kairo project apply FILE [--json].
 func projectApply(args []string) error {
 	fs := newFlags("project apply")
 	api := apiFlag(fs)
@@ -142,14 +131,10 @@ func projectApply(args []string) error {
 	if err != nil {
 		return err
 	}
-	// the files it is declared from, which the daemon checks (issue #51)
 	validated.Manifest.SpecFiles = in.files
-	// the code each task runs in, as it is now (source_commands.go)
 	if err := snapshotSources(client, in.specPath, &validated.Manifest); err != nil {
 		return err
 	}
-	// the image each task runs in, by the digest its reference names now
-	// (image_commands.go)
 	if err := resolveImages(&validated.Manifest); err != nil {
 		return err
 	}
@@ -182,7 +167,6 @@ func projectApply(args []string) error {
 	}
 	switch {
 	case applied.Created == nil:
-		// A daemon older than the summary fields.
 		if applied.Idempotent {
 			fmt.Printf("applied %s: no changes (idempotent)\n", name)
 		} else {
@@ -202,8 +186,6 @@ func projectApply(args []string) error {
 	return nil
 }
 
-// projectStatusCommand: kairo project status PROJECT [filters] prints the
-// daemon's JSON as it is (scripts read it).
 func projectStatusCommand(args []string) error {
 	fs := newFlags("project status")
 	api := apiFlag(fs)

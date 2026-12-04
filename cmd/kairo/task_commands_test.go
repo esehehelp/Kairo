@@ -12,7 +12,6 @@ import (
 
 var base = time.Date(2026, 10, 13, 12, 0, 0, 0, time.UTC)
 
-// listFixture is a project of five tasks around base.
 func listFixture() *contractAPI {
 	f := newContractAPI()
 	f.setTask("train-a", map[string]any{"queue": "gpu", "state": "running", "updated_at": stamp(base.Add(-time.Hour)),
@@ -67,15 +66,12 @@ func TestTaskListDefaultShowsLiveAndRecentSorted(t *testing.T) {
 	if got[5] != "p: 1 running, 1 pending, 1 succeeded, 2 failed (4 shown)" {
 		t.Fatalf("summary: %q", got[5])
 	}
-	// The two fetches run at once, in either order.
 	requests := strings.Join(f.seen(), " ")
 	if len(f.seen()) != 3 || !strings.Contains(requests, "live=1") || !strings.Contains(requests, "since=2026-10-12T12%3A00%3A00Z") {
 		t.Fatalf("requests: %v", requests)
 	}
 }
 
-// A task whose continuation waits behind its own closed gate is shown paused,
-// not waiting; one still suspending is pausing.
 func TestTaskListShowsPausedTasks(t *testing.T) {
 	useFakeClock(t, base)
 	f := newContractAPI()
@@ -138,7 +134,7 @@ func TestTaskListFiltersAllAndJSON(t *testing.T) {
 		t.Fatalf("--json: %v %s", err, out)
 	}
 	out, err = captureStdout(t, func() error { return run([]string{"task", "list", "--api", server.URL, "p", "--since", "90m"}) })
-	if err != nil || len(lines(out)) != 5 { // train-a, eval-b, bad (header, summary)
+	if err != nil || len(lines(out)) != 5 {
 		t.Fatalf("--since: %v\n%s", err, out)
 	}
 	if err := run([]string{"task", "list", "--api", server.URL, "p", "--since", "yesterday"}); err == nil || exitCode(err) != exitUsage {
@@ -151,7 +147,6 @@ func TestTaskListFiltersAllAndJSON(t *testing.T) {
 
 func TestTaskListFiltersForADaemonWithoutFilters(t *testing.T) {
 	useFakeClock(t, base)
-	// A daemon older than the filters ignores them and counts no states.
 	server := fakeAPI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeJSONResponse(w, http.StatusOK, map[string]any{"project": map[string]any{"name": "p", "tasks": []map[string]any{
 			{"name": "a", "queue": "q", "state": "failed", "updated_at": stamp(base)},
@@ -189,7 +184,6 @@ func TestTaskPauseResolvesTheQueue(t *testing.T) {
 	if first := f.seen()[0]; first != "GET /api/projects/p?task=train-a" {
 		t.Fatalf("lookup: %s", first)
 	}
-	// Flags may follow the arguments.
 	if _, err := captureStdout(t, func() error { return run([]string{"task", "resume", "p", "gpu", "train-a", "--api", server.URL}) }); err != nil {
 		t.Fatal(err)
 	}
@@ -337,12 +331,11 @@ func TestTaskRerun(t *testing.T) {
 }
 
 func TestUnknownRouteHintsAtAnOlderDaemon(t *testing.T) {
-	server := newContractAPI().serve(t) // no rerun handler: the mux's plain 404
+	server := newContractAPI().serve(t)
 	err := run([]string{"task", "rerun", "--api", server.URL, "p", "train"})
 	if err == nil || !strings.Contains(err.Error(), "the daemon may be older than this CLI (cli ") || !strings.Contains(err.Error(), "restart it from the same build") {
 		t.Fatalf("older daemon: %v", err)
 	}
-	// A JSON not_found is about the entity, not the route.
 	err = run([]string{"task", "show", "--api", server.URL, "p", "train"})
 	if err == nil || strings.Contains(err.Error(), "older") {
 		t.Fatalf("missing task: %v", err)

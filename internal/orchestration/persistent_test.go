@@ -24,8 +24,6 @@ labels = { environment = "linux" }
 `
 }
 
-// A persistent task is killed and started again, never suspended, never
-// ends, and runs on one node: what says otherwise is refused.
 func TestAPersistentTaskIsKilledNeverSuspended(t *testing.T) {
 	if _, err := Parse([]byte(persistentTask(""))); err != nil {
 		t.Fatal(err)
@@ -43,7 +41,6 @@ func TestAPersistentTaskIsKilledNeverSuspended(t *testing.T) {
 	}
 }
 
-// Nothing can wait for a persistent task: it never succeeds.
 func TestNothingDependsOnAPersistentTask(t *testing.T) {
 	source := persistentTask("") + `
 [[tasks]]
@@ -63,7 +60,6 @@ labels = { environment = "linux" }
 	}
 }
 
-// A priority is no longer read: it is warned of, and in no digest.
 func TestAPriorityIsWarnedOfAndInNoDigest(t *testing.T) {
 	plain, err := Parse([]byte(persistentTask("")))
 	if err != nil {

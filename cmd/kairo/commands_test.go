@@ -140,7 +140,6 @@ preemptible = false
 	}
 }
 
-// A daemon without the cancel route: the CLI withdraws the executions itself.
 func TestTaskCancelOnAnOlderDaemonWithdrawsEveryExecutionNotStarted(t *testing.T) {
 	var mu sync.Mutex
 	var posts []string
@@ -209,7 +208,6 @@ func TestTaskCancelOnAnOlderDaemonRefusesARunningExecution(t *testing.T) {
 	}
 }
 
-// pauseServer answers a task pause; the operation ends in finalState.
 func pauseServer(t *testing.T, bodies *[]map[string]any, operation map[string]any) *httptest.Server {
 	t.Helper()
 	var mu sync.Mutex
@@ -255,7 +253,6 @@ func TestTaskPauseForceSendsTheForceStop(t *testing.T) {
 	if forced["force"] != true || forced["grace_seconds"] != float64(90) || forced["reason"] != "superseded" {
 		t.Fatalf("forced body: %v", forced)
 	}
-	// a plain pause sends only the actor and request id
 	for _, key := range []string{"force", "grace_seconds", "reason"} {
 		if _, ok := plain[key]; ok {
 			t.Fatalf("plain pause sent %s: %v", key, plain)

@@ -7,9 +7,6 @@ import (
 	"testing"
 )
 
-// A checkpoint command leaves the attempt running and its lease active, its
-// checkpoint is not the continuation, one is in flight at a time, and it does
-// not stand in for a suspend.
 func TestCheckpointCommandLeavesTheAttemptRunning(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -87,7 +84,6 @@ func TestCheckpointCommandLeavesTheAttemptRunning(t *testing.T) {
 		t.Fatalf("a checkpointed checkpoint was redelivered: %+v %v", commands, err)
 	}
 
-	// The next request is a new command, and a suspend is still its own.
 	next, err := store.CheckpointTask(ctx, "orchestrated", "train", "tester")
 	if err != nil || len(next.Commands) != 1 || next.Commands[0] == commandID {
 		t.Fatalf("next checkpoint: %+v %v", next, err)

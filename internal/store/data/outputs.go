@@ -10,21 +10,6 @@ import (
 	"kairo/internal/store/dbtx"
 )
 
-// A run's output directory is where its attempts write what is to be kept:
-// <root>/outputs/<run id> on a volatile store of the executor launching the
-// attempt, handed to it as KAIRO_OUTPUT_DIR. A run is an execution with the
-// continuations that follow it (RunIDTx: after a suspend, and after its
-// attempt was lost), so a run suspended and continued finds what it wrote
-// there before (its checkpoint: /kairo/output in its container), and a rerun
-// or another Task never writes into another run's directory. A continuation
-// planned onto another node has the directory brought there first, and a
-// rerun from a checkpoint the output of the run that published it
-// (outputlandings.go). It is recorded here (run_outputs) once checked against
-// the store's declaration, and measured by its executor's reports. Once the
-// run has ended it is packed, copied to a durable store and deleted.
-
-// RunOutput is a run's output directory as an executor made it (or found it
-// made) for an attempt it is launching.
 type RunOutput struct {
 	AttemptID  string `json:"attempt_id"`
 	LeaseID    string `json:"lease_id"`
@@ -36,11 +21,6 @@ type RunOutput struct {
 	Path       string `json:"path"`
 }
 
-// A run starts at the latest execution that is not a continuation (of
-// either kind: reason continuation or loss_continuation), or at the
-// execution itself for direct work. The ranks of a gang (when there were
-// gangs: their rows stay) shared the leader's run but had separate output
-// directories. Keep writes and lookups in step.
 const ExecutionRunJoins = `
 	LEFT JOIN gang_members gm ON gm.execution_id=e.id
 	LEFT JOIN execution_gangs g ON g.id=gm.gang_id
@@ -64,9 +44,6 @@ func RunIDTx(ctx context.Context, q dbtx.Queryer, executionID string) (string, e
 	return runID, err
 }
 
-// OutputOwnership says why path is not, as declared now, the output
-// directory of runID on the volatile store storeID of node nodeID with root
-// root ("" when it is): scratchOwnership's rules, for <root>/outputs/<run id>.
 func OutputOwnership(declared []machine.Store, nodeID, storeID, root, path, runID string) string {
 	var store *machine.Store
 	for i := range declared {
@@ -94,13 +71,6 @@ func OutputOwnership(declared []machine.Store, nodeID, storeID, root, path, runI
 	return ""
 }
 
-// RecordRunOutput records the output directory an executor made, or found
-// made, for an attempt it is launching (authorized, not started): the
-// attempt's run (RunIDTx), on a volatile store of the attempt's node in the
-// executor's namespace, at the store's declared root, at
-// <root>/outputs/<run id>. The run's directory on that store is recorded
-// once; each later attempt of the run that gets it is noted on it. Repeating
-// the same record is no error.
 func (s *Store) RecordRunOutput(ctx context.Context, out RunOutput) error {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
@@ -122,14 +92,12 @@ func (s *Store) RecordRunOutput(ctx context.Context, out RunOutput) error {
 		return fmt.Errorf("attempt %s runs in run %s, not %s", out.AttemptID, runID, out.RunID)
 	}
 	var existing, state string
-	var lastAttempt sql.NullString // none yet for a directory landed there (outputlandings.go)
+	var lastAttempt sql.NullString
 	err = tx.QueryRowContext(ctx, `SELECT path,last_attempt_id,state FROM run_outputs WHERE run_id=$1 AND store_id=$2`, out.RunID, out.StoreID).Scan(&existing, &lastAttempt, &state)
 	found := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	// Once packed (or deleted after its copy), a run's directory takes no
-	// more writes: what came after would be deleted without a copy.
 	var packed bool
 	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM data_objects WHERE kind='output' AND source_id=$1 AND store_id=$2)`, out.RunID, out.StoreID).Scan(&packed); err != nil {
 		return err
@@ -143,8 +111,6 @@ func (s *Store) RecordRunOutput(ctx context.Context, out RunOutput) error {
 	if found && lastAttempt.String == out.AttemptID {
 		return tx.Commit()
 	}
-	// moved to another store (outputlandings.go): the run's directory is
-	// there now, not this one, which goes
 	if state == "moved" {
 		return fmt.Errorf("%w: run %s's output directory on %s has moved to another store", dbtx.ErrStaleEpoch, out.RunID, out.StoreID)
 	}
@@ -175,7 +141,6 @@ func (s *Store) RecordRunOutput(ctx context.Context, out RunOutput) error {
 	}
 	t := dbtx.Now()
 	if found {
-		// Made again (or found) for this attempt: there again if it was missing.
 		if err := checkTransition(recRunOutput, state, "active"); err != nil {
 			return err
 		}

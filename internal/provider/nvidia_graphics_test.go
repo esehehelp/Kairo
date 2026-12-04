@@ -10,9 +10,6 @@ import (
 	"kairo/internal/store"
 )
 
-// Graphics processes explain a desktop's share of GPU memory only: beyond the
-// allowance (3 GiB by default) the memory is unattributed activity, as for
-// a game or a D3D/Vulkan job that pmon shows only as graphics.
 func TestNVIDIAGraphicsExplainOnlyTheDesktopsShareOfVRAM(t *testing.T) {
 	explain := true
 	for _, tc := range []struct {
@@ -21,8 +18,8 @@ func TestNVIDIAGraphicsExplainOnlyTheDesktopsShareOfVRAM(t *testing.T) {
 		allowance int64
 		wantClaim bool
 	}{
-		{"desktop", "8900", 0, false},           // 1.3 GiB used
-		{"large graphics use", "4200", 0, true}, // 5.9 GiB used
+		{"desktop", "8900", 0, false},
+		{"large graphics use", "4200", 0, true},
 		{"raised allowance", "4200", 8 << 30, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -51,20 +48,13 @@ func TestNVIDIAGraphicsExplainOnlyTheDesktopsShareOfVRAM(t *testing.T) {
 	}
 }
 
-// What Kairo's work holds in the wslc VM (KairoVRAM, by PCI address) is
-// Kairo's only while an attempt of Kairo's runs on the GPU, which the
-// daemon knows: on Windows nvidia-smi shows none of the VM's processes, only
-// the memory they hold. The memory is reported unattributed, and the claim
-// says whether the VM's memory explains it (kairo_vm_explains): the daemon
-// takes it off while the GPU's lease is live. Memory Kairo's work cannot
-// be told to hold (no reading, another GPU) is not explained by it.
 func TestNVIDIAMemoryKairosWSLCVMHoldsIsNotUnattributed(t *testing.T) {
 	explain := true
 	for _, tc := range []struct {
 		name     string
 		held     map[string]int64
 		err      error
-		explains string // the claim's kairo_vm_explains ("" for none)
+		explains string
 	}{
 		{"the VM holds it", map[string]int64{"2b:00.0": 5 << 30}, nil, "true"},
 		{"another GPU's", map[string]int64{"01:00.0": 5 << 30}, nil, ""},
@@ -79,7 +69,6 @@ func TestNVIDIAMemoryKairosWSLCVMHoldsIsNotUnattributed(t *testing.T) {
 					if args[0] == "pmon" {
 						return []byte("# gpu pid type fb ccpm command\n# Idx # C/G MB MB name\n    0  14628  C+G  0  0  explorer.exe\n"), nil
 					}
-					// 6.3 GiB used
 					return queryAnswer(args, inventory("GPU-a, 0, 10240, 3800, 83, 70", "pci.bus_id=00000000:2B:00.0")), nil
 				}}
 			snap, err := p.Observe(context.Background())
@@ -122,8 +111,6 @@ func TestNVIDIAPCIAddressIsTheBusDeviceAndFunction(t *testing.T) {
 	}
 }
 
-// Without the process list a GPU's claims are unknown: pmon failing, in
-// time or not, fails the observation rather than record the GPU unclaimed.
 func TestNVIDIAWithoutTheProcessListObservesNothing(t *testing.T) {
 	p := &NVIDIA{ProviderID: "p", NodeID: "n",
 		KairoVRAM: func() (map[string]int64, error) { return nil, nil },

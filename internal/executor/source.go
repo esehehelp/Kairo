@@ -27,20 +27,8 @@ import (
 	"kairo/internal/store"
 )
 
-// Code snapshots (kairo source, store/sources.go): kairo project apply packs
-// the files of a source's declared paths (PackSource) as a data object is
-// packed, the daemon keeps the pack, and an attempt of a task bound to the
-// snapshot runs in it: its executor brings it to the node once (fetched from
-// the daemon, checked against its size, its sha256 and each file against
-// the file list, as an input is: ensureSource) under <root>/sources/<id> of
-// the first volatile store it serves, and starts the attempt there.
-
-// sourcesDirName is the directory of a volatile store snapshots are
-// unpacked in.
 const sourcesDirName = "sources"
 
-// SourcePack is a snapshot PackSource made: the pack and its file list
-// written in a directory, and what they hold.
 type SourcePack struct {
 	ID           string
 	PackPath     string
@@ -51,15 +39,9 @@ type SourcePack struct {
 	ListSHA256   string
 	Files        int64
 	ContentBytes int64
-	// Skipped counts what was not packed: links and special files.
-	Skipped int64
+	Skipped      int64
 }
 
-// PackSource packs the regular files of paths (relative to root; a file or
-// a directory, taken whole) but those exclude names, into dir: <id>.tar.zst
-// and its file list <id>.tar.zst.files.tsv. An exclude pattern without a
-// slash is matched against every path element (".venv", "__pycache__",
-// "*.pyc"); one with a slash against the whole relative path.
 func PackSource(ctx context.Context, root string, paths, exclude []string, dir string) (SourcePack, error) {
 	var sp SourcePack
 	for _, pattern := range exclude {
@@ -183,8 +165,6 @@ func PackSource(ctx context.Context, root string, paths, exclude []string, dir s
 	return sp, nil
 }
 
-// sourceExcluded reports whether an exclude pattern names rel (see
-// PackSource).
 func sourceExcluded(rel string, exclude []string) bool {
 	for _, pattern := range exclude {
 		if strings.Contains(pattern, "/") {
@@ -202,24 +182,10 @@ func sourceExcluded(rel string, exclude []string) bool {
 	return false
 }
 
-// SourceFetcher brings a snapshot's pack and file list from the daemon.
 type SourceFetcher interface {
 	FetchSource(ctx context.Context, id, file string, w io.Writer) error
 }
 
-// ensureSource is where snapshot src is unpacked on this executor's node,
-// bringing it there first if it is not: under <root>/sources/<id> of the
-// first usable volatile store this executor serves. It is unpacked read-only
-// (directories too, but on Windows), and what it was made is recorded
-// beside it (<id>.state: each directory and file, with the size, mtime and
-// mode of each file); before every launch in it the tree is checked against
-// that record, since an attempt that is not confined can write there (root
-// on Linux whatever the modes): one changed (a file added, removed or
-// written) is set aside as <id>.changed-<time> (an attempt may still run in
-// it) and the snapshot unpacked again. One snapshot at a time per directory
-// in this process; a directory there is the snapshot (it is renamed into
-// place only once every file was checked; an unpack another process renamed
-// there first is taken).
 func (e *storeWorker) ensureSource(ctx context.Context, src *store.LaunchSource) (string, error) {
 	fetch, ok := e.Store.(SourceFetcher)
 	if !ok {
@@ -320,15 +286,12 @@ func (e *storeWorker) ensureSource(ctx context.Context, src *store.LaunchSource)
 	if err != nil {
 		return "", fmt.Errorf("unpack the snapshot: %w", err)
 	}
-	// the record first: a tree there without one is taken as changed
 	if err := writeRootFile(dir, statePartial, []byte(state)); err != nil {
 		return "", err
 	}
 	if err := renameSettled(ctx, dir, statePartial, src.ID+stateSuffix, nil); err != nil {
 		return "", err
 	}
-	// unpacked there meanwhile by another process (the same files, modes
-	// and mtimes: the same record)?
 	there := func() bool {
 		here, changes, err := checkUnpacked(dir, src.ID)
 		return err == nil && here && len(changes) == 0
@@ -338,7 +301,6 @@ func (e *storeWorker) ensureSource(ctx context.Context, src *store.LaunchSource)
 			markSourceUsed(dir, src.ID)
 			return final, nil
 		}
-		// no record without its tree
 		if _, statErr := dir.Lstat(src.ID); errors.Is(statErr, fs.ErrNotExist) {
 			_ = dir.Remove(src.ID + stateSuffix)
 		}
@@ -352,18 +314,11 @@ func (e *storeWorker) ensureSource(ctx context.Context, src *store.LaunchSource)
 }
 
 const (
-	// stateSuffix: the record of an unpacked snapshot, beside it.
-	stateSuffix = ".state"
-	// changedInfix names an unpacked snapshot set aside as changed.
+	stateSuffix  = ".state"
 	changedInfix = ".changed-"
 	stateHeader  = "kairo source state 1"
 )
 
-// openSourcesDir opens <root>/sources of a local store through plain
-// directories only (openDirPath, openPlainDir): a link anywhere on the way,
-// the sources directory itself one, is refused, so what is unpacked or
-// removed there is never somewhere else. With create, a missing sources
-// directory is made in the store's root (which must be there).
 func openSourcesDir(root string, create bool) (*os.Root, error) {
 	r, err := openDirPath(root, false)
 	if err != nil {
@@ -378,8 +333,6 @@ func openSourcesDir(root string, create bool) (*os.Root, error) {
 	return openPlainDir(r, sourcesDirName)
 }
 
-// sourceDirLocks: one lock per directory a snapshot is unpacked in, shared
-// by every executor of this process (several may serve one store).
 var sourceDirLocks sync.Map
 
 func lockSourceDir(path string) (unlock func()) {
@@ -389,16 +342,11 @@ func lockSourceDir(path string) (unlock func()) {
 	return mu.Unlock
 }
 
-// markSourceUsed sets the mtime of a snapshot's record to now: when it was
-// last launched in.
 func markSourceUsed(dir *os.Root, id string) {
 	now := time.Now()
 	_ = dir.Chtimes(id+stateSuffix, now, now)
 }
 
-// makeReadOnly takes the write bits off every file under r and, but on
-// Windows (where a directory's read-only attribute does not keep files from
-// being made in it), every directory.
 func makeReadOnly(r *os.Root) error {
 	var dirs []string
 	err := fs.WalkDir(r.FS(), ".", func(name string, d fs.DirEntry, err error) error {
@@ -430,12 +378,6 @@ func makeReadOnly(r *os.Root) error {
 	return nil
 }
 
-// removeUnpacked removes name (under dir) whole, read-only or not. Only its
-// directories are made writable first (and not on Windows, where they are
-// never made read-only and a read-only file is removed as it is): a file's
-// own mode does not keep it from being removed, and a file there may be a
-// hard link to one elsewhere, which has the same mode. A name that is a link
-// is removed as the link.
 func removeUnpacked(dir *os.Root, name string) {
 	if runtime.GOOS != "windows" {
 		if r, err := openPlainDir(dir, name); err == nil {
@@ -454,9 +396,6 @@ func removeUnpacked(dir *os.Root, name string) {
 	_ = dir.RemoveAll(name)
 }
 
-// treeState is the record of the tree under r (see ensureSource): a line
-// per directory ("d", path) and regular file ("f", path, size, mtime in ns,
-// mode), in walk order; anything else is a "?" line.
 func treeState(r *os.Root) (string, error) {
 	var b strings.Builder
 	b.WriteString(stateHeader + "\n")
@@ -484,8 +423,6 @@ func treeState(r *os.Root) (string, error) {
 	return b.String(), err
 }
 
-// checkUnpacked reports whether snapshot id is unpacked in dir and, if it
-// is, how its tree differs from its record (none: as it was unpacked).
 func checkUnpacked(dir *os.Root, id string) (here bool, changes []string, err error) {
 	info, err := dir.Lstat(id)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -519,8 +456,6 @@ func checkUnpacked(dir *os.Root, id string) (here bool, changes []string, err er
 	return true, stateChanges(string(want), got, 5), nil
 }
 
-// stateChanges names how record got differs from want: paths added,
-// removed or changed, at most max of them and then how many more.
 func stateChanges(want, got string, max int) []string {
 	entries := func(state string) map[string]string {
 		m := map[string]string{}
@@ -556,7 +491,6 @@ func stateChanges(want, got string, max int) []string {
 	return all
 }
 
-// writeRootFile writes name (under dir) whole, synced.
 func writeRootFile(dir *os.Root, name string, body []byte) error {
 	f, err := dir.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
 	if err != nil {
@@ -572,35 +506,24 @@ func writeRootFile(dir *os.Root, name string, body []byte) error {
 	return err
 }
 
-// SourceKeeper says which snapshots are in use: those of executions not yet
-// terminal.
 type SourceKeeper interface {
 	SourcesInUse(ctx context.Context, executorID string) ([]string, error)
 }
 
-// The daemon's own executors (kairo serve) clean up as an agent's do.
 var _ SourceKeeper = (*store.Store)(nil)
 
 const (
 	sourceCleanInterval = time.Hour
 	sourceCleanTimeout  = time.Hour
-	// sourceKeep: how long an unpacked snapshot no execution uses any more
-	// is kept after it was last launched in (a rerun soon after finds it).
-	sourceKeep = 3 * 24 * time.Hour
-	// sourceAsideKeep: how long a snapshot set aside as changed is kept
-	// (once its snapshot is not in use).
-	sourceAsideKeep = time.Hour
-	// sourcePartialKeep: how long what an unpack left half done is kept.
-	sourcePartialKeep = 24 * time.Hour
+	sourceKeep          = 3 * 24 * time.Hour
+	sourceAsideKeep     = time.Hour
+	sourcePartialKeep   = 24 * time.Hour
 )
 
 func (e *storeWorker) makeSourceCleanups() {
 	e.startRound(&e.sourceCleanups, sourceCleanInterval, sourceCleanTimeout, e.cleanSources)
 }
 
-// cleanSources removes from <root>/sources of each usable local volatile
-// store this executor serves what is no longer used there (cleanSourcesIn),
-// never without the daemon's word on which snapshots are in use.
 func (e *storeWorker) cleanSources(ctx context.Context) {
 	keeper, ok := e.Store.(SourceKeeper)
 	if !ok {
@@ -624,14 +547,6 @@ func (e *storeWorker) cleanSources(ctx context.Context) {
 	}
 }
 
-// cleanSourcesIn removes from <root>/sources (opened as openSourcesDir
-// does: never through a link), of what Kairo names there (src_<id> and what
-// is beside it; nothing else is touched): an unpacked snapshot no execution
-// uses whose record says it was last launched in sourceKeep ago or more (its
-// record first, so a tree left half removed is taken as changed), with its
-// record; one set aside as changed sourceAsideKeep ago whose snapshot no
-// execution uses; a record without its tree; and what an unpack left half
-// done sourcePartialKeep ago.
 func (e *storeWorker) cleanSourcesIn(root string, inUse map[string]bool, now time.Time) {
 	base := filepath.Join(root, sourcesDirName)
 	dir, err := openSourcesDir(root, false)

@@ -10,43 +10,10 @@ import (
 	"path/filepath"
 )
 
-// A stream weighted by output (Spec.WeightBy "output"): a source's weight is
-// its share of the records the stages give (a document read gives none or
-// many, as many as its stages make of it), not of the records read. Each
-// rank mixes on its own, from its own share of each source (the source's
-// records i with i mod W = rank), outputChunk records at a time:
-//
-//   - the sources of a chunk's records are chosen one by one, each time the
-//     source furthest under its share of what is expected to have been given
-//     (weight*all - its own, the lowest index on a tie), a record of source s
-//     expected to give what its records gave so far on average (1 before any
-//     is known);
-//   - what chunk c is chosen from (mixState) is what the chunks before it
-//     took of each source and what those before c-1 gave, so that chunk c is
-//     chosen while chunk c-1 still goes through the stages: the order is
-//     fixed by the declaration (stages give the same outputs for the same
-//     input), and the stages never wait for it;
-//   - with a shuffle block, a chunk's records are permuted by (seed, rank,
-//     chunk) before they go through the stages.
-//
-// A position names a rank's record only; where its chunk began is kept in
-// the run's output (OrderState: a line per chunk, written before any of its
-// records is handed over), so that a continuation, on any node, starts from
-// it: the chunk before is put through the stages again to count what it gave
-// (nothing of it is handed over), then the position's chunk from its start.
-
-// outputChunk is how many records a rank's chunk has (a variable: tests
-// make it small).
 var outputChunk = 1024
 
-// maxOutputWeight bounds a weight of a stream weighted by output (the
-// arithmetic of the choice stays far from overflowing).
 const maxOutputWeight = 1_000_000
 
-// mixState is what a rank's chunk is chosen from: the rank's record it
-// starts at, per source the records the rank took before it (Taken) and
-// before the chunk before it (Prev), and what the records before Prev gave
-// (Outputs).
 type mixState struct {
 	Record  int64   `json:"record"`
 	Taken   []int64 `json:"taken"`
@@ -58,14 +25,12 @@ func newMixState(sources int) mixState {
 	return mixState{Taken: make([]int64, sources), Prev: make([]int64, sources), Outputs: make([]int64, sources)}
 }
 
-// picks chooses the sources of a chunk's n records (see above). Whole
-// numbers only (thousandths of an output): the same choice on every machine.
 func (st mixState) picks(weights []int64, n int) []int {
 	var sum int64
 	for _, w := range weights {
 		sum += w
 	}
-	rate := make([]int64, len(weights)) // thousandths of an output a record gives
+	rate := make([]int64, len(weights))
 	expected := make([]int64, len(weights))
 	var total int64
 	for s := range weights {
@@ -91,12 +56,10 @@ func (st mixState) picks(weights []int64, n int) []int {
 	return out
 }
 
-// rankSource is a rank's share of a source: its records i with i mod W =
-// rank, the n-th being the source's record n*W + rank.
 type rankSource struct {
 	*sourceStream
 	rank, world int64
-	started     bool // a record of it was given: the next is W on
+	started     bool
 }
 
 func (rs *rankSource) seekTo(ctx context.Context, n int64) error {
@@ -104,7 +67,6 @@ func (rs *rankSource) seekTo(ctx context.Context, n int64) error {
 	return rs.seek(ctx, n*rs.world+rs.rank)
 }
 
-// nextOwn is the rank's next record of the source.
 func (rs *rankSource) nextOwn(ctx context.Context) ([]byte, int64, error) {
 	if rs.started {
 		for i := int64(1); i < rs.world; i++ {
@@ -121,13 +83,10 @@ func (rs *rankSource) nextOwn(ctx context.Context) ([]byte, int64, error) {
 	return rec, epoch, nil
 }
 
-// orderStateFile is where rank r's chunk states are kept.
 func (l *Loader) orderStateFile(r int) string {
 	return filepath.Join(l.OrderState, fmt.Sprintf("rank-%d.jsonl", r))
 }
 
-// keepMixState appends a chunk's state to rank r's file, synced: it is there
-// before any of the chunk's records is handed over.
 func (l *Loader) keepMixState(r int, st mixState) error {
 	if l.OrderState == "" {
 		return nil
@@ -156,8 +115,6 @@ func (l *Loader) keepMixState(r int, st mixState) error {
 	return nil
 }
 
-// mixStateAt is the state of the chunk rank r's record lies in: a new one at
-// the start, else the last kept that begins at or before it.
 func (l *Loader) mixStateAt(r int, record int64, sources int) (mixState, error) {
 	if record == 0 {
 		return newMixState(sources), nil
@@ -176,7 +133,7 @@ func (l *Loader) mixStateAt(r int, record int64, sources int) (mixState, error) 
 	for sc.Scan() {
 		var st mixState
 		if json.Unmarshal(sc.Bytes(), &st) != nil || len(st.Taken) != sources || len(st.Prev) != sources || len(st.Outputs) != sources {
-			continue // a line cut short when the loader stopped
+			continue
 		}
 		if st.Record <= record && (best == nil || st.Record > best.Record) {
 			best = &st
@@ -191,9 +148,6 @@ func (l *Loader) mixStateAt(r int, record int64, sources int) (mixState, error) 
 	return *best, nil
 }
 
-// outputMeta is what the consumer of a rank's stages is told of each record
-// put through them, in their order: the rank's record (-1: counted only),
-// its source and chunk, whether its outputs are handed over.
 type outputMeta struct {
 	record int64
 	source int
@@ -201,13 +155,11 @@ type outputMeta struct {
 	hand   bool
 }
 
-// chunkGave is what a chunk's records gave, per source.
 type chunkGave struct {
 	chunk   int64
 	outputs []int64
 }
 
-// produceRankByOutput is produceRank for a stream weighted by output.
 func (l *Loader) produceRankByOutput(ctx context.Context, gen *generation, r int, positions []Position) error {
 	world := int64(len(positions))
 	pos := positions[r]
@@ -259,8 +211,6 @@ func (l *Loader) produceRankByOutput(ctx context.Context, gen *generation, r int
 		defer close(groups)
 		orderErr <- l.chooseByOutput(ctx, gen, r, sources, weights, start, pos, groups, metas, gave)
 	}()
-	// the consumer: the stages' outputs in order, handed over (or counted
-	// only), what each chunk gave told back to the order
 	current, counts := int64(-1), make([]int64, n)
 	for grp := range out {
 		var m outputMeta
@@ -319,10 +269,6 @@ func (l *Loader) produceRankByOutput(ctx context.Context, gen *generation, r int
 	return nil
 }
 
-// chooseByOutput is the order of rank r of a stream weighted by output: the
-// chunk before start's counted again (unless start's is the first), then
-// chunk after chunk from start's, each record put through the stages with
-// what the consumer is told of it, until the first source ends.
 func (l *Loader) chooseByOutput(ctx context.Context, gen *generation, r int, sources []*rankSource, weights []int64, start mixState, pos Position,
 	groups chan<- group, metas chan<- outputMeta, gave <-chan chunkGave) error {
 	first := start.Record / int64(outputChunk)
@@ -358,7 +304,6 @@ func (l *Loader) chooseByOutput(ctx context.Context, gen *generation, r int, sou
 			gen.reading[r].Store(&now)
 		}
 	}
-	// the chunk before: what it gave is counted again (none of it handed)
 	if first > 0 {
 		for s, src := range sources {
 			if err := src.seekTo(ctx, start.Prev[s]); err != nil {
@@ -383,10 +328,9 @@ func (l *Loader) chooseByOutput(ctx context.Context, gen *generation, r int, sou
 		}
 	}
 	st := start
-	outputs := append([]int64(nil), start.Outputs...) // what the records before st.Prev gave
+	outputs := append([]int64(nil), start.Outputs...)
 	for c := first; ; c++ {
 		if c > first {
-			// chunk c is chosen from what chunk c-2 gave
 			if c >= 2 {
 				g, err := waitGave(c - 2)
 				if err != nil {
@@ -435,7 +379,6 @@ func (l *Loader) chooseByOutput(ctx context.Context, gen *generation, r int, sou
 		}
 		end := st.Record + int64(len(from))
 		if ended {
-			// a rank that was to start past the end stood where this stream never was
 			if pos.Record > end || pos.Record == end && pos.Sub > 0 {
 				return fmt.Errorf("rank %d was to start at %+v, past the stream's end (its %d records)", r, pos, end)
 			}
@@ -445,8 +388,6 @@ func (l *Loader) chooseByOutput(ctx context.Context, gen *generation, r int, sou
 	}
 }
 
-// readingOf is where a rank's sources are read now, when that changed since
-// prev (nil when not).
 func readingOf(sources []*rankSource, prev []SourceAt) []SourceAt {
 	changed := len(prev) != len(sources)
 	for i, s := range sources {

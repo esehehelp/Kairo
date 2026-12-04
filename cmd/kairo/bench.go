@@ -29,15 +29,12 @@ func init() {
 		"one JSON line per connection on stdout. It serves anyone who connects: listen on a trusted network."
 }
 
-// signalContext ends on SIGTERM or Ctrl-C (CTRL_BREAK on Windows).
 func signalContext() (context.Context, context.CancelFunc) {
 	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 }
 
-// benchRun: kairo bench run WORKLOAD [flags].
 func benchRun(args []string) error {
 	if len(args) == 0 || isHelpArg(args[0]) || strings.HasPrefix(args[0], "-") {
-		// No workload: --help shows the workloads; anything else is a usage error.
 		cfg := bench.Config{Seconds: 60, Interval: 1}
 		fs := newFlags("bench run")
 		cfg.RegisterFlags(fs)
@@ -74,7 +71,6 @@ func benchRun(args []string) error {
 	return bench.Run(ctx, os.Stdout, cfg)
 }
 
-// printWorkloadHelp is kairo bench run WORKLOAD --help: the workload and its flags.
 func printWorkloadHelp(fs *flag.FlagSet, name string) {
 	w := os.Stdout
 	fmt.Fprintf(w, "usage: kairo bench run %s [flags]\n", name)
@@ -89,7 +85,6 @@ func printWorkloadHelp(fs *flag.FlagSet, name string) {
 	fs.SetOutput(io.Discard)
 }
 
-// benchServe: kairo bench serve --listen ADDR.
 func benchServe(args []string) error {
 	fs := newFlags("bench serve")
 	listen := fs.String("listen", "", "HOST:PORT to listen on (required; port 0 picks one, printed in the first line)")

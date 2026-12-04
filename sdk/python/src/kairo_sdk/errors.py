@@ -1,29 +1,3 @@
-"""What a client does with a failed Kairo request (``sdk/conformance/classify.json``).
-
-Every failure maps to one class:
-
-``transient``
-    Retry with backoff: 5xx, 429, a refused or reset connection, a timeout, a
-    DNS failure, a TLS connection dropped mid-stream.
-``permanent``
-    Configuration or a bug: report, do not retry. Other 4xx, 3xx (redirects
-    are never followed), TLS verification and handshake failures.
-``retired``
-    Worker only, HTTP 401: the attempt credential is no longer valid, which
-    is expected once the attempt quiesced. Stop heartbeating and polling; the
-    process should exit.
-``fenced``
-    Worker only, HTTP 409 ``stale_epoch``/``execution_started``: the attempt
-    lost its lease or epoch. Stop all writes and exit non-zero unless already
-    checkpointed.
-``gone``
-    Worker only, HTTP 404: the command being acknowledged no longer exists.
-    Carry on.
-``retry_later``
-    HTTP 423: an admission gate is closed or the daemon is observe-only. Try
-    again later; not an error.
-"""
-
 from __future__ import annotations
 
 import http.client
@@ -43,9 +17,6 @@ RETRY_LATER = "retry_later"
 WORKER = "worker"
 OPERATOR = "operator"
 
-# Connection-level TLS failures: the peer went away mid-handshake or mid-read,
-# which a daemon restart produces. Every other SSLError is a trust or protocol
-# mismatch that no retry can fix.
 _TRANSIENT_SSL_ERRORS = (
     ssl.SSLEOFError,
     ssl.SSLZeroReturnError,
@@ -58,13 +29,6 @@ _FENCING_CODES = frozenset({"stale_epoch", "execution_started"})
 
 
 class KairoAPIError(RuntimeError):
-    """The Kairo API answered with an HTTP error status.
-
-    ``str(error)`` stays ``"Kairo API returned HTTP {status}: {body}"``.
-    ``code`` and ``message`` come from the ``{"error": ..., "code": ...}``
-    body when there is one; ``classification`` is one of the classes above,
-    for the role (``"worker"`` or ``"operator"``) that sent the request.
-    """
 
     def __init__(
         self,
@@ -87,23 +51,18 @@ class KairoAPIError(RuntimeError):
 
 
 class AttemptRetired(KairoAPIError):
-    """The attempt token is no longer valid (worker HTTP 401): stop and exit."""
+    pass
 
 
 class AttemptFenced(KairoAPIError):
-    """The attempt lost its lease or coordination epoch: stop all writes and exit."""
+    pass
 
 
 class NoContinuationError(ValueError):
-    """A suspend's checkpoint callback returned no ``continuation_ref``.
-
-    The command was acknowledged ``rejected``; Kairo cannot resume an
-    execution without a continuation, so nothing was published.
-    """
+    pass
 
 
 def api_error(status: int, body: bytes | str, *, role: str = OPERATOR) -> KairoAPIError:
-    """Build the exception for an HTTP error response (the matching subclass)."""
     detail = body.decode("utf-8", errors="replace") if isinstance(body, bytes) else body
     code = message = ""
     try:
@@ -123,7 +82,6 @@ def api_error(status: int, body: bytes | str, *, role: str = OPERATOR) -> KairoA
 
 
 def classify_status(status: int, code: str = "", *, role: str = WORKER) -> str:
-    """Classify an HTTP error status and wire code for a worker or an operator."""
     if role not in (WORKER, OPERATOR):
         raise ValueError(f"role must be 'worker' or 'operator', not {role!r}")
     worker = role == WORKER
@@ -141,20 +99,13 @@ def classify_status(status: int, code: str = "", *, role: str = WORKER) -> str:
 
 
 def transport_kind(error: BaseException) -> str | None:
-    """Name a failure below HTTP, or ``None`` when ``error`` is not one.
-
-    ``refused``, ``reset``, ``timeout``, ``dns`` and ``tls_verify`` /
-    ``tls_handshake`` are the conformance names; ``network`` covers other
-    socket-level failures (unreachable, aborted, an interrupted HTTP exchange)
-    and ``invalid`` a request urllib could not even attempt.
-    """
     if isinstance(error, urllib.error.HTTPError):
         return None
     if isinstance(error, urllib.error.URLError):
         reason = error.reason
         if isinstance(reason, BaseException):
             return transport_kind(reason) or "network"
-        return "invalid"  # e.g. "unknown url type"
+        return "invalid"
     if isinstance(error, ssl.SSLCertVerificationError):
         return "tls_verify"
     if isinstance(error, _TRANSIENT_SSL_ERRORS):
@@ -192,15 +143,6 @@ def classify(
     *,
     role: str | None = None,
 ) -> str:
-    """Classify a failed Kairo request; see the module docstring for the classes.
-
-    Accepts a :class:`KairoAPIError` (classified for ``role``, by default the
-    role that sent the request), an HTTP status with its wire ``code``
-    (``role`` defaults to ``"worker"``), a transport name from the conformance
-    fixtures (``"refused"``, ``"tls_verify"``, ...), or a transport exception
-    (``urllib.error.URLError``, ``OSError``, ``ssl.SSLError``). Anything else
-    is ``permanent``: it is a bug, and retrying will not fix it.
-    """
     if isinstance(error_or_status, KairoAPIError):
         return classify_status(
             error_or_status.status,

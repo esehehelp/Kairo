@@ -10,32 +10,23 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
-// A project is declared from files Kairo remembers (issues #51, #52): its
-// kairo_project.toml (the project and what it runs in: [project], [sources],
-// [images], [raws], [streams], [defaults]) and a kairo_task.toml ([[tasks]]
-// only) beside it or in another repository of the project; or, until it is
-// split, one spec file holding both.
 const (
 	ProjectFileName = "kairo_project.toml"
 	TaskFileName    = "kairo_task.toml"
 )
 
-// The roles of a spec file.
 const (
-	SpecRoleProject = "project" // a kairo_project.toml
-	SpecRoleTask    = "task"    // a kairo_task.toml
-	SpecRoleSpec    = "spec"    // one file holding both (any other name)
+	SpecRoleProject = "project"
+	SpecRoleTask    = "task"
+	SpecRoleSpec    = "spec"
 )
 
-// SpecFile is a file a project is declared from, where an apply read it: the
-// host and the file's absolute path there.
 type SpecFile struct {
 	Role string `json:"role"`
 	Host string `json:"host"`
 	Path string `json:"path"`
 }
 
-// SpecRoleOf is the role of a file by its name.
 func SpecRoleOf(file string) string {
 	switch strings.ToLower(path.Base(strings.ReplaceAll(file, `\`, "/"))) {
 	case ProjectFileName:
@@ -46,9 +37,6 @@ func SpecRoleOf(file string) string {
 	return SpecRoleSpec
 }
 
-// SpecPathKey is what two spellings of one file's path share: on a Windows
-// drive (C:/... or C:\...) forward slashes and no case; a POSIX path as it
-// is (a backslash is a character of a name there).
 func SpecPathKey(file string) string {
 	if windowsPath(file) {
 		return strings.ToLower(strings.ReplaceAll(file, `\`, "/"))
@@ -60,17 +48,12 @@ func windowsPath(file string) bool {
 	return len(file) >= 3 && file[1] == ':' && (file[2] == '/' || file[2] == '\\') && (file[0]|0x20 >= 'a' && file[0]|0x20 <= 'z')
 }
 
-// SpecPathAbsolute reports whether file is an absolute path: of a Windows
-// drive, or a POSIX one.
 func SpecPathAbsolute(file string) bool {
 	return windowsPath(file) || strings.HasPrefix(file, "/")
 }
 
-// String is the file as people name it: host:path.
 func (f SpecFile) String() string { return f.Host + ":" + f.Path }
 
-// TaskFileProject is the project a kairo_task.toml names (project = "NAME"),
-// "" when it names none (it is the project's beside its kairo_project.toml).
 func TaskFileProject(source []byte) (string, error) {
 	raw, err := decodeTaskFile(source)
 	if err != nil {
@@ -104,10 +87,6 @@ func decodeTaskFile(source []byte) (map[string]any, error) {
 	return raw, nil
 }
 
-// ComposeSpec is the declaration a kairo_project.toml and a kairo_task.toml
-// make together, as one spec file would hold it (tasks may be nil: no task
-// file, or an empty one). A task file naming a project names the project
-// file's.
 func ComposeSpec(project, tasks []byte) ([]byte, error) {
 	var raw map[string]any
 	if _, err := toml.Decode(string(project), &raw); err != nil {

@@ -11,7 +11,7 @@ import (
 )
 
 type fakeMeter struct {
-	readings []cpupower.Reading // an empty one: nothing to report
+	readings []cpupower.Reading
 }
 
 func (m *fakeMeter) Read() (cpupower.Reading, bool) {
@@ -20,8 +20,6 @@ func (m *fakeMeter) Read() (cpupower.Reading, bool) {
 	return r, r.Packages > 0
 }
 
-// The node's CPU package power rides on its cpu observation when the meter
-// has a reading, and is left out when it has none.
 func TestHostReportsCPUPackagePowerWithTheCPU(t *testing.T) {
 	p := &Host{ProviderID: "host", NodeID: "n", Meter: &fakeMeter{readings: []cpupower.Reading{{}, {At: time.Now(), Watts: 42.311, Packages: 1}}}}
 	for _, want := range []*float64{nil, f(42.311)} {

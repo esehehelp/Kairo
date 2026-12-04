@@ -10,64 +10,28 @@ import (
 	"kairo/internal/store/data"
 )
 
-// Where an execution goes when its run's output directory is on one node
-// (README: Admission, a run's output directory). The directory holds what
-// the run wrote, its checkpoint among it (/kairo/output in the container):
-// an execution of the run runs where the directory is, or has it brought
-// to where it goes first (data/outputlandings.go).
-//
-// A continuation after a suspend may go to any node its declaration allows.
-// The pass estimates, for each node it could run on, when it would end
-// there: when it could start (now if it fits; else when the leases in its
-// way are expected to end, startAt), after the directory is brought there
-// (transferTime: its size over the measured path between the two nodes'
-// agents, nodePerf), and the run time it has left (estimate.go) at that
-// node's speed against the speed of the node holding the directory (GPU
-// work: the GPUs' gemm throughput; CPU work: the CPU's). It goes to another
-// node only when it is expected to end there sooner by at least moveMinGain
-// (and a tenth of the time it would take where the directory is): the
-// directory is then ordered moved (data.OrderOutputMoveTx), and it waits for it
-// (output_moving), holding what it needs there from when the directory is
-// expected to arrive (from the node it comes from). One move per continuation, one at a time per run; a
-// move needs the agent holding the directory (its executor live). Every
-// other execution of a run with a directory runs where the directory is
-// (output_elsewhere while no executor there matches it); a rerun from a
-// checkpoint waits for the output holding it (output_moving, or
-// output_unavailable once given up).
-
-// moveMinGain is the least a continuation must be expected to gain by
-// moving to another node.
 const moveMinGain = 10 * time.Minute
 
-// candidateOutput is what the pass knows of a candidate's run's output
-// directory.
 type candidateOutput struct {
-	runID  string
-	reason string // the execution's orchestration reason ("" when it has none)
-	home   *data.OutputHome
-	// landing is this execution's landing; runBusy: another landing of the
-	// run is not done yet (a move whose directory left behind is still to
-	// be removed), so no move is ordered now.
+	runID   string
+	reason  string
+	home    *data.OutputHome
 	landing *landingView
 	runBusy bool
 }
 
-// landingView is a landing as the pass sees it.
 type landingView struct {
 	reason, state, fromRun, node, problem string
 	bytes                                 int64
 	created                               time.Time
 }
 
-// planMove is a move the pass orders for a continuation.
 type planMove struct {
 	to       string
 	home     data.OutputHome
 	estimate moveEstimate
 }
 
-// moveEstimate is why a continuation moved: what was expected of each node
-// it could run on (kept with its landing, output_landings.estimate_json).
 type moveEstimate struct {
 	RunID            string         `json:"run_id"`
 	Bytes            int64          `json:"bytes"`
@@ -81,18 +45,13 @@ type nodeEstimate struct {
 	Node            string  `json:"node"`
 	Start           string  `json:"start,omitempty"`
 	TransferSeconds float64 `json:"transfer_seconds"`
-	// SpeedRatio: its speed over that of the node holding the directory
-	// (absent when either was not measured: taken as equal).
-	SpeedRatio float64 `json:"speed_ratio,omitempty"`
-	Finish     string  `json:"finish,omitempty"`
-	start      time.Time
-	finish     time.Time
-	known      bool
+	SpeedRatio      float64 `json:"speed_ratio,omitempty"`
+	Finish          string  `json:"finish,omitempty"`
+	start           time.Time
+	finish          time.Time
+	known           bool
 }
 
-// loadCandidateOutputs notes on each candidate where its run's output
-// directory is, and its landing: one query each for the runs, their
-// directories and the landings, whatever the number of candidates.
 func loadCandidateOutputs(ctx context.Context, tx *sql.Tx, m *planModel, candidates []*planCandidate, ids []string) error {
 	if len(ids) == 0 {
 		return nil
@@ -126,7 +85,7 @@ func loadCandidateOutputs(ctx context.Context, tx *sql.Tx, m *planModel, candida
 		return err
 	}
 	landings := map[string]*landingView{}
-	busy := map[string]string{} // run -> an execution whose landing is not done
+	busy := map[string]string{}
 	err = eachRow(ctx, tx, `SELECT execution_id,run_id,reason,state,from_run_id,node_id,COALESCE(problem,''),COALESCE(bytes,0),created_at FROM output_landings
 		WHERE execution_id=ANY($1::text[]) OR run_id=ANY($2::text[]) AND state IN('waiting','packing','bringing','placed')`, []any{ids, runs}, func(rows *sql.Rows) error {
 		var execution, run, created string
@@ -180,16 +139,11 @@ func loadCandidateOutputs(ctx context.Context, tx *sql.Tx, m *planModel, candida
 	return nil
 }
 
-// transferTime is how long bringing bytes from node a to node b is expected
-// to take: over the path between their agents, plus a quarter for packing
-// and unpacking, plus half a minute.
 func (m *planModel) transferTime(bytes int64, a, b string) time.Duration {
 	seconds := float64(max(bytes, 0))/m.perf.link(a, b)*1.25 + 30
 	return time.Duration(seconds * float64(time.Second))
 }
 
-// speed is how fast node runs demand: its GPUs' gemm throughput (their
-// mean) for GPU work, its CPU's for the rest; 0 when not measured.
 func (m *planModel) speed(node string, demand planDemand) float64 {
 	if m.perf == nil {
 		return 0
@@ -215,9 +169,6 @@ func (m *planModel) speed(node string, demand planDemand) float64 {
 	return sum / float64(n)
 }
 
-// planOutput decides for a candidate with a run output directory (or a
-// landing): a wait, a move, or the nodes it may go to (options narrowed to
-// the directory's); done is false when the pass goes on with it.
 func (p *planner) planOutput(c *planCandidate, ranks []planRank, options [][]planExecutor) (planPlacement, bool) {
 	o := c.output
 	if o == nil {
@@ -243,7 +194,6 @@ func (p *planner) planOutput(c *planCandidate, ranks []planRank, options [][]pla
 	if h == nil {
 		return planPlacement{}, false
 	}
-	// (a gang's members each go where their own output is: no move)
 	if _, live := p.m.executor(h.ExecutorID); live && c.gangID == "" && o.reason == "continuation" && o.landing == nil && !o.runBusy {
 		if est, ok := p.chooseNode(c, ranks, options, *h); ok {
 			move := &planMove{to: est.To, home: *h, estimate: est}
@@ -252,8 +202,6 @@ func (p *planner) planOutput(c *planCandidate, ranks []planRank, options [][]pla
 				message: fmt.Sprintf("its run's output directory (%s) is to be brought from %s to %s, where it is expected to end sooner", formatBytes(h.Bytes), h.NodeID, est.To)}}, true
 		}
 	}
-	// on its node, by the executor that made it when that one may run it
-	// (it serves the store the directory is on)
 	var here []planExecutor
 	for _, e := range options[0] {
 		if e.nodeID == h.NodeID {
@@ -274,7 +222,6 @@ func (p *planner) planOutput(c *planCandidate, ranks []planRank, options [][]pla
 	return planPlacement{}, false
 }
 
-// landingMessage says what a candidate waits for while its landing is made.
 func landingMessage(o *candidateOutput, l *landingView) string {
 	switch {
 	case l.state == data.LandingWaiting:
@@ -287,9 +234,6 @@ func landingMessage(o *candidateOutput, l *landingView) string {
 	return fmt.Sprintf("its run's output directory (%s) is being brought to %s, where it is expected to end sooner", formatBytes(l.bytes), l.node)
 }
 
-// holdForLanding holds, on the node a landing goes to, what the candidate
-// needs there from when the directory is expected to be there: work
-// expected to end by then may use it meanwhile.
 func (p *planner) holdForLanding(c *planCandidate, ranks []planRank, l *landingView, fromNode string) {
 	if l.node == "" {
 		return
@@ -302,10 +246,6 @@ func (p *planner) holdForLanding(c *planCandidate, ranks []planRank, l *landingV
 	p.holds = append(p.holds, planHold{from: from, fit: f, by: c.execution.ID})
 }
 
-// expectedStart is when the candidate could start on e's node: now when it
-// fits there now, else when the leases in its way are expected to end
-// (known false when the estimates cannot tell); possible is false when it
-// fits there at no time.
 func (p *planner) expectedStart(c *planCandidate, ranks []planRank, e planExecutor) (start time.Time, known, possible bool) {
 	if p.m.fit(e.nodeID, ranks[0].demand, p.overlayFor(c), noneFreed).ok {
 		return p.m.stamp, true, true
@@ -318,8 +258,6 @@ func (p *planner) expectedStart(c *planCandidate, ranks []planRank, e planExecut
 	return start, known, true
 }
 
-// chooseNode estimates when the candidate would end on each node it may go
-// to (see above) and returns the node to move to, if one is enough sooner.
 func (p *planner) chooseNode(c *planCandidate, ranks []planRank, options [][]planExecutor, h data.OutputHome) (moveEstimate, bool) {
 	est := moveEstimate{RunID: h.RunID, Bytes: h.Bytes, From: h.NodeID, RemainingSeconds: c.endsIn.Seconds()}
 	homeSpeed := p.m.speed(h.NodeID, ranks[0].demand)
@@ -353,10 +291,6 @@ func (p *planner) chooseNode(c *planCandidate, ranks []planRank, options [][]pla
 	return est, ok
 }
 
-// expectedEnd is when work that has run left at the speed of the node
-// holding its directory ends on a node it could start on at start, once its
-// directory is brought there (transfer from now), running ratio times as
-// fast (0: as fast).
 func expectedEnd(now, start time.Time, transfer, run time.Duration, ratio float64) time.Time {
 	begin := start
 	if arrive := now.Add(transfer); arrive.After(begin) {
@@ -368,10 +302,6 @@ func expectedEnd(now, start time.Time, transfer, run time.Duration, ratio float6
 	return begin.Add(run)
 }
 
-// bestMove is the node to move to of those estimated (see above): the one
-// expected to end soonest, when that is not home and ends sooner than home
-// by moveMinGain and a tenth of the time home would take (home not known:
-// any node known will do).
 func bestMove(nodes []nodeEstimate, home string, now time.Time) (string, bool) {
 	var at, best *nodeEstimate
 	for i := range nodes {
@@ -395,5 +325,4 @@ func bestMove(nodes []nodeEstimate, home string, now time.Time) (string, bool) {
 	return best.Node, true
 }
 
-// instantString is t as the store writes instants.
 func instantString(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }

@@ -10,22 +10,8 @@ import (
 	"kairo/internal/store/dbtx"
 )
 
-// Snapshots a run's output covers (README: Run snapshots): once a run has
-// ended and its output is on a durable store, each of its run snapshots on
-// the same store is checked against it by the executor serving the store
-// (the file lists are beside the copies there, not in the daemon): a snapshot
-// every file of which (its path, size and sha256) is in the output holds
-// nothing the output does not, and is dropped (data_drop.go: only its file
-// list is kept, its copies removed); one that holds something else (a file
-// the run overwrote or removed later) is kept. Each snapshot is checked once
-// (coverage_checked_at), a few at a time.
-
-// coverageBatch bounds the coverage checks one CopiesToMake orders.
 const coverageBatch = 50
 
-// CoverCheck asks for a run snapshot's copy to be checked against its run's
-// output's copy on the same store (in OutputMonth), each file list read as
-// recorded (its sha256): a list read short covers nothing.
 type CoverCheck struct {
 	OutputID             string `json:"output_id"`
 	OutputMonth          string `json:"output_month"`
@@ -33,8 +19,6 @@ type CoverCheck struct {
 	OutputManifestSHA256 string `json:"output_manifest_sha256,omitempty"`
 }
 
-// coverageOrdersTx are the run snapshots executor me is to check against
-// their run's output, both with a good copy on a durable store it serves.
 func coverageOrdersTx(ctx context.Context, tx *sql.Tx, me executorInfo, executorID string, declared []machine.Store) ([]CopyOrder, error) {
 	var ids, roots []string
 	for _, d := range declared {
@@ -63,16 +47,8 @@ func coverageOrdersTx(ctx context.Context, tx *sql.Tx, me executorInfo, executor
 	return out, err
 }
 
-// ErrCoverageRefused: a coverage report for no snapshot this executor was to
-// check.
 var ErrCoverageRefused = errors.New("coverage not recorded")
 
-// RecordCoverage records what executorID found checking run snapshot
-// objectID's copy on storeID against output outputID of its run: covered,
-// it is dropped (unless an input in use names it, it is being brought
-// somewhere, or that output is no longer durable with a good copy on
-// storeID now: what covered it is gone); not, it is kept. Either way it is
-// not checked again.
 func (s *Store) RecordCoverage(ctx context.Context, executorID, objectID, storeID, outputID string, covered bool) error {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
@@ -113,9 +89,6 @@ func (s *Store) RecordCoverage(ctx context.Context, executorID, objectID, storeI
 	if _, err = tx.ExecContext(ctx, `UPDATE data_objects SET coverage_checked_at=$1 WHERE id=$2`, t, objectID); err != nil {
 		return err
 	}
-	// what it was checked against: still its run's output, durable, with a
-	// good copy where it was compared (a report reaches the daemon after the
-	// check; the output may have been dropped or found damaged meanwhile)
 	if covered {
 		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM data_objects o JOIN object_copies c ON c.object_id=o.id AND c.store_id=$3 AND c.state='verified' AND c.check_problem IS NULL
 			WHERE o.id=$1 AND o.kind='output' AND o.source_id=$2 AND o.state='packed' AND o.lifecycle='durable' AND o.dropped_at IS NULL)`, outputID, RunOfSnapshot(sourceID), storeID).Scan(&covered)

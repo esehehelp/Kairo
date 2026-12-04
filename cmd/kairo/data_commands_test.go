@@ -107,8 +107,6 @@ func TestDataFetchWaitExitCodes(t *testing.T) {
 	}
 }
 
-// A POSIX path Git Bash rewrote into its own directory is told apart from a
-// Windows path the user meant.
 func TestMsysRewrittenPaths(t *testing.T) {
 	t.Setenv("MSYSTEM", "MINGW64")
 	for p, want := range map[string]bool{

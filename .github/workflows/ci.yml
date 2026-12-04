@@ -1,7 +1,3 @@
-# The checks of ci/check.sh that need nothing of this installation, on GitHub's hosted runners, for every push to
-# main and every pull request. The checks that need the real environment (the site's nodes and hardware) run
-# on Kairo itself (ci/kairo-ci.sh). No self-hosted runner and no secrets: nothing of the installation is reachable
-# from here. The repository is private (2026-11-21): runs count against the account's Actions minutes.
 name: ci
 
 on:
@@ -26,7 +22,6 @@ jobs:
       matrix:
         check: [linux, linux-race, linux-root]
     services:
-      # The store tests' PostgreSQL, as on the Linux CI node: role kairo (a superuser, as the image makes it).
       postgres:
         image: postgres:17
         env:
@@ -57,7 +52,6 @@ jobs:
     env:
       KAIRO_TEST_PG: postgres://kairo:kairo-test@127.0.0.1:5432/kairo
     steps:
-      # The tree as committed: CRLF would break the scripts.
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5

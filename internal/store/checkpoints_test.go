@@ -12,11 +12,6 @@ import (
 	"kairo/internal/store/data"
 )
 
-// A running checkpointable attempt that has gone long without a checkpoint is
-// asked for one (one in flight at a time); a checkpoint it publishes that is
-// a path of its node is imported once, as checkpoints/<task>/<name>; a
-// reference that is no path is left alone. An import whose source is gone,
-// or that an operator cancels, is abandoned and can be made again.
 func TestRunningWorkIsAskedForCheckpointsAndWhatItPublishesIsKept(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -32,7 +27,7 @@ func TestRunningWorkIsAskedForCheckpointsAndWhatItPublishesIsKept(t *testing.T) 
 	if err := store.ReconcileProjectTasks(ctx); err != nil {
 		t.Fatal(err)
 	}
-	finishLaunch(t, store, launchNext(t, store), 0) // prepare: not checkpointable
+	finishLaunch(t, store, launchNext(t, store), 0)
 	projectTasks(t, store, "orchestrated")
 	train := launchNext(t, store)
 	attempt, lease, epoch := train.Attempt.ID, train.Lease.ID, train.Lease.CoordinationEpoch
@@ -43,7 +38,6 @@ func TestRunningWorkIsAskedForCheckpointsAndWhatItPublishesIsKept(t *testing.T) 
 	if _, err := store.testExec(`UPDATE attempts SET started_at='2026-01-01T00:00:00Z' WHERE id=$1`, attempt); err != nil {
 		t.Fatal(err)
 	}
-	// only a project that has published a path checkpoint is asked
 	if commands, err := store.RequestDueCheckpoints(ctx, time.Hour); err != nil || len(commands) != 0 {
 		t.Fatalf("asked a project that never published a path: %v %v", commands, err)
 	}
@@ -54,7 +48,6 @@ func TestRunningWorkIsAskedForCheckpointsAndWhatItPublishesIsKept(t *testing.T) 
 	if err = store.AckCommand(ctx, attempt, lease, epoch, operator.Commands[0], "checkpointed", json.RawMessage(`{"continuation_ref":"D:\\ckpt\\train\\step_100.pt"}`)); err != nil {
 		t.Fatal(err)
 	}
-	// These offsets reverse the order of the timestamp strings around the cutoff.
 	recent := time.Now().In(time.FixedZone("", -12*3600)).Format(time.RFC3339Nano)
 	if _, err = store.testExec(`UPDATE commands SET created_at=$1 WHERE id=$2`, recent, operator.Commands[0]); err != nil {
 		t.Fatal(err)
@@ -150,9 +143,6 @@ func TestCheckpointNamesAndPaths(t *testing.T) {
 	}
 }
 
-// An output's or a scratch's pack its executor finds the directory of gone is
-// abandoned (its source settled deleted, event pack_abandoned); an operator
-// does not cancel one, and nobody abandons one of another executor's.
 func TestAnOutputGoneBeforeItWasPackedIsAbandoned(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -179,10 +169,6 @@ func TestAnOutputGoneBeforeItWasPackedIsAbandoned(t *testing.T) {
 	}
 }
 
-// A store being moved waits for the objects being packed there, and the
-// packs of an output or a scratch at its old root are still handed out (to
-// be abandoned if their directory is gone): abandoned, the move waits no
-// more for them.
 func TestAGonePackOfAStoreBeingMovedIsHandedOutAndFreesTheMove(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -211,8 +197,6 @@ func TestAGonePackOfAStoreBeingMovedIsHandedOutAndFreesTheMove(t *testing.T) {
 	if s := storeOf(t, store, "d-scratch"); s.MoveWait != "" {
 		t.Fatalf("the move still waits: %q", s.MoveWait)
 	}
-	// a temporal output there being packed for a move to another node: the
-	// move waits for that pack too, which is handed out (pve0, 2026-11-29)
 	insertPacked(t, store, "obj_tmp", "executor", "d-scratch", "D:/kairo", strings.Repeat("cd", 32))
 	if _, err := store.testExec(`UPDATE data_objects SET lifecycle='temporal',source_state='present',transfer_state='packing',source_path='D:/kairo/outputs/obj_tmp' WHERE id='obj_tmp'`); err != nil {
 		t.Fatal(err)

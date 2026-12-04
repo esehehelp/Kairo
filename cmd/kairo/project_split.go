@@ -17,18 +17,6 @@ import (
 	"kairo/internal/orchestration"
 )
 
-// projectSplit: kairo project split FILE [--write] splits a spec file
-// holding both into its directory's kairo_project.toml and kairo_task.toml
-// (issue #52). What comes before the first [[tasks]] block goes to the
-// first, the tasks that can still run (as prune keeps them) to the second,
-// both verbatim. The project is then declared from the two files instead
-// of FILE, which is removed (the finished tasks stay declared in the
-// daemon, and FILE in its repository's history).
-//
-// In a repository other than the one holding the project's
-// kairo_project.toml, only a kairo_task.toml is written, naming the
-// project, and only when FILE's tasks expand the same with that
-// kairo_project.toml (what differs goes into it first).
 func projectSplit(args []string) error {
 	flags := newFlags("project split")
 	api := apiFlag(flags)
@@ -76,7 +64,6 @@ func projectSplit(args []string) error {
 	if err != nil {
 		return err
 	}
-	// the project's kairo_project.toml in another repository, if it has one
 	elsewhere := ""
 	for _, f := range known {
 		if f.Role == orchestration.SpecRoleProject && strings.EqualFold(f.Host, specHost()) && orchestration.SpecPathKey(f.Path) != orchestration.SpecPathKey(mine.Path) {
@@ -120,7 +107,6 @@ func projectSplit(args []string) error {
 			return err
 		}
 	}
-	// only what this run made goes again (a file another made meanwhile stays)
 	var made []string
 	undo := func() {
 		for _, p := range made {
@@ -149,8 +135,6 @@ func projectSplit(args []string) error {
 		undo()
 		return err
 	}
-	// declared from the new files instead (a project the daemon does not
-	// know yet is declared from them by its first apply)
 	if known != nil {
 		old, err := specFileAt(path)
 		if err != nil {
@@ -181,8 +165,6 @@ func projectSplit(args []string) error {
 			Files []orchestration.SpecFile `json:"files"`
 		}
 		if err := client.callJSON(http.MethodPost, "/api/projects/"+url.PathEscape(project)+"/files", change, &changed); err != nil {
-			// refused: nothing changed; no answer: it may have, and the
-			// files stay (kairo project files says which it took)
 			if ae := (*apiError)(nil); errors.As(err, &ae) {
 				undo()
 				return err
@@ -205,14 +187,6 @@ func projectPathOr(elsewhere, here string) string {
 	return here
 }
 
-// sameDeclaration checks that a kairo_project.toml (projectSource, in
-// projectDir) and kairo_task.toml (taskText) declare what the spec file of
-// validated (text, in specDir) does, but for the tasks left out: each kept
-// task with the same digest, and each source, image, raw and stream of the
-// file the same (a source's root where it resolves to). Split in place
-// (whole: the kairo_project.toml is the file's head), every table but the
-// tasks is the same too, [defaults] with them (one written after the last
-// task would go with it).
 func sameDeclaration(validated orchestration.Validated, text []byte, kept []string, projectSource, taskText []byte, whole bool, specDir, projectDir string) error {
 	composed, err := orchestration.ComposeSpec(projectSource, taskText)
 	if err != nil {

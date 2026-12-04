@@ -9,8 +9,6 @@ import (
 	"testing"
 )
 
-// An imported regular file (a published checkpoint) is packed alone, by its
-// name; a path gone from a volume that is there is errSourceGone.
 func TestAnImportedFileIsPackedAloneAndAGonePathIsSaidSo(t *testing.T) {
 	ctx := context.Background()
 	base := t.TempDir()
@@ -24,7 +22,6 @@ func TestAnImportedFileIsPackedAloneAndAGonePathIsSaidSo(t *testing.T) {
 	if err := os.WriteFile(file, []byte("weights"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// a neighbour that is not part of the checkpoint
 	if err := os.WriteFile(filepath.Join(data, "step_100.pt"), []byte("older"), 0o644); err != nil {
 		t.Fatal(err)
 	}

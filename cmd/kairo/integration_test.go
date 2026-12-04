@@ -13,8 +13,6 @@ import (
 	"kairo/internal/store"
 )
 
-// The task commands against the real API and store: apply, list, show,
-// cancel a task waiting for its dependency, wait, rerun.
 func TestTaskCommandsAgainstTheRealAPI(t *testing.T) {
 	isolateClientEnv(t)
 	st, err := store.Open(pgtest.DSN(t))

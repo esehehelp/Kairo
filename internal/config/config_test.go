@@ -15,7 +15,6 @@ id = "host"
 name = "host"
 `
 
-// testKind is a container executor kind that runs on this system.
 var testKind = map[string]string{"windows": "wslc"}[runtime.GOOS]
 
 func init() {
@@ -100,8 +99,6 @@ func TestExampleConfigLoads(t *testing.T) {
 	}
 }
 
-// The daemon runs no jobs: executors and providers in its configuration
-// are refused.
 func TestADaemonWithExecutorsIsRefused(t *testing.T) {
 	for _, extra := range []string{"[[executors]]\nid = \"x\"\nkind = \"incus\"\n", "[[providers]]\nid = \"p\"\nkind = \"host\"\n"} {
 		if _, err := Load(writeConfig(t, daemonBase+extra)); err == nil || !strings.Contains(err.Error(), "runs no executors") {
@@ -155,8 +152,6 @@ func TestAgentStillRequiresAnExecutor(t *testing.T) {
 	}
 }
 
-// An executor of a kind that runs no containers (a host kind, the retired
-// WSL one) is refused: every executor runs its attempts in containers.
 func TestAgentRefusesAnExecutorThatRunsNoContainers(t *testing.T) {
 	base := "server_url = \"https://192.0.2.12:7474\"\ntoken = \"kairo_node_x\"\n[node]\nid = \"host\"\nname = \"host\"\n[[executors]]\nid = \"x\"\n"
 	for _, decl := range []string{"kind = \"wsl2\"\n", "kind = \"local\"\n", "kind = \"linux\"\n", "kind = \"windows\"\n"} {
@@ -266,8 +261,6 @@ func TestDataScrubSettings(t *testing.T) {
 	}
 }
 
-// A control snapshot leaves the configuration out when its database_url
-// holds a password (issue #11): HasPassword tells.
 func TestHasPassword(t *testing.T) {
 	for dsn, want := range map[string]bool{
 		"postgres://kairo@192.0.2.248:5432/kairo?sslmode=require": false,

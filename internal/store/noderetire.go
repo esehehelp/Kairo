@@ -6,17 +6,6 @@ import (
 	"fmt"
 )
 
-// RetireNode: a node that is gone for good (its container deleted, its host
-// decommissioned), as the operator confirms (kairo node retire NODE
-// --confirm-node-gone). Its executors are fenced as FenceNode fences them (it
-// is refused while one has polled within the live window: a node that
-// answers is not gone), then every stale lease of its executors is released
-// as ReconcileResource releases one, without the fresh observations and the
-// process-absence confirmation ReconcileResource waits for: nothing is left
-// there to observe or to run. Its lost attempts quiesce, its executors and
-// the node are disabled (nothing is placed there again unless an agent
-// registers it anew), and event node_retired says what was released. The
-// node's stores stay declared until the machine declaration drops them.
 func (s *Store) RetireNode(ctx context.Context, nodeID, actor, reason string) (int, error) {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {

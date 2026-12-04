@@ -1,5 +1,3 @@
-// Package execution parses the one-shot execution request format accepted by
-// the Kairo CLI.  It deliberately contains no workflow or retry semantics.
 package execution
 
 import (
@@ -18,18 +16,14 @@ import (
 )
 
 type Manifest struct {
-	SchemaVersion   int      `toml:"schema_version" json:"schema_version"`
-	ClientRequestID string   `toml:"client_request_id" json:"client_request_id"`
-	Project         string   `toml:"project" json:"project"`
-	Queue           string   `toml:"queue" json:"queue,omitempty"`
-	Task            string   `toml:"task" json:"task,omitempty"`
-	Argv            []string `toml:"argv" json:"argv"`
-	// Image is the image the execution runs in, pinned to its digest
-	// (registry/repository@sha256:...); every executor runs containers.
-	Image string `toml:"image" json:"image,omitempty"`
-	CWD   string `toml:"cwd" json:"cwd"`
-	// Priority is no longer used: read only to say so (Warnings), cleared
-	// before the digest.
+	SchemaVersion        int                `toml:"schema_version" json:"schema_version"`
+	ClientRequestID      string             `toml:"client_request_id" json:"client_request_id"`
+	Project              string             `toml:"project" json:"project"`
+	Queue                string             `toml:"queue" json:"queue,omitempty"`
+	Task                 string             `toml:"task" json:"task,omitempty"`
+	Argv                 []string           `toml:"argv" json:"argv"`
+	Image                string             `toml:"image" json:"image,omitempty"`
+	CWD                  string             `toml:"cwd" json:"cwd"`
 	Priority             *int               `toml:"priority" json:"priority,omitempty"`
 	Checkpointable       bool               `toml:"checkpointable" json:"checkpointable"`
 	Preemptible          bool               `toml:"preemptible" json:"preemptible"`
@@ -37,32 +31,14 @@ type Manifest struct {
 	Executor             ExecutorSelector   `toml:"executor" json:"executor"`
 	Exclusive            []ExclusiveRequest `toml:"exclusive" json:"exclusive"`
 	Capacity             CapacityRequest    `toml:"capacity" json:"capacity"`
-	// Env is [env], added to the attempt's environment. Absent from the JSON
-	// when empty, so the digest of a manifest without it does not change.
-	Env map[string]string `toml:"env" json:"env,omitempty"`
-	// ScratchTmpdir points TMPDIR, TMP and TEMP at the attempt's scratch
-	// directory when it has one. Absent from the JSON
-	// when false.
-	ScratchTmpdir bool `toml:"scratch_tmpdir" json:"scratch_tmpdir,omitempty"`
-	// NotBefore, StartBy and FinishBy are as in a task's [tasks.execution]
-	// (orchestration.Execution). Absent from the JSON when unset.
-	NotBefore instant.Instant `toml:"not_before" json:"not_before,omitempty"`
-	StartBy   instant.Instant `toml:"start_by" json:"start_by,omitempty"`
-	FinishBy  instant.Instant `toml:"finish_by" json:"finish_by,omitempty"`
-	// Inputs are [[inputs]] as in a task's execution (data or object only:
-	// a task input is for tasks of a project). Absent from the JSON when
-	// empty.
-	Inputs []datainput.Input `toml:"inputs" json:"inputs,omitempty"`
-	// Confine: the attempt may write only to its scratch, its run's output
-	// directory and its project's cache directory (executor/confine*.go);
-	// the daemon's data policy can confine every execution from a time on.
-	// Absent from the JSON when false.
-	Confine bool `toml:"confine" json:"confine,omitempty"`
-	// Store names the volatile store (Machine declaration) its attempts'
-	// scratch, run output and cache directories go on, instead of the first
-	// its executor serves; the execution is planned onto that store's node.
-	// Absent from the JSON when empty.
-	Store string `toml:"store" json:"store,omitempty"`
+	Env                  map[string]string  `toml:"env" json:"env,omitempty"`
+	ScratchTmpdir        bool               `toml:"scratch_tmpdir" json:"scratch_tmpdir,omitempty"`
+	NotBefore            instant.Instant    `toml:"not_before" json:"not_before,omitempty"`
+	StartBy              instant.Instant    `toml:"start_by" json:"start_by,omitempty"`
+	FinishBy             instant.Instant    `toml:"finish_by" json:"finish_by,omitempty"`
+	Inputs               []datainput.Input  `toml:"inputs" json:"inputs,omitempty"`
+	Confine              bool               `toml:"confine" json:"confine,omitempty"`
+	Store                string             `toml:"store" json:"store,omitempty"`
 }
 
 type ExecutorSelector struct {
@@ -81,9 +57,7 @@ type ExclusiveRequest struct {
 }
 
 type CapacityRequest struct {
-	CPUMillis int64 `toml:"cpu_millis" json:"cpu_millis"`
-	// CPUMillisMin is the least of CPUMillis the execution keeps: finite
-	// executions may be admitted on the rest, slowing it down.
+	CPUMillis    int64         `toml:"cpu_millis" json:"cpu_millis"`
 	CPUMillisMin int64         `toml:"cpu_millis_min" json:"cpu_millis_min,omitempty"`
 	RAMBytes     int64         `toml:"ram_bytes" json:"ram_bytes"`
 	Strength     string        `toml:"strength" json:"strength"`
@@ -100,8 +74,7 @@ type Validated struct {
 	Manifest   Manifest
 	Normalized []byte
 	Digest     string
-	// Warnings: what the manifest says that Kairo no longer reads.
-	Warnings []string
+	Warnings   []string
 }
 
 func Parse(source []byte) (Validated, error) {

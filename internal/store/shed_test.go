@@ -12,13 +12,6 @@ import (
 	"kairo/internal/store/data"
 )
 
-// A durable store below its reserve sheds copies of objects that have good
-// copies on two other hosts, the biggest first, until the shortfall is
-// covered; what it shed counts until the next report (no round sheds the
-// same shortfall again); a copy that would leave fewer is kept, and its
-// claim refused: copies on two stores of one node are one node's, copies on
-// two nodes of one declared host are that host's, and a record of a copy at
-// a root its store no longer declares is none.
 func TestADurableStoreBelowItsReserveShedsCopiesKeptElsewhere(t *testing.T) {
 	reserve, packBytes := 2*data.ShedMinShort+1000, 2*data.ShedMinShort+200
 	store := openCoordinationStore(t)
@@ -36,8 +29,6 @@ func TestADurableStoreBelowItsReserveShedsCopiesKeptElsewhere(t *testing.T) {
 		machine.Store{ID: "d-scratch", Class: machine.StoreVolatile, Node: "node", Executor: "durable-exec", Root: "D:/kairo", Filesystem: "D:"},
 		machine.Store{ID: "g-durable", Class: machine.StoreDurable, Node: "node", Executor: "durable-exec", Root: "G:/kairo", Filesystem: "D:"},
 	)
-	// e and f on machines of their own (as declared: the shed reads the
-	// declarations), g beside e on e's
 	for id, node := range map[string]string{"e-durable": "node-e", "f-durable": "node-f", "g-durable": "node-e"} {
 		if _, err := store.testExec(`UPDATE machine_stores SET node_id=$2,declaration_json=jsonb_set(declaration_json::jsonb,'{node}',to_jsonb($2::text))::text WHERE id=$1`, id, node); err != nil {
 			t.Fatal(err)
@@ -52,9 +43,6 @@ func TestADurableStoreBelowItsReserveShedsCopiesKeptElsewhere(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// obj_1 and obj_2 everywhere (obj_2 the newer on c), obj_3 on c and e
-	// only, obj_6 (the biggest) on c, e and g: one other node; obj_7 on c,
-	// e and f, the copy on f at a root f no longer declares
 	for _, id := range []string{"obj_1", "obj_2", "obj_3", "obj_6", "obj_7"} {
 		insertPacked(t, store, id, "executor", "d-scratch", "D:/kairo", sha)
 		verified(id, "c-durable", "C:/_kairo-durable")
@@ -98,8 +86,6 @@ func TestADurableStoreBelowItsReserveShedsCopiesKeptElsewhere(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Dropping an obsolete order credits its bytes. Shedding still uses the
-	// observation read before it, even if a report changes the room mid-pass.
 	insertPacked(t, store, "obj_old", "executor", "d-scratch", "D:/kairo", sha)
 	for _, query := range []string{
 		`INSERT INTO object_copies(object_id,store_id,executor_id,root,month,state,created_at,updated_at)
@@ -119,7 +105,6 @@ func TestADurableStoreBelowItsReserveShedsCopiesKeptElsewhere(t *testing.T) {
 	if _, err := store.testExec(`DELETE FROM data_objects WHERE id='obj_old'`); err != nil {
 		t.Fatal(err)
 	}
-	// The shortfall exceeds the threshold. Obj_1 is the biggest that may go.
 	observe(reserve - data.ShedMinShort - 50)
 	shed := shedOrders()
 	if len(shed) != 1 || shed[0].ObjectID != "obj_1" || shed[0].StoreID != "c-durable" || shed[0].Month != "202611" || shed[0].Root != "C:/_kairo-durable" {
@@ -128,7 +113,6 @@ func TestADurableStoreBelowItsReserveShedsCopiesKeptElsewhere(t *testing.T) {
 	if err := store.ClaimShed(ctx, "executor", "obj_1", "c-durable"); !errors.Is(err, data.ErrShedRefused) {
 		t.Fatalf("claimed by an executor not serving the store: %v", err)
 	}
-	// Readers that start after the order must still prevent the claim.
 	for _, source := range []any{"c-durable", nil} {
 		if _, err := store.testExec(`INSERT INTO object_copies(object_id,store_id,executor_id,root,month,state,source_store_id,created_at,updated_at)
 			VALUES('obj_1','g-durable','durable-exec','G:/kairo','202611','copying',$1,$2,$2)`, source, now()); err != nil {
@@ -174,13 +158,9 @@ func TestADurableStoreBelowItsReserveShedsCopiesKeptElsewhere(t *testing.T) {
 		verified(id, "e-durable", "E:/kairo")
 		verified(id, "f-durable", "F:/kairo")
 	}
-	// No new report: what was shed counts. Nothing more goes, and there
-	// are 150 bytes above the margin, enough for one 100-byte replica.
 	if shed = shedOrders(); len(shed) != 0 {
 		t.Fatalf("shed again on the same report: %+v", shed)
 	}
-	// obj_3 has one other copy, obj_6 two on one other node, obj_7 one
-	// where f declares its root: never shed
 	for _, id := range []string{"obj_3", "obj_6", "obj_7"} {
 		if err := store.ClaimShed(ctx, "durable-exec", id, "c-durable"); !errors.Is(err, data.ErrShedRefused) {
 			t.Fatalf("a copy of %s leaving one other node was claimed: %v", id, err)
@@ -200,15 +180,12 @@ func TestADurableStoreBelowItsReserveShedsCopiesKeptElsewhere(t *testing.T) {
 		}
 	}
 	checkReplicas("obj_4")
-	// Even with room for all three, the store does not take back obj_1 yet.
 	observe(reserve + data.ShedMinShort + packBytes + 200)
 	checkReplicas("obj_4,obj_5")
 	if _, err := store.testExec(`UPDATE coordination_events SET created_at='2000-01-01T00:00:00Z' WHERE event_type='copy_shed' AND aggregate_id='obj_1'`); err != nil {
 		t.Fatal(err)
 	}
 	checkReplicas("obj_1,obj_4,obj_5")
-	// obj_2 has copies on e and f: on two hosts while node-e and node-f are
-	// undeclared (each its own), on one once a host holds both
 	observe(reserve - data.ShedMinShort - 50)
 	if shed = shedOrders(); len(shed) != 1 || shed[0].ObjectID != "obj_2" {
 		t.Fatalf("shed with copies on two hosts: %+v", shed)

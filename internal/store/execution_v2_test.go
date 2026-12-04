@@ -11,9 +11,6 @@ import (
 	"kairo/internal/pgtest"
 )
 
-// openCoordinationStore opens a store on a fresh database of the test
-// server (pgtest), dropped when the test ends. The test runs in parallel
-// with the others (each has its own database).
 func openCoordinationStore(t testing.TB) *Store {
 	t.Helper()
 	if test, ok := t.(*testing.T); ok {
@@ -24,12 +21,8 @@ func openCoordinationStore(t testing.TB) *Store {
 	return openSerialStore(t)
 }
 
-// parallelTests are the tests openCoordinationStore made parallel (a test
-// may open several stores).
 var parallelTests sync.Map
 
-// openSerialStore is openCoordinationStore for a test that changes a package
-// setting and so must not run alongside the others.
 func openSerialStore(t testing.TB) *Store {
 	t.Helper()
 	store, err := Open(pgtest.DSN(t))
@@ -40,8 +33,6 @@ func openSerialStore(t testing.TB) *Store {
 	return store
 }
 
-// testExec runs a writing statement of a test (a fixture or a fault) in a
-// transaction of its own, under the decision lock like every write.
 func (s *Store) testExec(query string, args ...any) (sql.Result, error) {
 	return s.exec(context.Background(), query, args...)
 }

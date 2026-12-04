@@ -11,46 +11,24 @@ import (
 	"kairo/internal/store/dbtx"
 )
 
-// A durable store keeps for good, and may lose bits without saying (exFAT
-// has no journal): every verified copy is read back in full now and then by
-// an executor serving its store, around the cache, and checked against the
-// pack's size and sha256. A copy that no longer matches is marked damaged
-// (check_problem, event copy_damaged) and listed by kairo store status;
-// nothing is deleted or copied over it. How often each copy is read, and how
-// much a store reads a day, is the daemon's data policy.
-
-// DataPolicy is the daemon's data settings.
 type DataPolicy struct {
-	// ScrubInterval is how often each verified copy is read back.
-	ScrubInterval time.Duration
-	// ScrubBytesPerDay bounds what one durable store reads back in a day
-	// (one copy bigger than it is read on its own once a day).
-	ScrubBytesPerDay int64
-	// ConfineFrom: every attempt launched from this time on is confined
-	// (Launch.Confine), whether its execution asked or not. Zero: only those
-	// that ask.
-	ConfineFrom time.Time
-	// RunSnapshotInterval: how often a running run's output directory is
-	// snapshotted, and after each checkpoint (runsnapshots.go); zero, never.
+	ScrubInterval       time.Duration
+	ScrubBytesPerDay    int64
+	ConfineFrom         time.Time
 	RunSnapshotInterval time.Duration
-	// Replicas: an object with a durable copy is copied to every other
-	// durable store too (replicas.go). Without, it has one durable copy.
-	Replicas bool
+	Replicas            bool
 }
 
-// ConfinesAll reports whether every launch at t is confined.
 func (s *Store) ConfinesAll(t time.Time) bool {
 	from := s.policy.ConfineFrom
 	return !from.IsZero() && !t.Before(from)
 }
 
-// Defaults of the data policy.
 const (
 	DefaultScrubInterval    = 7 * 24 * time.Hour
 	DefaultScrubBytesPerDay = 200 << 30
 )
 
-// SetDataPolicy replaces the data settings (a zero field keeps its default).
 func (s *Store) SetDataPolicy(p DataPolicy) {
 	if p.ScrubInterval <= 0 {
 		p.ScrubInterval = DefaultScrubInterval
@@ -61,7 +39,6 @@ func (s *Store) SetDataPolicy(p DataPolicy) {
 	s.policy = p
 }
 
-// dataPolicy is the data policy, a zero field taken as its default.
 func (s *Store) dataPolicy() DataPolicy {
 	p := s.policy
 	if p.ScrubInterval <= 0 {
@@ -73,7 +50,6 @@ func (s *Store) dataPolicy() DataPolicy {
 	return p
 }
 
-// ScrubOrder is a verified copy its executor is to read back now.
 type ScrubOrder struct {
 	ObjectID       string `json:"object_id"`
 	StoreID        string `json:"store_id"`
@@ -84,8 +60,6 @@ type ScrubOrder struct {
 	ManifestSHA256 string `json:"manifest_sha256"`
 }
 
-// ScrubResult is what reading a copy back found: its size and sha256 and its
-// list's sha256 as read, and Problem when it could not be read whole.
 type ScrubResult struct {
 	ObjectID       string `json:"object_id"`
 	StoreID        string `json:"store_id"`
@@ -96,10 +70,6 @@ type ScrubResult struct {
 	Problem        string `json:"problem,omitempty"`
 }
 
-// ScrubsToMake is what an executor is to read back now: the verified copies
-// on the durable stores it serves that were last read (or verified) before
-// ScrubInterval ago, oldest first, as much as each store has left of its
-// day's ScrubBytesPerDay.
 func (s *Store) ScrubsToMake(ctx context.Context, executorID string) ([]ScrubOrder, error) {
 	policy := s.dataPolicy()
 	tx, err := s.beginRead(ctx)
@@ -150,8 +120,6 @@ func (s *Store) ScrubsToMake(ctx context.Context, executorID string) ([]ScrubOrd
 	return out, nil
 }
 
-// RecordScrub records reading a verified copy back: checked now, damaged
-// when it could not be read whole or no longer matches its pack.
 func (s *Store) RecordScrub(ctx context.Context, r ScrubResult) error {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
@@ -210,7 +178,6 @@ func (s *Store) RecordScrub(ctx context.Context, r ScrubResult) error {
 	return tx.Commit()
 }
 
-// DamagedCopy is a verified copy that did not read back as its pack.
 type DamagedCopy struct {
 	ObjectID  string `json:"object_id"`
 	Path      string `json:"path"`

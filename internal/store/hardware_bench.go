@@ -1,24 +1,5 @@
 package store
 
-// Hardware benches: `kairo hardware bench HOST DEVICE` measures how a device
-// performs, and what energy it uses, at each setting of a grid, against
-// references at its defaults. A run is an ordinary Task of the Kairo-owned
-// project "kairo" (queue "hardware-bench", named after the run), preemptible
-// and checkpointable, holding the device exclusively: it waits for every
-// other finite execution (planner.go), it never displaces finite work, work
-// never runs beside it, and finite work that needs the device suspends it at
-// its next point. The task's continuation carries
-// on the same run (benchTaskExecutionTx): the kinds it finished stay, the one
-// it was measuring is measured again. It runs in a container, as all work
-// does (BenchImage; BenchGPUImage for a GPU, whose CUDA toolkit builds the
-// GPU workload there), on a node of the host with a container executor. Its
-// argv is the bench driver (`kairo hardware bench-run`, Kairo's binary in
-// the container), which asks for its settings and reports its measurements
-// through the worker API with its attempt token; it can reach only its own
-// run (BenchOfAttempt) and set only its own lease's bench setting, which
-// goes with the lease. What a run measures are facts about
-// this device, compared only with its own references and earlier runs.
-
 import (
 	"context"
 	"crypto/subtle"
@@ -38,25 +19,15 @@ import (
 	"kairo/internal/store/data"
 )
 
-// Bench tasks run in this project and queue (the planner tells a bench by
-// them), in these images.
 const (
-	BenchProject = "kairo"
-	BenchQueue   = "hardware-bench"
-	// BenchImage runs the CPU and storage benches: Kairo's static binary
-	// needs nothing of it (the control snapshot's image, cached already).
-	BenchImage = ControlImage
-	// BenchGPUImage runs a GPU bench: its CUDA toolkit (13.3, which the
-	// nodes' drivers support) builds kairo-bench-gpu from the source Kairo
-	// carries, once per node and source (cached in the project's cache).
+	BenchProject  = "kairo"
+	BenchQueue    = "hardware-bench"
+	BenchImage    = ControlImage
 	BenchGPUImage = "docker.io/nvidia/cuda:13.3.1-devel-ubuntu24.04@sha256:4ff859525f99de5782aa73607ce24219b07dddd48d12b97c1c301d7e1cfb0a87"
 )
 
-// ErrBenchConflict: the device already has a live bench, the network to bench
-// is in use, or the run is not in a state to take the request.
 var ErrBenchConflict = errors.New("hardware bench conflict")
 
-// Bench device classes.
 const (
 	BenchGPU     = "gpu"
 	BenchCPU     = "cpu"
@@ -64,26 +35,17 @@ const (
 	BenchNetwork = "network"
 )
 
-// Device ids of the classes that are not host devices: a filesystem of one
-// of the host's nodes, and the network path to another node.
 const (
 	BenchDiskPrefix = "disk:"
 	BenchNetPrefix  = "net:"
 )
 
-// Sweeps: what a bench varies for a kind.
 const (
-	// SweepClocks: the GPU's graphics clock cap, and its memory clock at two
-	// of those caps.
-	SweepClocks = "clocks"
-	// SweepClocksPower: SweepClocks and the power limit.
+	SweepClocks      = "clocks"
 	SweepClocksPower = "clocks+power"
-	// SweepFrequency: the CPU's maximum frequency (or performance) cap.
-	SweepFrequency = "frequency"
+	SweepFrequency   = "frequency"
 )
 
-// BenchKind is one workload a bench of a class measures. A kind without a
-// Sweep is measured at the device's defaults only.
 type BenchKind struct {
 	Name  string `json:"name"`
 	Class string `json:"class"`
@@ -114,7 +76,6 @@ var benchKinds = []BenchKind{
 	{"net-bandwidth-recv", BenchNetwork, ""},
 }
 
-// BenchKinds are the kinds of a class (every class when class is empty).
 func BenchKinds(class string) []BenchKind {
 	var out []BenchKind
 	for _, k := range benchKinds {
@@ -125,7 +86,6 @@ func BenchKinds(class string) []BenchKind {
 	return out
 }
 
-// FindBenchKind is the kind named name.
 func FindBenchKind(name string) (BenchKind, bool) {
 	for _, k := range benchKinds {
 		if k.Name == name {
@@ -135,8 +95,6 @@ func FindBenchKind(name string) (BenchKind, bool) {
 	return BenchKind{}, false
 }
 
-// selectBenchKinds resolves --kinds: each name is a kind of the class or a
-// group of them by prefix ("pcie", "gemv"); none is every kind of the class.
 func selectBenchKinds(class string, names []string) ([]string, error) {
 	all := BenchKinds(class)
 	if len(names) == 0 {
@@ -172,47 +130,31 @@ func selectBenchKinds(class string, names []string) ([]string, error) {
 	return out, nil
 }
 
-// NodeBench are the bench programs a bench on a node runs, in its
-// container: Kairo's binary (the driver, and the CPU, storage and network
-// workloads), and kairo-bench-gpu when known beforehand ("": the driver
-// builds it in the GPU image).
 type NodeBench struct {
 	Kairo string `json:"kairo,omitempty"`
 	GPU   string `json:"gpu,omitempty"`
 }
 
-// BenchRequest asks for a bench of a host's device.
 type BenchRequest struct {
-	HostID   string `json:"-"`
-	DeviceID string `json:"-"`
-	// Kinds limits the kinds measured (default every kind of the class).
-	Kinds []string `json:"kinds,omitempty"`
-	// Node is the host's node to run on (default: the first that can).
-	Node   string `json:"node,omitempty"`
-	DryRun bool   `json:"dry_run,omitempty"`
-	Actor  string `json:"actor,omitempty"`
+	HostID   string   `json:"-"`
+	DeviceID string   `json:"-"`
+	Kinds    []string `json:"kinds,omitempty"`
+	Node     string   `json:"node,omitempty"`
+	DryRun   bool     `json:"dry_run,omitempty"`
+	Actor    string   `json:"actor,omitempty"`
 }
 
-// BenchVersion is what ran a kind: the program, its workload version and its
-// build.
 type BenchVersion struct {
 	Program string `json:"program"`
 	Version int    `json:"version"`
 	Build   string `json:"build,omitempty"`
 }
 
-// Fingerprint is how busy a workload keeps a GPU: its mean utilization
-// (NVML's utilization.gpu and utilization.memory, in percent).
 type Fingerprint struct {
 	UtilGPUPct float64 `json:"util_gpu_pct"`
 	UtilMemPct float64 `json:"util_mem_pct"`
 }
 
-// BenchReference is a kind's measurements at the defaults: the start, middle
-// and end references of a sweep (one for a kind measured once), their mean
-// and their spread ((max-min)/mean). Valid false: the references disagree
-// (spread over 1%) or one of them was invalid, so the kind's curve is not
-// trusted.
 type BenchReference struct {
 	Unit          string       `json:"unit"`
 	WorkPerSecond []float64    `json:"work_per_second"`
@@ -225,12 +167,6 @@ type BenchReference struct {
 	Reason        string       `json:"reason,omitempty"`
 }
 
-// BenchMetrics are what one measurement window showed. Work is in Unit, the
-// kind's primary unit; RelPerf is WorkPerSecond over the kind's reference
-// mean; the energy comes from the GPU's energy counter (EnergySource "nvml")
-// or the host's CPU package samples ("cpu_package"). Clocks, temperature and
-// utilization are means over the window, EventReasons the OR of every
-// sample's clock event reasons.
 type BenchMetrics struct {
 	Unit            string   `json:"unit"`
 	Begin           string   `json:"begin"`
@@ -254,9 +190,6 @@ type BenchMetrics struct {
 	LatencyP99NS    *int64   `json:"latency_p99_ns,omitempty"`
 }
 
-// BenchPoint is one measurement of a run: a kind at a setting (the zero
-// setting: the defaults). Flags say why a point is invalid ("not applied",
-// "thermal", "other process", ...) or note what was seen.
 type BenchPoint struct {
 	Seq        int            `json:"seq"`
 	Kind       string         `json:"kind"`
@@ -268,18 +201,12 @@ type BenchPoint struct {
 	MeasuredAt string         `json:"measured_at"`
 }
 
-// Point phases.
 const (
 	PhaseReference = "reference"
 	PhaseSweep     = "sweep"
 	PhaseMeasure   = "measure"
 )
 
-// Bench run states: waiting (for its first execution to start, or, once
-// suspended, for its continuation), running, then finished (every kind
-// valid), partial (some kinds valid: their curves are used, Reason gives the
-// others'), invalid (no kind valid) or failed (the task ended without the
-// driver finishing the run).
 const (
 	BenchWaiting  = "waiting"
 	BenchRunning  = "running"
@@ -289,25 +216,21 @@ const (
 	BenchFailed   = "failed"
 )
 
-// BenchRun is one bench of a device. ExecutionID is its latest execution;
-// References are each kind's, recorded as the kind is done.
 type BenchRun struct {
-	ID          string   `json:"id"`
-	HostID      string   `json:"host_id"`
-	DeviceID    string   `json:"device_id"`
-	Class       string   `json:"class"`
-	Kinds       []string `json:"kinds"`
-	NodeID      string   `json:"node_id"`
-	PeerNodeID  *string  `json:"peer_node_id,omitempty"`
-	Target      string   `json:"target,omitempty"`
-	ExecutionID string   `json:"execution_id"`
-	State       string   `json:"state"`
-	RequestedBy string   `json:"requested_by"`
-	CreatedAt   string   `json:"created_at"`
-	StartedAt   *string  `json:"started_at,omitempty"`
-	EndedAt     *string  `json:"ended_at,omitempty"`
-	// DriverBuild is the bench driver's build; Versions what ran each kind;
-	// DriverVersion the GPU driver's.
+	ID               string                    `json:"id"`
+	HostID           string                    `json:"host_id"`
+	DeviceID         string                    `json:"device_id"`
+	Class            string                    `json:"class"`
+	Kinds            []string                  `json:"kinds"`
+	NodeID           string                    `json:"node_id"`
+	PeerNodeID       *string                   `json:"peer_node_id,omitempty"`
+	Target           string                    `json:"target,omitempty"`
+	ExecutionID      string                    `json:"execution_id"`
+	State            string                    `json:"state"`
+	RequestedBy      string                    `json:"requested_by"`
+	CreatedAt        string                    `json:"created_at"`
+	StartedAt        *string                   `json:"started_at,omitempty"`
+	EndedAt          *string                   `json:"ended_at,omitempty"`
 	DriverBuild      *string                   `json:"driver_build,omitempty"`
 	Versions         map[string]BenchVersion   `json:"versions,omitempty"`
 	DriverVersion    *string                   `json:"driver_version,omitempty"`
@@ -319,17 +242,12 @@ type BenchRun struct {
 	Points           []BenchPoint              `json:"points,omitempty"`
 }
 
-// Live reports whether the run has not ended.
 func (r BenchRun) Live() bool { return r.State == BenchWaiting || r.State == BenchRunning }
 
-// Ended reports whether the run ended with results (finished, partial or
-// invalid), not failed or live.
 func (r BenchRun) Ended() bool {
 	return r.State == BenchFinished || r.State == BenchPartial || r.State == BenchInvalid
 }
 
-// BenchPlan is a created (or, for a dry run, planned) bench: the run and the
-// execution of its task that carries it out first.
 type BenchPlan struct {
 	Run       BenchRun      `json:"run"`
 	Execution ExecutionSpec `json:"execution"`
@@ -371,16 +289,6 @@ func scanBenchRun(row interface{ Scan(...any) error }) (BenchRun, error) {
 	return r, nil
 }
 
-// CreateBenchRun creates a bench of a host's device and submits its
-// execution (with DryRun, only plans it). A GPU or CPU bench sweeps settings,
-// so the device must be controllable (control = true on a host with a
-// controller that has reported what it supports) and have no manual setting;
-// a storage or network bench measures the defaults and needs no controller.
-// One live run per device.
-//
-// The run's task (project kairo, queue hardware-bench, named after the run)
-// is declared as `project apply` declares one, and its first execution
-// submitted at once, in the transaction that creates the run.
 func (s *Store) CreateBenchRun(ctx context.Context, req BenchRequest) (BenchPlan, error) {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
@@ -407,7 +315,6 @@ func (s *Store) CreateBenchRun(ctx context.Context, req BenchRequest) (BenchPlan
 		return BenchPlan{}, err
 	}
 	task := orchestrationTaskRow{taskScopeID: scopes.Task.ID, name: run.ID, queue: BenchQueue, policyID: "RunToCompletion", policyVersion: 1, template: string(template), project: BenchProject}
-	// The decision the task's reconciliation would plan for it.
 	decision, err := planTaskExecutionDecision(ctx, tx, task, 0, "initial", map[string]any{"dependencies_succeeded": true}, nil)
 	if err != nil {
 		return BenchPlan{}, err
@@ -439,9 +346,6 @@ func (s *Store) CreateBenchRun(ctx context.Context, req BenchRequest) (BenchPlan
 	return plan, tx.Commit()
 }
 
-// createNetBenchTx records a network bench run: no task, no execution; the
-// measuring node's agent finds it (NetBenches) with the token the other
-// node's agent checks (AuthorizeBenchNet).
 func (s *Store) createNetBenchTx(ctx context.Context, tx *sql.Tx, plan BenchPlan) (BenchPlan, error) {
 	run := &plan.Run
 	token, _, err := newSecret("kairo_bench_")
@@ -464,16 +368,12 @@ func (s *Store) createNetBenchTx(ctx context.Context, tx *sql.Tx, plan BenchPlan
 	return plan, tx.Commit()
 }
 
-// NetBench is a network bench a node's agent measures: its run, the
-// transfer endpoint it measures (the other node's pack_addr) and the token
-// that endpoint takes.
 type NetBench struct {
 	RunID string `json:"run_id"`
 	Addr  string `json:"addr"`
 	Token string `json:"token"`
 }
 
-// NetBenches are the live network benches nodeID's agent measures.
 func (s *Store) NetBenches(ctx context.Context, nodeID string) ([]NetBench, error) {
 	type pending struct{ run, server, token string }
 	var runs []pending
@@ -501,8 +401,6 @@ func (s *Store) NetBenches(ctx context.Context, nodeID string) ([]NetBench, erro
 	return out, nil
 }
 
-// NetBenchStatus is the status of a network bench for the agent of the node
-// that measures it: its run, where the next point goes, and the endpoint.
 func (s *Store) NetBenchStatus(ctx context.Context, nodeID, runID string) (BenchStatus, error) {
 	run, rank, err := s.benchRunOf(ctx, benchActor{nodeID: nodeID, runID: runID})
 	if err != nil {
@@ -516,9 +414,6 @@ func (s *Store) NetBenchStatus(ctx context.Context, nodeID, runID string) (Bench
 	return status, err
 }
 
-// NetBenchStart, NetBenchPoints, NetBenchKind and NetBenchFinish are the
-// measuring agent's StartBenchRun, AddBenchPoints, RecordBenchKind and
-// FinishBenchRun.
 func (s *Store) NetBenchStart(ctx context.Context, nodeID, runID string, start BenchStart) error {
 	return s.startBenchRun(ctx, benchActor{nodeID: nodeID, runID: runID}, start)
 }
@@ -535,8 +430,6 @@ func (s *Store) NetBenchFinish(ctx context.Context, nodeID, runID string, finish
 	return s.finishBenchRun(ctx, benchActor{nodeID: nodeID, runID: runID}, "", finish)
 }
 
-// AuthorizeBenchNet tells the agent of serverNodeID whether token is that of
-// a live network bench measuring it (runID): ErrNotFound if not.
 func (s *Store) AuthorizeBenchNet(ctx context.Context, serverNodeID, runID, token string) error {
 	var want sql.NullString
 	err := s.db.QueryRowContext(ctx, `SELECT net_token FROM bench_runs WHERE id=$1 AND class=$2 AND node_id=$3 AND state IN('waiting','running')`, runID, BenchNetwork, serverNodeID).Scan(&want)
@@ -546,23 +439,13 @@ func (s *Store) AuthorizeBenchNet(ctx context.Context, serverNodeID, runID, toke
 	return err
 }
 
-// netBenchDeadline: a network bench not finished this long after it was
-// asked for is failed (its measuring agent is gone, or never came).
 const netBenchDeadline = 2 * time.Hour
 
-// linkBenchExecutionsTx records an execution of a run.
 func linkBenchExecutionsTx(ctx context.Context, tx *sql.Tx, runID, executionID string) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO bench_run_executions(execution_id,run_id,rank) VALUES($1,$2,0) ON CONFLICT DO NOTHING`, executionID, runID)
 	return err
 }
 
-// benchTaskExecutionTx: an execution was submitted for task taskScopeID (its
-// continuation, or a restart); when that is a bench run's task, the run
-// carries on in it. A live run waits for it: the kinds it has a reference of
-// are done, and the points of the others (the kind its previous attempt was
-// measuring when it was suspended) are dropped, since that kind is measured
-// again from the start (event hardware_bench_continued). An ended run is not
-// carried on: its driver finds it ended.
 func benchTaskExecutionTx(ctx context.Context, tx *sql.Tx, taskScopeID, executionID, reason string) error {
 	run, err := scanBenchRun(tx.QueryRowContext(ctx, `SELECT `+benchRunColumns+` FROM bench_runs WHERE task_scope_id=$1`, taskScopeID))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -589,7 +472,6 @@ func benchTaskExecutionTx(ctx context.Context, tx *sql.Tx, taskScopeID, executio
 		"host_id": run.HostID, "device_id": run.DeviceID, "execution_id": executionID, "previous_execution_id": run.ExecutionID, "reason": reason, "kinds_done": done})
 }
 
-// doneKinds are the run's kinds it has a reference of, in its order.
 func (r BenchRun) doneKinds() []string {
 	done := []string{}
 	for _, kind := range r.Kinds {
@@ -600,7 +482,6 @@ func (r BenchRun) doneKinds() []string {
 	return done
 }
 
-// benchClass is the class a device id names on a host.
 func benchClass(deviceID string) string {
 	switch {
 	case deviceID == machine.CPU:
@@ -613,8 +494,6 @@ func benchClass(deviceID string) string {
 	return BenchGPU
 }
 
-// planBenchTx is the run a request asks for, its task's declaration, and the
-// execution that declaration submits first.
 func planBenchTx(ctx context.Context, tx *sql.Tx, req BenchRequest) (BenchPlan, orchestration.Validated, error) {
 	run, template, err := planBenchRunTx(ctx, tx, req)
 	if err != nil {
@@ -643,12 +522,10 @@ func planBenchTx(ctx context.Context, tx *sql.Tx, req BenchRequest) (BenchPlan, 
 	if err != nil {
 		return BenchPlan{}, orchestration.Validated{}, err
 	}
-	// the image it runs in, as its task's execution is given it when planned
 	execution.Image = pinned.Pinned()
 	return BenchPlan{Run: run, Execution: execution, DryRun: req.DryRun}, declaration, nil
 }
 
-// planBenchRunTx is the run a request asks for and its task's execution.
 func planBenchRunTx(ctx context.Context, tx *sql.Tx, req BenchRequest) (BenchRun, orchestration.Execution, error) {
 	spec, err := declaredSpec(ctx, tx)
 	if err != nil {
@@ -679,10 +556,7 @@ func planBenchRunTx(ctx context.Context, tx *sql.Tx, req BenchRequest) (BenchRun
 		return BenchRun{}, orchestration.Execution{}, fmt.Errorf("%w: device %s of host %s has a bench waiting or running (kairo hardware profile %s)", ErrBenchConflict, req.DeviceID, req.HostID, req.HostID)
 	}
 	run := BenchRun{ID: id.New("bnc"), HostID: req.HostID, DeviceID: req.DeviceID, Class: class, Kinds: kinds, RequestedBy: req.Actor}
-	// Suspended for any other work (at its next point), it resumes from the
-	// kind it was measuring.
 	execution := orchestration.Execution{SchemaVersion: 2, Checkpointable: true, Preemptible: true}
-	// candidates: the host's nodes that can run the bench, in declared order.
 	candidates := func(need func(nodeID string, bench NodeBench) (bool, error)) ([]string, map[string]NodeBench, error) {
 		var nodes []string
 		configs := map[string]NodeBench{}
@@ -771,7 +645,6 @@ func planBenchRunTx(ctx context.Context, tx *sql.Tx, req BenchRequest) (BenchRun
 			return BenchRun{}, orchestration.Execution{}, fmt.Errorf("no node of host %s runs containers and reports its CPU", req.HostID)
 		}
 		run.NodeID = nodes[0]
-		// The whole node's CPU, none of it lent: nothing else runs beside it.
 		execution.Capacity = orchestration.CapacityRequest{CPUMillis: cpuMillis, CPUMillisMin: cpuMillis, RAMBytes: 4 << 30}
 	case BenchStorage:
 		filesystem := strings.TrimPrefix(req.DeviceID, BenchDiskPrefix)
@@ -787,11 +660,8 @@ func planBenchRunTx(ctx context.Context, tx *sql.Tx, req BenchRequest) (BenchRun
 			return BenchRun{}, orchestration.Execution{}, fmt.Errorf("no node of host %s runs containers and reports the filesystem %s (a filesystem provider's path)", req.HostID, filesystem)
 		}
 		run.NodeID, run.Target = nodes[0], filesystem
-		// The test files (disk-sustained's is 8 GiB) on the filesystem tested.
 		execution.Capacity = orchestration.CapacityRequest{CPUMillis: 1000, RAMBytes: 512 << 20, Disks: []orchestration.DiskRequest{{Filesystem: filesystem, ReserveBytes: 9 << 30}}}
 	case BenchNetwork:
-		// between two nodes' agents, with no task: the peer's agent measures
-		// the transfer endpoint (pack_addr) of a node of the host
 		peer := strings.TrimPrefix(req.DeviceID, BenchNetPrefix)
 		var agent bool
 		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM executors WHERE node_id=$1 AND enabled)`, peer).Scan(&agent); err != nil {
@@ -814,8 +684,6 @@ func planBenchRunTx(ctx context.Context, tx *sql.Tx, req BenchRequest) (BenchRun
 			return BenchRun{}, orchestration.Execution{}, fmt.Errorf("no node of host %s other than %s serves transfers (an executor's pack_addr)", req.HostID, peer)
 		}
 		run.NodeID, run.PeerNodeID, run.Target = nodes[0], &peer, peer
-		// one at a time on a node: two would share its link, and each
-		// measure a part of it
 		var busy string
 		err = tx.QueryRowContext(ctx, `SELECT id FROM bench_runs WHERE class=$1 AND state IN('waiting','running') AND (node_id IN($2,$3) OR peer_node_id IN($2,$3)) LIMIT 1`, BenchNetwork, run.NodeID, peer).Scan(&busy)
 		if err == nil {
@@ -832,9 +700,6 @@ func planBenchRunTx(ctx context.Context, tx *sql.Tx, req BenchRequest) (BenchRun
 	return run, execution, nil
 }
 
-// nodeBenchTx is what a bench on the node runs (zero: the node runs no
-// benches): a node with an enabled container executor runs them in
-// containers, with Kairo's binary at containerKairo.
 func nodeBenchTx(ctx context.Context, q queryer, nodeID string) (NodeBench, error) {
 	var known, containers bool
 	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM nodes WHERE id=$1), EXISTS(SELECT 1 FROM executors WHERE node_id=$1 AND enabled
@@ -850,8 +715,6 @@ func nodeBenchTx(ctx context.Context, q queryer, nodeID string) (NodeBench, erro
 	return NodeBench{Kairo: containerKairo}, nil
 }
 
-// launchBenchDiskTx is the filesystem a storage bench's execution measures
-// ("" for any other execution).
 func launchBenchDiskTx(ctx context.Context, q queryer, executionID string) (string, error) {
 	var target sql.NullString
 	err := q.QueryRowContext(ctx, `SELECT r.target FROM bench_run_executions x JOIN bench_runs r ON r.id=x.run_id WHERE x.execution_id=$1 AND r.class=$2`, executionID, BenchStorage).Scan(&target)
@@ -861,7 +724,6 @@ func launchBenchDiskTx(ctx context.Context, q queryer, executionID string) (stri
 	return target.String, err
 }
 
-// nodeCPUMillisTx is the CPU a node's host provider last reported (0: none).
 func nodeCPUMillisTx(ctx context.Context, q queryer, nodeID string) (int64, error) {
 	var total sql.NullInt64
 	err := q.QueryRowContext(ctx, `SELECT o.total_bytes FROM resource_instances r JOIN resource_observations o ON o.id=(SELECT id FROM resource_observations WHERE resource_id=r.id ORDER BY id DESC LIMIT 1)
@@ -872,8 +734,6 @@ func nodeCPUMillisTx(ctx context.Context, q queryer, nodeID string) (int64, erro
 	return total.Int64, err
 }
 
-// ListBenchRuns is every bench of host (of deviceID when given), oldest
-// first, with their points when points is set.
 func (s *Store) ListBenchRuns(ctx context.Context, hostID, deviceID string, points bool) ([]BenchRun, error) {
 	query := `SELECT ` + benchRunColumns + ` FROM bench_runs WHERE host_id=$1`
 	args := []any{hostID}
@@ -902,7 +762,6 @@ func (s *Store) ListBenchRuns(ctx context.Context, hostID, deviceID string, poin
 	return runs, nil
 }
 
-// GetBenchRun is one run with its points.
 func (s *Store) GetBenchRun(ctx context.Context, runID string) (BenchRun, error) {
 	run, err := scanBenchRun(s.db.QueryRowContext(ctx, `SELECT `+benchRunColumns+` FROM bench_runs WHERE id=$1`, runID))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -937,8 +796,6 @@ func benchPoints(ctx context.Context, q queryer, runID string) ([]BenchPoint, er
 	return out, err
 }
 
-// BenchOfAttempt is the bench run an attempt carries out, and its rank (0
-// but for a network gang's client). ErrNotFound: the attempt is no bench's.
 func (s *Store) BenchOfAttempt(ctx context.Context, attemptID string) (BenchRun, int, error) {
 	var runID string
 	var rank int
@@ -953,16 +810,11 @@ func (s *Store) BenchOfAttempt(ctx context.Context, attemptID string) (BenchRun,
 	return run, rank, err
 }
 
-// BenchStatus is what a bench driver needs to know of its device at a moment:
-// its run, the device's setting in effect and what its controller applied,
-// and whether anything else is using the device.
 type BenchStatus struct {
-	Run     BenchRun `json:"run"`
-	Rank    int      `json:"rank"`
-	LeaseID string   `json:"lease_id"`
-	// Programs are the bench programs of the node this rank runs on.
-	Programs NodeBench `json:"programs"`
-	// Capabilities: what the device's controller can set (GPU and CPU).
+	Run               BenchRun            `json:"run"`
+	Rank              int                 `json:"rank"`
+	LeaseID           string              `json:"lease_id"`
+	Programs          NodeBench           `json:"programs"`
 	Capabilities      *DeviceCapabilities `json:"capabilities,omitempty"`
 	MaxSlowdown       float64             `json:"max_slowdown"`
 	Generation        int64               `json:"generation"`
@@ -970,27 +822,16 @@ type BenchStatus struct {
 	Applied           *DeviceSettings     `json:"applied,omitempty"`
 	Effective         *DeviceSetting      `json:"effective,omitempty"`
 	LastError         *string             `json:"last_error,omitempty"`
-	// OtherWork is what else uses the device: a process Kairo did not start
-	// on the GPU, other leases on the host's nodes (CPU) or reserving the
-	// filesystem (storage).
-	OtherWork []string `json:"other_work"`
-	// TemperatureC is the GPU's latest observed temperature.
-	TemperatureC *float64 `json:"temperature_c,omitempty"`
-	// Peer is, of a network bench, the transfer endpoint (pack_addr) it
-	// measures.
-	Peer string `json:"peer,omitempty"`
-	// NextSeq is the seq the run's next point takes: past the points an
-	// earlier attempt of a resumed run left.
-	NextSeq int `json:"next_seq"`
+	OtherWork         []string            `json:"other_work"`
+	TemperatureC      *float64            `json:"temperature_c,omitempty"`
+	Peer              string              `json:"peer,omitempty"`
+	NextSeq           int                 `json:"next_seq"`
 }
 
-// Applies reports whether the device is known to hold what is in effect now:
-// the controller applied the current generation.
 func (b BenchStatus) Applies() bool {
 	return b.AppliedGeneration != nil && *b.AppliedGeneration == b.Generation && b.Applied != nil
 }
 
-// BenchStatusOf is the status of the run attemptID carries out under leaseID.
 func (s *Store) BenchStatusOf(ctx context.Context, attemptID, leaseID string) (BenchStatus, error) {
 	run, rank, err := s.BenchOfAttempt(ctx, attemptID)
 	if err != nil {
@@ -1074,9 +915,6 @@ func (s *Store) BenchStatusOf(ctx context.Context, attemptID, leaseID string) (B
 	return status, err
 }
 
-// SetBenchSetting makes settings the bench setting of the run attemptID
-// carries out, under its lease; the zero setting clears it (the device
-// returns to the policy's setting, else its defaults).
 func (s *Store) SetBenchSetting(ctx context.Context, attemptID, leaseID string, settings DeviceSettings) (DeviceSettingResult, error) {
 	run, rank, err := s.BenchOfAttempt(ctx, attemptID)
 	if err != nil {
@@ -1095,8 +933,6 @@ func (s *Store) SetBenchSetting(ctx context.Context, attemptID, leaseID string, 
 	return s.SetDeviceSetting(ctx, run.HostID, run.DeviceID, owner, settings, actor)
 }
 
-// BenchStart is what a driver records as it starts: its build, the device's
-// facts and its temperature at rest.
 type BenchStart struct {
 	DriverBuild      string                  `json:"driver_build"`
 	Versions         map[string]BenchVersion `json:"versions,omitempty"`
@@ -1105,34 +941,24 @@ type BenchStart struct {
 	IdleTemperatureC *float64                `json:"idle_temperature_c,omitempty"`
 }
 
-// StartBenchRun marks the run attemptID carries out running (startBenchRun).
 func (s *Store) StartBenchRun(ctx context.Context, attemptID string, start BenchStart) error {
 	return s.startBenchRun(ctx, benchActor{attemptID: attemptID}, start)
 }
 
-// RecordBenchKind records the reference of a kind the run attemptID carries
-// out is done with (recordBenchKind).
 func (s *Store) RecordBenchKind(ctx context.Context, attemptID, kind string, ref BenchReference) error {
 	return s.recordBenchKind(ctx, benchActor{attemptID: attemptID}, kind, ref)
 }
 
-// AddBenchPoints records measurements of the run attemptID carries out
-// (addBenchPoints).
 func (s *Store) AddBenchPoints(ctx context.Context, attemptID string, points []BenchPoint) error {
 	return s.addBenchPoints(ctx, benchActor{attemptID: attemptID}, points)
 }
 
-// FinishBenchRun ends the run attemptID carries out (finishBenchRun).
 func (s *Store) FinishBenchRun(ctx context.Context, attemptID, leaseID string, finish BenchFinish) error {
 	return s.finishBenchRun(ctx, benchActor{attemptID: attemptID}, leaseID, finish)
 }
 
-// benchActor is who carries out a run: a bench task's attempt (its driver),
-// or, for a network bench, the measuring node's agent (nodeID, runID).
 type benchActor struct{ attemptID, nodeID, runID string }
 
-// benchRunOf is the run the actor carries out, and its rank (the measuring
-// node's agent: 1).
 func (s *Store) benchRunOf(ctx context.Context, a benchActor) (BenchRun, int, error) {
 	if a.attemptID != "" {
 		return s.BenchOfAttempt(ctx, a.attemptID)
@@ -1144,9 +970,6 @@ func (s *Store) benchRunOf(ctx context.Context, a benchActor) (BenchRun, int, er
 	return run, 1, err
 }
 
-// benchStillTx: the run is still in one of states, read under the write
-// lock: a run that failed after its actor read it (its deadline passed,
-// ReconcileBenchRuns) stays failed, whatever a late write of its driver.
 func benchStillTx(ctx context.Context, tx *sql.Tx, id string, states ...string) error {
 	var state string
 	if err := tx.QueryRowContext(ctx, `SELECT state FROM bench_runs WHERE id=$1`, id).Scan(&state); err != nil {
@@ -1158,10 +981,6 @@ func benchStillTx(ctx context.Context, tx *sql.Tx, id string, states ...string) 
 	return nil
 }
 
-// startBenchRun marks the run the actor carries out running and records what
-// its driver found (event hardware_bench_started, or hardware_bench_resumed
-// for a run that ran before). Starting again (a driver that retried, or
-// starts another kind) adds the versions it now knows.
 func (s *Store) startBenchRun(ctx context.Context, a benchActor, start BenchStart) error {
 	run, _, err := s.benchRunOf(ctx, a)
 	if err != nil {
@@ -1209,8 +1028,6 @@ func (s *Store) startBenchRun(ctx context.Context, a benchActor, start BenchStar
 	return tx.Commit()
 }
 
-// recordBenchKind records the reference of a kind the run the actor carries
-// out is done with: a resumed run does not measure it again.
 func (s *Store) recordBenchKind(ctx context.Context, a benchActor, kind string, ref BenchReference) error {
 	run, _, err := s.benchRunOf(ctx, a)
 	if err != nil {
@@ -1245,7 +1062,6 @@ func (s *Store) recordBenchKind(ctx context.Context, a benchActor, kind string, 
 	return tx.Commit()
 }
 
-// benchReferencesTx are the references a run has recorded (none: empty).
 func benchReferencesTx(ctx context.Context, tx *sql.Tx, runID string) (map[string]BenchReference, error) {
 	var body sql.NullString
 	if err := tx.QueryRowContext(ctx, `SELECT references_json FROM bench_runs WHERE id=$1`, runID).Scan(&body); err != nil {
@@ -1263,8 +1079,6 @@ func benchReferencesTx(ctx context.Context, tx *sql.Tx, runID string) (map[strin
 	return references, nil
 }
 
-// addBenchPoints records measurements of the run the actor carries out; a
-// point sent again (same seq) replaces the earlier copy.
 func (s *Store) addBenchPoints(ctx context.Context, a benchActor, points []BenchPoint) error {
 	run, _, err := s.benchRunOf(ctx, a)
 	if err != nil {
@@ -1310,18 +1124,12 @@ func (s *Store) addBenchPoints(ctx context.Context, a benchActor, points []Bench
 	return tx.Commit()
 }
 
-// BenchFinish is a run's outcome: each kind's references (those recorded as
-// each kind was done are kept), and whether the run as a whole is valid
-// (Reason: why not, by kind).
 type BenchFinish struct {
 	References map[string]BenchReference `json:"references"`
 	Valid      bool                      `json:"valid"`
 	Reason     string                    `json:"reason,omitempty"`
 }
 
-// benchOutcome is the state a run ends in: finished when it is valid and so
-// is every kind, partial when some kinds are, else invalid; and why not
-// every kind is valid when the driver did not say.
 func benchOutcome(kinds []string, references map[string]BenchReference, finish BenchFinish) (string, bool, string) {
 	valid, reasons := 0, []string{}
 	for _, kind := range kinds {
@@ -1347,9 +1155,6 @@ func benchOutcome(kinds []string, references map[string]BenchReference, finish B
 	return BenchInvalid, false, reason
 }
 
-// finishBenchRun ends the run the actor carries out (events
-// hardware_bench_finished, and hardware_bench_invalid when no kind is valid)
-// and clears its bench setting.
 func (s *Store) finishBenchRun(ctx context.Context, a benchActor, leaseID string, finish BenchFinish) error {
 	run, _, err := s.benchRunOf(ctx, a)
 	if err != nil {
@@ -1412,15 +1217,9 @@ func (s *Store) finishBenchRun(ctx context.Context, a benchActor, leaseID string
 	return tx.Commit()
 }
 
-// ReconcileBenchRuns fails the runs whose task ended without the driver
-// finishing them (event hardware_bench_invalid): the driver crashed, was
-// force-stopped, or never started. A suspended run's task goes on (its
-// continuation carries on the run), so its run does too. A run from before
-// benches were tasks fails once its one execution ended.
 func (s *Store) ReconcileBenchRuns(ctx context.Context) error {
 	type ended struct{ id, host, device, cause string }
 	var runs []ended
-	// a network bench (no task) its measuring agent did not finish in time
 	cutoff := time.Now().UTC().Add(-netBenchDeadline).Format(time.RFC3339Nano)
 	if err := eachRow(ctx, s.db, `SELECT id,host_id,device_id FROM bench_runs WHERE class=$1 AND execution_id IS NULL AND state IN('waiting','running') AND (created_at)::timestamptz<($2)::timestamptz`,
 		[]any{BenchNetwork, cutoff}, func(rows *sql.Rows) error {
@@ -1471,8 +1270,6 @@ func (s *Store) ReconcileBenchRuns(ctx context.Context) error {
 	return nil
 }
 
-// RelSpread is (max-min)/mean of values (0 for fewer than two, +Inf when the
-// mean is not positive).
 func RelSpread(values []float64) float64 {
 	if len(values) < 2 {
 		return 0

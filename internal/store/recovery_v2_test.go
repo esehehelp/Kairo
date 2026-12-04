@@ -36,8 +36,6 @@ func TestExecutorRestartMakesOrphanReservationStale(t *testing.T) {
 		t.Fatalf("stale orphan permitted duplicate reservation: %+v %v", next, reserveErr)
 	}
 
-	// Fresh provider evidence can reconcile the stale coordination fact. The
-	// request never spawned a process, so it remains eligible at a new epoch.
 	refreshSchedulerGPU(t, store)
 	if err = store.ReconcileResource(ctx, "gpu-0"); err != nil {
 		t.Fatal(err)
@@ -48,11 +46,6 @@ func TestExecutorRestartMakesOrphanReservationStale(t *testing.T) {
 	}
 }
 
-// An attempt lost before its activation never started its command (its shim
-// waits for the go-ahead sent after the activation): its stale lease needs
-// no process-absence confirmation, and the daemon releases it by itself once
-// its resources are observed again (issue #19). An activated one still needs
-// the operator's confirmation.
 func TestALostAttemptThatNeverStartedIsReleasedWithoutAnOperator(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -112,7 +105,6 @@ func TestReconcileActivatedAttemptAfterNodeRegistration(t *testing.T) {
 			setupSchedulerInventory(t, store)
 			ctx := t.Context()
 			launch := startRunningExecution(t, store, tc.name)
-			// Use different offsets so comparing the timestamp text would fail.
 			started := time.Now().Add(-time.Hour).Truncate(time.Second).In(time.FixedZone("JST", 9*3600))
 			if _, err := store.testExec(`UPDATE attempts SET started_at=$1 WHERE id=$2`, started.Format(time.RFC3339Nano), launch.Attempt.ID); err != nil {
 				t.Fatal(err)
@@ -173,9 +165,6 @@ func assertReconcileReason(t *testing.T, store *Store, leaseID, want string) {
 	}
 }
 
-// A claim on the device that is not the lost attempt's (another program's
-// process, unattributed activity) does not hold its stale lease; a process
-// of the attempt still seen there does (issue #20).
 func TestReconcileIsHeldOnlyByTheLostAttemptsOwnClaims(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -223,10 +212,6 @@ func TestReconcileIsHeldOnlyByTheLostAttemptsOwnClaims(t *testing.T) {
 	}
 }
 
-// A restarted agent that still runs an attempt (its shim alive with the pid
-// and identity it was activated with) adopts it: the attempt, its lease and
-// execution stay as they were. A claim whose identity differs (the pid
-// reused) is not believed: that attempt is lost.
 func TestARestartedAgentAdoptsTheAttemptsItStillRuns(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -250,7 +235,6 @@ func TestARestartedAgentAdoptsTheAttemptsItStillRuns(t *testing.T) {
 	if events != 1 {
 		t.Fatalf("attempt_adopted events: %d", events)
 	}
-	// the exit it then records is taken as usual
 	if err = store.RecordTerminal(ctx, launch.Attempt.ID, launch.Lease.ID, launch.Lease.CoordinationEpoch, 0, ""); err != nil {
 		t.Fatalf("exit of the adopted attempt: %v", err)
 	}
@@ -270,8 +254,6 @@ func TestARestartedAgentAdoptsTheAttemptsItStillRuns(t *testing.T) {
 	}
 }
 
-// startRunningExecution submits an execution named name and runs it on
-// executor (pid 4321, identity win:4321:start:1).
 func startRunningExecution(t *testing.T, store *Store, name string) *Launch {
 	t.Helper()
 	ctx := context.Background()

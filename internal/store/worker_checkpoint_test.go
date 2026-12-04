@@ -11,13 +11,6 @@ import (
 	"kairo/internal/orchestration"
 )
 
-// A run that ran to its end goes on from its last state (issue #49): the
-// worker asks for a checkpoint of its own attempt after its last step (a
-// checkpoint command of origin worker, delivered in the answer, the same
-// one while in flight), publishes it with its streams' positions and ends;
-// the succeeded task is rerun from it, in newer code too, once no task
-// depending on it is on its way. The program runs in the new snapshot, the
-// streams' stages where the checkpoint's ran.
 func TestARunThatRanToItsEndGoesOnFromItsLastCheckpoint(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -60,8 +53,6 @@ func TestARunThatRanToItsEndGoesOnFromItsLastCheckpoint(t *testing.T) {
 	}
 	train := launchOn(t, store, "ctr")
 	l := train
-	// after its last step: a checkpoint command of its own, the same one
-	// again while it is in flight
 	asked, err := store.RequestCheckpoint(ctx, l.Attempt.ID, l.Lease.ID, l.Lease.CoordinationEpoch, "after the last step")
 	if err != nil || asked.Kind != "checkpoint" || asked.Origin != "worker" || asked.Reason != "after the last step" || asked.State != "pending" || asked.DeliveryCount != 1 {
 		t.Fatalf("asked %+v %v", asked, err)
@@ -87,8 +78,6 @@ func TestARunThatRanToItsEndGoesOnFromItsLastCheckpoint(t *testing.T) {
 	if task := projectTasks(t, store, "sumire")["train"]; task.State != "succeeded" {
 		t.Fatalf("train %s", task.State)
 	}
-	// a succeeded task is not run again, only continued from a checkpoint;
-	// not while a task depending on it is on its way
 	_, err = store.RerunTaskWith(ctx, "sumire", "train", "tester", "", RerunOptions{})
 	taskConflictError(t, err, "continued from a checkpoint it published")
 	projectTasks(t, store, "sumire")
@@ -100,7 +89,6 @@ func TestARunThatRanToItsEndGoesOnFromItsLastCheckpoint(t *testing.T) {
 	}
 	finishLaunch(t, store, eval, 0)
 
-	// with the fix applied: the program in it, the stages where they ran
 	apply(second)
 	out, err := store.RerunTaskWith(ctx, "sumire", "train", "tester", "", RerunOptions{FromCheckpoint: "latest", Source: "current"})
 	if err != nil || out.FromCheckpoint == nil || out.FromCheckpoint.CommandID != asked.ID || out.SourceSnapshot != second {

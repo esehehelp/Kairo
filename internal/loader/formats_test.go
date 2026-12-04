@@ -19,7 +19,6 @@ import (
 	"github.com/parquet-go/parquet-go"
 )
 
-// records reads every record of data (a file named name) as format and field say.
 func records(t *testing.T, data []byte, name, format, field string) []string {
 	t.Helper()
 	f, err := parseFormat(format, field)
@@ -92,7 +91,7 @@ func arrowOf(t *testing.T, rows []textRow, file bool) []byte {
 	} else {
 		w = ipc.NewWriter(&buf, ipc.WithSchema(schema))
 	}
-	for start := 0; start < len(rows); start += 3 { // batches of 3
+	for start := 0; start < len(rows); start += 3 {
 		b := array.NewRecordBuilder(memory.DefaultAllocator, schema)
 		for _, r := range rows[start:min(start+3, len(rows))] {
 			b.Field(0).(*array.StringBuilder).Append(r.Text)
@@ -119,8 +118,6 @@ func someRows(n int) []textRow {
 	return rows
 }
 
-// Each format gives its records in order: a field's value, or the row (the
-// sample) whole.
 func TestFormatsGiveTheirRecordsInOrder(t *testing.T) {
 	rows := someRows(10)
 	texts := make([]string, len(rows))
@@ -130,7 +127,6 @@ func TestFormatsGiveTheirRecordsInOrder(t *testing.T) {
 		b, _ := json.Marshal(map[string]any{"n": r.N, "text": r.Text})
 		objects[i] = string(b)
 	}
-	// parquet: in row groups of 4, a column alone or rows whole
 	pq := parquetOf(t, rows, 4)
 	if got := records(t, pq, "x.parquet", "parquet", "text"); !reflect.DeepEqual(got, texts) {
 		t.Fatalf("parquet text: %q", got)
@@ -142,7 +138,6 @@ func TestFormatsGiveTheirRecordsInOrder(t *testing.T) {
 	if _, _, err := newRecordReaderAt(bytes.NewReader(pq), int64(len(pq)), "x.parquet", f); err == nil {
 		t.Fatal("a number column as a field")
 	}
-	// arrow: a stream and a file, in batches of 3
 	for _, file := range []bool{false, true} {
 		data := arrowOf(t, rows, file)
 		if got := records(t, data, "x.arrow", "arrow", "text"); !reflect.DeepEqual(got, texts) {
@@ -158,7 +153,6 @@ func TestFormatsGiveTheirRecordsInOrder(t *testing.T) {
 			}
 		}
 	}
-	// csv and tsv, after the header row
 	var csvText, tsvText bytes.Buffer
 	csvText.WriteString("n,text\n")
 	tsvText.WriteString("n\ttext\n")
@@ -176,7 +170,6 @@ func TestFormatsGiveTheirRecordsInOrder(t *testing.T) {
 	if want := fmt.Sprintf(`{"n":"0","text":%q}`, rows[0].Text); got[0] != want || len(got) != len(rows) {
 		t.Fatalf("csv rows: %s, want %s", got[0], want)
 	}
-	// webdataset: the members of one key are one sample
 	var tarred bytes.Buffer
 	tw := tar.NewWriter(&tarred)
 	put := func(name, body string) {
@@ -202,7 +195,6 @@ func TestFormatsGiveTheirRecordsInOrder(t *testing.T) {
 		labels = append(labels, string(rec))
 	}
 	wclose()
-	// a sample without the field's member fails the file
 	if !reflect.DeepEqual(labels, []string{`{"label":0}`, `{"label":1}`}) || werr == nil || werr == io.EOF {
 		t.Fatalf("webdataset json: %q, then %v", labels, werr)
 	}
@@ -237,8 +229,6 @@ func decodeSample(t *testing.T, b []byte) map[string]string {
 	return out
 }
 
-// A stream of a Parquet source reads its files at random, chunk by checked
-// chunk, and resumes at any position.
 func TestAParquetSourceIsStreamedAndResumed(t *testing.T) {
 	dir := t.TempDir()
 	var files []File
@@ -252,7 +242,7 @@ func TestAParquetSourceIsStreamedAndResumed(t *testing.T) {
 		data := parquetOf(t, rows, 3)
 		name := fmt.Sprintf("p-%d.parquet", i)
 		os.WriteFile(filepath.Join(dir, name), data, 0o644)
-		f, err := Identify(bytes.NewReader(data), name, 256) // many chunks
+		f, err := Identify(bytes.NewReader(data), name, 256)
 		if err != nil {
 			t.Fatal(err)
 		}

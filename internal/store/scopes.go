@@ -152,7 +152,6 @@ func (s *Store) GetScopeByPath(ctx context.Context, path ScopePath) (ScopeSet, e
 }
 
 func (s *Store) ListScopes(ctx context.Context, filter ScopeFilter) ([]Scope, error) {
-	// (Each scope joins at most one project: project keys are unique.)
 	query := `SELECT s.id,s.kind,s.parent_id,s.external_key,g.state,g.generation,s.created_at,g.updated_at FROM coordination_scopes s JOIN admission_gates g ON g.scope_id=s.id`
 	args := make([]any, 0, 3)
 	conditions := make([]string, 0, 3)
@@ -185,9 +184,6 @@ func (s *Store) ListScopes(ctx context.Context, filter ScopeFilter) ([]Scope, er
 	return out, rows.Err()
 }
 
-// ExecutionAdmission reports the current effective gate state for an immutable
-// execution request. Scheduler launch boundaries must additionally compare the
-// generations captured in lease_gate_snapshots.
 func (s *Store) ExecutionAdmission(ctx context.Context, executionID string) (bool, []AdmissionGate, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT g.scope_id,g.state,g.generation,g.updated_at
 	FROM execution_requests e
@@ -241,15 +237,8 @@ func (s *Store) PauseScope(ctx context.Context, scopeID, actor, requestID string
 	return s.pauseScope(ctx, scopeID, actor, requestID, nil)
 }
 
-// MaxForceStopGrace bounds the grace period of a forced pause, in seconds.
 const MaxForceStopGrace = 3600
 
-// ForcePauseScope is `pause --force`: like PauseScope it closes the scope's
-// admission gate and captures its executions, but it ends them instead of
-// suspending them. Started executions get their process trees terminated
-// (graceful stop, then a kill after force.GraceSeconds) and end with terminal
-// cause force_stopped; executions that have not started are withdrawn. Their
-// tasks end in state stopped (forcestop.go).
 func (s *Store) ForcePauseScope(ctx context.Context, scopeID, actor, requestID string, force ForceStopSpec) (PauseOperation, error) {
 	if force.GraceSeconds < 0 || force.GraceSeconds > MaxForceStopGrace {
 		return PauseOperation{}, fmt.Errorf("force stop grace must be between 0 and %d seconds", MaxForceStopGrace)
@@ -397,9 +386,6 @@ func (s *Store) DiscoverPauseTargets(ctx context.Context, operationID string) ([
 	} else if err != nil {
 		return nil, err
 	}
-	// Only while the operation still owns its closed gate, checked in this
-	// transaction: a resume committed since the caller looked opened it at a
-	// new generation, and what runs after the resume is not this pause's.
 	owns, err := pauseOwnsGateTx(ctx, tx, operationID)
 	if err != nil {
 		return nil, err
@@ -415,8 +401,6 @@ func (s *Store) DiscoverPauseTargets(ctx context.Context, operationID string) ([
 	return s.ListPauseTargets(ctx, operationID)
 }
 
-// pauseOwnsGateTx reports whether a pause operation's scope gate is still
-// the one it closed: closed, at the generation the operation captured.
 func pauseOwnsGateTx(ctx context.Context, tx *sql.Tx, operationID string) (bool, error) {
 	var owns bool
 	err := tx.QueryRowContext(ctx, `SELECT g.state='closed' AND g.generation=p.scope_generation FROM pause_operations p
@@ -427,7 +411,6 @@ func pauseOwnsGateTx(ctx context.Context, tx *sql.Tx, operationID string) (bool,
 	return owns, err
 }
 
-// pauseOperationSelect reads a pause operation with its force stop options.
 const pauseOperationSelect = `SELECT p.id,p.scope_id,p.scope_generation,p.request_id,p.actor,p.state,p.detail_json,p.created_at,p.updated_at,f.grace_seconds,f.reason
 	FROM pause_operations p LEFT JOIN force_stop_operations f ON f.operation_id=p.id`
 

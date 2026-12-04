@@ -1,10 +1,4 @@
-//! Reporters of one process share one session: one registration, one
-//! heartbeat thread (its own test binary: the session is process-wide and
-//! comes from the environment).
-// the session registers this process's identity, read from /proc: an
-// attempt runs in a Linux container
 #![cfg(target_os = "linux")]
-
 mod common;
 
 use common::{FakeDaemon, TOKEN};
@@ -35,7 +29,6 @@ fn reporters_share_one_registration_and_one_thread() {
     let first = kairo_sdk::phase("rows", Some(10), "first");
     assert!(first.is_managed());
     assert_eq!(kairo_sdk::live_heartbeat_threads(), 1);
-    // The first heartbeat already carries the first reporter.
     daemon.wait_served(2);
     assert_eq!(heartbeats(&daemon)[0]["unit"], "rows");
 
@@ -47,7 +40,7 @@ fn reporters_share_one_registration_and_one_thread() {
     second.detail("files", 2);
     second.set_message("copying");
 
-    drop(second); // the shown reporter: a final heartbeat with its values
+    drop(second);
     assert_eq!(
         heartbeats(&daemon).last().unwrap(),
         &json!({"unit": "bytes", "current": 5, "message": "copying", "detail": {"files": 2}})
@@ -59,7 +52,6 @@ fn reporters_share_one_registration_and_one_thread() {
         &json!({"unit": "rows", "current": 3, "total": 12, "message": "first"})
     );
 
-    // The compat shim of kairo-progress rides the same session.
     let p = Progress::start("spans", None, "span-synth build");
     p.add(4);
     p.set(9);

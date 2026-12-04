@@ -12,8 +12,6 @@ import (
 	"kairo/internal/store"
 )
 
-// fabricList: kairo fabric list [--json]: the fabric's prefix and its nodes
-// (issue #47).
 func fabricList(args []string) error {
 	fs := newFlags("fabric list")
 	api := apiFlag(fs)
@@ -55,7 +53,6 @@ func fabricList(args []string) error {
 	return nil
 }
 
-// formatFabricSegments is a line a segment: its VNI, subnet, MTU and nodes.
 func formatFabricSegments(segments []store.FabricSegment) string {
 	if len(segments) == 0 {
 		return ""
@@ -71,8 +68,6 @@ func formatFabricSegments(segments []store.FabricSegment) string {
 	return b.String()
 }
 
-// fabricSegmentAdd: kairo fabric segment-add NODE... [--mtu N] [--json]: a
-// segment made by hand on those nodes (gangs get their own).
 func fabricSegmentAdd(args []string) error {
 	fs := newFlags("fabric segment-add")
 	api := apiFlag(fs)
@@ -108,7 +103,6 @@ func fabricSegmentAdd(args []string) error {
 	return nil
 }
 
-// fabricSegmentRemove: kairo fabric segment-remove VNI...
 func fabricSegmentRemove(args []string) error {
 	fs := newFlags("fabric segment-remove")
 	api := apiFlag(fs)
@@ -132,9 +126,6 @@ func fabricSegmentRemove(args []string) error {
 	return nil
 }
 
-// formatFabric is the fabric's prefix, then a line a node: its address, the
-// start of its public key, its port and endpoints, and when it last said
-// something new.
 func formatFabric(prefix string, nodes []store.FabricNode) string {
 	if prefix == "" {
 		return "no fabric (the daemon's [fabric] prefix)\n"
@@ -162,8 +153,6 @@ func formatFabric(prefix string, nodes []store.FabricNode) string {
 	return b.String()
 }
 
-// formatFabricLinks is a line a directed link: its path and endpoint, the
-// round trip, the bandwidth its transfers took, and when each was measured.
 func formatFabricLinks(links []store.FabricLink) string {
 	if len(links) == 0 {
 		return ""

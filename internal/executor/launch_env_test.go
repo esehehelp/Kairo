@@ -29,15 +29,13 @@ func testLaunch() *store.Launch {
 	}
 }
 
-// launcherOf is the launcher the test backend builds for launch: the
-// attempt's environment as Kairo gives it (attemptEnv) over this process's.
 func launcherOf(t *testing.T, e *Local, launch *store.Launch) *exec.Cmd {
 	t.Helper()
 	cmd, err := procBackend{e}.launcher(launch)
 	if err != nil && (cmd == nil || !errors.Is(err, exec.ErrNotFound)) {
 		t.Fatal(err)
 	}
-	return cmd // as built, also when argv[0] is not on this machine
+	return cmd
 }
 
 func envValue(env []string, name string) (string, bool) {
@@ -77,8 +75,6 @@ func TestNativeLaunchEnvironment(t *testing.T) {
 	}
 }
 
-// A leased GPU is named by UUID, not by nvidia-smi's index, so CUDA's own
-// device order cannot hand the attempt another card.
 func TestGPUBindingIsTheUUID(t *testing.T) {
 	launch := testLaunch()
 	launch.Resources = []store.ResourceInstance{
@@ -94,8 +90,6 @@ func TestGPUBindingIsTheUUID(t *testing.T) {
 	}
 }
 
-// Declared env replaces the parent's variables (case-insensitively on
-// Windows, so a declared "path" replaces PATH) but never what Kairo sets.
 func TestDeclaredEnvOverridesTheParentButNotKairo(t *testing.T) {
 	t.Setenv("PYTHONUTF8", "0")
 	launch := testLaunch()
@@ -127,9 +121,6 @@ func TestDeclaredEnvOverridesTheParentButNotKairo(t *testing.T) {
 	}
 }
 
-// An input is handed as KAIRO_INPUT_<NAME> (the name in upper case); a
-// launch one of whose inputs cannot be had here, or is not a directory here
-// now, is refused saying which and why.
 func TestInputsAreHandedByPathOrRefuseTheLaunch(t *testing.T) {
 	dir := t.TempDir()
 	e := &Local{ID: "exec", NodeID: "node"}
@@ -157,8 +148,6 @@ func TestInputsAreHandedByPathOrRefuseTheLaunch(t *testing.T) {
 	}
 }
 
-// A launch naming a store gets its scratch on it; one naming a store this
-// executor does not serve, usable and volatile, is refused.
 func TestALaunchNamingAStoreUsesItOrIsRefused(t *testing.T) {
 	base := t.TempDir()
 	first, named := filepath.Join(base, "first"), filepath.Join(base, "named")

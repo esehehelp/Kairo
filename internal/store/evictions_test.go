@@ -12,13 +12,6 @@ import (
 	"kairo/internal/store/data"
 )
 
-// A volatile store whose free space is below its floor (a tenth of its total
-// here) has things evicted until it would be above it: what was brought
-// there first, then temporal data, each least recently used (read, made or
-// brought) first, never one an execution not yet ended reads. Each is claimed (and no longer read where it
-// is) until settled: evicted (a placement forgotten, a temporal object
-// evicted, its node to be trimmed) or kept (present again, not ordered again
-// until room runs short again, after the others).
 func TestAStoreShortOfRoomEvictsWhatCanBeHadAgain(t *testing.T) {
 	store := importFixture(t)
 	ctx := context.Background()
@@ -74,7 +67,6 @@ regenerable = true
 			t.Fatal(err)
 		}
 	}
-	// the durable one brought to the store (as a fetch would), t1 read lately
 	stamp := now()
 	if _, err := store.testExec(`INSERT INTO object_placements(object_id,store_id,executor_id,root,path,state,bytes,created_at,updated_at,ready_at) VALUES($1,'d-scratch','win-exec','D:/kairo',$2,'ready',50,$3,$3,$3)`,
 		ids["dur"], "D:/kairo/inputs/"+ids["dur"], stamp); err != nil {
@@ -83,7 +75,6 @@ regenerable = true
 	if _, err := store.testExec(`UPDATE data_objects SET last_used_at=$1 WHERE id=$2`, stamp, ids["t1"]); err != nil {
 		t.Fatal(err)
 	}
-	// t2 read by an execution waiting
 	reader := schedulerExecutionSpec("reader")
 	reader.Scope.Project = "imp"
 	reader.Exclusive, reader.Checkpointable, reader.Preemptible = []ExclusiveRequest{}, false, false
@@ -126,9 +117,6 @@ regenerable = true
 	if got := evictions(); len(got) != 0 {
 		t.Fatalf("evicted above the floor: %v", got)
 	}
-	// above the floor, but not with the room what runs there writes into
-	// (450 written in the last hour) and what a fetch is still to bring
-	// (t1, 100) on top: 50 short, the placement goes (issue #48)
 	history(t, store, "node-disk-D:", 30*time.Minute, 1950)
 	history(t, store, "node-disk-D:", 10*time.Minute, 1500)
 	if got := evictions(); len(got) != 0 {
@@ -141,7 +129,6 @@ regenerable = true
 	if got := strings.Join(evictions(), ","); got != "placement:dur" {
 		t.Fatalf("evictions for a fetch on top of the growth: %s", got)
 	}
-	// (as it was, for what follows)
 	if _, err := store.testExec(`DELETE FROM object_placements WHERE state='fetching'`); err != nil {
 		t.Fatal(err)
 	}
@@ -151,9 +138,7 @@ regenerable = true
 	if _, err := store.testExec(`DELETE FROM resource_history`); err != nil {
 		t.Fatal(err)
 	}
-	// 340 short: the placement (50), then t3 (300; t2 is read, t1 read lately).
 	observe(660)
-	// A later fractional second sorts before the whole second as text.
 	if _, err := store.testExec(`UPDATE store_observations SET observed_at='2000-01-01T00:00:00Z' WHERE store_id='d-scratch'`); err != nil {
 		t.Fatal(err)
 	}
@@ -216,8 +201,6 @@ regenerable = true
 	if err := store.db.QueryRowContext(ctx, `SELECT requested_bytes FROM node_trims WHERE node_id='node'`).Scan(&trim); err != nil || trim != 350 {
 		t.Fatalf("trim %d %v", trim, err)
 	}
-	// A fresh report is still short: t1 next (t2 is read). If kept, it is
-	// not ordered again for a while.
 	observe(660)
 	if got := strings.Join(evictions(), ","); got != "temporal:t1" {
 		t.Fatalf("evictions %s", got)

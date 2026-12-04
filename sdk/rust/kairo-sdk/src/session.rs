@@ -1,6 +1,3 @@
-//! A managed attempt session: one registration, one background heartbeat
-//! thread, and safe points where the worker honours suspend commands.
-
 use std::fmt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -12,27 +9,19 @@ use serde_json::{Map, Value};
 use crate::client::{Command, Error, ErrorKind, Phase, Transport, WorkerClient};
 use crate::env::Attempt;
 
-/// Heartbeat threads currently running in this process.
 static LIVE_THREADS: AtomicUsize = AtomicUsize::new(0);
 
-/// The number of session heartbeat threads running in this process.
 #[doc(hidden)]
 pub fn live_heartbeat_threads() -> usize {
     LIVE_THREADS.load(Ordering::SeqCst)
 }
 
-/// How a [`Session`] talks to the daemon.
 #[derive(Clone, Debug)]
 pub struct Options {
-    /// Time between background heartbeats (10 s).
     pub heartbeat_interval: Duration,
-    /// Minimum time between two command polls of [`Session::safe_point`] (1 s).
     pub poll_interval: Duration,
-    /// Bound of every request (10 s).
     pub timeout: Duration,
-    /// The rank this process registers as within the attempt (0).
     pub rank: u32,
-    /// Warn on stderr when a heartbeat failure appears or changes (off).
     pub log_failures: bool,
 }
 
@@ -48,19 +37,13 @@ impl Default for Options {
     }
 }
 
-/// Whether a session still talks to the daemon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
     Running,
-    /// The attempt token was refused (the attempt quiesced): heartbeats
-    /// stopped for good and the process should exit.
     Retired,
-    /// The attempt lost its lease or epoch: heartbeats stopped for good; exit
-    /// non-zero unless already checkpointed.
     Fenced,
 }
 
-/// The progress the Kairo monitor shows, sent with every heartbeat.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProgressEnvelope {
     pub unit: String,
@@ -76,8 +59,6 @@ impl ProgressEnvelope {
         ProgressEnvelope { unit: unit.into(), current, ..ProgressEnvelope::default() }
     }
 
-    /// The JSON object sent as `progress`: unset fields are left out and whole
-    /// numbers are sent as integers.
     pub fn to_value(&self) -> Value {
         let mut v = Map::new();
         v.insert("unit".into(), self.unit.clone().into());
@@ -104,18 +85,10 @@ fn number(x: f64) -> Value {
     }
 }
 
-/// The suspend a safe point is handling, for the checkpoint callback.
-/// Commands are delivered at least once: the callback may see the same
-/// command id again and must be idempotent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SuspendRequest {
-    /// `suspend` (the worker stops after the callback) or `checkpoint` (it
-    /// carries on; `kairo task checkpoint`); `suspend` for a signal.
     pub kind: String,
-    /// The command id; empty for a stop requested by a signal.
     pub command_id: String,
-    /// Why the daemon suspends the attempt (`scope_pause`,
-    /// `priority_preemption`, ...), or `signal`.
     pub origin: String,
     pub reason: String,
     pub delivery_count: u64,
@@ -124,14 +97,11 @@ pub struct SuspendRequest {
 }
 
 impl SuspendRequest {
-    /// Whether this suspend comes from a stop signal rather than a command.
     pub fn is_signal(&self) -> bool {
         self.command_id.is_empty() && self.origin == "signal"
     }
 }
 
-/// What the checkpoint callback published: the continuation the next
-/// attempt resumes from, and any extra payload for the `checkpointed` ack.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SuspendResult {
     pub continuation_ref: Option<String>,
@@ -149,16 +119,10 @@ impl SuspendResult {
     }
 }
 
-/// Why a safe point failed.
 #[derive(Debug)]
 pub enum SafePointError<E> {
-    /// A worker request failed; [`ErrorKind::Retired`] and
-    /// [`ErrorKind::Fenced`] also end the session's heartbeats.
     Kairo(Error),
-    /// The checkpoint callback failed; the suspend was acknowledged `rejected`.
     Callback(E),
-    /// The callback returned no continuation_ref; the suspend was
-    /// acknowledged `rejected`.
     NoContinuation,
 }
 
@@ -199,29 +163,22 @@ struct Inner {
     execution_id: String,
     attempt_id: String,
     state: Mutex<State>,
-    /// Wakes the heartbeat thread: stop, flush or a terminal status.
     wake: Condvar,
-    /// Signals flushed heartbeats and the thread's exit.
     done: Condvar,
 }
 
 struct SafePointState {
     last_poll: Option<Instant>,
     signal_handled: bool,
-    /// A `checkpointed` acknowledgement whose answer did not arrive.
     pending_publication: Option<Publication>,
 }
 
-/// A `checkpointed` acknowledgement to send again.
 struct Publication {
     command_id: String,
     payload: Value,
     checkpoint: bool,
 }
 
-/// A managed attempt: this process registered once, a background thread
-/// heartbeating the latest progress, and [`Session::safe_point`]. Dropping
-/// (or [`Session::close`]) sends a final heartbeat, waiting a bounded time.
 pub struct Session {
     inner: Arc<Inner>,
     thread: Mutex<Option<JoinHandle<()>>>,
@@ -242,8 +199,6 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// A failure that says the daemon or the network is briefly unavailable
-/// (transient or retry-later): a safe point carries on and asks again later.
 fn unavailable(e: &Error) -> bool {
     matches!(e.kind, ErrorKind::Transient | ErrorKind::RetryLater)
 }
@@ -270,7 +225,6 @@ impl Session {
             done: Condvar::new(),
         });
         let worker = Arc::clone(&inner);
-        // Counted from here so that the thread is visible as soon as start returns.
         LIVE_THREADS.fetch_add(1, Ordering::SeqCst);
         let thread = match std::thread::Builder::new().name("kairo-heartbeat".into()).spawn(move || worker.run()) {
             Ok(thread) => Some(thread),
@@ -298,7 +252,6 @@ impl Session {
         &self.inner.attempt_id
     }
 
-    /// The session's worker API client.
     pub fn client(&self) -> &WorkerClient {
         &self.inner.client
     }
@@ -307,13 +260,10 @@ impl Session {
         lock(&self.inner.state).status
     }
 
-    /// The failure of the latest heartbeat or registration, `None` after a
-    /// success.
     pub fn last_error(&self) -> Option<Error> {
         lock(&self.inner.state).last_error.clone()
     }
 
-    /// The progress the next heartbeat sends.
     pub fn set_progress(&self, progress: Value) {
         lock(&self.inner.state).progress = Progress::Fixed(progress);
     }
@@ -322,13 +272,10 @@ impl Session {
         self.set_progress(progress.to_value());
     }
 
-    /// Progress computed at each heartbeat.
     pub(crate) fn set_progress_source(&self, source: ProgressSource) {
         lock(&self.inner.state).progress = Progress::Source(source);
     }
 
-    /// Send a heartbeat now and wait (at most the request timeout plus half a
-    /// second) until it has been sent.
     pub fn flush(&self) {
         let deadline = Instant::now() + self.inner.options.timeout + Duration::from_millis(500);
         let mut s = lock(&self.inner.state);
@@ -346,9 +293,6 @@ impl Session {
         }
     }
 
-    /// Stop heartbeating after one final heartbeat, waiting for it at most
-    /// the request timeout plus half a second (one second at least).
-    /// Idempotent; also done on drop.
     pub fn close(&self) {
         let Some(thread) = lock(&self.thread).take() else {
             return;
@@ -356,12 +300,10 @@ impl Session {
         let wait = (self.inner.options.timeout + Duration::from_millis(500)).max(Duration::from_secs(1));
         let deadline = Instant::now() + wait;
         let mut s = lock(&self.inner.state);
-        // Set under the lock the thread waits with: the wakeup cannot be lost.
         s.stop = true;
         self.inner.wake.notify_all();
         while !s.finished {
             let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) else {
-                // Still sending; the detached thread finishes on its own.
                 return;
             };
             s = self.inner.done.wait_timeout(s, left).unwrap_or_else(PoisonError::into_inner).0;
@@ -370,24 +312,6 @@ impl Session {
         let _ = thread.join();
     }
 
-    /// One safe point. Returns `Ok(true)` when the worker must stop now (a
-    /// suspend was checkpointed and its continuation published, or a stop
-    /// was requested by [`crate::request_stop`] or a signal and the callback
-    /// ran), `Ok(false)` to carry on.
-    ///
-    /// Polls the commands at most once per `poll_interval`. The first
-    /// `suspend` is acknowledged `accepted` and `checkpointing`, the callback
-    /// runs, and `checkpointed` publishes its continuation_ref with its
-    /// payload. A failing callback, or one returning no continuation_ref, is
-    /// acknowledged `rejected`. A `checkpoint` command runs the same way but
-    /// returns `Ok(false)`: the worker carries on, and the checkpoint is not
-    /// a continuation; its callback failing, or returning no
-    /// continuation_ref, is acknowledged `rejected` and the worker carries
-    /// on too. Other command kinds are skipped without an ack. A command
-    /// withdrawn while acknowledged (404) means carry on, and so does a
-    /// daemon or network briefly unavailable (a transient or retry-later
-    /// failure of the poll or an ack): the command is delivered again at a
-    /// later safe point.
     pub fn safe_point<E: fmt::Display>(
         &self,
         callback: impl FnOnce(&SuspendRequest) -> Result<SuspendResult, E>,
@@ -396,8 +320,6 @@ impl Session {
         if let Some(e) = lock(&self.inner.state).terminal.clone() {
             return Err(SafePointError::Kairo(e));
         }
-        // A publication whose answer did not arrive goes again first, the
-        // same (Kairo takes a repeat as the same).
         if let Some(p) = sp.pending_publication.take() {
             match self.inner.client.ack(&p.command_id, Phase::Checkpointed, Some(&p.payload)) {
                 Ok(()) if !p.checkpoint => return Ok(true),
@@ -410,14 +332,11 @@ impl Session {
                 Err(e) => return Err(SafePointError::Kairo(self.observe(e))),
             }
         }
-        // Commands first: a suspend that is already pending publishes its
-        // continuation even when a stop signal arrived meanwhile.
         let now = Instant::now();
         if sp.last_poll.is_none_or(|last| now.duration_since(last) >= self.inner.options.poll_interval) {
             sp.last_poll = Some(now);
             let commands = match self.inner.client.poll_commands() {
                 Ok(commands) => commands,
-                // No command this time: the next safe point polls again.
                 Err(e) if unavailable(&e) => Vec::new(),
                 Err(e) => return Err(SafePointError::Kairo(self.observe(e))),
             };
@@ -451,8 +370,6 @@ impl Session {
         sp: &mut SafePointState,
     ) -> Result<bool, SafePointError<E>> {
         let client = &self.inner.client;
-        // Ok(false): the command was withdrawn (404), or the daemon is briefly
-        // unavailable (it is delivered again): carry on.
         let ack = |phase: Phase, payload: Option<&Value>| match client.ack(&command.id, phase, payload) {
             Ok(()) => Ok(true),
             Err(e) if e.kind == ErrorKind::Gone || unavailable(&e) => Ok(false),
@@ -475,8 +392,6 @@ impl Session {
                 self.observe(e);
             }
         };
-        // A checkpoint command that cannot be saved is refused and the worker
-        // carries on: it asked for a copy, not for the run to end.
         let checkpoint = command.kind == "checkpoint";
         let result = match callback(&request) {
             Ok(result) => result,
@@ -499,13 +414,9 @@ impl Session {
         payload.insert("continuation_ref".into(), continuation_ref.into());
         let payload = Value::Object(payload);
         match client.ack(&command.id, Phase::Checkpointed, Some(&payload)) {
-            // A checkpoint command is published and the worker carries on.
             Ok(()) => Ok(!checkpoint),
             Err(e) if e.kind == ErrorKind::Gone => Ok(false),
             Err(e) if unavailable(&e) => {
-                // It may have been recorded with only its answer lost, and a
-                // checkpointed command is not delivered again: the same
-                // acknowledgement goes again first at the next safe point.
                 sp.pending_publication = Some(Publication { command_id: command.id.clone(), payload, checkpoint });
                 Ok(false)
             }
@@ -513,8 +424,6 @@ impl Session {
         }
     }
 
-    /// Record a failed request: a retired or fenced attempt ends the
-    /// heartbeats for good.
     fn observe(&self, e: Error) -> Error {
         self.inner.observe_terminal(&e);
         e
@@ -589,7 +498,6 @@ impl Inner {
         LIVE_THREADS.fetch_sub(1, Ordering::SeqCst);
     }
 
-    /// Register this process if it is not yet, then heartbeat.
     fn beat(&self) -> Result<(), Error> {
         if !lock(&self.state).registered {
             let pid = std::process::id();
@@ -608,14 +516,11 @@ impl Inner {
     }
 }
 
-/// One warning per run of the same failure: a new kind of failure (or a
-/// failure after a success) is warned about, a repeat is not.
 #[derive(Default)]
 pub(crate) struct Warnings {
     last: Option<FailureKey>,
 }
 
-/// What makes two failures the same kind for [`Warnings`].
 type FailureKey = (ErrorKind, Option<u16>, Option<String>, Option<Transport>);
 
 impl Warnings {

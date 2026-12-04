@@ -1,35 +1,5 @@
 package store
 
-// Gang executions: one logical execution run as Size containers on distinct
-// nodes (multi-node training, a pipeline-parallel inference server), which
-// meet on a segment of the fabric (issue #47, phase 3).
-//
-// A gang is Size ordinary execution requests, one per rank (a member: one
-// container, in which torchrun may start several processes), created
-// together by SubmitExecution; rank 0 (the leader) is the one orchestration
-// tracks. The coordination added on top of the one-execution machinery is:
-//
-//   - placement: when an executor considers the leader, every rank is placed on
-//     a distinct node that routes on the fabric, in one transaction (all
-//     leases or none), with the generation's segment: a VNI no generation had
-//     before, a subnet, an address per member. A rank's lease for another
-//     executor waits in gang_placement_leases until that executor asks
-//     ReserveNext, which hands it over before reserving anything else.
-//   - launch barrier: AuthorizeLaunch issues no rank's launch until every
-//     rank's lease is prepared (ErrGangNotReady); the executor keeps its
-//     prepared reservation meanwhile. A placement that is not prepared in time,
-//     or loses a lease before launch, is aborted (ErrGangAborted) and every rank
-//     goes back to waiting.
-//   - rendezvous: each rank is launched with its rank, the gang size, its
-//     address on the segment and rank 0's, and the port (GangLaunch). Its
-//     container is on the segment, and its init starts the argv only once it
-//     reached every other member there and every other member reached it.
-//   - one fate: when a launched rank stops other than by a clean exit or a
-//     checkpoint, the ranks still running are terminated; a suspend command to
-//     one rank is sent to every rank (ReconcileGangs).
-//   - outcome: orchestration reads the gang as a whole (gangAggregateTx).
-//   - the segment goes when its generation has ended (ReconcileGangs).
-
 import (
 	"context"
 	"database/sql"
@@ -45,17 +15,10 @@ import (
 	"kairo/internal/store/dbtx"
 )
 
-// GangPrepareTimeout is how long a placement may wait for every rank to be
-// prepared before it is aborted (its members' inputs may come over a WAN).
 const GangPrepareTimeout = 10 * time.Minute
 
-// GangDefaultPort is the rendezvous port on member 0's address unless the
-// gang names one (each generation has a segment of its own: nothing else
-// listens there).
 const GangDefaultPort = 29500
 
-// MaxGangSize: the members' addresses are hosts 1 on of the segment's /24,
-// the last host left out (a wslc network's gateway).
 const MaxGangSize = 253
 
 type gangMember struct {
@@ -63,8 +26,6 @@ type gangMember struct {
 	candidate executionCandidate
 }
 
-// gangOfExecutionTx returns the gang an execution belongs to ("" if none), its
-// rank and the gang's leader.
 func gangOfExecutionTx(ctx context.Context, q queryer, executionID string) (gangID string, rank int, leaderID string, err error) {
 	err = q.QueryRowContext(ctx, `SELECT m.gang_id,m.rank,g.leader_execution_id FROM gang_members m JOIN execution_gangs g ON g.id=m.gang_id WHERE m.execution_id=$1`, executionID).Scan(&gangID, &rank, &leaderID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -75,11 +36,8 @@ func gangOfExecutionTx(ctx context.Context, q queryer, executionID string) (gang
 
 type queryer = dbtx.Queryer
 
-// candidateColumns reads an executionCandidate (scanCandidate) from
-// execution_requests e.
 const candidateColumns = `e.id,e.project_scope_id,e.queue_scope_id,e.task_scope_id,e.client_request_id,e.spec_digest,e.state,e.argv_json,e.cwd,e.executor_selector_json,e.persistent,e.checkpointable,e.preemptible,e.input_continuation_ref,e.terminal_cause,e.submitted_at,e.authorized_at,e.started_at,e.terminal_at,e.not_before,e.start_by,e.finish_by`
 
-// scanCandidate scans candidateColumns into c, then the extra columns.
 func scanCandidate(row interface{ Scan(...any) error }, c *executionCandidate, extra ...any) error {
 	return row.Scan(append([]any{&c.execution.ID, &c.execution.ProjectScopeID, &c.execution.QueueScopeID, &c.execution.TaskScopeID, &c.execution.ClientRequestID, &c.execution.SpecDigest, &c.execution.State, &c.argvJSON, &c.execution.CWD, &c.selectorJSON, &c.execution.Persistent, &c.execution.Checkpointable, &c.execution.Preemptible, &c.execution.InputContinuationRef, &c.execution.TerminalCause, &c.execution.SubmittedAt, &c.execution.AuthorizedAt, &c.execution.StartedAt, &c.execution.TerminalAt, &c.execution.NotBefore, &c.execution.StartBy, &c.execution.FinishBy}, extra...)...)
 }
@@ -122,12 +80,6 @@ func gangMembersTx(ctx context.Context, tx *sql.Tx, gangID string) ([]gangMember
 	return members, nil
 }
 
-// placeGangTx reserves every member of the gang on the executor the
-// planning pass chose for it, all or none (a savepoint is rolled back when a
-// member cannot be reserved), and makes the generation's segment on their
-// nodes: a new VNI and subnet, an address for each member (rank r the
-// subnet's host r+1). Member 0's address is the rendezvous (MASTER_ADDR).
-// It reports whether the gang was placed.
 func placeGangTx(ctx context.Context, tx *sql.Tx, gangID string, slots []planSlot, segmentPrefix string) (bool, error) {
 	var size, port int
 	if err := tx.QueryRowContext(ctx, `SELECT size,port FROM execution_gangs WHERE id=$1`, gangID).Scan(&size, &port); err != nil {
@@ -141,7 +93,6 @@ func placeGangTx(ctx context.Context, tx *sql.Tx, gangID string, slots []planSlo
 		return false, err
 	}
 	if len(members) != size || len(slots) != size {
-		// it waits; the pass goes on with the others
 		slog.Default().Warn("gang not placed: its ranks are not all there", "gang_id", gangID, "members", len(members), "slots", len(slots), "size", size)
 		return false, nil
 	}
@@ -169,9 +120,6 @@ func placeGangTx(ctx context.Context, tx *sql.Tx, gangID string, slots []planSlo
 		_, err := tx.ExecContext(ctx, `RELEASE gang_place`)
 		return false, err
 	}
-	// one gang's placement failing leaves it waiting, not the pass (and every
-	// execution after it): what it wrote is rolled back; only a transaction
-	// that cannot be rolled back that far fails the pass
 	skip := func(err error) (bool, error) {
 		slog.Default().Warn("gang not placed", "gang_id", gangID, "error", err)
 		return abandon()
@@ -197,8 +145,6 @@ func placeGangTx(ctx context.Context, tx *sql.Tx, gangID string, slots []planSlo
 	}
 	seg, err := createSegmentTx(ctx, tx, segmentPrefix, nodes, 0, "gang")
 	if errors.Is(err, ErrFabric) {
-		// no segment for it now (every subnet taken, a node off the
-		// fabric since the pass read it): it waits, the pass goes on
 		slog.Default().Warn("gang not placed: no segment for its generation", "gang_id", gangID, "error", err)
 		return abandon()
 	}
@@ -233,8 +179,6 @@ func placeGangTx(ctx context.Context, tx *sql.Tx, gangID string, slots []planSlo
 	return true, nil
 }
 
-// gangLaunchTx is the gang information of a placed lease (nil for a lease that
-// is not a gang rank's).
 func gangLaunchTx(ctx context.Context, q queryer, leaseID string) (*GangLaunch, string, error) {
 	var g GangLaunch
 	var state string
@@ -260,8 +204,6 @@ func gangLaunchTx(ctx context.Context, q queryer, leaseID string) (*GangLaunch, 
 	return &g, state, err
 }
 
-// deliverGangLease hands executorID the oldest gang rank lease placed for it
-// that it has not received yet, as an ordinary reservation.
 func (s *Store) deliverGangLease(ctx context.Context, executorID string) (*Reservation, error) {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
@@ -350,9 +292,6 @@ func leaseResourcesTx(ctx context.Context, q queryer, leaseID string) ([]Resourc
 	return out, rows.Err()
 }
 
-// gangLaunchGateTx is the launch barrier: a gang rank is authorized only once
-// every rank of its placement is prepared. It returns the rank's GangLaunch
-// (nil for a non-gang lease) and marks the placement launched.
 func gangLaunchGateTx(ctx context.Context, tx *sql.Tx, leaseID string) (*GangLaunch, error) {
 	gang, state, err := gangLaunchTx(ctx, tx, leaseID)
 	if err != nil || gang == nil {
@@ -382,10 +321,6 @@ func gangLaunchGateTx(ctx context.Context, tx *sql.Tx, leaseID string) (*GangLau
 	return gang, nil
 }
 
-// ReconcileGangs keeps each gang to one fate. Before launch it aborts a
-// placement that lost a lease or was not prepared within GangPrepareTimeout;
-// after launch it terminates the running ranks of a gang one of whose ranks
-// stopped abnormally, and sends a suspend command given to one rank to all.
 func (s *Store) ReconcileGangs(ctx context.Context) error {
 	if err := s.abortStalePlacements(ctx); err != nil {
 		return err
@@ -399,15 +334,10 @@ func (s *Store) ReconcileGangs(ctx context.Context) error {
 	return s.removeEndedGangSegments(ctx)
 }
 
-// endedGangSegments selects the segments of generations that ended: no
-// placement still placed or launched with a lease not released has the VNI.
 const endedGangSegments = `SELECT s.vni FROM fabric_segments s WHERE s.purpose='gang' AND NOT EXISTS(
 	SELECT 1 FROM gang_placements gp WHERE gp.vni=s.vni AND gp.state IN('placed','launched')
 	AND EXISTS(SELECT 1 FROM gang_placement_leases gpl JOIN leases l ON l.id=gpl.lease_id WHERE gpl.placement_id=gp.id AND l.state!='released'))`
 
-// removeEndedGangSegments takes away the segments of generations that
-// ended: their nodes take the devices down at their next sync (once no
-// container is on them).
 func (s *Store) removeEndedGangSegments(ctx context.Context) error {
 	var found bool
 	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(`+endedGangSegments+`)`).Scan(&found); err != nil || !found {
@@ -486,9 +416,6 @@ func (s *Store) abortStalePlacements(ctx context.Context) error {
 	return nil
 }
 
-// gangRankDetail says where each rank of a placement waits: its executor,
-// whether that executor received the rank's lease, and when the executor last
-// polled. It is what shows why a rank was never prepared.
 func (s *Store) gangRankDetail(ctx context.Context, placementID string) (string, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT gpl.rank,gpl.executor_id,l.state,gpl.delivered_at IS NOT NULL,x.last_seen_at
 		FROM gang_placement_leases gpl JOIN leases l ON l.id=gpl.lease_id LEFT JOIN executors x ON x.id=gpl.executor_id
@@ -518,10 +445,6 @@ func (s *Store) gangRankDetail(ctx context.Context, placementID string) (string,
 	return strings.Join(ranks, "; "), nil
 }
 
-// abortPlacement gives a placement up. Leases no executor has received yet are
-// released here (nothing was prepared for them); a received lease is released
-// by its executor, which learns of the abort from AuthorizeLaunch. It reports
-// whether the placement was still placed, and so was aborted now.
 func (s *Store) abortPlacement(ctx context.Context, placementID, reason string) (bool, error) {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
@@ -564,9 +487,9 @@ type gangRankState struct {
 	attemptState            sql.NullString
 	exitCode                sql.NullInt64
 	checkpointable          bool
-	command                 sql.NullString // origin of the rank's live or checkpointed suspend
+	command                 sql.NullString
 	commandReason           sql.NullString
-	commandState            sql.NullString // and its state: checkpointed when the rank published its part
+	commandState            sql.NullString
 	terminated              bool
 	executionState          string
 }
@@ -607,9 +530,6 @@ func (s *Store) reconcileLaunchedGangs(ctx context.Context) error {
 			published := r.commandState.String == "checkpointed"
 			switch {
 			case !r.attemptID.Valid:
-				// between the barrier and its own launch, unless its lease is gone:
-				// then it never runs in this generation, which ends (the gang is
-				// restarted as a launch that failed: gang_restart)
 				if r.leaseState == "released" || r.leaseState == "stale" || r.leaseState == "revocation_requested" {
 					stopped = fmt.Sprintf("rank %d lost its lease before launch", r.rank)
 					if err := s.abortUnlaunchedMember(ctx, r, stopped); err != nil {
@@ -619,8 +539,6 @@ func (s *Store) reconcileLaunchedGangs(ctx context.Context) error {
 			case r.attemptState.String == "lost":
 				stopped = fmt.Sprintf("rank %d lost its executor", r.rank)
 			case (r.attemptState.String == "exited" || r.attemptState.String == "quiesced") && !published && (!r.exitCode.Valid || r.exitCode.Int64 != 0):
-				// (a rank that took a suspend and ended without publishing its
-				// part stopped as much as one that took none)
 				stopped = fmt.Sprintf("rank %d stopped (exit %v)", r.rank, nullableInt(r.exitCode))
 			}
 		}
@@ -630,8 +548,6 @@ func (s *Store) reconcileLaunchedGangs(ctx context.Context) error {
 				continue
 			}
 			switch {
-			// a rank that published its part of a suspend ends by itself; one
-			// that only took the suspend may wait for a peer that is gone
 			case stopped != "" && !r.terminated && r.commandState.String != "checkpointed":
 				if err := s.requestGangTermination(ctx, r, p.gangID, stopped); err != nil {
 					return err
@@ -646,10 +562,6 @@ func (s *Store) reconcileLaunchedGangs(ctx context.Context) error {
 	return nil
 }
 
-// abortUnlaunchedMember ends, as a launch that failed, the execution of a
-// member of a launched generation that lost its lease before it was
-// launched: it is never placed alone, and the gang, once every member has
-// ended, is restarted (gang_restart, bounded).
 func (s *Store) abortUnlaunchedMember(ctx context.Context, r gangRankState, reason string) error {
 	if r.executionState != "waiting" {
 		return nil
@@ -730,21 +642,12 @@ func (s *Store) requestGangTermination(ctx context.Context, r gangRankState, gan
 	return tx.Commit()
 }
 
-// gangOutcome is what orchestration needs to know about a gang beyond its
-// aggregated execution state.
 type gangOutcome struct {
-	gang bool
-	// a rank was terminated by a node quarantine: run the task again
-	quarantined bool
-	// a rank failed to launch after others had started: run the gang again
+	gang          bool
+	quarantined   bool
 	launchAborted bool
 }
 
-// gangAggregateTx folds the ranks of the gang led by current's execution into
-// current, so the orchestration policy reads the gang like one execution:
-// terminal when every rank is terminal, quiesced and released when every rank
-// is, exit 0 only when every rank exited 0, lost when any rank was lost. The
-// leader's attempt keeps deciding checkpoint continuation.
 func gangAggregateTx(ctx context.Context, tx *sql.Tx, current *currentTaskExecution) (gangOutcome, error) {
 	gangID, _, leaderID, err := gangOfExecutionTx(ctx, tx, current.ExecutionID)
 	if err != nil || gangID == "" || leaderID != current.ExecutionID {
@@ -772,16 +675,12 @@ func gangAggregateTx(ctx context.Context, tx *sql.Tx, current *currentTaskExecut
 		}
 		allTerminal = allTerminal && state == "terminal"
 		if !attemptID.Valid {
-			// a member that ended without an attempt (its launch aborted,
-			// withdrawn) has nothing running: as quiesced
 			anyNoAttempt = true
 			allQuiesced = allQuiesced && state == "terminal"
 		} else {
 			allQuiesced = allQuiesced && attemptState.String == "quiesced"
 			anyLost = anyLost || attemptState.String == "lost"
 		}
-		// a member never given a lease (stopped or withdrawn before the
-		// gang was placed) holds nothing
 		allReleased = allReleased && (!leaseState.Valid || leaseState.String == "released")
 		if !exit.Valid || exit.Int64 != 0 || (signal.Valid && signal.String != "") {
 			allZero = false
@@ -828,9 +727,6 @@ func gangAggregateTx(ctx context.Context, tx *sql.Tx, current *currentTaskExecut
 	case firstNonZero != nil:
 		current.ExitCode = firstNonZero
 	default:
-		// Not every rank exited 0, yet none with another code: a rank has no
-		// exit (it never launched) or was signalled. The leader's 0 is not
-		// the gang's.
 		current.ExitCode = nil
 	}
 	return out, nil

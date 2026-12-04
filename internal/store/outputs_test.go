@@ -11,8 +11,6 @@ import (
 	"kairo/internal/store/data"
 )
 
-// authorizeNext reserves the next execution on "executor" and authorizes its
-// launch.
 func authorizeNext(t *testing.T, store *Store) *Launch {
 	t.Helper()
 	ctx := context.Background()
@@ -30,10 +28,6 @@ func authorizeNext(t *testing.T, store *Store) *Launch {
 	return launch
 }
 
-// A run is an execution with the continuations that follow it: a
-// continuation is in its predecessor's run, a rerun starts a run of its own,
-// a direct execution is its own run, and a gang rank has its leader's run
-// with its rank.
 func TestARunIsAnExecutionAndItsContinuations(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -108,20 +102,20 @@ count = 1
 	}
 	ended(first.RunID, false)
 	finish(first, 75, "checkpoint://step-5")
-	ended(first.RunID, false) // its continuation waits
+	ended(first.RunID, false)
 	continued := authorizeNext(t, store)
 	if continued.Execution.ID == first.Execution.ID || continued.RunID != first.Execution.ID {
 		t.Fatalf("the continuation %s is in run %q, want %s", continued.Execution.ID, continued.RunID, first.Execution.ID)
 	}
 	finish(continued, 1, "")
-	ended(first.RunID, true) // the Task failed
+	ended(first.RunID, true)
 	if _, err := store.RerunTask(ctx, "runs", "train", "tester", "rerun-1"); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.ReconcileProjectTasks(ctx); err != nil {
 		t.Fatal(err)
 	}
-	ended(first.RunID, true) // pending again, but a later run was made
+	ended(first.RunID, true)
 	rerun := authorizeNext(t, store)
 	if rerun.RunID != rerun.Execution.ID || rerun.RunID == first.Execution.ID {
 		t.Fatalf("the rerun %s is in run %q, want a run of its own", rerun.Execution.ID, rerun.RunID)
@@ -136,7 +130,6 @@ count = 1
 	ended(rerun.RunID+"-rank1", false)
 	ended("exe_unknown", false)
 
-	// a direct execution, and the ranks of a gang
 	spec := schedulerExecutionSpec("direct")
 	direct, _, err := store.SubmitExecution(ctx, spec)
 	if err != nil {
@@ -162,7 +155,6 @@ count = 1
 		t.Fatalf("rank 1's run: %q %v", run, err)
 	}
 
-	// Output objects are found by their run, not by the path or the attempt.
 	for _, row := range []struct{ id, kind, source, execution string }{
 		{"obj_first", "output", first.RunID, first.Execution.ID},
 		{"obj_rerun", "output", rerun.RunID, rerun.Execution.ID},
@@ -235,10 +227,6 @@ func outputState(t *testing.T, store *Store, runID, storeID string) (state, last
 	return state, lastAttempt, bytes
 }
 
-// A run's output directory is recorded only as <root>/outputs/<run id> on a
-// volatile store of the attempt's executor, for an attempt about to launch
-// in that run; each report measures it, and a whole scan that no longer
-// finds it marks it missing.
 func TestRecordRunOutputChecksTheLaunchAndReportsMeasureIt(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -296,7 +284,6 @@ func TestRecordRunOutputChecksTheLaunchAndReportsMeasureIt(t *testing.T) {
 		t.Fatalf("state %s, last attempt %s", state, last)
 	}
 
-	// reports measure it; bytes found without a record count as outputs too
 	gib := int64(1 << 30)
 	total, free := 100*gib, 40*gib
 	report := func(outputs map[string]int64, scanned bool) {
@@ -328,13 +315,10 @@ func TestRecordRunOutputChecksTheLaunchAndReportsMeasureIt(t *testing.T) {
 	if s := status(); s.OutputBytes != 6*gib || s.Outputs != 1 || s.ExternalBytes == nil || *s.ExternalBytes != 54*gib {
 		t.Fatalf("status: outputs %d (%d), external %v", s.OutputBytes, s.Outputs, s.ExternalBytes)
 	}
-	// found but not measured this time: the bytes measured before stay
 	report(map[string]int64{out.RunID: -1}, true)
 	if _, _, bytes := outputState(t, store, out.RunID, "d-scratch"); bytes == nil || *bytes != 5*gib {
 		t.Fatalf("unmeasured: %v", bytes)
 	}
-	// a scan cut short takes nothing as missing; a whole one does, once the
-	// record is older than the scan
 	report(map[string]int64{}, false)
 	if state, _, _ := outputState(t, store, out.RunID, "d-scratch"); state != "active" {
 		t.Fatalf("after a partial scan: %s", state)
@@ -353,13 +337,11 @@ func TestRecordRunOutputChecksTheLaunchAndReportsMeasureIt(t *testing.T) {
 	if s := status(); s.Outputs != 0 || s.OutputBytes != 0 {
 		t.Fatalf("status with it missing: %d (%d)", s.OutputBytes, s.Outputs)
 	}
-	// found again: active again
 	report(map[string]int64{out.RunID: 2 * gib}, true)
 	if state, _, bytes := outputState(t, store, out.RunID, "d-scratch"); state != "active" || *bytes != 2*gib {
 		t.Fatalf("found again: %s %v", state, *bytes)
 	}
 
-	// once running, no output directory is recorded for it any more
 	if err := store.ActivateLaunch(ctx, launch.Attempt.ID, launch.Lease.ID, launch.Lease.CoordinationEpoch, launch.AuthorizationToken, 100, "launcher:100"); err != nil {
 		t.Fatal(err)
 	}

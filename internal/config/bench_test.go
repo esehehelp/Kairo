@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// A node reports its labels; a [bench] table, whose programs now come with
-// Kairo into the bench's container, is refused with that said.
 func TestBenchTableIsRefusedAndNodesReportTheirLabels(t *testing.T) {
 	agent := `server_url = "https://192.0.2.12:7474"
 token = "kairo_node_x"

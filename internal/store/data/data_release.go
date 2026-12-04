@@ -10,38 +10,14 @@ import (
 	"kairo/internal/store/dbtx"
 )
 
-// Releasing a kept source (kairo data release): once its copy is verified, a
-// run's output directory or a failed attempt's scratch whose deletion Kairo
-// refused for safety (source kept: it held what its pack does not, a link or
-// a socket say, or its pack's file list was gone) stays where it is for good.
-// An operator who accepts losing what the pack does not hold releases it.
-//
-// A released source with a good copy (goodCopyTx) whose store the
-// declaration still makes Kairo's goes back to be deleted (source present
-// again, source_reason ReleasedPrefix): its deletion order says Released, so
-// its executor removes it as any source (through handles, its marker checked,
-// no link followed) without checking it against its pack. Work of an
-// executor disabled since goes to the one serving its store now
-// (HandOverRetiredDataTx). One whose store the declaration no longer makes
-// Kairo's, on a node that is retired (disabled), has nothing left that Kairo
-// could delete: it is settled deleted at once. Anything else is refused with
-// why.
-
-// ReleasedPrefix begins the source_reason of a released source.
 const ReleasedPrefix = "released by "
 
-// ReleaseRequest selects kept sources to release: objects by id, or every
-// kept source of a run output or a scratch (All). Without Confirm nothing
-// changes: the answer says what would be released.
 type ReleaseRequest struct {
 	Objects []string `json:"objects,omitempty"`
 	All     bool     `json:"all,omitempty"`
 	Confirm bool     `json:"confirm,omitempty"`
 }
 
-// ReleasedSource is a kept source a release selected: released (to be
-// deleted by its executor), settled deleted at once (Gone: nothing is left
-// to delete), or refused with why.
 type ReleasedSource struct {
 	ObjectID string `json:"object_id"`
 	Kind     string `json:"kind"`
@@ -49,19 +25,14 @@ type ReleasedSource struct {
 	StoreID  string `json:"store_id"`
 	Path     string `json:"path"`
 	Bytes    int64  `json:"bytes"`
-	// Kept is why the source was kept.
 	Kept     string `json:"kept"`
 	Released bool   `json:"released,omitempty"`
 	Gone     bool   `json:"gone,omitempty"`
 	Refused  string `json:"refused,omitempty"`
 }
 
-// ErrReleaseRefused: a release that selects nothing, or names what is not a
-// kept source.
 var ErrReleaseRefused = errors.New("source not released")
 
-// ReleaseSources releases the kept sources req selects (or says what it
-// would release).
 func (s *Store) ReleaseSources(ctx context.Context, req ReleaseRequest, actor string) ([]ReleasedSource, error) {
 	if len(req.Objects) == 0 && !req.All {
 		return nil, fmt.Errorf("%w: name the objects, or all", ErrReleaseRefused)
@@ -155,7 +126,6 @@ func (s *Store) ReleaseSources(ctx context.Context, req ReleaseRequest, actor st
 			project = &x.projectID.String
 		}
 		if r.Gone {
-			// nothing Kairo could delete is left: settled as deleted
 			if err := checkTransition(recSource, SourceKept, SourceDeleted); err != nil {
 				return nil, err
 			}
@@ -206,7 +176,6 @@ func (s *Store) ReleaseSources(ctx context.Context, req ReleaseRequest, actor st
 	return out, tx.Commit()
 }
 
-// uniqueStrings is ids without repeats.
 func uniqueStrings(ids []string) []string {
 	seen := map[string]bool{}
 	var out []string

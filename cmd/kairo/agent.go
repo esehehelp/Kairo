@@ -29,18 +29,11 @@ import (
 	"kairo/internal/tlsutil"
 )
 
-// An agent's executors bring code snapshots and clean them up through the
-// daemon (executor/source.go).
 var _ interface {
 	executor.SourceFetcher
 	executor.SourceKeeper
 } = (*agentclient.Client)(nil)
 
-// agentCommand runs this host as a remote node: its providers observe local
-// GPUs/CPU/RAM/disk and its executors launch attempts here, while every
-// coordination decision (reservation, fencing, quiescence, release) is made by
-// the daemon's store through its /api/agent operations. Attempt logs are written
-// locally and shipped into the daemon's log directory.
 func agentCommand(args []string) error {
 	fs := newFlags("agent")
 	configPath := fs.String("config", "", "agent TOML configuration")
@@ -59,7 +52,6 @@ func agentCommand(args []string) error {
 		return err
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	// The external-command helper (internal/extcmd) logs through the default.
 	slog.SetDefault(logger)
 	var caPEM []byte
 	apiCA := ""
@@ -81,7 +73,6 @@ func agentCommand(args []string) error {
 
 	providerSet := map[string]provider.Provider{}
 	registered := make([]agentclient.Provider, 0, len(cfg.Providers))
-	// the owner's use of this node's resources (README: Owner use)
 	o := cfg.OwnerUse
 	owner := &provider.OwnerUse{Disabled: o.Disabled, KairoFirst: o.KairoFirst, GPUSMPercent: o.GPUSMPercent, GPUSMPercentPresent: o.GPUSMPercentPresent, CPUPercent: o.CPUPercent,
 		CPUPercentPresent: o.CPUPercentPresent, RAMFreeBytes: o.RAMFreeMiB << 20, RAMFreeBytesPresent: o.RAMFreeMiBPresent << 20, InputFile: o.InputFile}
@@ -99,21 +90,14 @@ func agentCommand(args []string) error {
 		}
 		registered = append(registered, agentclient.Provider{ID: p.ID, Kind: p.Kind})
 	}
-	// this installation's containers (another's on this host are none of its);
-	// checked before anything is made with the prefix (FRR's container)
 	if cfg.ContainerPrefix != "" {
 		if err := executor.ValidContainerPrefix(cfg.ContainerPrefix); err != nil {
 			return err
 		}
 		executor.ContainerPrefix = cfg.ContainerPrefix
 	}
-	// The fabric (issue #47): the node's fixed address there, known from a
-	// run before (or from the daemon now, once the node is known to it),
-	// names its transfer endpoint unless [packs] addr says otherwise.
 	var fab *fabric.Manager
 	packAddr := cfg.Packs.Addr
-	// off the fabric (first start, every peer moved): the daemon at its
-	// bootstrap address
 	var bootstrap *agentclient.Client
 	if cfg.Fabric.Enabled {
 		if cfg.Fabric.BootstrapURL != "" {
@@ -132,29 +116,20 @@ func agentCommand(args []string) error {
 			Report: func(ctx context.Context, report store.FabricLinksReport) error {
 				return client.ReportFabricLinks(ctx, cfg.Node.ID, report)
 			}}
-		// peers time a connect to the transfer endpoint at the fabric address
-		// (not on Windows: the endpoint is off the fabric there)
 		if _, port, err := net.SplitHostPort(cfg.Packs.Listen); err == nil && fabric.HostOnFabric() {
 			fab.ProbePort, _ = strconv.Atoi(port)
 		}
 		if fab.RelayFrom, fab.RelayTo, err = config.ParseRelayPorts(cfg.Fabric.RelayPorts); err != nil {
 			return err
 		}
-		// FRR and the segments (issue #47 phase 2), FRR's container named as
-		// this installation's containers are
 		prefix := cfg.ContainerPrefix
 		if prefix == "" {
 			prefix = executor.DefaultContainerPrefix
 		}
 		fab.Routing, fab.NodeID, fab.Names, fab.RouterName = cfg.Fabric.FabricRouting(), cfg.Node.ID, cfg.Fabric.Names, prefix+"frr"
 		fab.Metered = cfg.Fabric.Metered
-		// the daemon's API is what this node routes onto the fabric for its
-		// containers (a wslc container's way to it at a fabric address);
-		// nothing else it routes goes there
 		fab.Reach = apiReach(ctx, cfg.AttemptAPIURL)
-		// what fetches from other agents took measures the links
 		executor.TransferObserved = fab.Received
-		// back on the fabric as it was last, before the daemon is asked
 		if err := fab.Restore(ctx); err != nil {
 			logger.Warn("fabric not restored", "error", err)
 		}
@@ -164,8 +139,6 @@ func agentCommand(args []string) error {
 		} else {
 			address = fab.Address()
 		}
-		// on Windows the fabric is in the wslc VM: the agent's transfer
-		// endpoint is off it ([packs] addr)
 		if packAddr == "" && address != "" && cfg.Packs.Listen != "" && fabric.HostOnFabric() {
 			if _, port, err := net.SplitHostPort(cfg.Packs.Listen); err == nil {
 				packAddr = net.JoinHostPort(address, port)
@@ -178,8 +151,6 @@ func agentCommand(args []string) error {
 		if err != nil {
 			return err
 		}
-		// Executors advertise this agent's pack server: other agents fetch
-		// from it the packs they make.
 		if packAddr != "" {
 			if _, ok := labels["pack_addr"]; !ok {
 				labels["pack_addr"] = packAddr
@@ -198,23 +169,15 @@ func agentCommand(args []string) error {
 	nodeAttrs, _ := json.Marshal(attributes)
 	node := store.Node{ID: cfg.Node.ID, Name: cfg.Node.Name, OS: cfg.Node.OS, Architecture: cfg.Node.Architecture, Attributes: nodeAttrs, Enabled: true}
 
-	// The attempts an earlier run of this agent launched that still run (or
-	// exited since, their exit written) are adopted, not lost.
 	ours := map[string]bool{}
 	for _, e := range executors {
 		ours[e.ID] = e.Enabled
 	}
 	records := executor.AdoptableAttempts(cfg.LogDirectory, ours, logger)
 	var adopted []string
-	// Registration is retried: the daemon (or the tunnel to it) may come up
-	// after the agent.
 	for delay := time.Second; ; delay = min(2*delay, 30*time.Second) {
 		stale, kept, regErr := client.RegisterAdopting(ctx, node, executors, registered, executor.Adopted(records))
 		if regErr != nil && bootstrap != nil {
-			// not reached at server_url: off the fabric, which its first
-			// start cannot join before the daemon knows the node (its sync
-			// is refused until it registers); registered at the bootstrap
-			// address, it joins, and goes on at server_url
 			if s, k, err := bootstrap.RegisterAdopting(ctx, node, executors, registered, executor.Adopted(records)); err == nil {
 				logger.Info("registered at the fabric's bootstrap address", "server_url_error", regErr)
 				stale, kept, regErr = s, k, nil
@@ -243,8 +206,6 @@ func agentCommand(args []string) error {
 	}
 	logger.Info("agent registered", "node_id", cfg.Node.ID, "server", cfg.ServerURL, "executors", len(executors))
 	if fab != nil {
-		// kept on the fabric from now on (its address, if given only now,
-		// names the transfer endpoint from the next start)
 		go fab.Run(ctx)
 	}
 
@@ -255,8 +216,6 @@ func agentCommand(args []string) error {
 			errCh <- err
 		}
 	}()
-	// Packs are fetched from other agents over HTTPS (HTTP/1.1), trusting the
-	// daemon's CA (executor.PackHTTPClient).
 	packClient := executor.PackHTTPClient(tlsConfig)
 	var running []*executor.Local
 	for _, configured := range cfg.Executors {
@@ -277,7 +236,6 @@ func agentCommand(args []string) error {
 		exec.FlushLogs = shipper.ShipAttempt
 		exec.Providers = providerSet
 		if fab != nil && fab.Routing {
-			// a gang member's container is on its generation's segment
 			exec.Segments = fab.EnsureSegment
 		}
 		exec.HFTokenFile = cfg.HFTokenFile
@@ -287,8 +245,6 @@ func agentCommand(args []string) error {
 				logger.Warn("incus image cache expiry not set", "executor", configured.ID, "error", err)
 			}
 		}
-		// the daemon's API at a fabric address: containers reach it through
-		// their host (one bridged onto the LAN has no route into the fabric)
 		if u, err := url.Parse(cfg.AttemptAPIURL); err == nil && fab != nil && fabric.HostOnFabric() && fab.OnFabric(u.Hostname()) {
 			port := u.Port()
 			if port == "" {
@@ -310,7 +266,6 @@ func agentCommand(args []string) error {
 		}
 		packs := &executor.PackServer{Store: client, NodeID: cfg.Node.ID, Executors: running, Logger: logger, NoBench: cfg.ObserveOnly}
 		if fab != nil {
-			// a peer on the fabric may time the link from this node
 			packs.FabricPeer = fab.OnFabric
 		}
 		server := executor.PackHTTPServer(cfg.Packs.Listen, cert, packs)
@@ -327,9 +282,6 @@ func agentCommand(args []string) error {
 		}()
 		logger.Info("pack server listening", "listen", cfg.Packs.Listen, "addr", cfg.Packs.Addr)
 	}
-	// network benches this node measures, against other nodes' transfer
-	// endpoints (trusted as transfers trust them: the CA file, or the
-	// system's roots); an observe-only agent runs none
 	if !cfg.ObserveOnly {
 		go runNetBenches(ctx, client, cfg.Node.ID, cfg.CAFile, logger)
 	}
@@ -345,8 +297,6 @@ func agentCommand(args []string) error {
 	}
 }
 
-// apiReach is where the API URL u is: its address (or its name's) and
-// port, for a fabric's Reach.
 func apiReach(ctx context.Context, u string) []netip.AddrPort {
 	parsed, err := url.Parse(u)
 	if err != nil || parsed.Hostname() == "" {

@@ -12,16 +12,11 @@ import (
 	"kairo/internal/machine"
 )
 
-// A store moved where no rename reaches (another filesystem) is copied there
-// in the background, then renamed into place, its files with their contents
-// and mtimes, the move's marker with them; the old root is left as it was. A
-// directory where the copy goes that this move did not make is not removed.
 func TestAStoreMovedToAnotherFilesystemIsCopied(t *testing.T) {
 	saved := renameStore
 	defer func() { renameStore = saved }()
 	dir := t.TempDir()
 	from, to := filepath.Join(dir, "f-volatile"), filepath.Join(dir, "d-volatile")
-	// the root's rename crosses filesystems; the copy's, within one, does not
 	renameStore = func(oldpath, newpath string) error {
 		if oldpath == from {
 			return &os.LinkError{Op: "rename", Old: oldpath, New: newpath, Err: errCrossDevice}
@@ -47,7 +42,6 @@ func TestAStoreMovedToAnotherFilesystemIsCopied(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// a raw view's file: another name of a raw file, kept as one
 	view := filepath.Join(from, "views", "rv_1", "x.whl")
 	if err := os.MkdirAll(filepath.Dir(view), 0o755); err != nil {
 		t.Fatal(err)
@@ -105,7 +99,6 @@ func TestAStoreMovedToAnotherFilesystemIsCopied(t *testing.T) {
 		t.Fatalf("the partial copy is left: %v", err)
 	}
 
-	// a directory where the copy goes, not this move's: not removed
 	other := machine.Store{ID: "g", Class: machine.StoreVolatile, Node: "node", Root: filepath.Join(dir, "g-new"), Filesystem: testFilesystem(dir), MovedFrom: filepath.Join(dir, "g-old")}
 	if err := os.MkdirAll(filepath.Join(dir, "g-old"), 0o755); err != nil {
 		t.Fatal(err)

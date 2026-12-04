@@ -8,12 +8,6 @@ import (
 	"time"
 )
 
-// Writers run one at a time (beginWrite takes the decision lock), so
-// deciding operations racing on a pool of connections end as if they had
-// run one after the other.
-
-// Many planning passes race for one GPU that two waiting executions want:
-// exactly one reserves it, every round, as in any serial order.
 func TestRacingReservationsForOneGPUReserveItOnce(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("n", 1, 16000, 64, 500)
@@ -58,7 +52,7 @@ func TestRacingReservationsForOneGPUReserveItOnce(t *testing.T) {
 			t.Fatalf("round %d: %d live GPU lease items: %v", round, live, err)
 		}
 		r := reserved[0]
-		c.observe("gpu-GPU-n-0", 24*gib, 23*gib) // (release needs an observation after the lease)
+		c.observe("gpu-GPU-n-0", 24*gib, 23*gib)
 		if err := c.store.ReleaseReservation(c.ctx, r.Lease.ID, r.Lease.CoordinationEpoch, "test round over"); err != nil {
 			t.Fatal(err)
 		}
@@ -66,8 +60,6 @@ func TestRacingReservationsForOneGPUReserveItOnce(t *testing.T) {
 	}
 }
 
-// The same submission sent many times at once makes one execution; every
-// other answer is a duplicate of it.
 func TestRacingIdenticalSubmissionsMakeOneExecution(t *testing.T) {
 	store := openCoordinationStore(t)
 	var wg sync.WaitGroup
@@ -80,7 +72,6 @@ func TestRacingIdenticalSubmissionsMakeOneExecution(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			// (each its own spec: normalization edits it)
 			execution, duplicate, err := store.SubmitExecution(context.Background(), testExecutionSpec("raced"))
 			if err != nil {
 				t.Errorf("submit: %v", err)
@@ -101,9 +92,6 @@ func TestRacingIdenticalSubmissionsMakeOneExecution(t *testing.T) {
 	}
 }
 
-// A writing transaction holds the decision lock until it ends: another
-// write waits for it, a read does not. A write that does not go through
-// beginWrite is refused.
 func TestWritersWaitForEachOtherAndReadersDoNot(t *testing.T) {
 	store := openCoordinationStore(t)
 	ctx := context.Background()

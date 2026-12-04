@@ -12,9 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
-# DEFAULT_API_URL, ControllerConfigurationError and _user_config_dir moved to
-# .client with the operator settings; they stay importable from here.
-from .client import (  # noqa: F401
+from .client import (
     DEFAULT_API_URL,
     ControllerConfigurationError,
     CoordinationEvent,
@@ -34,22 +32,11 @@ class ControllerAPI(Protocol):
 
 
 class KairoControllerClient(KairoClient):
-    """Small project-controller client for Kairo's coordination API.
-
-    Unset arguments resolve the way the ``kairo`` CLI does (see
-    :func:`~kairo_sdk.client.resolve_operator_settings`): the API URL from
-    ``KAIRO_API``; the token from ``KAIRO_TOKEN``, ``KAIRO_TOKEN_FILE`` or
-    ``<user config dir>/kairo/token``; the CA from ``KAIRO_CA_FILE`` or
-    ``<user config dir>/kairo/ca.pem``, falling back to the system roots. A
-    missing token fails the first request, not the constructor.
-    """
 
     def list_events(self, project: str, after: int = 0) -> list[CoordinationEvent]:
         return list(self.events(project, after))
 
     def submit_execution(self, request: Mapping[str, Any]) -> Mapping[str, Any]:
-        # Journaled submissions may still carry the retired schema_version;
-        # the journal keeps them verbatim, but the API rejects unknown fields.
         body = {key: value for key, value in request.items() if key != "schema_version"}
         return self._request("POST", "/api/executions", body)
 
@@ -91,7 +78,6 @@ class ControllerPolicy(Protocol):
 
 @dataclass(frozen=True)
 class ResumeAfterKairoPreemption:
-    """A policy implementation that a project may explicitly delegate."""
 
     policy_id: str = "ResumeAfterKairoPreemption"
     version: int = 1
@@ -226,15 +212,6 @@ class ResumeAfterKairoPreemption:
 
 
 class ControllerJournal:
-    """Project-owned durable decisions and immutable policy delegations.
-
-    Event cursors are recorded only as scan hints. Decisions, deterministic
-    client request IDs, and Kairo's idempotent submission API provide the
-    correctness boundary, so replaying the complete event stream is safe. A
-    delegation remains valid only while its immutable policy snapshot is the
-    one attached to the logical activity's current execution; server gates do
-    not reinterpret or revoke that project-owned semantic choice.
-    """
 
     def __init__(self, path: str | Path) -> None:
         self.path = str(path)
@@ -635,7 +612,6 @@ class ControllerJournal:
 
 
 class ProjectController:
-    """Reusable mechanics for project-selected execution policies."""
 
     def __init__(self, api: ControllerAPI, journal: ControllerJournal) -> None:
         self.api = api
@@ -652,7 +628,6 @@ class ProjectController:
         project: str,
         submission: Mapping[str, Any],
     ) -> str:
-        """Journal policy enrollment before submitting the initial execution."""
         client_request_id = str(submission.get("client_request_id") or "")
         self.journal.plan_enrollment(
             activity_id=activity_id,
@@ -661,8 +636,6 @@ class ProjectController:
             submission=submission,
         )
         self._submit_pending_enrollments()
-        # The matching enrollment is now durable and submitted. Returning the
-        # server execution ID is convenient without making it controller state.
         execution_id = self.journal.enrolled_execution_id(project, client_request_id)
         if execution_id is None:
             raise RuntimeError("controller enrollment was not submitted")
@@ -672,8 +645,6 @@ class ProjectController:
         self._submit_pending_enrollments()
         submitted = self._submit_pending_decisions()
         for project in self.journal.projects():
-            # Full replay is intentional in this first slice. The scan hint may
-            # later avoid I/O, but losing it can never change a decision.
             events = self.api.list_events(project, after=0)
             for key, execution_ids in self.journal.active_delegations(project).items():
                 policy = self.policies.get(key)
@@ -748,23 +719,18 @@ class ProjectController:
             time.sleep(poll_interval_seconds)
 
 
-# a reference ending in its digest, as the daemon pins one
 _PINNED_IMAGE = re.compile(r"[^@\s]+@sha256:[0-9a-f]{64}")
 
 def _normalize_submission_template(
     value: Mapping[str, Any], project: str
 ) -> dict[str, Any]:
     template = copy.deepcopy(dict(value))
-    # schema_version is retired; older templates still carry it verbatim.
     if template.get("schema_version", 2) != 2:
         raise ValueError("submission template schema_version must be 2 when present")
     if template.get("project") != project:
         raise ValueError("submission template project does not match delegation")
     if not template.get("argv") or not template.get("cwd"):
         raise ValueError("submission template requires argv and cwd")
-    # every execution runs in a container: the daemon refuses one without a
-    # pinned image, or with a cwd that is no absolute path in it; refused
-    # here, before it is journaled (the daemon reads the rest of the reference)
     image = template.get("image")
     if not isinstance(image, str) or not _PINNED_IMAGE.fullmatch(image):
         raise ValueError(

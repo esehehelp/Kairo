@@ -8,8 +8,6 @@ import (
 
 func at(d time.Duration) string { return time.Now().Add(d).Format(time.RFC3339) }
 
-// Before notBeforeHold ahead of its not_before an execution is not admitted
-// and holds nothing: other work runs on what it will need.
 func TestPlannerAdmitsNothingAndHoldsNothingLongBeforeNotBefore(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 1, 16000, 64, 500)
@@ -26,9 +24,6 @@ func TestPlannerAdmitsNothingAndHoldsNothingLongBeforeNotBefore(t *testing.T) {
 	c.expectReserved("exec-a", fresh)
 }
 
-// Within notBeforeHold of its not_before, what it needs is held: work expected
-// to end by then runs on it, longer work and work without an estimate wait;
-// once the time has come it is admitted.
 func TestPlannerHoldsForANearNotBefore(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 1, 16000, 64, 500)
@@ -53,7 +48,6 @@ func TestPlannerHoldsForANearNotBefore(t *testing.T) {
 	eval := c.submit(planSpec("eval-2", "p3", 1, 1000, 1))
 	c.expectReserved("exec-a", eval)
 
-	// The time has come (declared an hour ago): an execution is admitted.
 	c2 := newPlanCluster(t)
 	c2.node("a", 1, 16000, 64, 500)
 	past := planSpec("predict", "example-llm", 1, 2000, 16)
@@ -61,8 +55,6 @@ func TestPlannerHoldsForANearNotBefore(t *testing.T) {
 	c2.expectReserved("exec-a", c2.submit(past))
 }
 
-// The execution that must start soonest goes first, before the order by run
-// time and submission; a finish_by counts less the estimated run time.
 func TestPlannerOrdersByDeadline(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 1, 16000, 64, 500)
@@ -76,7 +68,6 @@ func TestPlannerOrdersByDeadline(t *testing.T) {
 	_ = early
 	_ = lateExecution
 
-	// finish_by in 3h with a 2h30m run must start before a start_by in 1h.
 	c2 := newPlanCluster(t)
 	c2.node("a", 1, 16000, 64, 500)
 	c2.ran(planSpec("report-1", "p1", 0, 1000, 1), 150*time.Minute)
@@ -88,8 +79,6 @@ func TestPlannerOrdersByDeadline(t *testing.T) {
 	c2.expectReserved("exec-a", c2.submit(report))
 }
 
-// A wait says when a start_by has passed or a finish_by is expected to be
-// missed; nothing is stopped for either.
 func TestPlannerWaitSaysWhenADeadlineIsMissed(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 1, 16000, 64, 500)
@@ -112,8 +101,6 @@ func TestPlannerWaitSaysWhenADeadlineIsMissed(t *testing.T) {
 	}
 }
 
-// The hold goes where the execution fits by its not_before: a free node, not
-// one whose GPUs are leased with no end in sight.
 func TestPlannerHoldsForANotBeforeWhereItWillFit(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 2, 16000, 64, 500)
@@ -137,7 +124,6 @@ func TestPlannerHoldsForANotBeforeWhereItWillFit(t *testing.T) {
 	}
 }
 
-// Nothing is suspended for room only a not_before hold takes.
 func TestPlannerSuspendsNothingForANotBeforeHold(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 2, 16000, 64, 500)
@@ -153,7 +139,6 @@ func TestPlannerSuspendsNothingForANotBeforeHold(t *testing.T) {
 	}
 }
 
-// A start_by long past (a rerun days later) neither orders nor is reported.
 func TestPlannerForgetsAStaleDeadline(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 1, 16000, 64, 500)
@@ -173,7 +158,6 @@ func TestPlannerForgetsAStaleDeadline(t *testing.T) {
 		t.Fatalf("first waits for %+v", w)
 	}
 
-	// It does not go first either: the earlier submission does.
 	c2 := newPlanCluster(t)
 	c2.node("a", 1, 16000, 64, 500)
 	earlier := c2.submit(planSpec("earlier", "p1", 1, 1000, 1))

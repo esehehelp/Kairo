@@ -1,5 +1,3 @@
-"""Operator read helpers, error classification on real failures, run_forever."""
-
 from __future__ import annotations
 
 import socket
@@ -151,7 +149,7 @@ def test_operator_http_errors_are_classified_for_the_operator():
             client.project("missing")
         with pytest.raises(KairoAPIError) as gated:
             client.submit_execution({"project": "p"})
-    assert missing.value.classification == "permanent"  # an operator 404 is not "gone"
+    assert missing.value.classification == "permanent"
     assert gated.value.classification == "retry_later"
     assert str(missing.value).startswith("Kairo API returned HTTP 404: ")
 

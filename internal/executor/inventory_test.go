@@ -8,9 +8,6 @@ import (
 	"testing"
 )
 
-// A durable store's listing names each copy with its file list beside it
-// (partial files and a copy without its list left out); a description is read
-// only for the copy it describes; a root not there is not an empty store.
 func TestADurableStoreIsListedAndItsDescriptionsRead(t *testing.T) {
 	ctx := context.Background()
 	root := filepath.Join(t.TempDir(), "_kairo-durable")
@@ -61,8 +58,6 @@ func TestADurableStoreIsListedAndItsDescriptionsRead(t *testing.T) {
 	}
 }
 
-// A shed copy's files go: the pack, its file list and its description;
-// nothing else of the month's directory.
 func TestAShedCopysFilesAreRemoved(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "_kairo-durable")
 	month := filepath.Join(root, "objects", "202611")
@@ -89,8 +84,6 @@ func TestAShedCopysFilesAreRemoved(t *testing.T) {
 	}
 }
 
-// The file list beside a copy of a dropped object is read for the daemon to
-// keep; only beside a copy of the store, by its month and object id.
 func TestTheFileListBesideACopyIsRead(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "_kairo-durable")
 	month := filepath.Join(root, "objects", "202611")

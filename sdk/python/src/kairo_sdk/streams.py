@@ -1,24 +1,3 @@
-"""Streams (issue #43): the records a Kairo loader hands this rank, in the
-stream's fixed order.
-
-A loader listens where ``KAIRO_STREAM_<NAME>`` says (``unix:PATH`` or
-``tcp:HOST:PORT``; NAME upper-cased, anything not a letter or digit an
-underscore). Each rank of an attempt takes its own records: by default the
-rank and the ranks' count are ``RANK`` and ``WORLD_SIZE`` (as torchrun sets
-them), else 0 and 1.
-
-``Stream.position`` is where this rank stands: ``record`` records of its own
-taken in full and ``sub`` outputs of the next. A connection that breaks is
-made again at that position, so nothing is taken twice or missed.
-
-    from kairo_sdk import streams
-    with streams.open("mix-v9") as train:
-        for item in train:      # bytes
-            ...
-
-The protocol is in internal/loader/server.go.
-"""
-
 from __future__ import annotations
 
 import json
@@ -35,16 +14,14 @@ _MAX_FRAME = (256 << 20) + 64
 
 
 class StreamError(RuntimeError):
-    """The loader said the stream failed, or it could not be reached again."""
+    pass
 
 
 def env_name(name: str) -> str:
-    """The environment variable a stream's address is in."""
     return "KAIRO_STREAM_" + re.sub(r"[^A-Za-z0-9]", "_", name).upper()
 
 
-def open(name: str, rank: int | None = None, world: int | None = None, **kwargs: Any) -> "Stream":  # noqa: A001
-    """The stream ``name`` of this attempt, for this rank."""
+def open(name: str, rank: int | None = None, world: int | None = None, **kwargs: Any) -> "Stream":
     address = os.environ.get(env_name(name))
     if not address:
         raise StreamError(f"no stream {name} here: {env_name(name)} is not set")
@@ -56,7 +33,6 @@ def open(name: str, rank: int | None = None, world: int | None = None, **kwargs:
 
 
 class Stream:
-    """One rank's records of a stream, an iterator of ``bytes``."""
 
     def __init__(
         self,
@@ -84,20 +60,16 @@ class Stream:
 
     @property
     def rank(self) -> int:
-        """The rank this stream takes (fixed when it was opened)."""
         return self._rank
 
     @property
     def position(self) -> dict[str, int]:
-        """Where this rank stands (a copy: the stream keeps its own)."""
         return dict(self._position)
 
     @property
     def world(self) -> int:
-        """The ranks of the stream, as the loader agreed (fixed)."""
         return self._world
 
-    # -- the connection -----------------------------------------------------
 
     def _connect(self, at: dict[str, int] | None) -> None:
         family, target = self._target()
@@ -147,7 +119,6 @@ class Stream:
             except StreamError:
                 raise
             except (OSError, EOFError) as err:
-                # a loader starting again can close a connection mid-handshake
                 if time.monotonic() > deadline:
                     raise StreamError(f"stream {self.name}: the loader went ({cause}) and did not come back: {err}") from err
             time.sleep(pause)
@@ -170,7 +141,6 @@ class Stream:
     def __exit__(self, *exc: object) -> None:
         self.close()
 
-    # -- the records ---------------------------------------------------------
 
     def __iter__(self) -> Iterator[bytes]:
         return self
@@ -215,13 +185,9 @@ class Stream:
 
 
 def dataset(name: str, decode: Callable[[bytes], Any] | None = None, **kwargs: Any) -> Any:
-    """A torch IterableDataset over the stream ``name`` for this rank (each
-    item ``decode(bytes)`` when given). Use it with ``num_workers=0``: one
-    process takes a rank's records, and the loader already works in
-    parallel. Its ``stream`` holds the position."""
     import torch.utils.data
 
-    class StreamDataset(torch.utils.data.IterableDataset):  # type: ignore[misc]
+    class StreamDataset(torch.utils.data.IterableDataset):
         def __init__(self) -> None:
             self.stream: Stream | None = None
 
@@ -238,8 +204,6 @@ def dataset(name: str, decode: Callable[[bytes], Any] | None = None, **kwargs: A
 
 
 def sample(item: bytes) -> dict[str, bytes]:
-    """A WebDataset sample (format ``webdataset`` without a field) as its
-    members by name: ``__key__`` and each extension (``jpg``, ``json``, ...)."""
     out: dict[str, bytes] = {}
     view = memoryview(item)
     try:

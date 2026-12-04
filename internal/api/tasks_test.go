@@ -14,7 +14,6 @@ import (
 	"kairo/internal/store"
 )
 
-// twoTaskBody declares train and, after it, export.
 func twoTaskBody() map[string]any {
 	body := projectBody("uv", "run", "train")
 	train := body["tasks"].([]any)[0].(map[string]any)
@@ -160,8 +159,6 @@ func TestTaskDetailOverTheAPI(t *testing.T) {
 	expectError(t, "unknown task", status, raw, http.StatusNotFound, "not_found")
 }
 
-// launchNext launches the next waiting execution on executor "executor",
-// which runs containers (the tasks' images).
 func (d *testDaemon) launchNext(t *testing.T) *store.Launch {
 	t.Helper()
 	ctx := context.Background()
@@ -236,12 +233,9 @@ func TestTaskCancelAndRerunOverTheAPI(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("cancel of the rerun: %d %s", status, raw)
 	}
-	// The rerun's execution was withdrawn: nothing waits any more.
 	if status, raw = d.call(t, http.MethodGet, "/api/executions?state=waiting", d.admin, nil); status != http.StatusOK || !bytes.Contains(raw, []byte(`"executions":[]`)) {
 		t.Fatalf("waiting executions: %d %s", status, raw)
 	}
-	// The two executions, a page each: the first page says where the next
-	// starts; the last says nothing.
 	var pages []struct {
 		Executions []struct {
 			ID string `json:"id"`

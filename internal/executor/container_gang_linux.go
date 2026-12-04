@@ -1,5 +1,3 @@
-//go:build linux
-
 package executor
 
 import (
@@ -21,13 +19,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// errStoppedAtBarrier: the container was stopped before its argv started.
 var errStoppedAtBarrier = errors.New("stopped before the argv started")
 
-// gangJoin is a member's init on its segment: it finds its NIC there (one
-// with its address: wslc's runtime gave it; else gangNIC, which it gives the
-// address and brings up), then waits at the barrier. It returns the NIC's
-// name.
 func gangJoin(g *containerGang, logs io.Writer, stop <-chan os.Signal) (string, error) {
 	want, err := netip.ParsePrefix(g.Address)
 	if err != nil || !want.Addr().Is4() {
@@ -69,7 +62,6 @@ func gangJoin(g *containerGang, logs io.Writer, stop <-chan os.Signal) (string, 
 	return iface, nil
 }
 
-// interfaceWith names the interface that has addr.
 func interfaceWith(addr netip.Addr) (string, bool) {
 	ifaces, err := net.Interfaces()
 	if err != nil {
@@ -88,24 +80,16 @@ func interfaceWith(addr netip.Addr) (string, bool) {
 	return "", false
 }
 
-// gangHello is what a member says to another at the barrier.
 func gangHello(placement string, rank int) string {
 	return "kairo-gang " + placement + " " + strconv.Itoa(rank) + "\n"
 }
 
-// gangBarrier returns once this member (at self) has said hello to every
-// other member on the segment and every other member has said hello to
-// it; an error when limit passes first or it is stopped. A member that
-// returned has been reached by every other member, which therefore reached
-// it in turn: the others need nothing more from it, and its listener goes.
 func gangBarrier(g *containerGang, self netip.Addr, logs io.Writer, stop <-chan os.Signal, limit time.Duration) error {
 	ln, err := net.Listen("tcp", net.JoinHostPort(self.String(), strconv.Itoa(gangBarrierPort)))
 	if err != nil {
 		return fmt.Errorf("listen on the segment: %w", err)
 	}
 	defer ln.Close()
-	// each member's address on the segment: a hello is a member's only
-	// from it
 	addrs := make([]netip.Addr, len(g.Members))
 	for r, member := range g.Members {
 		p, err := netip.ParsePrefix(member)
@@ -138,7 +122,6 @@ func gangBarrier(g *containerGang, self netip.Addr, logs io.Writer, stop <-chan 
 					mu.Lock()
 					heard[r] = true
 					mu.Unlock()
-					// the sender counts this member reached only on this
 					_, _ = io.WriteString(conn, "ok\n")
 				}
 			}()
@@ -148,23 +131,18 @@ func gangBarrier(g *containerGang, self netip.Addr, logs io.Writer, stop <-chan 
 	deadline := time.Now().Add(limit)
 	nextNote := time.Now().Add(time.Minute)
 	for {
-		// every member not reached at once, a few seconds at most: a round
-		// takes no longer with many members, and a stop is seen between
-		// rounds
 		var targets []int
 		for r := range g.Members {
 			if r != g.Rank && !reached[r] {
 				targets = append(targets, r)
 			}
 		}
-		// each dial says its own result; reached is this goroutine's
 		ok := make([]bool, len(targets))
 		var round sync.WaitGroup
 		for i, r := range targets {
 			round.Add(1)
 			go func() {
 				defer round.Done()
-				// from this member's address: its hello is taken from it only
 				dialer := net.Dialer{Timeout: 2 * time.Second, LocalAddr: &net.TCPAddr{IP: self.AsSlice()}}
 				conn, err := dialer.Dial("tcp", net.JoinHostPort(addrs[r].String(), strconv.Itoa(gangBarrierPort)))
 				if err != nil {
@@ -172,8 +150,6 @@ func gangBarrier(g *containerGang, self netip.Addr, logs io.Writer, stop <-chan 
 				}
 				defer conn.Close()
 				_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
-				// reached once it says it heard (a hello written may still be
-				// lost with the connection)
 				if _, err := io.WriteString(conn, gangHello(g.Placement, g.Rank)); err == nil {
 					if ack, err := bufio.NewReader(io.LimitReader(conn, 8)).ReadString('\n'); err == nil && ack == "ok\n" {
 						ok[i] = true
@@ -231,17 +207,11 @@ func ranks(rs []int) string {
 	return strings.Join(s, ",")
 }
 
-// addAddress gives interface index the IPv4 address p (rtnetlink
-// RTM_NEWADDR); setLinkUp brings it up (RTM_NEWLINK). The init does this as
-// root in the container's own network namespace: the attempt is given no
-// privilege, and the image needs no ip(8).
 func addAddress(index int, p netip.Prefix) error {
 	a := p.Addr().As4()
 	msg := make([]byte, unix.SizeofIfAddrmsg)
 	msg[0] = unix.AF_INET
 	msg[1] = byte(p.Bits())
-	// a loopback address is the host's (as ip(8) gives it): the kernel
-	// refuses one of a wider scope
 	if p.Addr().IsLoopback() {
 		msg[3] = unix.RT_SCOPE_HOST
 	}
@@ -255,8 +225,8 @@ func setLinkUp(index int) error {
 	msg := make([]byte, unix.SizeofIfInfomsg)
 	msg[0] = unix.AF_UNSPEC
 	binary.NativeEndian.PutUint32(msg[4:], uint32(index))
-	binary.NativeEndian.PutUint32(msg[8:], unix.IFF_UP)  // flags
-	binary.NativeEndian.PutUint32(msg[12:], unix.IFF_UP) // change
+	binary.NativeEndian.PutUint32(msg[8:], unix.IFF_UP)
+	binary.NativeEndian.PutUint32(msg[12:], unix.IFF_UP)
 	return netlinkRequest(unix.RTM_NEWLINK, 0, msg)
 }
 
@@ -269,7 +239,6 @@ func rtattr(kind uint16, data []byte) []byte {
 	return b
 }
 
-// netlinkRequest sends one rtnetlink request and reads its acknowledgement.
 func netlinkRequest(kind uint16, flags uint16, body []byte) error {
 	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_RAW|unix.SOCK_CLOEXEC, unix.NETLINK_ROUTE)
 	if err != nil {
@@ -283,7 +252,7 @@ func netlinkRequest(kind uint16, flags uint16, body []byte) error {
 	binary.NativeEndian.PutUint32(msg[0:], uint32(unix.SizeofNlMsghdr+len(body)))
 	binary.NativeEndian.PutUint16(msg[4:], kind)
 	binary.NativeEndian.PutUint16(msg[6:], unix.NLM_F_REQUEST|unix.NLM_F_ACK|flags)
-	binary.NativeEndian.PutUint32(msg[8:], 1) // sequence
+	binary.NativeEndian.PutUint32(msg[8:], 1)
 	msg = append(msg, body...)
 	if err := unix.Sendto(fd, msg, 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
 		return err
@@ -309,10 +278,6 @@ func netlinkRequest(kind uint16, flags uint16, body []byte) error {
 	}
 }
 
-// apiOnLoopback puts the host of hostPort (the daemon's address on the
-// fabric) on the container's lo, says so (ready: the runner then adds the
-// proxy device listening there), and waits, up to limit, until the proxy
-// answers.
 func apiOnLoopback(hostPort, ready string, limit time.Duration) error {
 	host, _, err := net.SplitHostPort(hostPort)
 	if err != nil {

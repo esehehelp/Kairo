@@ -10,13 +10,6 @@ import (
 	"kairo/internal/store/dbtx"
 )
 
-// InputGone: executorID was about to launch an attempt reading object
-// objectID at path, and path is not there (store/inputs.go reads an input in
-// place while its record says it is there; something outside Kairo deleted
-// it). What the record said is put right, so that the next plan brings the
-// object from a durable copy instead: an imported source settled deleted
-// ("gone from its path"), a run's output directory missing, a brought copy
-// forgotten (fetched again). A path that is none of these changes nothing.
 func (s *Store) InputGone(ctx context.Context, executorID, objectID, path string) error {
 	if objectID == "" {
 		return nil
@@ -98,17 +91,11 @@ func (s *Store) InputGone(ctx context.Context, executorID, objectID, path string
 	return tx.Commit()
 }
 
-// InPlaceSource is a path Kairo's records say an object can be read at, on
-// the node of the executor asking (InPlaceSources).
 type InPlaceSource struct {
 	ObjectID string `json:"object_id"`
 	Path     string `json:"path"`
 }
 
-// InPlaceSources are the paths on executorID's node that inputs are read in
-// place at: imported sources still settled there, the output directories of
-// packed runs, brought copies; for its executor to check they are still
-// there (InputGone for those that are not).
 func (s *Store) InPlaceSources(ctx context.Context, executorID string) ([]InPlaceSource, error) {
 	me, err := ExecutorInfoTx(ctx, s.db, executorID)
 	if err != nil {
@@ -131,12 +118,6 @@ func (s *Store) InPlaceSources(ctx context.Context, executorID string) ([]InPlac
 	return out, err
 }
 
-// InputIsFile: executorID found that the source of import objectID, read in
-// place at path on its node, is a regular file and not a directory (an
-// import of one file packed before such imports were marked, issue #27).
-// An input is a directory: the import is marked a file (source_file), so
-// the next plan brings it, a directory holding the file, instead of handing
-// over the file itself. Anything but such an import changes nothing.
 func (s *Store) InputIsFile(ctx context.Context, executorID, objectID, path string) error {
 	if objectID == "" {
 		return nil

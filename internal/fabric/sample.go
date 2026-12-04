@@ -13,34 +13,16 @@ import (
 	"kairo/internal/store"
 )
 
-// Samples (issue #47, phase 5). The daemon asks a node for the bandwidth of
-// a link to it it has no measurement of (store/fabric_evidence.go: a gang
-// waits for one): the node fetches a sample from the peer's transfer
-// endpoint over the fabric (executor.FabricSamplePath) and reports it as a
-// transfer received (Received), as any large fetch is.
-
-// samplePath is executor.FabricSamplePath (not imported: the executor is
-// above the fabric).
 const samplePath = "/fabric/sample"
 
-// sampleAgain: a peer sampled this recently is not sampled again for the
-// same ask.
 const sampleAgain = 10 * time.Minute
 
-// sampler fetches a sample, or sends one (send), where the fabric is: in
-// the wslc VM on Windows (vmLink); in-process (sampleHTTP) where the host
-// is on the fabric.
 type sampler interface {
 	sampleFrom(ctx context.Context, url string, send bool) (int64, time.Duration, error)
 }
 
-// sampleSize is what a sample sent is (executor.FabricSampleBytes).
 const sampleSize = 32 << 20
 
-// sampleHTTP fetches url (or, send, posts a sample to it) and times it.
-// The sample's bytes are not looked at and the link is WireGuard's
-// (authenticated, encrypted): the transfer endpoint's certificate is not
-// checked, so that a node needs no CA for it.
 func sampleHTTP(ctx context.Context, url string, send bool) (int64, time.Duration, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
@@ -55,7 +37,7 @@ func sampleHTTP(ctx context.Context, url string, send bool) (int64, time.Duratio
 		return 0, 0, err
 	}
 	req.ContentLength = n
-	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}} //nolint:gosec // see above
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
 	start := time.Now()
 	resp, err := client.Do(req)
 	if err != nil {
@@ -72,7 +54,6 @@ func sampleHTTP(ctx context.Context, url string, send bool) (int64, time.Duratio
 	return got, time.Since(start), err
 }
 
-// sampleBytes reads as bytes that do not compress.
 type sampleBytes struct{}
 
 func (sampleBytes) Read(p []byte) (int, error) {
@@ -86,12 +67,8 @@ func (sampleBytes) Read(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// sampleAsked fetches a sample from each peer view asks for that was not
-// sampled lately, in the background.
 func (m *Manager) sampleAsked(measure []store.FabricMeasure) {
 	for _, s := range measure {
-		// by peer and way: a node times both ways with a peer that serves
-		// samples when it serves none
 		key := s.Node
 		if s.Send {
 			key += " send"

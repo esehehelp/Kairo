@@ -13,12 +13,6 @@ import (
 	"kairo/internal/store/selectors"
 )
 
-// What the planner and the orchestration ask of the data lifecycle
-// (store/data) in their own terms: an execution's spec and the planner's
-// candidates.
-
-// selectorNodesTx are the nodes (by id) with an enabled executor that
-// matches an executor selector naming no node.
 func selectorNodesTx(ctx context.Context, q queryer, selector string) (map[string]bool, []string, error) {
 	match := map[string]bool{}
 	var nodes []string
@@ -36,15 +30,6 @@ func selectorNodesTx(ctx context.Context, q queryer, selector string) (map[strin
 	return match, nodes, err
 }
 
-// pinInputNodeTx plans an execution onto the node of the store it names
-// (spec.Store), else, with inputs, onto the best node for them
-// (data.InputsNodesTx) that has an executor its labels match, else onto the
-// first node that has one (the inputs are brought there), unless its
-// executor selector names a node itself: a node no executor of which the
-// labels match would never take it (issue #17). With no such node anywhere
-// it goes on the best node for its inputs, to wait there for an executor
-// (no_executor) and say what its inputs wait for. A gang is not pinned: its
-// ranks go on distinct nodes (rank 0 reads the inputs).
 func pinInputNodeTx(ctx context.Context, q queryer, project string, spec *ExecutionSpec) error {
 	if len(spec.Inputs) == 0 && spec.Store == "" || spec.Gang != nil {
 		return nil
@@ -64,7 +49,7 @@ func pinInputNodeTx(ctx context.Context, q queryer, project string, spec *Execut
 		for _, d := range declared {
 			if d.ID == spec.Store {
 				if d.Class != machine.StoreVolatile {
-					return nil // its launch is refused, saying why
+					return nil
 				}
 				selector["node"] = d.Node
 				body, err := json.Marshal(selector)
@@ -75,12 +60,12 @@ func pinInputNodeTx(ctx context.Context, q queryer, project string, spec *Execut
 				return nil
 			}
 		}
-		return nil // not declared: its launch is refused, saying why
+		return nil
 	}
 	var projectScopeID string
 	if err := q.QueryRowContext(ctx, `SELECT id FROM coordination_scopes WHERE kind='project' AND external_key=$1`, project).Scan(&projectScopeID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil // a project made by this very submission has no data yet
+			return nil
 		}
 		return err
 	}
@@ -116,9 +101,6 @@ func pinInputNodeTx(ctx context.Context, q queryer, project string, spec *Execut
 	return nil
 }
 
-// loadInputsWaits notes, on each candidate with inputs (of ids), why it is
-// not admitted yet for them (data.InputsWaitTx). A gang's inputs are its rank
-// 0's, which is not planned onto them: they are not waited for.
 func loadInputsWaits(ctx context.Context, tx *sql.Tx, candidates []*planCandidate, ids []string) error {
 	inputs := map[string]string{}
 	fromInputs := map[string]bool{}
@@ -158,8 +140,6 @@ func loadInputsWaits(ctx context.Context, tx *sql.Tx, candidates []*planCandidat
 	return nil
 }
 
-// loadStoreMoveWaits notes, on each candidate (of ids) naming a store being
-// moved, that it waits for the move (store_moving).
 func loadStoreMoveWaits(ctx context.Context, tx *sql.Tx, candidates []*planCandidate, ids []string) error {
 	declared, err := data.DeclaredStores(ctx, tx)
 	if err != nil {
@@ -189,7 +169,6 @@ func loadStoreMoveWaits(ctx context.Context, tx *sql.Tx, candidates []*planCandi
 	return nil
 }
 
-// pinNodeSpec plans spec onto node (its executor selector's node).
 func pinNodeSpec(spec *ExecutionSpec, node string) error {
 	selector, err := selectors.PinNode(spec.ExecutorSelector, node)
 	if err != nil {
@@ -199,8 +178,6 @@ func pinNodeSpec(spec *ExecutionSpec, node string) error {
 	return nil
 }
 
-// dataCallbacks is what the data lifecycle asks of the orchestration
-// (data.Orchestration).
 type dataCallbacks struct{}
 
 func (dataCallbacks) EnsureProject(ctx context.Context, tx *sql.Tx, name string) (string, error) {
@@ -213,7 +190,6 @@ func (dataCallbacks) RerunTask(ctx context.Context, tx *sql.Tx, taskScopeID, req
 	if err != nil {
 		return 0, err
 	}
-	// planned onto node (rerunNodeTx)
 	_, err = tx.ExecContext(ctx, `UPDATE orchestration_task_reruns SET node_id=$1 WHERE task_scope_id=$2 AND execution_ordinal=$3`, node, taskScopeID, ordinal)
 	return ordinal, err
 }

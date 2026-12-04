@@ -8,7 +8,6 @@ import (
 	"kairo/internal/tlsutil"
 )
 
-// stringList is a repeatable string flag.
 type stringList []string
 
 func (l *stringList) String() string { return strings.Join(*l, ",") }

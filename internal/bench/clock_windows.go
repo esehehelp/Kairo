@@ -1,5 +1,3 @@
-//go:build windows
-
 package bench
 
 import (
@@ -7,9 +5,6 @@ import (
 	"unsafe"
 )
 
-// Go's monotonic clock on Windows advances with the timer interrupt
-// (0.5–15.6 ms), too coarse for request latencies: monoNow reads the
-// performance counter.
 var (
 	procQueryPerformanceCounter   = kernel32.NewProc("QueryPerformanceCounter")
 	procQueryPerformanceFrequency = kernel32.NewProc("QueryPerformanceFrequency")
@@ -20,7 +15,6 @@ var (
 	}()
 )
 
-// monoNow is nanoseconds on the monotonic clock (QueryPerformanceCounter).
 func monoNow() int64 {
 	var c int64
 	syscall.SyscallN(procQueryPerformanceCounter.Addr(), uintptr(unsafe.Pointer(&c)))

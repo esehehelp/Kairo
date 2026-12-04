@@ -1,9 +1,3 @@
--- A checkpoint command (`kairo task checkpoint`) asks a running attempt to
--- publish a checkpoint at its next safe point and carry on: unlike a suspend it
--- moves neither the attempt to quiescing nor its lease to releasing, and the
--- checkpoint it publishes is not the attempt's continuation. An attempt has at
--- most one live suspend (a checkpointed suspend stays live: the attempt is
--- ending) and at most one checkpoint in flight (a checkpointed one is done).
 ALTER TABLE commands DROP CONSTRAINT commands_kind_check;
 ALTER TABLE commands ADD CONSTRAINT commands_kind_check CHECK(kind IN('suspend','checkpoint'));
 ALTER TABLE commands DROP CONSTRAINT commands_origin_check;

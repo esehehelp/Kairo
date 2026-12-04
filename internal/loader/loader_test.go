@@ -22,7 +22,6 @@ import (
 	"github.com/klauspost/compress/zstd"
 )
 
-// The permutations are this package's own: the same for a seed for good.
 func TestPermutationsAreFixed(t *testing.T) {
 	got := permutation(10, 42)
 	want := goldenPermutation
@@ -42,8 +41,6 @@ func TestPermutationsAreFixed(t *testing.T) {
 	}
 }
 
-// A mix's picks repeat every sum of weights; what each source gave before
-// any input is known without replaying.
 func TestMixerInterleavesByWeight(t *testing.T) {
 	m, err := newMixer([]int{3, 1})
 	if err != nil {
@@ -117,8 +114,6 @@ func gzipOf(data []byte) []byte {
 	return b.Bytes()
 }
 
-// Each framing gives its records, decompressed by the format's suffix or
-// the file's extension.
 func TestFormatsFrameRecords(t *testing.T) {
 	if got := readAll(t, []byte("a\r\nb\n\nc"), "x.txt", "text", ""); !reflect.DeepEqual(got, []string{"a", "b", "", "c"}) {
 		t.Fatalf("text %q", got)
@@ -154,13 +149,12 @@ func TestFormatsFrameRecords(t *testing.T) {
 	}
 }
 
-// flakyOrigin fails its first reads, and gives bad bytes for chunk bad.
 type flakyOrigin struct {
 	DirOrigin
 	mu      sync.Mutex
 	fail    int
-	bad     int64 // offset of a chunk given wrong (-1 none)
-	badOnce bool  // wrong only the first time
+	bad     int64
+	badOnce bool
 	badSeen int
 }
 
@@ -182,8 +176,6 @@ func (o *flakyOrigin) ReadFrom(ctx context.Context, f File, offset int64) (io.Re
 	return io.NopCloser(bytes.NewReader(data)), nil
 }
 
-// Every chunk is checked: a failing origin is read again after a pause, a
-// chunk not matching is fetched once more, and twice is the data changed.
 func TestFetcherChecksEachChunk(t *testing.T) {
 	dir := t.TempDir()
 	data := bytes.Repeat([]byte("0123456789"), 1000)
@@ -206,7 +198,6 @@ func TestFetcherChecksEachChunk(t *testing.T) {
 	if err != nil || !bytes.Equal(got, data) {
 		t.Fatalf("read again: %v (%d bytes)", err, len(got))
 	}
-	// two refusals, read again; a bad chunk, fetched again
 	if len(problems) != 5 || problems[2] != "<nil>" || !strings.Contains(problems[3], "does not match") || problems[4] != "<nil>" {
 		t.Fatalf("problems %q", problems)
 	}
@@ -218,7 +209,6 @@ func TestFetcherChecksEachChunk(t *testing.T) {
 	}
 }
 
-// testData writes two sources' files and returns the spec reading them.
 func testData(t *testing.T) (Spec, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -257,14 +247,11 @@ func testData(t *testing.T) (Spec, string) {
 	}, dir
 }
 
-// collect takes every rank's items from a loader made from positions.
 func collect(t *testing.T, spec Spec, dir string, world int, positions []Position) [][]string {
 	t.Helper()
 	return collectKeeping(t, spec, dir, world, positions, "")
 }
 
-// collectKeeping is collect with the loader's order state kept in
-// orderState (a stream weighted by output).
 func collectKeeping(t *testing.T, spec Spec, dir string, world int, positions []Position, orderState string) [][]string {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -309,9 +296,6 @@ func collectKeeping(t *testing.T, spec Spec, dir string, world int, positions []
 	return out
 }
 
-// A stream is one fixed order: the same twice, each source's epochs whole
-// (every record once per epoch), and from any position the same as what
-// followed it from the start, whether file record counts are known or not.
 func TestAStreamIsTheSameFromAnyPosition(t *testing.T) {
 	spec, dir := testData(t)
 	full := collect(t, spec, dir, 2, nil)
@@ -325,7 +309,6 @@ func TestAStreamIsTheSameFromAnyPosition(t *testing.T) {
 			seen[it[strings.Index(it, ":")+1:]]++
 		}
 	}
-	// source a: 5+8+11+14 = 38 records, 2 epochs, every one twice
 	for i := 0; i < 4; i++ {
 		for j := 0; j < 5+i*3; j++ {
 			if n := seen[fmt.Sprintf("a%d-%d", i, j)]; n != 2 {
@@ -363,11 +346,6 @@ func TestAStreamIsTheSameFromAnyPosition(t *testing.T) {
 	}
 }
 
-// The test binary is a stage when KAIRO_LOADER_TEST_STAGE is set: each
-// record's outputs are it in upper case, twice if it ends in 7, none if it
-// ends in 3 (a record beginning with b: KAIRO_LOADER_TEST_B_GIVES times, when
-// set); after KAIRO_LOADER_TEST_CRASH_AFTER records it fails once (the file
-// KAIRO_LOADER_TEST_CRASHED marks that it did).
 func TestMain(m *testing.M) {
 	if os.Getenv("KAIRO_LOADER_TEST_STAGE") != "" {
 		os.Exit(testStage())
@@ -435,9 +413,6 @@ func testStage() int {
 	}
 }
 
-// Records go through the stages in order, however many workers, outputs
-// none or many; a stage that fails is started again and given what it had
-// not answered; a position mid-record starts at that output.
 func TestStagesKeepTheOrder(t *testing.T) {
 	spec, dir := testData(t)
 	exe, err := os.Executable()
@@ -471,19 +446,16 @@ func TestStagesKeepTheOrder(t *testing.T) {
 	if !reflect.DeepEqual(items(got), want) {
 		t.Fatalf("staged %v\nwant %v", items(got), want)
 	}
-	// a crash midway changes nothing
 	crashing := staged
 	crashing.Stages = []Stage{{Argv: stage.Argv, Workers: 2, Env: []string{"KAIRO_LOADER_TEST_STAGE=1", "KAIRO_LOADER_TEST_CRASH_AFTER=6",
 		"KAIRO_LOADER_TEST_CRASHED=" + filepath.Join(t.TempDir(), "crashed")}}}
 	if again := collect(t, crashing, dir, 1, nil)[0]; !reflect.DeepEqual(again, got) {
 		t.Fatalf("after a crash %v\nwant %v", items(again), items(got))
 	}
-	// from the second output of a record that gives two
 	for i, it := range got {
 		if strings.HasPrefix(it[strings.Index(it, ".")+1:], "1:") {
 			var k int64
 			fmt.Sscan(it[:strings.Index(it, ".")], &k)
-			// the position after it: record k's first output taken
 			from := collect(t, staged, dir, 1, []Position{{Record: k, Sub: 1}})[0]
 			if !reflect.DeepEqual(from, got[i+1:]) {
 				t.Fatalf("from record %d sub 1: %v\nwant %v", k, items(from), items(got[i+1:]))
@@ -494,8 +466,6 @@ func TestStagesKeepTheOrder(t *testing.T) {
 	t.Fatal("no record gave two outputs")
 }
 
-// A taker that comes back where it stands goes on from there, wherever the
-// loader had got to; one coming back behind makes the stream again.
 func TestATakerComesBackWhereItStands(t *testing.T) {
 	spec, dir := testData(t)
 	full := collect(t, spec, dir, 1, nil)[0]
@@ -533,21 +503,16 @@ func TestATakerComesBackWhereItStands(t *testing.T) {
 	if !reflect.DeepEqual(third, full[5:10]) || at2.Position.Record != 20 {
 		t.Fatalf("back at 5: %v want %v", third, full[5:10])
 	}
-	// a first hello does not say where it starts
 	if _, err := Dial(ctx, "tcp", ln.Addr().String(), 0, 1, &Resume{Position: Position{Record: 5}}); !errors.Is(err, ErrStreamFailed) {
 		t.Fatalf("a position without the session: %v", err)
 	}
 }
 
-// goldenPermutation is permutation(10, 42) as first made: fixed for good.
 var goldenPermutation = []int{8, 3, 6, 5, 4, 0, 9, 2, 1, 7}
 
 func bufioReader(r io.Reader) *bufio.Reader { return bufio.NewReaderSize(r, 1<<16) }
 func bufioWriter(w io.Writer) *bufio.Writer { return bufio.NewWriterSize(w, 1<<16) }
 
-// A file never read before is read from its start, its identity made as
-// it is read (the same as Identify makes) and heard once it was read to its
-// end; one whose published sha256 is not what was read fails at its end.
 func TestAFileIsIdentifiedTheFirstTimeItIsRead(t *testing.T) {
 	spec, dir := testData(t)
 	want := map[string]File{}
@@ -599,7 +564,6 @@ func TestAFileIsIdentifiedTheFirstTimeItIsRead(t *testing.T) {
 			t.Fatalf("%s identified as %+v, want %+v", name, g, w)
 		}
 	}
-	// a published sha256 that is not what is there
 	x := &Fetcher{Origin: DirOrigin{dir}}
 	r, err := x.Open(context.Background(), File{Name: "b-0.txt", SHA256: strings.Repeat("0", 64)}, 0)
 	if err != nil {
@@ -620,7 +584,6 @@ func mustRead(t *testing.T, p string) []byte {
 	return b
 }
 
-// countingOrigin counts the files opened.
 type countingOrigin struct {
 	DirOrigin
 	mu     sync.Mutex
@@ -634,8 +597,6 @@ func (o *countingOrigin) ReadFrom(ctx context.Context, f File, offset int64) (io
 	return o.DirOrigin.ReadFrom(ctx, f, offset)
 }
 
-// A stream of one epoch ends at its last record, opening nothing of a next
-// epoch; a rank coming back after the end is told the end again.
 func TestAStreamEndsAtItsLastEpochAndSaysSoAgain(t *testing.T) {
 	spec, dir := testData(t)
 	spec.Sources = spec.Sources[:1]
@@ -680,8 +641,6 @@ func TestAStreamEndsAtItsLastEpochAndSaysSoAgain(t *testing.T) {
 	}
 }
 
-// An identified file whose length changed (longer or shorter) is changed;
-// a JSON null is not a string field.
 func TestALengthChangeIsAChangeAndNullIsNoString(t *testing.T) {
 	dir := t.TempDir()
 	data := bytes.Repeat([]byte("abc"), 100)
@@ -708,12 +667,10 @@ func TestALengthChangeIsAChangeAndNullIsNoString(t *testing.T) {
 	}
 }
 
-// A stream started from a checkpoint does not go back behind it, nor take
-// a position past its end for one.
 func TestPositionsBehindTheStartOrPastTheEndAreRefused(t *testing.T) {
 	spec, dir := testData(t)
 	spec.Sources = spec.Sources[:1]
-	spec.Epochs = 1 // 38 records
+	spec.Epochs = 1
 	serve := func(positions []Position) (context.CancelFunc, string) {
 		ctx, cancel := context.WithCancel(context.Background())
 		ln, _ := net.Listen("tcp", "127.0.0.1:0")
@@ -747,7 +704,6 @@ func TestPositionsBehindTheStartOrPastTheEndAreRefused(t *testing.T) {
 	if _, err := Dial(context.Background(), "tcp", addr, 0, 1, &Resume{Session: session, Position: Position{Record: 5}}); !errors.Is(err, ErrStreamFailed) {
 		t.Fatalf("behind the start: %v", err)
 	}
-	// past the end, a primary source of known counts: refused at its seek
 	cancel2, addr2 := serve([]Position{{Record: 39}})
 	defer cancel2()
 	c, err = Dial(context.Background(), "tcp", addr2, 0, 1, nil)
@@ -760,12 +716,10 @@ func TestPositionsBehindTheStartOrPastTheEndAreRefused(t *testing.T) {
 	}
 }
 
-// A rank taken before comes back only with its position; a rank away does
-// not hold the others up: its items are made again when it comes back.
 func TestARankAwayHoldsNoOneUp(t *testing.T) {
 	spec, dir := testData(t)
 	spec.Sources = spec.Sources[:1]
-	spec.Epochs = 300 // 38 records each: 5700 per rank, past a rank's queue
+	spec.Epochs = 300
 	want := collect(t, spec, dir, 2, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -797,7 +751,6 @@ func TestARankAwayHoldsNoOneUp(t *testing.T) {
 	}
 	resume := c0.Resume()
 	c0.Close()
-	// taken before: not without its position
 	if _, err := Dial(ctx, "tcp", ln.Addr().String(), 0, 2, nil); !errors.Is(err, ErrStreamFailed) {
 		t.Fatalf("rank 0 again without its position: %v", err)
 	}
@@ -805,7 +758,7 @@ func TestARankAwayHoldsNoOneUp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got0 := append([]string{fmt.Sprintf("%d.%d:%s", resume.Position.Record, resume.Position.Sub, first)}, takeAll(c0)...) // rank 1 never came
+	got0 := append([]string{fmt.Sprintf("%d.%d:%s", resume.Position.Record, resume.Position.Sub, first)}, takeAll(c0)...)
 	c0.Close()
 	c1, err := Dial(ctx, "tcp", ln.Addr().String(), 1, 2, nil)
 	if err != nil {
@@ -818,9 +771,6 @@ func TestARankAwayHoldsNoOneUp(t *testing.T) {
 	}
 }
 
-// A rank served comes back only with its position, also to a loader started
-// again (StateDir); a rank never served joins as at the start; a position
-// is its own rank's.
 func TestServedRanksAreKeptAcrossALoadersRestart(t *testing.T) {
 	spec, dir := testData(t)
 	state := t.TempDir()
@@ -830,7 +780,6 @@ func TestServedRanksAreKeptAcrossALoadersRestart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// no world given: the first hello's, then the one kept
 		go (&Server{Loader: &Loader{Spec: spec, Fetch: &Fetcher{Origin: DirOrigin{dir}}, StateDir: state}, Session: "s"}).Serve(ctx, ln)
 		return cancel, ln.Addr().String()
 	}
@@ -845,7 +794,7 @@ func TestServedRanksAreKeptAcrossALoadersRestart(t *testing.T) {
 	resume := c.Resume()
 	c.Close()
 	cancel()
-	cancel, addr = serve() // started again
+	cancel, addr = serve()
 	defer cancel()
 	if _, err := Dial(context.Background(), "tcp", addr, 0, 1, nil); !errors.Is(err, ErrStreamFailed) {
 		t.Fatalf("one rank of a stream started for two: %v", err)
@@ -868,16 +817,10 @@ func TestServedRanksAreKeptAcrossALoadersRestart(t *testing.T) {
 	c1.Close()
 }
 
-// A rank whose taker is there but takes nothing for a while (its queue
-// full: in a DDP run, waiting in an allreduce for the other rank) holds no
-// other rank up: each rank's records are made by a producer of its own. A
-// gap between the ranks in records taken grows without bound as a run goes
-// on (a record gives none or many outputs), so one producer making every
-// rank's records in turn would stall them both once one's queue was full.
 func TestARankTakingNothingHoldsNoOneUp(t *testing.T) {
 	spec, dir := testData(t)
 	spec.Sources = spec.Sources[:1]
-	spec.Epochs = 300 // 38 records each: 5700 per rank, past a rank's queue
+	spec.Epochs = 300
 	want := collect(t, spec, dir, 2, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -906,7 +849,7 @@ func TestARankTakingNothingHoldsNoOneUp(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c0.Close()
-	got0 := take(c0, 1) // there, then taking nothing while rank 1 takes all
+	got0 := take(c0, 1)
 	c1, err := Dial(ctx, "tcp", ln.Addr().String(), 1, 2, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -926,12 +869,10 @@ func TestARankTakingNothingHoldsNoOneUp(t *testing.T) {
 	}
 }
 
-// A loader tells where each rank stands, what it has made ahead for it and
-// what it handed over (Status), and writes it to a file with rates.
 func TestALoaderTellsWhereEachRankStands(t *testing.T) {
 	spec, dir := testData(t)
 	spec.Sources = spec.Sources[:1]
-	spec.Epochs = 300 // longer than the test takes
+	spec.Epochs = 300
 	l := &Loader{Spec: spec, Fetch: &Fetcher{Origin: DirOrigin{dir}}}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -986,8 +927,6 @@ func TestALoaderTellsWhereEachRankStands(t *testing.T) {
 	}
 }
 
-// Rates are what changed over the window: items and bytes handed over per
-// second, and the share of it a taker asked with nothing to hand.
 func TestStatusRatesAreOverTheWindow(t *testing.T) {
 	at := time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC)
 	before := Status{At: at, World: 1, Ranks: []RankStatus{{Taken: 100, TakenBytes: 1000, StarvedSeconds: 1}}}
@@ -996,7 +935,6 @@ func TestStatusRatesAreOverTheWindow(t *testing.T) {
 	if r := now.Ranks[0]; now.WindowSeconds != 10 || r.ItemsPerSecond != 50 || r.BytesPerSecond != 500 || r.StarvedShare != 0.25 {
 		t.Fatalf("rates %+v over %v", r, now.WindowSeconds)
 	}
-	// a status before the first rank came is not what rates are taken from
 	var history []Status
 	for i, world := range []int{0, 0, 1, 1} {
 		history = recent(history, Status{At: at.Add(time.Duration(i) * 5 * time.Second), World: world}, 30*time.Second)
@@ -1016,12 +954,9 @@ func TestStatusRatesAreOverTheWindow(t *testing.T) {
 	}
 }
 
-// Each rank's records are those of the one order whose g mod W is its rank,
-// in order, for any W, the last block short; and each rank's producer holds
-// its share of a block, not all of it.
 func TestEachRankHasItsShareOfTheOneOrder(t *testing.T) {
 	spec, dir := testData(t)
-	spec.Block = 16 // 101 records: the last block short
+	spec.Block = 16
 	payload := func(it string) string { return it[strings.Index(it, ":")+1:] }
 	one := collect(t, spec, dir, 1, nil)[0]
 	if len(one)%16 == 0 {
@@ -1049,7 +984,7 @@ func TestEachRankHasItsShareOfTheOneOrder(t *testing.T) {
 	defer in.Close()
 	o := newOrderer(in, spec.Block, spec.Seed)
 	o.keep = func(g int64) bool { return g%2 == 1 }
-	for _, g := range []int64{0, 96} { // a whole block, the short last one
+	for _, g := range []int64{0, 96} {
 		if err := o.seek(context.Background(), g, 0); err != nil {
 			t.Fatal(err)
 		}
@@ -1068,15 +1003,10 @@ func TestEachRankHasItsShareOfTheOneOrder(t *testing.T) {
 	}
 }
 
-// A finite stream read to its end by ranks of W starts again from their
-// positions at its end: a rank that took its last record is next at up to
-// W-1 past the stream's end (38 records, 2 ranks: rank 1 at 39), and ends
-// there, holding no rank up (a stream continued after its run ended: issue
-// #49).
 func TestRanksAtAFiniteStreamsEndStartThereAgain(t *testing.T) {
 	spec, dir := testData(t)
 	spec.Sources = spec.Sources[:1]
-	spec.Epochs = 1 // 38 records
+	spec.Epochs = 1
 	serve := func(positions []Position) (context.CancelFunc, string) {
 		ctx, cancel := context.WithCancel(context.Background())
 		ln, _ := net.Listen("tcp", "127.0.0.1:0")

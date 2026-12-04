@@ -12,9 +12,6 @@ import (
 	"kairo/internal/machine"
 )
 
-// The hourly control snapshots kept: every one of the last day, the last of
-// each day for two weeks, the last of each week before, and the latest of
-// all whatever its age.
 func TestControlSnapshotsAreThinnedByAge(t *testing.T) {
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	created := map[string]time.Time{}
@@ -39,12 +36,9 @@ func TestControlSnapshotsAreThinnedByAge(t *testing.T) {
 			weekly++
 		}
 	}
-	// 24 of the last day; 13 days more (the last of each); the weeks of the
-	// 16 days before
 	if hourly != 24 || daily < 13 || daily > 14 || weekly < 2 || weekly > 4 {
 		t.Fatalf("kept %d hourly, %d daily, %d weekly: %v", hourly, daily, weekly, kept)
 	}
-	// a day's kept one is its latest
 	for _, id := range kept {
 		age := now.Sub(created[id])
 		if age >= controlKeepHourly && age < controlKeepDaily {
@@ -55,14 +49,11 @@ func TestControlSnapshotsAreThinnedByAge(t *testing.T) {
 			}
 		}
 	}
-	// the latest of all, however old
 	if got := controlKept(map[string]time.Time{"old": now.Add(-100 * 24 * time.Hour)}, now); !got["old"] {
 		t.Fatal("the only snapshot was not kept")
 	}
 }
 
-// controlStore is a store with a durable store on a node that runs
-// containers, where control tasks are declared.
 func controlStore(t *testing.T) *Store {
 	t.Helper()
 	store := openCoordinationStore(t)
@@ -78,8 +69,6 @@ func controlStore(t *testing.T) *Store {
 	return store
 }
 
-// controlExecution is the execution of the control task name (made by the
-// orchestration's reconcile).
 func controlExecution(t *testing.T, store *Store, name string) string {
 	t.Helper()
 	if err := store.ReconcileProjectTasks(context.Background()); err != nil {
@@ -100,12 +89,6 @@ func addSourceSnapshot(t *testing.T, store *Store, id, at string) {
 	}
 }
 
-// Code snapshots are kept once: a sources task is declared while one is kept
-// by no run (and none runs), its attempt is handed those, and a run that
-// succeeded with them (exit 0, its output packed) keeps them: none is
-// declared again until a new one comes. A run that failed keeps nothing,
-// and the next takes them again. The hourly snapshot's attempt is handed
-// the database's part.
 func TestCodeSnapshotsAreKeptOnceBySourcesRuns(t *testing.T) {
 	store := controlStore(t)
 	ctx := context.Background()
@@ -119,7 +102,6 @@ func TestCodeSnapshotsAreKeptOnceBySourcesRuns(t *testing.T) {
 	if err != nil || name != "sources-20261128T0300Z" {
 		t.Fatalf("declared %q %v", name, err)
 	}
-	// one at a time: none while it is pending
 	if again, err := store.ControlSourcesTask(ctx, at.Add(time.Hour), time.Hour); err != nil || again != "" {
 		t.Fatalf("while one is pending: %q %v", again, err)
 	}
@@ -131,7 +113,6 @@ func TestCodeSnapshotsAreKeptOnceBySourcesRuns(t *testing.T) {
 	if again, err := store.ControlSourcesToCarry(ctx, run); err != nil || strings.Join(again, ",") != "src_a,src_b" {
 		t.Fatalf("handed again %v %v", again, err)
 	}
-	// a run that failed (its execution ended, no exit 0) keeps nothing
 	if _, err := store.testExec(`UPDATE execution_requests SET state='terminal',terminal_cause='process_exit',terminal_at=$2 WHERE id=$1`, run, now()); err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +131,6 @@ func TestCodeSnapshotsAreKeptOnceBySourcesRuns(t *testing.T) {
 	if ids, err := store.ControlSourcesToCarry(ctx, run2); err != nil || len(ids) != 2 {
 		t.Fatalf("taken again %v %v", ids, err)
 	}
-	// it succeeds: its attempt exited 0, its output packed
 	if _, err := store.testExec(`UPDATE execution_requests SET state='terminal',terminal_cause='process_exit',terminal_at=$2 WHERE id=$1`, run2, now()); err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +150,6 @@ func TestCodeSnapshotsAreKeptOnceBySourcesRuns(t *testing.T) {
 	if again, err := store.ControlSourcesTask(ctx, at.Add(2*time.Hour), time.Hour); err != nil || again != "" {
 		t.Fatalf("nothing to keep: %q %v", again, err)
 	}
-	// a new one comes: only it is taken
 	addSourceSnapshot(t, store, "src_c", "2026-11-28T05:30:00Z")
 	third, err := store.ControlSourcesTask(ctx, at.Add(3*time.Hour), time.Hour)
 	if err != nil || third == "" {
@@ -181,9 +160,6 @@ func TestCodeSnapshotsAreKeptOnceBySourcesRuns(t *testing.T) {
 	}
 }
 
-// Thinning drops the hourly snapshots' outputs controlKept does not keep,
-// and only once every code snapshot is kept by a sources run (an older
-// snapshot held them all); a sources run's output is never thinned.
 func TestThinningKeepsWhatTheCodeNeeds(t *testing.T) {
 	store := controlStore(t)
 	ctx := context.Background()
@@ -208,7 +184,6 @@ func TestThinningKeepsWhatTheCodeNeeds(t *testing.T) {
 		}
 		objects = append(objects, id)
 	}
-	// a code snapshot no run keeps: nothing thinned
 	addSourceSnapshot(t, store, "src_a", "2026-11-01T00:00:00Z")
 	if dropped, err := store.ThinControlSnapshots(ctx, now); err != nil || len(dropped) != 0 {
 		t.Fatalf("thinned while the code is kept by none: %+v %v", dropped, err)
@@ -216,8 +191,6 @@ func TestThinningKeepsWhatTheCodeNeeds(t *testing.T) {
 	if _, err := store.testExec(`DELETE FROM source_snapshots WHERE id='src_a'`); err != nil {
 		t.Fatal(err)
 	}
-	// one made after the last snapshot that held the code is in none of them:
-	// no reason to wait (CI and applies make them all the time)
 	addSourceSnapshot(t, store, "src_late", now.Add(-30*time.Minute).Format(time.RFC3339Nano))
 	dropped, err := store.ThinControlSnapshots(ctx, now)
 	if err != nil {
@@ -230,15 +203,11 @@ func TestThinningKeepsWhatTheCodeNeeds(t *testing.T) {
 		}
 	}
 	sort.Strings(gone)
-	// kept: the two of the last day; the later of the day before
-	// yesterday's two; the later of the two a month old (one week)
 	if strings.Join(gone, ",") != "obj_snap3,obj_snap5" {
 		t.Fatalf("dropped %v of %v (%+v)", gone, objects, dropped)
 	}
 }
 
-// keepRun makes the control run's output kept: its attempt exited 0, its
-// output packed (as object), at created.
 func keepRun(t *testing.T, store *Store, run, object string, created time.Time) {
 	t.Helper()
 	if _, err := store.testExec(`INSERT INTO attempts(id,execution_id,state,executor_id,exit_code,exited_at) VALUES($1,$2,'quiesced','node-ctr',0,$3)`, "att_"+object, run, now()); err != nil {
@@ -255,10 +224,6 @@ func keepRun(t *testing.T, store *Store, run, object string, created time.Time) 
 	}
 }
 
-// An hourly snapshot's dump is the difference from the current base: the
-// latest whose run kept it, less than a day old, whose latest delta was no
-// more than half of it; else whole. Thinning keeps the base of every
-// snapshot it keeps.
 func TestAnHourlyDumpIsTheDifferenceFromItsBase(t *testing.T) {
 	store := controlStore(t)
 	ctx := context.Background()
@@ -293,7 +258,6 @@ func TestAnHourlyDumpIsTheDifferenceFromItsBase(t *testing.T) {
 	if b, err := store.CurrentDumpBase(ctx, now.Add(24*time.Hour)); err != nil || b != nil {
 		t.Fatalf("a base a day old: %+v %v", b, err)
 	}
-	// a delta of more than half its base: the next dump whole
 	big, _ := run(30 * time.Minute)
 	if err := store.RecordControlDump(ctx, ControlDump{ExecutionID: big, Kind: ControlDumpDelta, BaseExecutionID: base, SHA256: "cc", Bytes: 1000, NewBytes: 600}); err != nil {
 		t.Fatal(err)
@@ -310,8 +274,6 @@ func TestAnHourlyDumpIsTheDifferenceFromItsBase(t *testing.T) {
 	if err := store.RecordControlDump(ctx, ControlDump{ExecutionID: big, Kind: ControlDumpDelta, SHA256: "cc", Bytes: 1000}); err == nil {
 		t.Fatal("a delta of no base was recorded")
 	}
-	// thinning: a delta of the last day keeps its base, though a later
-	// snapshot of the base's day is that day's
 	keepRun(t, store, big, "obj_delta", now.Add(-30*time.Minute))
 	later, laterAt := run(49 * time.Hour)
 	keepRun(t, store, later, "obj_later", laterAt)

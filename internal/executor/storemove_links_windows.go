@@ -1,5 +1,3 @@
-//go:build windows
-
 package executor
 
 import (
@@ -29,9 +27,6 @@ func dirIdentity(path string) (string, bool) {
 	return fmt.Sprintf("%x:%x:%x", info.VolumeSerialNumber, info.FileIndexHigh, info.FileIndexLow), true
 }
 
-// fileIdentity names the file at path by its volume and file index, when it
-// has more than one name (a hard link): the copy of a moved store makes the
-// others links to the first again.
 func fileIdentity(path string, _ fs.FileInfo) (string, bool) {
 	name, err := windows.UTF16PtrFromString(longPath(path))
 	if err != nil {

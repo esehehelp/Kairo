@@ -13,16 +13,13 @@ import (
 	"kairo/internal/store"
 )
 
-// fakeEvictions orders evictions and records what is settled.
 type fakeEvictions struct {
 	*fakeCopies
 	emu       sync.Mutex
 	evictions []store.EvictionOrder
-	// then: what is ordered once something was kept (the daemon holds what
-	// was kept and orders others)
-	then    []store.EvictionOrder
-	settled []store.EvictionSettled
-	asked   int
+	then      []store.EvictionOrder
+	settled   []store.EvictionSettled
+	asked     int
 }
 
 func (f *fakeEvictions) EvictionsToMake(context.Context, string) ([]store.EvictionOrder, error) {
@@ -44,11 +41,6 @@ func (f *fakeEvictions) SettleEviction(_ context.Context, settled store.Eviction
 	return nil
 }
 
-// What a store short of room is ordered to evict goes: an object brought
-// there, a temporal run output directory and an imported directory with
-// their identities' file lists; a temporal directory that holds what its
-// identity does not, or that an attempt still runs in, is kept with why; an
-// order for a root not served is left.
 func TestEvictionsDeleteWhatCanBeHadAgain(t *testing.T) {
 	ctx := context.Background()
 	base := t.TempDir()
@@ -98,7 +90,6 @@ func TestEvictionsDeleteWhatCanBeHadAgain(t *testing.T) {
 		return strings.Join(got, ",")
 	}
 
-	// changed since identified, and in use: kept
 	if err := os.WriteFile(filepath.Join(imported, "added.txt"), []byte("new"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -111,9 +102,6 @@ func TestEvictionsDeleteWhatCanBeHadAgain(t *testing.T) {
 	if got := settled(); got != "obj_1:kept,obj_2:kept" {
 		t.Fatalf("settled %s", got)
 	}
-	// what was kept, the round asks again: once for what the daemon orders
-	// then (issue #48: not the same held files every round); what it kept
-	// already it leaves (a daemon from before orders it again at once)
 	if fake.asked != 2 {
 		t.Fatalf("asked %d times in a round that kept some", fake.asked)
 	}
@@ -124,7 +112,6 @@ func TestEvictionsDeleteWhatCanBeHadAgain(t *testing.T) {
 		t.Fatalf("not warned: %s", logs.String())
 	}
 
-	// as identified, not in use: evicted
 	if err := os.Remove(filepath.Join(imported, "added.txt")); err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +132,6 @@ func TestEvictionsDeleteWhatCanBeHadAgain(t *testing.T) {
 	if !exists(filepath.Join(base, "datasets")) {
 		t.Fatal("the imported directory's parent went")
 	}
-	// gone already: evicted all the same
 	e.storeWork().evictDue(ctx)
 	if got := settled(); got != "obj_1:evicted,obj_2:evicted,obj_3:evicted" {
 		t.Fatalf("again: %s", got)

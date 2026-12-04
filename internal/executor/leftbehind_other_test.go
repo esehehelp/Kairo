@@ -17,9 +17,6 @@ import (
 	"kairo/internal/store"
 )
 
-// A child that dropped KAIRO_ATTEMPT_ID from its environment is still found
-// through the launcher's process group once the launcher is gone, and the
-// group stops counting when it is empty.
 func TestLeftBehindFindsTheLaunchersGroupWithoutTheEnvironment(t *testing.T) {
 	attemptID := "att-noenv"
 	cmd := exec.Command("sh", "-c", "env -u KAIRO_ATTEMPT_ID sleep 60 & echo $!")
@@ -47,7 +44,7 @@ func TestLeftBehindFindsTheLaunchersGroupWithoutTheEnvironment(t *testing.T) {
 		t.Fatalf("child pid: %q", line[:n])
 	}
 	t.Cleanup(func() { _ = syscall.Kill(child, syscall.SIGKILL) })
-	_ = cmd.Wait() // the launcher is gone; its child runs on in its group
+	_ = cmd.Wait()
 	e := NewLocal("e", nil, t.TempDir(), slog.Default())
 	attempt := store.Attempt{ID: attemptID, State: "exited", PID: &launcher, ProcessIdentity: &identity}
 	ctx := context.Background()
@@ -73,8 +70,6 @@ func TestLeftBehindFindsTheLaunchersGroupWithoutTheEnvironment(t *testing.T) {
 	}
 }
 
-// A group number now held by a process of another identity (the launcher's
-// pid given to an unrelated process) is not the attempt's group.
 func TestGroupWhoseNumberAnotherProcessHoldsIsNotTheAttempts(t *testing.T) {
 	cmd := exec.Command("sleep", "60")
 	prepareProcessTree(cmd)

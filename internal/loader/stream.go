@@ -6,11 +6,6 @@ import (
 	"fmt"
 )
 
-// Spec is a stream as declared ([streams.NAME]), its sources resolved: the
-// sources and their weights, the seed of every permutation, how many records
-// are shuffled together (Block; 0 or 1: none), whether each source's files
-// are permuted per epoch, how many epochs of the first source the stream
-// lasts (0: it does not end), and the stages records go through.
 type Spec struct {
 	Sources      []SourceSpec `json:"sources"`
 	Seed         uint64       `json:"seed"`
@@ -18,19 +13,12 @@ type Spec struct {
 	ShuffleFiles bool         `json:"shuffle_files,omitempty"`
 	Epochs       int64        `json:"epochs"`
 	Stages       []Stage      `json:"stages,omitempty"`
-	// MemoryBytes is what the loader may hold (the stream's memory_bytes):
-	// a quarter of it, shared by the ranks, bounds what is made ahead for
-	// them (0: 64 MiB a rank).
-	MemoryBytes int64 `json:"memory_bytes,omitempty"`
-	// WeightBy is what the weights are shares of: the records read ("" or
-	// "input"), or what the stages give ("output": outputmix.go).
-	WeightBy string `json:"weight_by,omitempty"`
+	MemoryBytes  int64        `json:"memory_bytes,omitempty"`
+	WeightBy     string       `json:"weight_by,omitempty"`
 }
 
-// WeightByOutput: a stream whose weights are shares of what its stages give.
 const WeightByOutput = "output"
 
-// maxBlock bounds the records shuffled together (each kept in memory).
 const maxBlock = 1 << 24
 
 func (s Spec) check() error {
@@ -77,14 +65,11 @@ func (s Spec) check() error {
 	return nil
 }
 
-// inputs is the mixed sequence of every source's records (an input's index
-// counts from the stream's first), up to the first record of the first
-// source's epoch Epochs.
 type inputs struct {
 	mix     *mixer
 	sources []*sourceStream
 	epochs  int64
-	n       int64 // the next input's index
+	n       int64
 	ended   bool
 }
 
@@ -129,7 +114,6 @@ func (in *inputs) Close() {
 	}
 }
 
-// seek puts the sequence before input n.
 func (in *inputs) seek(ctx context.Context, n int64) error {
 	in.n, in.ended = n, false
 	for s, count := range in.mix.before(n) {
@@ -140,7 +124,6 @@ func (in *inputs) seek(ctx context.Context, n int64) error {
 	return nil
 }
 
-// next is the next input; ok false once the stream ended.
 func (in *inputs) next(ctx context.Context) ([]byte, recordFrom, bool, error) {
 	if in.ended {
 		return nil, recordFrom{}, false, nil
@@ -158,24 +141,18 @@ func (in *inputs) next(ctx context.Context) ([]byte, recordFrom, bool, error) {
 	return rec, recordFrom{source: s, epoch: epoch}, true, nil
 }
 
-// orderer gives the inputs block by block, each block's records permuted by
-// (seed, block): the record at output g is that of input
-// block(g)*B + perm[g mod B].
 type orderer struct {
 	in    *inputs
 	block int64
 	seed  uint64
-	j     int64    // the block being given
-	recs  [][]byte // its records, in input order
+	j     int64
+	recs  [][]byte
 	from  []recordFrom
 	perm  []int
-	t     int // the next of it to give
+	t     int
 	g     int64
 	ended bool
-	// keep, when set, says which outputs are wanted: a block keeps only
-	// their records (the others are given as nil), so that each rank's
-	// producer holds its share of a block, not all of it
-	keep func(g int64) bool
+	keep  func(g int64) bool
 }
 
 func newOrderer(in *inputs, block int, seed uint64) *orderer {
@@ -185,10 +162,6 @@ func newOrderer(in *inputs, block int, seed uint64) *orderer {
 	return &orderer{in: in, block: int64(block), seed: seed, j: -1}
 }
 
-// seek puts the order before output g. Past the stream's end by up to
-// slack it is at its end: a rank of W that took its last record is next at
-// up to W-1 past it (slack W-1); further, the position is not of this
-// stream.
 func (o *orderer) seek(ctx context.Context, g, slack int64) error {
 	o.j, o.recs, o.perm, o.ended = g/o.block, nil, nil, false
 	if err := o.in.seek(ctx, o.j*o.block); err != nil {
@@ -208,9 +181,6 @@ func (o *orderer) seek(ctx context.Context, g, slack int64) error {
 	return nil
 }
 
-// fill reads block j's records (those of wanted outputs only, with keep).
-// A block's order is of its length, known once it is read: a short block
-// (the stream's last) is read again, keeping what its own order wants.
 func (o *orderer) fill(ctx context.Context) error {
 	want := o.wanted(int(o.block))
 	if err := o.read(ctx, int(o.block), want); err != nil {
@@ -237,8 +207,6 @@ func (o *orderer) fill(ctx context.Context) error {
 	return nil
 }
 
-// read reads up to n records of block j, keeping those want says (all
-// with want nil).
 func (o *orderer) read(ctx context.Context, n int, want []bool) error {
 	o.recs, o.from = o.recs[:0], o.from[:0]
 	for len(o.recs) < n {
@@ -257,8 +225,6 @@ func (o *orderer) read(ctx context.Context, n int, want []bool) error {
 	return nil
 }
 
-// wanted is which inputs of block j, were it n records long, give outputs
-// keep wants (nil: all).
 func (o *orderer) wanted(n int) []bool {
 	if o.keep == nil || o.block <= 1 {
 		return nil
@@ -273,14 +239,13 @@ func (o *orderer) wanted(n int) []bool {
 	return want
 }
 
-// next is output g's record; ok false once the stream ended.
 func (o *orderer) next(ctx context.Context) (int64, []byte, recordFrom, bool, error) {
 	if o.ended {
 		return 0, nil, recordFrom{}, false, nil
 	}
 	if o.t >= len(o.recs) {
 		if o.recs != nil && int64(len(o.recs)) < o.block {
-			o.ended = true // the last block was short
+			o.ended = true
 			return 0, nil, recordFrom{}, false, nil
 		}
 		o.j++

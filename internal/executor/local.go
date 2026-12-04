@@ -25,12 +25,10 @@ import (
 )
 
 type Local struct {
-	ID     string
-	Store  Coordinator
-	LogDir string
-	APIURL string
-	// APICA is handed to attempts as KAIRO_API_CA: the daemon's CA
-	// certificate (base64 DER), empty when the daemon serves plain HTTP.
+	ID                  string
+	Store               Coordinator
+	LogDir              string
+	APIURL              string
 	APICA               string
 	Interval            time.Duration
 	Logger              *slog.Logger
@@ -39,118 +37,60 @@ type Local struct {
 	Attributes          map[string]string
 	ObserveOnly         bool
 	ObservationInterval time.Duration
-	// ProviderCallTimeout bounds each provider call made on the tick (zero:
-	// defaultProviderCallTimeout). StallThreshold is how long a step of the tick
-	// may run before it is reported (zero: defaultStallThreshold).
 	ProviderCallTimeout time.Duration
 	StallThreshold      time.Duration
 	Providers           map[string]provider.Provider
 	lastObservation     time.Time
-	// Segments puts a segment of the fabric on this node (its bridge and
-	// VXLAN device; on Windows, in the wslc VM, its network too) and names
-	// the device a container joins it by: a gang member's container is on
-	// its generation's segment. Nil: this node carries none (not on the
-	// fabric, or it does not route), and a gang member fails to launch here.
-	Segments func(ctx context.Context, seg store.FabricSegment) (string, error)
-	// APIProxy is the daemon's API on the fabric (host:port of APIURL) when
-	// APIURL names a fabric address: an Incus container reaches it through
-	// a proxy device its host connects from (a container bridged onto the
-	// LAN has no route into the fabric), at the same address, so its URL and
-	// TLS name stay. "" for none.
-	APIProxy string
-	Secrets  map[string]string
+	Segments            func(ctx context.Context, seg store.FabricSegment) (string, error)
+	APIProxy            string
+	Secrets             map[string]string
 
 	HFTokenFile string
 
-	// Attempt logs (logspace.go): the free space the log directory's
-	// filesystem must have for a launch (zero: DefaultMinLogFreeBytes), how
-	// often it is checked while attempts run (zero: defaultLogCheckInterval),
-	// and how it is measured (nil: the filesystem's own figure).
 	MinLogFreeBytes  int64
 	LogCheckInterval time.Duration
 	FreeSpace        func(dir string) (int64, error)
-	// FlushLogs, when set, ships an attempt's logs before its exit is
-	// recorded (a node agent's log shipper), so that they are complete at
-	// the daemon once the attempt is seen to have ended.
-	FlushLogs      func(ctx context.Context, attemptID string) error
-	lastLogCheck   time.Time
-	freeSpaceStuck bool
-	// logProblems are the problems already recorded, by attempt.
-	logProblems map[string]map[string]bool
+	FlushLogs        func(ctx context.Context, attemptID string) error
+	lastLogCheck     time.Time
+	freeSpaceStuck   bool
+	logProblems      map[string]map[string]bool
 
-	mu sync.Mutex
-	// sw does the work on the node's stores (storeworker.go), made at its
-	// first use.
-	sw     *storeWorker
-	swOnce sync.Once
-	// running holds the attempts running here, launched or adopted: the pid
-	// of each one's shim.
+	mu      sync.Mutex
+	sw      *storeWorker
+	swOnce  sync.Once
 	running map[string]int
 
-	// Prepared gang ranks waiting at the launch barrier, by lease ID.
 	pendingGang map[string]pendingGangRank
 
-	// Reservations given up whose lease could not be released yet, by lease
-	// ID (cleanup.go): retried at every tick, never forgotten. When the store
-	// was last asked for leases this instance does not hold, and whether that
-	// failed the last time.
 	pendingCleanups        map[string]pendingCleanup
 	lastUnlaunchedSweep    time.Time
 	unlaunchedSweepFailing bool
-	// Process trees of launches whose activation failed that were not seen
-	// empty after the kill, by attempt, until their cleanup takes them.
-	leftovers map[string]processTree
-	// RetryDelay is the first wait before a launch call whose answer did not
-	// arrive is made again (zero: 1 s; it doubles).
-	RetryDelay time.Duration
+	leftovers              map[string]processTree
+	RetryDelay             time.Duration
 
-	// Terminations of node quarantines and gangs being carried out: when the
-	// graceful stop was sent, by attempt.
-	terminating map[string]time.Time
-	// When an exited attempt whose lease is held for what it left running
-	// was last reported, and how far ending what it left has gone, by
-	// attempt (quiescence.go).
+	terminating     map[string]time.Time
 	leftReported    map[string]time.Time
 	exitedLeftovers map[string]leftover
 
-	// The stores, and the rounds that keep them, are the store worker's
-	// (sw, storeworker.go). What a launch makes on them is kept here until
-	// its environment is built: the scratch made for each attempt being
-	// launched (scratch.go), the output directory made for each (outputs.go)
-	// and the run of each attempt launched with one, while it runs here.
 	scratch    map[string]string
 	outputs    map[string]string
 	outputRuns map[string]string
-	// caches: each attempt being launched's cache directory (confine.go),
-	// until its environment is built; cacheUsers: the attempts launched by
-	// this instance with each project's cache, by project, until they end;
-	// cacheMu is held while a cache is made for a launch and while one is
-	// evicted (caches.go).
 	caches     map[string]string
 	cacheUsers map[string]map[string]bool
 	cacheMu    sync.Mutex
 
-	// PackClient fetches packs from other agents, their CA trusted (the
-	// store worker's copies and fetches, transfer.go).
 	PackClient *http.Client
 
-	// Force stop (forcestop.go): process tree handles of the attempts this
-	// instance launched, and the progress of force stops being carried out.
 	trees              map[string]*treeHandle
 	forceChecked       map[string]time.Time
 	forceKilled        map[string]bool
 	forceOrdersFailing bool
 
-	// Attempt usage (usage.go): the running attempts this instance samples,
-	// whether a round is running and when the last one started. usageSampler
-	// replaces the backend's sample in tests.
 	usage        map[string]*usageState
 	usageRunning bool
 	usageSampled time.Time
 	usageSampler func(context.Context, []usageTarget) map[string]usageSample
 
-	// The step the tick is in and when it started; stepStalled is set once
-	// watchSteps has reported it (see beginStep).
 	step        string
 	stepStart   time.Time
 	stepStalled bool
@@ -184,8 +124,6 @@ func (e *Local) Run(ctx context.Context) error {
 		}
 		select {
 		case <-ctx.Done():
-			// Deliberately do not kill child processes. A subsequent executor
-			// instance quarantines their resources until reconciliation.
 			return ctx.Err()
 		case <-ticker.C:
 		}
@@ -265,8 +203,6 @@ func (e *Local) tick(ctx context.Context) error {
 	}
 }
 
-// reserveNext returns this executor's next reservation, or nil when it has
-// none (after asking for any room that it needs: store.EnsureRoom).
 func (e *Local) reserveNext(ctx context.Context) (*store.Reservation, error) {
 	e.beginStep("reserve-next")
 	defer e.endStep()
@@ -284,9 +220,6 @@ func (e *Local) reserveNext(ctx context.Context) (*store.Reservation, error) {
 	return nil, nil
 }
 
-// prepareReservation prepares a reservation's resources, marks its lease
-// prepared and launches it once the launch barrier allows. It reports whether
-// the tick goes on reserving; false ends the tick.
 func (e *Local) prepareReservation(ctx context.Context, reservation *store.Reservation) (bool, error) {
 	e.beginStep("prepare")
 	defer e.endStep()
@@ -311,8 +244,6 @@ func (e *Local) prepareReservation(ctx context.Context, reservation *store.Reser
 			}
 			refreshed[resource.ProviderID] = true
 		}
-		// Release must be safe even when Prepare returns after a partial
-		// provider-side change, so include the resource before invoking it.
 		prepared = append(prepared, resource)
 		if err := providerAction(ctx, e, resource.ProviderID, func(ctx context.Context) error { return p.Prepare(ctx, resource) }); err != nil {
 			prepareErr = err
@@ -334,7 +265,6 @@ func (e *Local) prepareReservation(ctx context.Context, reservation *store.Reser
 	}
 	launch, err := e.authorize(ctx, reservation)
 	if errors.Is(err, store.ErrGangNotReady) {
-		// Hold the prepared rank at the barrier until every rank is prepared.
 		e.holdGangRank(reservation, prepared)
 		return true, nil
 	}
@@ -347,25 +277,16 @@ func (e *Local) prepareReservation(ctx context.Context, reservation *store.Reser
 	return true, nil
 }
 
-// defaultStallThreshold is how long a step of the tick may run before
-// watchSteps reports it.
 const defaultStallThreshold = 30 * time.Second
 
-// defaultProviderCallTimeout bounds one provider call made on the tick. It is
-// longer than the two nvidia-smi runs of an NVIDIA observation (each has its
-// own, shorter, timeout), so a hung run fails that observation naming the
-// command instead of being cut short here.
 const defaultProviderCallTimeout = 45 * time.Second
 
-// beginStep records that the tick is in step now.
 func (e *Local) beginStep(step string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.step, e.stepStart, e.stepStalled = step, time.Now(), false
 }
 
-// endStep ends the current step. A step that watchSteps reported as stalled is
-// reported as resumed.
 func (e *Local) endStep() {
 	e.mu.Lock()
 	step, age, stalled := e.step, time.Since(e.stepStart), e.stepStalled
@@ -376,16 +297,12 @@ func (e *Local) endStep() {
 	}
 }
 
-// inStep runs fn as the named step of the tick.
 func (e *Local) inStep(step string, fn func() error) error {
 	e.beginStep(step)
 	defer e.endStep()
 	return fn()
 }
 
-// watchSteps runs beside the tick and reports a step that has run for
-// StallThreshold. The tick cannot report it itself: it is blocked inside the
-// step.
 func (e *Local) watchSteps(ctx context.Context) {
 	threshold := e.StallThreshold
 	if threshold == 0 {
@@ -412,21 +329,11 @@ func (e *Local) watchSteps(ctx context.Context) {
 	}
 }
 
-// abandonedMu guards abandonedCalls: per provider, the call that was given up
-// on (its wait timed out) and has not returned yet. It is process-wide because
-// the executors of one daemon share their providers: while such a call is
-// still running (some, such as GetDiskFreeSpaceEx, cannot be cancelled and may
-// never return), no executor starts another on that provider. Calls that run
-// normally are not tracked and may overlap, as the executors' ticks do.
 var (
 	abandonedMu    sync.Mutex
 	abandonedCalls = map[string]*int{}
 )
 
-// providerCall runs one call of a provider (Observe, Prepare or Release) on its
-// own goroutine and waits for it at most ProviderCallTimeout. A call that has
-// not returned by then is abandoned: the tick treats it as failed and goes on,
-// and further calls on that provider fail at once until it returns.
 func providerCall[T any](ctx context.Context, e *Local, providerID string, call func(context.Context) (T, error)) (T, error) {
 	var zero T
 	timeout := e.ProviderCallTimeout
@@ -445,12 +352,10 @@ func providerCall[T any](ctx context.Context, e *Local, providerID string, call 
 		value T
 		err   error
 	}
-	token := new(int) // this call, if it is abandoned
+	token := new(int)
 	done := make(chan result, 1)
 	go func() {
 		value, err := call(callCtx)
-		// Under the lock, so that the waiter either sees the result or has
-		// already marked the call abandoned (and the mark is cleared here).
 		abandonedMu.Lock()
 		if abandonedCalls[providerID] == token {
 			delete(abandonedCalls, providerID)
@@ -465,7 +370,7 @@ func providerCall[T any](ctx context.Context, e *Local, providerID string, call 
 		abandonedMu.Lock()
 		defer abandonedMu.Unlock()
 		select {
-		case r := <-done: // it returned just now
+		case r := <-done:
 			return r.value, r.err
 		default:
 		}
@@ -474,7 +379,6 @@ func providerCall[T any](ctx context.Context, e *Local, providerID string, call 
 	}
 }
 
-// providerAction runs a provider's Prepare or Release through providerCall.
 func providerAction(ctx context.Context, e *Local, providerID string, action func(context.Context) error) error {
 	_, err := providerCall(ctx, e, providerID, func(ctx context.Context) (struct{}, error) {
 		return struct{}{}, action(ctx)
@@ -499,9 +403,6 @@ func (e *Local) holdGangRank(reservation *store.Reservation, prepared []store.Re
 	e.Logger.Info("gang rank prepared; waiting for the other ranks", "lease_id", reservation.Lease.ID, "gang", reservation.Gang)
 }
 
-// retryPendingGangRanks asks again for the launch of every gang rank held at
-// the barrier: it launches once all ranks are prepared, and is cleaned up and
-// released when the placement was aborted (or any other refusal).
 func (e *Local) retryPendingGangRanks(ctx context.Context) error {
 	e.mu.Lock()
 	pending := make([]pendingGangRank, 0, len(e.pendingGang))
@@ -516,8 +417,6 @@ func (e *Local) retryPendingGangRanks(ctx context.Context) error {
 		}
 		if err != nil {
 			e.Logger.Warn("gang rank not launched", "lease_id", p.reservation.Lease.ID, "error", err)
-			// Into the cleanups before leaving the barrier, so that the
-			// unlaunched-lease sweep never sees it held by nobody.
 			e.abandonReservation(p.reservation.Lease, p.prepared, err.Error(), "", nil)
 		}
 		e.mu.Lock()
@@ -530,13 +429,6 @@ func (e *Local) retryPendingGangRanks(ctx context.Context) error {
 	return nil
 }
 
-// gangEnv tells a gang member where it stands: Kairo's names, and the ones
-// torch.distributed and torchrun read (PET_*: torchrun's --nnodes,
-// --node-rank, --master-addr and --master-port, so that `torchrun
-// --nproc-per-node N train.py` needs no more). RANK and WORLD_SIZE count
-// members, for one process each (torchrun sets its workers' own). The
-// container's init adds NCCL_SOCKET_IFNAME and GLOO_SOCKET_IFNAME, the
-// interface on the segment.
 func (e *Local) gangEnv(gang *store.GangLaunch) []string {
 	if gang == nil {
 		return nil
@@ -558,9 +450,6 @@ func (e *Local) gangEnv(gang *store.GangLaunch) []string {
 	return env
 }
 
-// cleanupReservation returns provider-side preparation before releasing the
-// database lease. If physical cleanup or its confirming observation fails,
-// the lease remains non-released and therefore cannot be allocated again.
 func (e *Local) cleanupReservation(ctx context.Context, lease store.Lease, resources []store.ResourceInstance, reason string) error {
 	providers := make(map[string]provider.Provider)
 	for i := len(resources) - 1; i >= 0; i-- {
@@ -586,9 +475,6 @@ func (e *Local) cleanupReservation(ctx context.Context, lease store.Lease, resou
 	return e.Store.ReleaseReservation(ctx, lease.ID, lease.CoordinationEpoch, reason)
 }
 
-// reconcileQuiescence proves process absence before returning physical
-// resources and releasing the coordination lease. A process exit notification
-// alone is never treated as proof that a distributed execution has stopped.
 func (e *Local) reconcileQuiescence(ctx context.Context) error {
 	candidates, err := e.Store.ListQuiescenceCandidates(ctx, e.ID)
 	if err != nil {
@@ -620,10 +506,6 @@ func (e *Local) reconcileQuiescence(ctx context.Context) error {
 		if !allAbsent {
 			continue
 		}
-		// The registered processes are gone; so must be what they started
-		// without registering it (a DataLoader worker, a daemonised helper):
-		// the job object, the process group, the processes carrying the
-		// attempt's KAIRO_ATTEMPT_ID. Until then the lease stays.
 		if left, err := e.leftBehind(ctx, candidate.Attempt); err != nil || left {
 			e.warnLeftBehind(candidate.Attempt.ID, err)
 			if err == nil {
@@ -661,19 +543,8 @@ func (e *Local) reconcileQuiescence(ctx context.Context) error {
 	return nil
 }
 
-// terminationGrace is how long a terminated attempt (node quarantine, gang)
-// gets between the graceful stop and the kill of what is left.
 const terminationGrace = 10 * time.Second
 
-// carryOutQuarantineTerminations terminates the process trees of this
-// executor's attempts that a node quarantine stopped and that cannot
-// checkpoint, and of the running ranks of a gang one of whose ranks stopped.
-// The whole tree is reached as for a force stop (processTree): the job
-// object, the launcher's process group, and the processes carrying the
-// attempt's KAIRO_ATTEMPT_ID. A graceful stop goes first, a
-// kill after terminationGrace, and the termination is recorded only once no
-// process of the tree is left. Quiescence is proven afterwards by
-// reconcileQuiescence as for any exit.
 func (e *Local) carryOutQuarantineTerminations(ctx context.Context) error {
 	terminations, err := e.Store.ListQuarantineTerminations(ctx, e.ID)
 	if err != nil {
@@ -722,10 +593,6 @@ func (e *Local) carryOutQuarantineTerminations(ctx context.Context) error {
 	return nil
 }
 
-// resourceBinding is how CUDA_VISIBLE_DEVICES names a resource. A GPU is
-// named by its UUID: cuda_index is nvidia-smi's PCI bus order, while CUDA
-// enumerates fastest first unless CUDA_DEVICE_ORDER=PCI_BUS_ID, so on a node
-// with two GPUs an index can select the card another attempt holds.
 func resourceBinding(resource store.ResourceInstance) string {
 	var value map[string]string
 	if json.Unmarshal(resource.Binding, &value) == nil {
@@ -742,10 +609,6 @@ func resourceBinding(resource store.ResourceInstance) string {
 	return resource.StableIdentity
 }
 
-// launchEnv is what an attempt is told: who it is (KAIRO_ATTEMPT_TOKEN is its
-// credential for the worker API), where the daemon is and which CA to trust,
-// which resources it holds, its scratch (scratchEnv) and its run's output
-// directory (outputEnv).
 func (e *Local) launchEnv(launch *store.Launch) []string {
 	bindings := make([]string, 0, len(launch.Resources))
 	resourceIDs := make([]string, 0, len(launch.Resources))
@@ -775,9 +638,6 @@ func (e *Local) launchEnv(launch *store.Launch) []string {
 	return env
 }
 
-// checkInputs refuses a launch one of whose inputs cannot be had here (the
-// daemon says why) or is not a directory there now (store/inputs.go): the
-// attempt does not start, and its execution ends launch_aborted saying so.
 func (e *Local) checkInputs(launch *store.Launch) error {
 	for _, in := range launch.Inputs {
 		if in.Problem != "" {
@@ -786,8 +646,6 @@ func (e *Local) checkInputs(launch *store.Launch) error {
 		r, err := openDirPath(in.Path, false)
 		if err != nil {
 			if errors.Is(sourceGone(in.Path, err), errSourceGone) && in.Object != "" {
-				// deleted from outside Kairo: the record is put right, so the
-				// next plan brings it from a durable copy (store.InputGone)
 				ctx, cancel := context.WithTimeout(context.Background(), scratchCallTimeout)
 				if gerr := e.Store.InputGone(ctx, e.ID, in.Object, in.Path); gerr != nil {
 					e.Logger.Warn("input gone, not recorded", "object_id", in.Object, "path", in.Path, "error", gerr)
@@ -796,8 +654,6 @@ func (e *Local) checkInputs(launch *store.Launch) error {
 				return fmt.Errorf("input %s (%s) is gone from there; rerun to have it brought from a durable copy: %w", in.Name, in.Path, err)
 			}
 			if info, ferr := os.Lstat(in.Path); ferr == nil && info.Mode().IsRegular() && in.Object != "" {
-				// an import of one file, read in place (issue #27): recorded,
-				// so the next plan brings it as a directory holding the file
 				ctx, cancel := context.WithTimeout(context.Background(), scratchCallTimeout)
 				if ferr := e.Store.InputIsFile(ctx, e.ID, in.Object, in.Path); ferr != nil {
 					e.Logger.Warn("input is a file, not recorded", "object_id", in.Object, "path", in.Path, "error", ferr)
@@ -812,8 +668,6 @@ func (e *Local) checkInputs(launch *store.Launch) error {
 	return nil
 }
 
-// envKey is how the OS compares variable names: case-insensitively on Windows
-// (a declared Path replaces the parent's PATH).
 func envKey(name string) string {
 	if runtime.GOOS == "windows" {
 		return strings.ToUpper(name)
@@ -821,13 +675,11 @@ func envKey(name string) string {
 	return name
 }
 
-// envName is the name of a NAME=value entry.
 func envName(kv string) string {
 	name, _, _ := strings.Cut(kv, "=")
 	return name
 }
 
-// hasEnv reports whether env sets name (as the OS compares names).
 func hasEnv(env []string, name string) bool {
 	for _, kv := range env {
 		if envKey(envName(kv)) == envKey(name) {
@@ -837,11 +689,6 @@ func hasEnv(env []string, name string) bool {
 	return false
 }
 
-// attemptEnv is what the attempt is given on top of the environment it
-// starts from (its executor's on a host, its image's in a container): the
-// declared env in name order without the names Kairo sets, then Kairo's
-// launch variables. It takes the launch's scratch, output and cache
-// directories (launchEnv): call it once per launch.
 func (e *Local) attemptEnv(launch *store.Launch) []string {
 	launchEnv := e.launchEnv(launch)
 	given := map[string]bool{}
@@ -857,11 +704,6 @@ func (e *Local) attemptEnv(launch *store.Launch) []string {
 	return append(own, launchEnv...)
 }
 
-// openAttemptLog opens an attempt's log for its process to write, after
-// whatever the file already holds. Not with O_APPEND: on Windows that opens
-// the file with append-only access (no FILE_WRITE_DATA), and MSYS/Cygwin
-// programs such as Git Bash then fail every write, silently and with exit 1
-// (2026-10-28).
 func openAttemptLog(path string) (*os.File, error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
@@ -875,8 +717,6 @@ func openAttemptLog(path string) (*os.File, error) {
 }
 
 func (e *Local) start(launch *store.Launch) error {
-	// Output written to a full filesystem goes nowhere: refuse the launch
-	// rather than start a process nobody can follow.
 	if err := e.checkLaunchLogSpace(); err != nil {
 		return err
 	}
@@ -892,13 +732,11 @@ func (e *Local) start(launch *store.Launch) error {
 	launched := false
 	defer func() {
 		if !launched {
-			// not started after all: its run no longer runs here
 			e.mu.Lock()
 			delete(e.outputRuns, launch.Attempt.ID)
 			e.mu.Unlock()
 		}
 	}()
-	// the launcher as this executor's backend builds it (backend.go)
 	cmd, err := e.backend().launcher(launch)
 	e.forgetScratch(launch.Attempt.ID)
 	if err != nil {
@@ -910,9 +748,6 @@ func (e *Local) start(launch *store.Launch) error {
 	if runtime.GOOS == "windows" {
 		job = "kairo-attempt-" + id
 	}
-	// The attempt's launcher is its shim (shim.go): the command starts only
-	// once the shim is in its job object and the attempt is recorded, and
-	// an agent restarted meanwhile adopts it.
 	forgetRecord(e.LogDir, id)
 	if err := os.MkdirAll(recordsDir(e.LogDir), 0o755); err != nil {
 		return err
@@ -949,8 +784,6 @@ func (e *Local) start(launch *store.Launch) error {
 		closeLogs()
 		return err
 	}
-	// The tree handle (Windows: a job object) lets a force stop reach every
-	// descendant; without it the stop falls back to walking the tree.
 	tree, treeErr := attachTree(shim, job)
 	if treeErr != nil {
 		e.Logger.Warn("attempt process tree not tracked", "attempt_id", id, "error", treeErr)
@@ -962,8 +795,6 @@ func (e *Local) start(launch *store.Launch) error {
 		closeLogs()
 		return fmt.Errorf("read process creation identity: %w", identityErr)
 	}
-	// Asked again while no answer arrives: a repeat of an activation that
-	// went through is answered the same (store.ActivateLaunch).
 	err = e.retryUnanswered(context.Background(), func() error {
 		return e.Store.ActivateLaunch(context.Background(), id, launch.Lease.ID, launch.Lease.CoordinationEpoch, launch.AuthorizationToken, shim.Process.Pid, identity)
 	})
@@ -997,7 +828,6 @@ func (e *Local) start(launch *store.Launch) error {
 		waitErr := shim.Wait()
 		exit, written := readExit(e.LogDir, id)
 		if !written {
-			// killed (a force stop, the OOM killer): the shim's own end
 			exit = shim.ProcessState.ExitCode()
 			e.Logger.Info("attempt's shim exited without writing its exit", "attempt_id", id, "exit", exit, "wait_error", waitErr)
 		}
@@ -1007,8 +837,6 @@ func (e *Local) start(launch *store.Launch) error {
 	return nil
 }
 
-// finishAttempt records the exit of an attempt launched or adopted here
-// whose shim has exited, and forgets it.
 func (e *Local) finishAttempt(r AttemptRecord, exit int, closeLogs func()) {
 	e.untrackUsage(r.AttemptID)
 	if closeLogs != nil {
@@ -1016,16 +844,12 @@ func (e *Local) finishAttempt(r AttemptRecord, exit int, closeLogs func()) {
 	}
 	e.checkLogSpaceAtExit(r.AttemptID)
 	if e.FlushLogs != nil {
-		// Bounded: the shipper goes on retrying in the background.
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		if err := e.FlushLogs(ctx, r.AttemptID); err != nil {
 			e.Logger.Warn("attempt logs not shipped at exit; retrying in the background", "attempt_id", r.AttemptID, "error", err)
 		}
 		cancel()
 	}
-	// RecordTerminal is idempotent, so a transient failure (a remote agent
-	// losing its connection to the daemon) is retried rather than leaving
-	// the lease stuck in active.
 	for delay := time.Second; ; delay = min(2*delay, time.Minute) {
 		err := e.Store.RecordTerminal(context.Background(), r.AttemptID, r.LeaseID, r.Epoch, exit, "")
 		if err == nil {
@@ -1047,9 +871,6 @@ func (e *Local) finishAttempt(r AttemptRecord, exit int, closeLogs func()) {
 	e.forgetLogProblems(r.AttemptID)
 }
 
-// recordLogPaths records where an attempt's logs are, retrying while the
-// store is unreachable: without them task show and task logs cannot find the
-// logs.
 func (e *Local) recordLogPaths(launch *store.Launch, outPath, errPath string) {
 	deadline := time.Now().Add(30 * time.Minute)
 	for delay := time.Second; ; delay = min(2*delay, time.Minute) {

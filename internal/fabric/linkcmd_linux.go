@@ -1,5 +1,3 @@
-//go:build linux
-
 package fabric
 
 import (
@@ -14,26 +12,6 @@ import (
 	"strings"
 )
 
-// LinkCommand is `kairo __kairo-fabric-link OP ARGS…` (LinkArg): the
-// link's work done by this process for another (the Windows agent, in its
-// wslc VM: fabric_windows.go). What it reads (a key, FRR's files) is on
-// standard input; what it says is JSON.
-//
-//	ensure NAME ADDRESS BITS PORT    the interface, its key on stdin
-//	peers NAME                       {key: {"handshake_unix", "endpoint"}}
-//	set-peer NAME KEY ADDRESS [ENDPOINT]
-//	remove-peer NAME KEY
-//	underlay                         {"interface", "address", "mtu"} of the default route
-//	set-mtu INTERFACE MTU
-//	probe HOST:PORT                  {"rtt_ms"} (null: no connect)
-//	sample URL                       {"bytes", "seconds"} of fetching a peer's sample (sample.go)
-//	send URL                         {"bytes", "seconds"} of sending a peer a sample
-//	segments NAMES                   [vni…] of the VXLAN devices named with NAMES
-//	segment-ensure NAMES VNI MTU LOCAL PORT   the VXLAN device on the bridge docker made
-//	segment-remove NAMES VNI         the VXLAN device (the bridge is the network's)
-//	router-apply NAME HOSTNAME       FRR (docker) with the files on stdin ({name: content})
-//	router-remove NAME
-//	router-show NAME COMMAND         vtysh -c COMMAND
 func LinkCommand(ctx context.Context, args []string, stdout io.Writer) error {
 	if len(args) == 0 {
 		return errors.New("fabric-link: no operation")
@@ -179,8 +157,6 @@ func LinkCommand(ctx context.Context, args []string, stdout io.Writer) error {
 	return fmt.Errorf("fabric-link: unknown operation %q", args[0])
 }
 
-// underlay is the interface of the default IPv4 route: its first IPv4
-// address and its MTU.
 func underlay(ctx context.Context) (vmUnderlay, error) {
 	out, err := run(ctx, "ip", "-4", "-o", "route", "show", "default")
 	if err != nil {

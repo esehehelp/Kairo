@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// quarantineProject declares one task; checkpointable decides how a node
-// quarantine stops it (suspend vs terminate).
 func quarantineProject(t *testing.T, store *Store, checkpointable bool) {
 	t.Helper()
 	cp := "false"
@@ -126,7 +124,7 @@ func TestQuarantineTerminatesNonCheckpointableAndRestartsTheTask(t *testing.T) {
 	if err := store.ReconcileNodeQuarantines(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.ReconcileNodeQuarantines(ctx); err != nil { // idempotent
+	if err := store.ReconcileNodeQuarantines(ctx); err != nil {
 		t.Fatal(err)
 	}
 	terms, err := store.ListQuarantineTerminations(ctx, "executor")
@@ -137,7 +135,6 @@ func TestQuarantineTerminatesNonCheckpointableAndRestartsTheTask(t *testing.T) {
 	if err != nil || len(status) != 1 || status[0].LiveAttempts != 1 || status[0].PendingTerminations != 1 {
 		t.Fatalf("status: %+v %v", status, err)
 	}
-	// the executor kills the process tree: the launcher exits non-zero
 	if err = store.MarkQuarantineTerminated(ctx, launch.Attempt.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +158,6 @@ func TestQuarantineTerminatesNonCheckpointableAndRestartsTheTask(t *testing.T) {
 	if status[0].LiveAttempts != 0 || status[0].PendingTerminations != 0 {
 		t.Fatalf("quarantine not settled: %+v", status)
 	}
-	// still quarantined: the restart waits
 	if r, err := store.ReserveNext(ctx, "executor"); err != nil || r != nil {
 		t.Fatalf("restart ran during quarantine %+v %v", r, err)
 	}

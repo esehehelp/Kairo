@@ -13,8 +13,6 @@ import (
 	"kairo/internal/store"
 )
 
-// renderTask prints `kairo task show`: one "label: value" line per fact, so
-// the output greps well.
 func renderTask(w io.Writer, project string, t *taskDetail, now time.Time) {
 	line := func(label, format string, args ...any) {
 		fmt.Fprintf(w, "%-12s %s\n", label+":", fmt.Sprintf(format, args...))
@@ -237,7 +235,6 @@ func renderAttempt(w io.Writer, a attemptInfo) {
 		line("energy", "%s", energyText(*a.Energy))
 	}
 	if a.RAMPeakBytes != nil {
-		// beside the RAM reserved (resources above): what to declare
 		line("ram", "peak %s seen (sampled every 15 s)", byteSize(*a.RAMPeakBytes))
 	}
 	if n := len(a.Checkpoints); n > 0 {
@@ -254,11 +251,6 @@ func renderAttempt(w io.Writer, a attemptInfo) {
 	}
 }
 
-// streamText is what a stream's loader said last, as task show prints it: a
-// line for the stream (its ranks, when it was said, its failure) and one per
-// rank: where it stands, how fast it is handed over, what is made ahead for
-// it, the share of the time its taker asked with nothing made (the training
-// waiting for data), and where its sources are read.
 func streamText(st store.AttemptStream) []string {
 	s := st.Status
 	head := fmt.Sprintf("%s: %d ranks", st.Stream, s.World)
@@ -303,9 +295,6 @@ func streamText(st store.AttemptStream) []string {
 	return out
 }
 
-// checkpointText is a checkpoint as task show prints it: its reference, the
-// command and its origin, when, and where each stream stood (each rank's
-// record and output within it).
 func checkpointText(cp store.CheckpointView) string {
 	text := cp.ContinuationRef
 	if text == "" {
@@ -341,10 +330,6 @@ func checkpointText(cp store.CheckpointView) string {
 	return text
 }
 
-// energyText is what an attempt's GPUs used: "GPU 1.23 kWh", "GPU 37.5 Wh
-// (partial)", or "GPU not measured" when no interval of its run could be
-// integrated; then what the operating-point policy saved: "; policy 3.0 h,
-// saved ~120.0 Wh (estimate)".
 func energyText(e store.AttemptEnergy) string {
 	var text string
 	switch {
@@ -368,7 +353,6 @@ func energyText(e store.AttemptEnergy) string {
 	return text
 }
 
-// energyAmount is joules as "1.23 kWh" or "37.5 Wh".
 func energyAmount(joules float64) string {
 	if kWh := joules / 3.6e6; kWh >= 1 || kWh <= -1 {
 		return fmt.Sprintf("%.2f kWh", kWh)
@@ -376,9 +360,6 @@ func energyAmount(joules float64) string {
 	return fmt.Sprintf("%.1f Wh", joules/3600)
 }
 
-// logProblemText makes a problem with an attempt's logs readable:
-// "stderr not shipped to the daemon: agent API 500: ... (10-27 10:01 to
-// 10-27 10:04, caught up)".
 func logProblemText(p store.LogProblem) string {
 	var text string
 	switch p.Problem {
@@ -407,8 +388,6 @@ func logProblemText(p store.LogProblem) string {
 	return text + " (" + when + ")"
 }
 
-// waitingText makes a waiting reason readable:
-// "external_claim on GPU-1234 (pid=99)", "scope_gate_closed on scope p/q".
 func waitingText(reason map[string]any) string {
 	rest := map[string]any{}
 	for k, v := range reason {
@@ -416,7 +395,6 @@ func waitingText(reason map[string]any) string {
 			rest[k] = v
 		}
 	}
-	// The daemon nests the block's facts in a "detail" object.
 	switch detail := reason["detail"].(type) {
 	case map[string]any:
 		for k, v := range detail {
@@ -489,7 +467,6 @@ func waitingText(reason map[string]any) string {
 	return text
 }
 
-// plain formats a JSON value without exponents for whole numbers.
 func plain(v any) string {
 	if f, ok := v.(float64); ok {
 		return number(f)
@@ -525,7 +502,6 @@ func yesNo(b bool) string {
 	return "no"
 }
 
-// quoteArgv joins argv, quoting the arguments that need it.
 func quoteArgv(argv []string) string {
 	parts := make([]string, len(argv))
 	for i, a := range argv {
@@ -538,7 +514,6 @@ func quoteArgv(argv []string) string {
 	return strings.Join(parts, " ")
 }
 
-// resourceSummary is "gpu x1 (same node); cpu 4000m; ram 16.0 GiB; disk data 10.0 GiB".
 func resourceSummary(e orchestration.Execution) string {
 	var parts []string
 	for _, x := range e.Exclusive {

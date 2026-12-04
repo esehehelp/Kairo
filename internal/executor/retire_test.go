@@ -14,7 +14,6 @@ import (
 	"kairo/internal/store"
 )
 
-// fakeRetire orders deletions and read backs and records what is settled.
 type fakeRetire struct {
 	*fakeCopies
 	rmu       sync.Mutex
@@ -50,8 +49,6 @@ func (f *fakeRetire) RecordScrub(_ context.Context, r store.ScrubResult) error {
 	return nil
 }
 
-// A copied source is deleted (claimed first): the output directory, its
-// pack and file list; one whose marker names another is kept, with why.
 func TestACopiedSourceIsDeleted(t *testing.T) {
 	ctx := context.Background()
 	volatile := filepath.Join(t.TempDir(), "volatile")
@@ -60,7 +57,6 @@ func TestACopiedSourceIsDeleted(t *testing.T) {
 	var logs bytes.Buffer
 	e := storesExecutor(t, fake, &logs)
 	e.storeWork().stores = []servedStore{{decl: machine.Store{ID: "c-scratch", Class: machine.StoreVolatile, Root: volatile}, fs: localStoreFS{}, usable: true}}
-	// another run's output directory whose marker names something else
 	other, err := (localStoreFS{}).CreateKind(ctx, volatile, kindOutput, "exe_2")
 	if err != nil {
 		t.Fatal(err)
@@ -94,9 +90,6 @@ func TestACopiedSourceIsDeleted(t *testing.T) {
 	}
 }
 
-// A durable copy is read back around the cache: one that matches reads as
-// its pack, one changed since or gone is reported as such; a store whose
-// objects directory is not there now reports nothing.
 func TestDurableCopiesAreReadBack(t *testing.T) {
 	ctx := context.Background()
 	base := t.TempDir()
@@ -113,7 +106,6 @@ func TestDurableCopiesAreReadBack(t *testing.T) {
 		{decl: machine.Store{ID: "e-durable", Class: machine.StoreDurable, Root: durable}, fs: localStoreFS{}, usable: true},
 	}
 	order := store.ScrubOrder{ObjectID: "obj_1", StoreID: "e-durable", Root: durable, Month: "202611", PackBytes: res.packBytes, PackSHA256: res.packSHA256, ManifestSHA256: res.manifestHash}
-	// nothing copied yet: the objects directory is not there
 	fake.scrubs = []store.ScrubOrder{order}
 	e.storeWork().scrubDue(ctx)
 	if len(fake.scrubbed) != 0 {
@@ -148,10 +140,6 @@ func TestDurableCopiesAreReadBack(t *testing.T) {
 	}
 }
 
-// A source is deleted only if that loses nothing its pack does not hold:
-// written to, added to, or holding a link since it was packed, it is kept
-// (with why) and its pack goes all the same; files listed but gone (a
-// deletion cut short) are no matter; one an attempt still runs in is left.
 func TestASourceThatChangedSinceItWasPackedIsKept(t *testing.T) {
 	ctx := context.Background()
 	run := func(t *testing.T, change func(t *testing.T, dir string), inUse bool) (*fakeRetire, string, packResult) {

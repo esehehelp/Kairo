@@ -10,8 +10,6 @@ import (
 	"kairo/internal/machine"
 )
 
-// hostSpec is nodes "a" and "b" sharing GPU-S, on host "h" whose controller
-// is node "ctl".
 func hostSpec(host machine.Host) machine.Spec {
 	return machine.Spec{
 		Nodes: []machine.Node{{ID: "a", GPUs: []string{"GPU-S"}}, {ID: "b", GPUs: []string{"GPU-S"}}},
@@ -21,8 +19,6 @@ func hostSpec(host machine.Host) machine.Spec {
 
 var testHost = machine.Host{ID: "h", Nodes: []string{"b", "a"}, Controller: "ctl", MaxSlowdown: 0.05}
 
-// setupHost: setupSharedGPU, the controller's node, host "h", and the
-// capabilities its controller reports of GPU-S and cpu.
 func setupHost(t *testing.T, store *Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -121,7 +117,6 @@ func TestHostDeclarationIsDiffedStoredAndShown(t *testing.T) {
 	if eventCount(t, store, "host_declaration_changed") != 2 {
 		t.Fatal("host changes were not recorded as events")
 	}
-	// Dropping the hosts is a change too.
 	if result, err = store.ApplyMachines(ctx, machine.Spec{Nodes: hostSpec(testHost).Nodes}, false); err != nil || len(result.HostChanges) != 1 || result.HostChanges[0].To != nil {
 		t.Fatalf("dropped host: %+v %v", result, err)
 	}
@@ -164,7 +159,6 @@ func TestDeviceSettingPrecedenceIsManualThenBenchThenPolicy(t *testing.T) {
 	if got.Generation != 3 || got.Owner.Kind != OwnerManual || *got.Settings.PowerLimitW != 200 || got.Kind != "gpu" {
 		t.Fatalf("controller sees: %+v", got)
 	}
-	// A policy change under a manual setting does not change what is in effect.
 	if result, err = store.SetDeviceSetting(ctx, "h", "GPU-S", DeviceOwner{Kind: OwnerPolicy, Ref: lease}, DeviceSettings{PowerLimitW: intp(260)}, "policy"); err != nil || result.Generation != 3 {
 		t.Fatalf("policy under manual: %+v %v", result, err)
 	}
@@ -217,11 +211,9 @@ func TestReleasingALeaseClearsItsSettings(t *testing.T) {
 	if eventCount(t, store, "device_setting_cleared") != 2 {
 		t.Fatal("clearing was not recorded")
 	}
-	// A setting cannot be made for a released lease.
 	if _, err = store.SetDeviceSetting(ctx, "h", "cpu", owner, DeviceSettings{MaxFreqMHz: intp(4000)}, "bench"); err == nil || !strings.Contains(err.Error(), "is released") {
 		t.Fatalf("setting of a released lease: %v", err)
 	}
-	// The ordinary release: the attempt exits and quiesces.
 	launch := startShared(t, store, "bench-run", "a")
 	if _, err = store.SetDeviceSetting(ctx, "h", "GPU-S", DeviceOwner{Kind: OwnerPolicy, Ref: launch.Lease.ID}, DeviceSettings{PowerLimitW: intp(250)}, "policy"); err != nil {
 		t.Fatal(err)
@@ -247,7 +239,6 @@ func TestAPollClearsTheSettingsOfAnyReleasedLease(t *testing.T) {
 	if _, err := store.SetDeviceSetting(ctx, "h", "GPU-S", DeviceOwner{Kind: OwnerBench, Ref: launch.Lease.ID}, DeviceSettings{PowerLimitW: intp(250)}, "bench"); err != nil {
 		t.Fatal(err)
 	}
-	// released by a path that does not clear (none should exist)
 	if _, err := store.testExec(`UPDATE leases SET state='released',released_at=$1 WHERE id=$2`, now(), launch.Lease.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -297,7 +288,6 @@ func TestBenchAndPolicySettingsNeedALeaseOfTheDevice(t *testing.T) {
 	if err = set(DeviceOwner{Kind: "anyone", Ref: launch.Lease.ID}, "cpu"); err == nil || !strings.Contains(err.Error(), "owner kind") {
 		t.Fatalf("unknown owner: %v", err)
 	}
-	// Nothing is tuned where no slowdown is allowed; a bench run may still measure it.
 	untuned := testHost
 	untuned.Devices = []machine.Device{{ID: "GPU-S", MaxSlowdown: new(0.0)}}
 	if _, err = store.ApplyMachines(ctx, hostSpec(untuned), false); err != nil {
@@ -383,7 +373,6 @@ func TestRedeclaringAHostDropsSettingsOfDevicesNoLongerControllable(t *testing.T
 	if _, err = store.SetDeviceSetting(ctx, "h", "GPU-S", manual, DeviceSettings{PowerLimitW: intp(250)}, "alice"); err == nil || !strings.Contains(err.Error(), "control = false") {
 		t.Fatalf("setting an uncontrolled device: %v", err)
 	}
-	// Without a controller nothing is controllable; without the host its devices' reports go too.
 	noController := testHost
 	noController.Controller = ""
 	if result, err = store.ApplyMachines(ctx, hostSpec(noController), false); err != nil || len(result.ClearedSettings) != 1 || result.ClearedSettings[0].DeviceID != "cpu" {
@@ -407,7 +396,7 @@ func TestControllerReportsAreRecordedAsFacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	fail := DeviceReport{HostID: "h", DeviceID: "GPU-S", Error: "nvidia-smi -pl 250: exit status 4"}
-	for range 2 { // a retry failing the same way is one event
+	for range 2 {
 		if _, err = store.ReportDevices(ctx, "ctl", []DeviceReport{fail}); err != nil {
 			t.Fatal(err)
 		}
@@ -429,7 +418,6 @@ func TestControllerReportsAreRecordedAsFacts(t *testing.T) {
 	if eventCount(t, store, "device_setting_applied") != 1 {
 		t.Fatal("applied event")
 	}
-	// Another node may not report the host's devices.
 	if skipped, err = store.ReportDevices(ctx, "a", []DeviceReport{applied}); err != nil || len(skipped) != 1 {
 		t.Fatalf("report of another node: %v %v", skipped, err)
 	}

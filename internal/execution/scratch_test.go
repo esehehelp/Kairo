@@ -5,7 +5,6 @@ import (
 	"testing"
 )
 
-// scratch_tmpdir is read, and part of the digest only when set.
 func TestParseExecutionScratchTmpdir(t *testing.T) {
 	plain, err := Parse([]byte(envBase))
 	if err != nil {

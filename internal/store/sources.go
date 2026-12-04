@@ -6,34 +6,23 @@ import (
 	"kairo/internal/store/provenance"
 )
 
-// Code snapshots and images: the record is store/provenance's. The store
-// keeps the names its callers (the API, the CLI, the scheduler and the
-// orchestration) use.
-
 type (
 	SourceSnapshot = provenance.SourceSnapshot
 	LaunchSource   = provenance.LaunchSource
 )
 
-// ErrSourceInvalid is a snapshot that does not hold what it says.
 var ErrSourceInvalid = provenance.ErrSourceInvalid
 
-// CheckSourceSnapshot checks what a snapshot says of itself.
 func CheckSourceSnapshot(snap SourceSnapshot) error { return provenance.CheckSourceSnapshot(snap) }
 
-// RecordSourceSnapshot records a snapshot the daemon now keeps.
 func (s *Store) RecordSourceSnapshot(ctx context.Context, snap SourceSnapshot) error {
 	return provenance.RecordSourceSnapshot(ctx, s.db, snap)
 }
 
-// SourceSnapshotByID is a snapshot with its file list and the tasks bound to
-// it; ErrNotFound for none.
 func (s *Store) SourceSnapshotByID(ctx context.Context, id string) (SourceSnapshot, error) {
 	return provenance.SourceSnapshotByID(ctx, s.db, id)
 }
 
-// ListSourceSnapshots lists snapshots newest first (of one project when
-// project is not ""), without their file lists.
 func (s *Store) ListSourceSnapshots(ctx context.Context, project string, limit int) ([]SourceSnapshot, error) {
 	return provenance.ListSourceSnapshots(ctx, s.db, project, listLimit(limit))
 }
@@ -62,10 +51,6 @@ func launchImageTx(ctx context.Context, q queryer, executionID string) (string, 
 	return provenance.LaunchImage(ctx, q, executionID)
 }
 
-// SourcesInUse are the snapshots of executions not yet terminal: what runs,
-// or is to run, in them (their programs, and their streams' stages). An executor keeps those unpacked
-// (executor/source.go); every executor is told all of them, whichever asks,
-// since any of those executions may yet run on it.
 func (s *Store) SourcesInUse(ctx context.Context, _ string) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id FROM (SELECT source_snapshot_id AS id FROM execution_requests WHERE state<>'terminal' UNION SELECT stream_snapshot_id FROM execution_requests WHERE state<>'terminal') s WHERE id IS NOT NULL ORDER BY id`)
 	if err != nil {

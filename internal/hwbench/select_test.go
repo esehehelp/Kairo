@@ -23,9 +23,9 @@ func TestSelectTakesTheLeastEnergyWithinTheTolerance(t *testing.T) {
 	points := []store.BenchPoint{
 		clockPoint(1, 0, 1.0, 10, 300, true),
 		clockPoint(2, 1900, 0.97, 8, 250, true),
-		clockPoint(3, 1700, 0.945, 7, 220, true), // within 0.05 thanks to the slack
-		clockPoint(4, 1500, 0.90, 6, 190, true),  // too slow
-		clockPoint(5, 1600, 0.99, 5, 200, false), // invalid
+		clockPoint(3, 1700, 0.945, 7, 220, true),
+		clockPoint(4, 1500, 0.90, 6, 190, true),
+		clockPoint(5, 1600, 0.99, 5, 200, false),
 	}
 	if p := Select(points, 0.05); p == nil || p.Seq != 3 {
 		t.Fatalf("select 0.05: %+v", p)
@@ -55,7 +55,6 @@ func TestSelectCommonSuitsTheWorstKind(t *testing.T) {
 	copyRef := store.BenchReference{Valid: true, JoulesPerWork: new(4.0), PowerW: new(250.0)}
 	cp := curve("copy", copyRef,
 		clockPoint(1, 0, 1, 4, 250, true), clockPoint(2, 1800, 0.99, 3.5, 220, true), clockPoint(3, 1500, 0.90, 3.0, 200, true))
-	// gemm alone takes 1500 MHz; with copy, 1500 loses copy 10%: 1800 suits both.
 	choice, ok := SelectCommon([]Curve{gemm}, 0.05)
 	if !ok || *choice.Settings.GraphicsClockMaxMHz != 1500 {
 		t.Fatalf("gemm alone: %+v %v", choice, ok)
@@ -64,11 +63,9 @@ func TestSelectCommonSuitsTheWorstKind(t *testing.T) {
 	if !ok || choice.Settings.GraphicsClockMaxMHz == nil || *choice.Settings.GraphicsClockMaxMHz != 1800 || len(choice.Expected) != 2 {
 		t.Fatalf("gemm and copy: %+v %v", choice, ok)
 	}
-	// saving for the same work: 0.96 x 300 W - 240 W
 	if e := choice.Expected[0]; e.Kind != "gemm" || e.SavingW == nil || *e.SavingW < 47.99 || *e.SavingW > 48.01 {
 		t.Fatalf("expected: %+v", choice.Expected)
 	}
-	// Nothing within 1%: the defaults.
 	choice, ok = SelectCommon([]Curve{gemm, cp}, 0)
 	if !ok || !choice.Settings.IsDefault() {
 		t.Fatalf("tolerance 0: %+v %v", choice, ok)
@@ -91,8 +88,6 @@ func TestCurvesComeFromTheLatestRunWithValidReferences(t *testing.T) {
 	if curves["gemm"].RunID != "new" || len(curves["gemm"].Points) != 1 || curves["copy"].RunID != "old" {
 		t.Fatalf("curves: %+v", curves)
 	}
-	// A partially valid run gives its valid kinds; a failed one nothing, even
-	// for the kinds it recorded before its task ended.
 	runs = append(runs,
 		store.BenchRun{ID: "partial", State: store.BenchPartial, References: map[string]store.BenchReference{"gemm": {Valid: false}, "copy": {Valid: true}}},
 		store.BenchRun{ID: "failed", State: store.BenchFailed, References: map[string]store.BenchReference{"gemm": {Valid: true}, "copy": {Valid: true}}})
@@ -114,7 +109,7 @@ func TestFallbackLosesAtMostTheToleranceOfClock(t *testing.T) {
 		settings, ok := FallbackGPU(caps, s)
 		highest := slices.Max(clocks)
 		if !ok {
-			continue // nothing to cap: the defaults lose nothing
+			continue
 		}
 		cap := *settings.GraphicsClockMaxMHz
 		if !slices.Contains(clocks, cap) || float64(highest-cap)/float64(highest) > s+1e-9 || cap >= highest {
@@ -139,7 +134,6 @@ func TestFallbackCPU(t *testing.T) {
 	if !ok || *settings.MaxPerfPct != 93 {
 		t.Fatalf("intel_pstate: %+v %v", settings, ok)
 	}
-	// Windows reports no frequency range: nothing to cap from.
 	if _, ok = FallbackCPU(&store.DeviceCapabilities{Settings: []string{store.SettingMaxFreq}}, 0.1); ok {
 		t.Fatal("a fallback without a range")
 	}

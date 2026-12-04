@@ -11,43 +11,20 @@ import (
 	"kairo/internal/machine"
 )
 
-// Disk temperatures (README: Disk temperatures): the filesystem provider
-// reports with each disk resource's observation the temperature of the disk
-// it is on (its hottest one). A disk's own warning threshold can be set too
-// high to warn of anything (an NVMe drive by a GPU dropped off its bus with
-// its warning at 100 C), so Kairo judges by its own: a disk whose temperature
-// reaches DiskHotC is hot (resource_instances.hot_since, event disk_hot)
-// until it falls under DiskCoolC (event disk_cooled).
-//
-// While a disk of a host is hot, each GPU of the host Kairo controls is held
-// to a lower power limit (the heat that dropped the drive came from the GPU
-// beside it): a thermal device setting, above every other owner's, that is
-// the setting otherwise in effect with its power limit at most
-// GPUPowerPct percent of the GPU's default (within the range its controller
-// reported). It is kept in step with the other owners' settings at each hot
-// observation, and cleared once no disk of the host is hot.
-
-// ThermalPolicy is what temperature makes a disk hot, and cool again, and
-// what a host's GPUs' power limit is held to meanwhile (a percentage of
-// each one's default; 100: not held).
 type ThermalPolicy struct {
 	DiskHotC    float64
 	DiskCoolC   float64
 	GPUPowerPct float64
 }
 
-// Defaults of the thermal policy.
 const (
 	DefaultDiskHotC    = 70
 	DefaultDiskCoolC   = 60
 	DefaultGPUPowerPct = 70
 )
 
-// SetThermalPolicy replaces the thermal settings (a zero field keeps its
-// default).
 func (s *Store) SetThermalPolicy(p ThermalPolicy) { s.thermal = p }
 
-// thermalPolicy is the thermal policy, a zero field taken as its default.
 func (s *Store) thermalPolicy() ThermalPolicy {
 	p := s.thermal
 	if p.DiskHotC <= 0 {
@@ -62,9 +39,6 @@ func (s *Store) thermalPolicy() ThermalPolicy {
 	return p
 }
 
-// diskThermalTx marks the disk observation o is of hot when its temperature
-// reaches the policy's, and not hot once it falls under the cool one, with
-// an event each time.
 func diskThermalTx(ctx context.Context, tx *sql.Tx, p ThermalPolicy, o Observation) error {
 	if o.TemperatureC == nil {
 		return nil
@@ -88,7 +62,6 @@ func diskThermalTx(ctx context.Context, tx *sql.Tx, p ThermalPolicy, o Observati
 		event = "disk_cooled"
 		_, err = tx.ExecContext(ctx, `UPDATE resource_instances SET hot_since=NULL WHERE id=$1`, o.ResourceID)
 	case hotSince.Valid:
-		// still hot: the host's GPUs kept in step with their other settings
 		return hostThermalTx(ctx, tx, p, nodeID)
 	default:
 		return nil
@@ -106,12 +79,8 @@ func diskThermalTx(ctx context.Context, tx *sql.Tx, p ThermalPolicy, o Observati
 	return hostThermalTx(ctx, tx, p, nodeID)
 }
 
-// thermalRef is the Ref of a thermal setting: it belongs to its host.
 const thermalRef = "disk"
 
-// hostThermalTx holds the power limit of each GPU Kairo controls on the host
-// of node while a disk of the host is hot, and lets it go once none is. A
-// GPU whose controller has not said its power limit range is left alone.
 func hostThermalTx(ctx context.Context, tx *sql.Tx, p ThermalPolicy, nodeID string) error {
 	spec, err := declaredSpec(ctx, tx)
 	if err != nil {

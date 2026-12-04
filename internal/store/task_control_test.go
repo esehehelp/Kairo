@@ -9,8 +9,6 @@ import (
 	"time"
 )
 
-// cpuProject declares prepare -> train -> report without GPUs: nothing is
-// admitted without an executor, so executions stay waiting.
 func cpuProject(t *testing.T, store *Store) {
 	t.Helper()
 	task := func(name, depends string) string {
@@ -100,12 +98,10 @@ func TestCancelPendingTaskWithdrawsAndBlocksDependents(t *testing.T) {
 		t.Fatalf("result: %s", tasks["prepare"].Result)
 	}
 
-	// Cancelling again is idempotent and reports the same withdrawals.
 	again, err := store.CancelTask(ctx, "orchestrated", "prepare", "tester", false)
 	if err != nil || len(again.Withdrawn) != 1 || again.Withdrawn[0] != executionID {
 		t.Fatalf("repeated cancel: %+v %v", again, err)
 	}
-	// A blocked task is cancelled without anything to withdraw.
 	blocked, err := store.CancelTask(ctx, "orchestrated", "train", "tester", false)
 	if err != nil || len(blocked.Withdrawn) != 0 {
 		t.Fatalf("cancel blocked: %+v %v", blocked, err)
@@ -180,10 +176,6 @@ func TestCancelWithdrawsEveryGangRank(t *testing.T) {
 	}
 }
 
-// The reconciler reads a planned decision, then submits it; a cancel can land
-// on either side of the submission. A cancel committed first abandons the
-// decision, which is then never submitted; a cancel committed after finds the
-// execution live and withdraws it. Either way the task stays cancelled.
 func TestCancelRacingTheReconcilerNeverRevivesTheTask(t *testing.T) {
 	for _, cancelAfterSubmit := range []bool{false, true} {
 		store := openCoordinationStore(t)
@@ -215,7 +207,6 @@ func TestCancelRacingTheReconcilerNeverRevivesTheTask(t *testing.T) {
 		if cancelAfterSubmit {
 			result = cancel()
 		}
-		// A retried submission of the decision read before is harmless.
 		if err = store.submitOrchestrationDecision(ctx, decisions[0]); err != nil {
 			t.Fatal(err)
 		}
@@ -280,7 +271,6 @@ func TestRerunFailedTaskRunsANewExecutionAndItsDependents(t *testing.T) {
 		t.Fatalf("tasks: %+v", tasks)
 	}
 	for _, name := range []string{"train"} {
-		// train is blocked: rerunning it alone waits for prepare again.
 		if _, err := store.RerunTask(ctx, "orchestrated", name, "tester", "rerun-train"); err != nil {
 			t.Fatal(err)
 		}
@@ -312,7 +302,6 @@ func TestRerunFailedTaskRunsANewExecutionAndItsDependents(t *testing.T) {
 	if tasks = projectTasks(t, store, "orchestrated"); tasks["prepare"].State != "succeeded" || tasks["train"].State != "running" {
 		t.Fatalf("after rerun: %+v", tasks)
 	}
-	// train's own rerun ordinal (0) is its first execution.
 	if train := tasks["train"]; len(train.Executions) != 1 || train.Executions[0].Reason != "rerun" || train.Executions[0].Ordinal != 0 {
 		t.Fatalf("train: %+v", train)
 	}
@@ -358,7 +347,6 @@ func TestRerunRefusesLiveTasks(t *testing.T) {
 	if _, err = store.CancelTask(ctx, "orchestrated", "prepare", "tester", false); err != nil {
 		t.Fatal(err)
 	}
-	// An execution submitted into the task's scope by hand keeps it from rerunning.
 	manual, _, err := store.SubmitExecution(ctx, ExecutionSpec{ClientRequestID: "manual", Scope: ScopePath{Project: "orchestrated", Queue: "work", Task: "prepare"}, Argv: []string{"x"}, CWD: "/"})
 	if err != nil {
 		t.Fatal(err)
@@ -409,7 +397,7 @@ func TestProjectStatusFilters(t *testing.T) {
 		t.Fatal(err)
 	}
 	projectTasks(t, store, "orchestrated")
-	projectTasks(t, store, "orchestrated") // prepare cancelled; train and report blocked
+	projectTasks(t, store, "orchestrated")
 	names := func(filter TaskFilter) string {
 		t.Helper()
 		status, err := store.QueryProjectStatus(ctx, "orchestrated", filter)
@@ -506,7 +494,6 @@ func TestTaskDetail(t *testing.T) {
 	if attempt.LogProblems != nil || detail.Paused != nil {
 		t.Fatalf("problems or pause of a healthy task: %+v %+v", attempt.LogProblems, detail.Paused)
 	}
-	// Log problems reported while it runs are shown on its attempt.
 	for _, p := range []LogProblem{
 		{Problem: LogForwardFailed, Stream: "stderr", Detail: "agent API 500: no space left on device"},
 		{Problem: LogForwardFailed, Stream: "stderr", Detail: "", Resolved: true},
@@ -544,7 +531,6 @@ func TestTaskDetail(t *testing.T) {
 		t.Fatalf("log problem events: %v", logEvents)
 	}
 
-	// train waits behind its own closed task gate once submitted.
 	finishLaunch(t, store, launch, 0)
 	if _, err = store.PauseScope(ctx, taskScopeID(t, store, "orchestrated", "training", "train"), "tester", "pause-train"); err != nil {
 		t.Fatal(err)
@@ -560,12 +546,9 @@ func TestTaskDetail(t *testing.T) {
 		string(detail.Executions[0].Waiting[0].Detail) != `{"closed_by":"tester"}` || detail.Executions[0].Waiting[0].CreatedAt != detail.Gates[2].ClosedAt {
 		t.Fatalf("waiting: %+v", detail.Executions)
 	}
-	// The task stays running, and is shown paused by its task gate.
 	if detail.State != "running" || detail.Paused == nil || *detail.Paused != detail.Gates[2] {
 		t.Fatalf("paused: %s %+v", detail.State, detail.Paused)
 	}
-	// A closed project gate is reported for every live task, unless an inner
-	// one is closed too; a second pause of a closed gate is not its closer.
 	if _, err = store.PauseScope(ctx, taskScopeID(t, store, "orchestrated", "training", "train"), "someone-else", "pause-train-again"); err != nil {
 		t.Fatal(err)
 	}
@@ -585,7 +568,7 @@ func TestTaskDetail(t *testing.T) {
 		switch task.Name {
 		case "train":
 			want = "task tester"
-		case "prepare": // succeeded: nothing to hold back
+		case "prepare":
 			if task.Paused != nil {
 				t.Fatalf("ended task paused: %+v", task.Paused)
 			}

@@ -11,14 +11,6 @@ import (
 	"kairo/internal/store"
 )
 
-// What Kairo deletes inside a Proxmox container goes back to the host's thin
-// pool only once the container is trimmed. A controller whose Daemon is a
-// TrimDaemon asks, every trimPoll, which of its host's containers are to be
-// trimmed (store.TrimsToMake), trims them one at a time in the background
-// (pct fstrim <vmid>, up to trimTimeout each) and reports each (Problem when
-// it failed). Device settings are kept meanwhile: a trim never holds a poll.
-
-// TrimDaemon is a Daemon that orders trims (agentclient.Client is one).
 type TrimDaemon interface {
 	TrimsToMake(ctx context.Context, nodeID string) ([]store.TrimOrder, error)
 	RecordTrim(ctx context.Context, nodeID string, done store.TrimDone) error
@@ -29,21 +21,17 @@ const (
 	trimTimeout = time.Hour
 )
 
-// PctFstrim trims a Proxmox container: pct fstrim <vmid>.
 func PctFstrim(ctx context.Context, vmid int) (string, error) {
 	out, err := extcmd.Output(ctx, "pct", "fstrim", strconv.Itoa(vmid))
 	return strings.TrimSpace(string(out)), err
 }
 
-// trimState is the controller's trimming: when it last asked, whether a
-// round runs.
 type trimState struct {
 	mu      sync.Mutex
 	at      time.Time
 	running bool
 }
 
-// trim starts a trimming round in the background when one is due.
 func (c *Controller) trim(ctx context.Context) {
 	daemon, ok := c.Daemon.(TrimDaemon)
 	if !ok {
@@ -73,7 +61,6 @@ func (c *Controller) trim(ctx context.Context) {
 	go run()
 }
 
-// trimDue trims every container the daemon says is due, and reports each.
 func (c *Controller) trimDue(ctx context.Context, daemon TrimDaemon) {
 	orders, err := daemon.TrimsToMake(ctx, c.Node.ID)
 	if err != nil {

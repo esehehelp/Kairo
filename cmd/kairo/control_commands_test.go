@@ -32,8 +32,6 @@ func controlTar(t *testing.T, files map[string]string) []byte {
 	return []byte(b.String())
 }
 
-// kairo control snapshot keeps the tar only whole and holding the dump; an
-// attempt with no output directory writes nothing.
 func TestControlSnapshotKeepsOnlyAWholeSnapshotWithItsDump(t *testing.T) {
 	var body []byte
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -76,9 +74,6 @@ func TestControlSnapshotKeepsOnlyAWholeSnapshotWithItsDump(t *testing.T) {
 	}
 }
 
-// A snapshot of the code (X-Kairo-Snapshot: sources) is kept as
-// kairo-sources-<time>.tar only with its index and every code snapshot the
-// index names, with its file list; it holds no dump.
 func TestControlSnapshotOfTheCodeKeepsWhatItsIndexNames(t *testing.T) {
 	var body []byte
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -109,9 +104,6 @@ func TestControlSnapshotOfTheCodeKeepsWhatItsIndexNames(t *testing.T) {
 	}
 }
 
-// A snapshot whose dump is the difference from a base (X-Kairo-Snapshot:
-// delta) is kept only with its recipe, the new bytes it says and which base;
-// kairo control rebuild-dump makes the dump again from the base and it.
 func TestAControlSnapshotsDeltaIsKeptWholeAndRebuilt(t *testing.T) {
 	base := bytes.Repeat([]byte("the base of a dump; "), 40000)
 	next := append(append([]byte{}, base[:300000]...), append([]byte("rows added since"), base[300000:]...)...)

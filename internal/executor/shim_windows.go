@@ -1,5 +1,3 @@
-//go:build windows
-
 package executor
 
 import (
@@ -27,9 +25,6 @@ func openJob(access uint32, name string) (windows.Handle, error) {
 	return windows.Handle(r), nil
 }
 
-// openTree opens an adopted attempt's job object by name. Its shim leads its
-// console process group (CTRL_BREAK still reaches the attempt) whether or
-// not the job is found.
 func openTree(name string) (*treeHandle, error) {
 	h := &treeHandle{group: true}
 	if name == "" {

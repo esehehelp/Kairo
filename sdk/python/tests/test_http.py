@@ -31,10 +31,10 @@ class _Handler(BaseHTTPRequestHandler):
     def log_message(self, *_args) -> None:
         pass
 
-    def do_GET(self) -> None:  # noqa: N802
+    def do_GET(self) -> None:
         self._handle()
 
-    def do_POST(self) -> None:  # noqa: N802
+    def do_POST(self) -> None:
         length = int(self.headers.get("Content-Length") or 0)
         self.rfile.read(length)
         self._handle()
@@ -57,7 +57,7 @@ class _Handler(BaseHTTPRequestHandler):
 
 class _QuietServer(ThreadingHTTPServer):
     def handle_error(self, _request, _client_address) -> None:
-        pass  # failed handshakes are the point of several tests
+        pass
 
 
 @contextmanager
@@ -128,8 +128,6 @@ def test_unrelated_ca_is_rejected(trust):
     ids=["signer-second", "signer-first"],
 )
 def test_concatenated_der_cas_are_all_trusted(bundle):
-    # KAIRO_API_CA carries every certificate of the daemon's CA file, e.g. the
-    # old and new CA during a rotation, as one run of DER encodings.
     opener = _http.build_opener(ca_der=b"".join(ca_der(name) for name in bundle))
     with serve(tls=True) as url:
         assert _http.request_json(opener, "GET", url + "/api/x", "tok", None, 5)["ok"]
@@ -169,7 +167,6 @@ def test_environment_proxies_are_ignored(monkeypatch, tls):
         monkeypatch.delenv(name, raising=False)
     opener = _http.build_opener(ca_der=ca_der())
     with serve(tls=tls) as url:
-        # The stock opener honours the dead proxy, so the setting is live.
         stock = urllib.request.build_opener(
             urllib.request.HTTPSHandler(context=_http.ssl_context(ca_der=ca_der()))
         )
@@ -227,7 +224,7 @@ def test_attempt_session_trusts_the_launch_ca(monkeypatch):
 def test_attempt_session_trusts_a_rotated_launch_ca(monkeypatch):
     with serve(tls=True) as url:
         _attempt_environment(monkeypatch, url, "ca.pem")
-        both = ca_der("ca-other.pem") + ca_der("ca.pem")  # the signer comes second
+        both = ca_der("ca-other.pem") + ca_der("ca.pem")
         monkeypatch.setenv("KAIRO_API_CA", base64.b64encode(both).decode("ascii"))
         session = AttemptSession.from_environment()
         assert session.poll_commands() == []

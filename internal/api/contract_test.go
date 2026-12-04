@@ -17,15 +17,11 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// These tests pin what the SDK worker scenarios (sdk/conformance) assume of
-// the server, against the real store.
-
 type wireError struct {
 	Error string `json:"error"`
 	Code  string `json:"code"`
 }
 
-// expectError fails unless the response is status with the wire code.
 func expectError(t *testing.T, what string, status int, payload []byte, wantStatus int, wantCode string) wireError {
 	t.Helper()
 	var e wireError
@@ -74,7 +70,6 @@ func TestWorkerAckContract(t *testing.T) {
 		t.Fatalf("poll: %d %s", status, payload)
 	}
 
-	// The router percent-decodes the command id.
 	escaped := fmt.Sprintf("%%%02X%s", commandID[0], commandID[1:])
 	if status, payload = ack(escaped, "accepted", nil); status != http.StatusAccepted {
 		t.Fatalf("accepted (as %s): %d %s", escaped, status, payload)
@@ -99,7 +94,6 @@ func TestWorkerTokenIsRetiredOnceTheAttemptQuiesced(t *testing.T) {
 	if err := d.store.RecordTerminal(ctx, launch.Attempt.ID, launch.Lease.ID, launch.Lease.CoordinationEpoch, 0, ""); err != nil {
 		t.Fatal(err)
 	}
-	// Between exit and quiescence the token still authenticates.
 	if status, payload := d.call(t, http.MethodGet, "/api/whoami", launch.WorkerToken, nil); status != http.StatusOK {
 		t.Fatalf("whoami after exit: %d %s", status, payload)
 	}
@@ -122,8 +116,6 @@ func TestWorkerTokenIsFencedWhenTheExecutorIsUnknown(t *testing.T) {
 	expectError(t, "poll after fence", status, payload, http.StatusUnauthorized, "unauthorized")
 }
 
-// A database failure is the daemon's problem, not the request's: it is
-// reported as code "internal", never as 400 bad_request.
 func TestDatabaseFailureIsInternal(t *testing.T) {
 	d := newTestDaemon(t, false)
 	token := d.workerToken(t)
@@ -139,8 +131,6 @@ func TestDatabaseFailureIsInternal(t *testing.T) {
 	expectError(t, "poll with a broken database", status, payload, http.StatusInternalServerError, "internal")
 }
 
-// lockTimeoutError returns a real PostgreSQL lock_not_available (55P03): a
-// second connection that will not wait asks for a lock another holds.
 func lockTimeoutError(t *testing.T) error {
 	t.Helper()
 	db, err := sql.Open("pgx", pgtest.DSN(t))
@@ -171,7 +161,6 @@ func lockTimeoutError(t *testing.T) error {
 	return err
 }
 
-// unreachableError returns a real connection failure: nothing listens.
 func unreachableError(t *testing.T) error {
 	t.Helper()
 	db, err := sql.Open("pgx", "postgres://kairo@127.0.0.1:1/kairo?connect_timeout=2")

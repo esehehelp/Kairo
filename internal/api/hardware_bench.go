@@ -8,11 +8,6 @@ import (
 	"kairo/internal/store"
 )
 
-// Hardware benches: an operator creates a bench (kairo hardware bench), which
-// runs as an ordinary execution; its driver reports through the worker API
-// with its attempt token, which reaches only the run that attempt carries out
-// and only its own lease's bench setting.
-
 func (s *Server) createBench(w http.ResponseWriter, r *http.Request) {
 	var body store.BenchRequest
 	if err := decodeOptional(r, &body); err != nil {
@@ -47,8 +42,6 @@ func (s *Server) hardwareProfile(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"host": hosts[0], "runs": runs})
 }
 
-// benchWorker is the run the request's attempt carries out; a request naming
-// another run (?run=) is forbidden.
 func (s *Server) benchWorker(w http.ResponseWriter, r *http.Request) (store.WorkerIdentity, store.BenchRun, bool) {
 	worker := workerIdentity(r)
 	run, _, err := s.Store.BenchOfAttempt(r.Context(), worker.AttemptID)

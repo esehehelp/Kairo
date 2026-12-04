@@ -24,10 +24,6 @@ import (
 	"kairo/internal/tlsutil"
 )
 
-// TestHelperProcess is the attempt launched by the end-to-end test: it
-// reports progress with the attempt token it was launched with, verifying the
-// daemon with the CA it was handed. (Its switch is not a KAIRO_ variable: the
-// executor keeps the parent's KAIRO_* variables from attempts.)
 func TestHelperProcess(t *testing.T) {
 	if os.Getenv("AGENTCLIENT_TEST_HELPER") != "1" {
 		return
@@ -55,8 +51,6 @@ func TestHelperProcess(t *testing.T) {
 	os.Exit(0)
 }
 
-// tlsDaemon serves the API over TLS with a fresh CA; it returns the server
-// and the CA certificate.
 func tlsDaemon(t *testing.T, st *store.Store, logDir string) (*httptest.Server, []byte) {
 	t.Helper()
 	dir := t.TempDir()
@@ -97,7 +91,6 @@ func (p *fakeGPU) Observe(context.Context) (provider.Snapshot, error) {
 func (p *fakeGPU) Prepare(context.Context, store.ResourceInstance) error { return nil }
 func (p *fakeGPU) Release(context.Context, store.ResourceInstance) error { return nil }
 
-// newDaemon serves the API with a node token for node "remote".
 func newDaemon(t *testing.T) (*store.Store, *httptest.Server, string, string) {
 	t.Helper()
 	st, err := store.Open(pgtest.DSN(t))
@@ -124,7 +117,6 @@ func registerRemote(t *testing.T, c *Client) {
 	}
 }
 
-// remoteAttempt authorizes one attempt on the remote executor and returns it.
 func remoteAttempt(t *testing.T, st *store.Store, c *Client) *store.Launch {
 	t.Helper()
 	ctx := context.Background()
@@ -168,8 +160,6 @@ func TestAgentAPIRequiresANodeToken(t *testing.T) {
 	forbidden(t, "operator token on the agent API", err)
 }
 
-// A node token only acts for its own node: it cannot register as another
-// node, nor touch another node's executors, leases, attempts or logs.
 func TestNodeTokenIsBoundToItsNode(t *testing.T) {
 	st, ts, token, _ := newDaemon(t)
 	ctx := context.Background()
@@ -197,8 +187,6 @@ func TestNodeTokenIsBoundToItsNode(t *testing.T) {
 	forbidden(t, "observe with another node's provider", other.ApplyObservationBatch(ctx, "remote-gpu", nil, nil, nil))
 	_, err = other.appendLog(ctx, launch.Attempt.ID+".stderr.log", 0, []byte("x"))
 	forbidden(t, "append to another node's log", err)
-	// Registering its own node with an executor id taken by another node is
-	// refused by the store.
 	if _, err = other.Register(ctx, store.Node{ID: "other", Name: "other", OS: "linux", Architecture: "amd64"},
 		[]store.Executor{{ID: "remote-exec", Kind: "linux", Enabled: true}}, nil); !errors.Is(err, store.ErrOwnershipConflict) {
 		t.Fatalf("executor takeover: %v", err)
@@ -225,7 +213,6 @@ func TestLogAppendIsIdempotentAndReportsGaps(t *testing.T) {
 	if size, err := c.appendLog(ctx, name, 0, []byte("abc")); err != nil || size != 3 {
 		t.Fatalf("first append: size=%d err=%v", size, err)
 	}
-	// A retry that overlaps what the daemon already has only adds the tail.
 	if size, err := c.appendLog(ctx, name, 0, []byte("abcdef")); err != nil || size != 6 {
 		t.Fatalf("overlapping append: size=%d err=%v", size, err)
 	}
@@ -245,10 +232,6 @@ func TestLogAppendIsIdempotentAndReportsGaps(t *testing.T) {
 	}
 }
 
-// A remote executor driven only through the agent API over TLS reserves the
-// GPU, launches, exits, proves quiescence and releases the lease; the attempt
-// reports progress with its own token, and its log reaches the daemon's log
-// directory.
 func TestRemoteExecutorRunsAttemptToRelease(t *testing.T) {
 	st, _, token, daemonLogs := newDaemon(t)
 	ts, caPEM := tlsDaemon(t, st, daemonLogs)
@@ -283,7 +266,6 @@ func TestRemoteExecutorRunsAttemptToRelease(t *testing.T) {
 	t.Setenv("AGENTCLIENT_DECLARED", "from the agent")
 
 	nodeLogs := t.TempDir()
-	// its attempt runs as a plain process (no container runtime here)
 	executor.ForTestsRunKindlessAsProcesses()
 	exec := executor.NewLocal("remote-exec", c, nodeLogs, nil)
 	exec.NodeID = "remote"
@@ -291,8 +273,7 @@ func TestRemoteExecutorRunsAttemptToRelease(t *testing.T) {
 	exec.APIURL = ts.URL
 	exec.APICA = apiCA
 	exec.Interval = 50 * time.Millisecond
-	exec.MinLogFreeBytes = 1 // the real measurement, whatever the test disk has free
-	// As in the agent: an attempt's logs are shipped as it exits.
+	exec.MinLogFreeBytes = 1
 	shipper := &LogShipper{Client: c, Dir: nodeLogs}
 	exec.FlushLogs = shipper.ShipAttempt
 	exec.ObservationInterval = 50 * time.Millisecond
@@ -325,7 +306,6 @@ func TestRemoteExecutorRunsAttemptToRelease(t *testing.T) {
 		t.Fatalf("attempt did not report with its token: %+v %v", attempts, err)
 	}
 
-	// Shipped before the exit was recorded: no sweep needed.
 	matches, _ := filepath.Glob(filepath.Join(daemonLogs, "*.stderr.log"))
 	if len(matches) != 1 {
 		t.Fatalf("expected one shipped stderr log, got %v", matches)
@@ -336,7 +316,6 @@ func TestRemoteExecutorRunsAttemptToRelease(t *testing.T) {
 	}
 }
 
-// Run ships a log that appears and grows after the shipper started.
 func TestLogShipperRunShipsGrowingFile(t *testing.T) {
 	st, ts, token, daemonLogs := newDaemon(t)
 	c := New(ts.URL, token, nil)
@@ -386,8 +365,6 @@ func TestForceStopCallsRoundTrip(t *testing.T) {
 	}
 }
 
-// Against an observe-only daemon an agent's polls find nothing to do and
-// actuation is refused, as for an in-process executor that only observes.
 func TestObserveOnlyDaemonGivesAgentsNothingToDo(t *testing.T) {
 	st, err := store.Open(pgtest.DSN(t))
 	if err != nil {
@@ -427,7 +404,6 @@ func TestObserveOnlyDaemonGivesAgentsNothingToDo(t *testing.T) {
 	}
 }
 
-// The client verifies the daemon's certificate against the configured CA.
 func TestClientTrustsOnlyTheDaemonCA(t *testing.T) {
 	st, _, token, _ := newDaemon(t)
 	ts, caPEM := tlsDaemon(t, st, "")
@@ -441,7 +417,6 @@ func TestClientTrustsOnlyTheDaemonCA(t *testing.T) {
 	}
 }
 
-// The node token never follows a redirect.
 func TestRegistrationReportsUptimeWhenKnown(t *testing.T) {
 	reported := make(chan *float64, 1)
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -493,8 +468,6 @@ func TestClientDoesNotFollowRedirects(t *testing.T) {
 	}
 }
 
-// A log the daemon refuses for good (no such attempt) is not read and sent
-// again on every sweep.
 func TestLogShipperGivesUpOnRefusedLogs(t *testing.T) {
 	_, ts, token, _ := newDaemon(t)
 	var appends int
@@ -527,8 +500,6 @@ func TestLogShipperGivesUpOnRefusedLogs(t *testing.T) {
 	}
 }
 
-// A Windows agent reports its log paths with backslashes; a daemon on Linux
-// still records them (as its own copies).
 func TestLogPathsFromAWindowsAgent(t *testing.T) {
 	st, ts, token, logDir := newDaemon(t)
 	c := New(ts.URL, token, nil)

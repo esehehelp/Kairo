@@ -14,10 +14,6 @@ func randomBytes(seed int64, n int) []byte {
 	return b
 }
 
-// A dump is made again from its base and its delta alone; what it shares
-// with the base (around an insert, a deletion, a change) is taken from the
-// base, so the delta holds about what changed; the cuts of a dump are the
-// same each time.
 func TestADumpIsMadeAgainFromItsBaseAndDelta(t *testing.T) {
 	base := randomBytes(1, 3<<20)
 	var baseCopy bytes.Buffer
@@ -33,8 +29,6 @@ func TestADumpIsMadeAgainFromItsBaseAndDelta(t *testing.T) {
 	if err != nil || len(decoded) != len(chunks) || decoded[3] != chunks[3] {
 		t.Fatalf("chunk table round trip: %v", err)
 	}
-	// the next dump: 100 KiB inserted, 200 KiB taken out, 4 KiB changed, a
-	// tail added
 	next := append([]byte{}, base[:1<<20]...)
 	next = append(next, randomBytes(2, 100<<10)...)
 	next = append(next, base[1<<20:2<<20]...)
@@ -64,7 +58,6 @@ func TestADumpIsMadeAgainFromItsBaseAndDelta(t *testing.T) {
 	if !bytes.Equal(out.Bytes(), next) {
 		t.Fatal("rebuilt another dump")
 	}
-	// another base is refused
 	other := append([]byte{}, base...)
 	other[10] ^= 1
 	if err := Rebuild(read, bytes.NewReader(other), int64(len(other)), bytes.NewReader(fresh.Bytes()), &bytes.Buffer{}); err == nil {

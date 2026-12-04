@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// crossFileManifest is project "experiments" with the tasks given, each a
-// GPU task as orchestrationManifest's prepare.
 func crossFileManifest(tasks string) string {
 	return `schema_version = 1
 [project]
@@ -27,10 +25,6 @@ count = 1
 ` + tasks
 }
 
-// A task of a later file may depend on a task an earlier file declared: the
-// apply resolves it against the project's tasks, and the dependant waits for
-// it as for one of its own file; a name the project does not have is refused
-// (issue #12).
 func TestATaskDependsOnATaskAnEarlierFileDeclared(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)

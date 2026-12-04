@@ -14,12 +14,6 @@ import (
 	"kairo/internal/store/data"
 )
 
-// A task reading a stream is launched with it: its loader's spec (the
-// raw's files, not identified until a loader first reads them), its
-// socket's variable and the RAM its loader holds; what a loader learns of
-// the files is kept (the first identity of a URL stands) and handed to the
-// next launch; a continuation starts where its checkpoint said each rank
-// stood.
 func TestATaskIsLaunchedWithItsStreams(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -67,8 +61,6 @@ func TestATaskIsLaunchedWithItsStreams(t *testing.T) {
 	if len(launch.Streams) != 1 {
 		t.Fatalf("streams %+v", launch.Streams)
 	}
-	// what its loader says is kept, the last of each stream, and task show
-	// has it; a stream it does not read is refused
 	said := loader.Status{World: 2, Ranks: []loader.RankStatus{{Rank: 0, Position: loader.Position{Record: 7}, Taker: true, Taken: 70}, {Rank: 1}}}
 	for _, taken := range []int64{70, 90} {
 		said.Ranks[0].Taken = taken
@@ -143,9 +135,6 @@ func TestATaskIsLaunchedWithItsStreams(t *testing.T) {
 		t.Fatalf("RAM %d (the task's and the loader's): %v", ram, err)
 	}
 
-	// what the agent learned: an identity (the first of a URL stands), a
-	// record count it counted (the first stands), for an executor whose
-	// leased executions' streams read the file
 	f, err := loader.Identify(strings.NewReader("whatever the file holds"), "part-0.jsonl.zst", loader.DefaultChunkBytes)
 	if err != nil {
 		t.Fatal(err)
@@ -184,9 +173,6 @@ func TestATaskIsLaunchedWithItsStreams(t *testing.T) {
 	if err := store.RawPlaced(ctx, "ctr", "", "", other); !errors.Is(err, data.ErrStreamReportRefused) {
 		t.Fatalf("a file of no stream leased there: %v", err)
 	}
-	// the node's raw cache serves every executor of the node (it reports as
-	// one of them): another executor of the node is answered, one of
-	// another node is not
 	if _, found, err := store.RawIdentity(ctx, "executor", url); err != nil || !found {
 		t.Fatalf("asked by another executor of the node: %v %v", found, err)
 	}
@@ -199,8 +185,6 @@ func TestATaskIsLaunchedWithItsStreams(t *testing.T) {
 	if _, _, err := store.RawIdentity(ctx, "far-ctr", url); !errors.Is(err, data.ErrStreamReportRefused) {
 		t.Fatalf("asked by an executor of a node leasing nothing reading it: %v", err)
 	}
-	// another node keeping the file is a source, with a token its agent
-	// takes for that file only, there only, while it keeps it ready
 	if sources, err := store.RawSources(ctx, "ctr", url); err != nil || len(sources) != 0 {
 		t.Fatalf("sources before another node keeps it: %+v %v", sources, err)
 	}
@@ -244,8 +228,6 @@ func TestATaskIsLaunchedWithItsStreams(t *testing.T) {
 		t.Fatalf("the next launch's source %+v", got)
 	}
 
-	// a checkpoint says where every rank of every stream stood, or it is
-	// refused; a continuation starts where its checkpoint (its command) says
 	decls, err := data.ExecutionStreamsTx(ctx, store.db, launch.Execution.ID)
 	if err != nil || len(decls) != 1 {
 		t.Fatalf("decls %+v %v", decls, err)
@@ -277,7 +259,6 @@ func TestATaskIsLaunchedWithItsStreams(t *testing.T) {
 		launch.Execution.ID, launch.Attempt.ID, launch.Lease.ID, launch.Lease.CoordinationEpoch, good); err != nil {
 		t.Fatal(err)
 	}
-	// another publication of the same reference does not stand for it
 	if _, err := store.testExec(`INSERT INTO command_acks(command_id,attempt_id,coordination_epoch,phase,payload_json,created_at)
 		VALUES('cmd_1',$1,$2,'checkpointed',$3,'2026-11-25T00:00:01Z')`, launch.Attempt.ID, launch.Lease.CoordinationEpoch,
 		`{"continuation_ref":"ckpt-1","streams":{"mix-1":{"world":2,"order":1,"positions":[{"rank":0,"record":99},{"rank":1,"record":99}]}}}`); err != nil {
@@ -301,9 +282,6 @@ func TestATaskIsLaunchedWithItsStreams(t *testing.T) {
 		t.Fatalf("positions %+v", got0)
 	}
 
-	// the raw cache: a file placed on a volatile store the executor serves
-	// is recorded (its identity checked as a loader's), and evicted first
-	// among what can be had again when the store runs short
 	addTestDisk(t, store, "node", "D:")
 	declareTestStore(t, store, machine.Store{ID: "vol", Class: machine.StoreVolatile, Node: "node", Executor: "ctr", Root: "D:/kairo-vol", Filesystem: "D:"})
 	if err := store.RawPlaced(ctx, "ctr", "vol", "D:/kairo-vol", f); err != nil {
@@ -329,8 +307,6 @@ func TestATaskIsLaunchedWithItsStreams(t *testing.T) {
 	if err != nil || len(evictions) != 1 || evictions[0].Kind != data.EvictRaw || evictions[0].ObjectID != f.SHA256 {
 		t.Fatalf("evictions %+v %v", evictions, err)
 	}
-	// kept (an attempt still reads it): not ordered again for a while, so
-	// that the next round goes on to others (issue #48)
 	if err := store.SettleEviction(ctx, data.EvictionSettled{ObjectID: f.SHA256, Kind: data.EvictRaw, StoreID: "vol", ExecutorID: "ctr", Reason: "not evicted: raw file is held by 1 attempts"}); err != nil {
 		t.Fatal(err)
 	}
@@ -351,9 +327,6 @@ func TestATaskIsLaunchedWithItsStreams(t *testing.T) {
 		t.Fatalf("placements left %d %v", left, err)
 	}
 
-	// while the store is moved elsewhere, a stream running there still
-	// places its files where it is (an F: drive moved off killed a run whose
-	// raw cache was refused there)
 	addTestDisk(t, store, "node", "E:")
 	declareTestStore(t, store, machine.Store{ID: "vol", Class: machine.StoreVolatile, Node: "node", Executor: "ctr", Root: "E:/_kairo-vol", Filesystem: "E:", MovedFrom: "D:/kairo-vol"})
 	if err := store.RawPlaced(ctx, "ctr", "vol", "D:/kairo-vol", f); err != nil {

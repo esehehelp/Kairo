@@ -1,5 +1,3 @@
-//go:build windows
-
 package secfile
 
 import (
@@ -8,12 +6,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// fileAllAccess is FILE_ALL_ACCESS: generic rights in an explicit ACE are not
-// mapped for files, so the specific rights are granted.
 const fileAllAccess = 0x1F01FF
 
-// Restrict replaces path's DACL with a protected one granting full access to
-// the current user and SYSTEM only.
 func Restrict(path string) error {
 	if _, err := os.Stat(path); err != nil {
 		return err

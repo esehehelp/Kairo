@@ -16,11 +16,8 @@ import (
 	"kairo/internal/store"
 )
 
-// controllerSilentAfter is how long a controller may go without polling
-// before `hardware show` says it is not polling.
 const controllerSilentAfter = time.Minute
 
-// hardwareShow: kairo hardware show [HOST] [--json].
 func hardwareShow(args []string) error {
 	fs := newFlags("hardware show")
 	api := apiFlag(fs)
@@ -57,9 +54,6 @@ func hardwareShow(args []string) error {
 	return renderHardware(os.Stdout, body.Hosts, time.Now())
 }
 
-// renderHardware is a block per host: its nodes and controller, then a row
-// per device (policy, desired setting and owner, what is applied, and
-// whether the two agree), with its latest error and what it supports.
 func renderHardware(w io.Writer, hosts []store.HardwareHost, now time.Time) error {
 	if len(hosts) == 0 {
 		fmt.Fprintln(w, "no hosts declared ([[hosts]] in kairo machine apply)")
@@ -136,7 +130,6 @@ func controllerText(host store.HardwareHost, now time.Time) string {
 	return text
 }
 
-// deviceState is whether a device holds what is desired of it.
 func deviceState(d store.HardwareDevice) string {
 	switch {
 	case !d.Control:
@@ -162,8 +155,6 @@ func deviceState(d store.HardwareDevice) string {
 	return "pending"
 }
 
-// policyText is the policy's latest decision: "graphics_clock_max_mhz=1800MHz
-// (profile, for gemm: perf 0.97, 250 W vs 300 W) at 10-27 10:01".
 func policyText(d store.PolicyDecision) string {
 	text := d.Settings.String() + " (" + d.Basis
 	var expected []string
@@ -190,8 +181,6 @@ func policyText(d store.PolicyDecision) string {
 	return text + " at " + shortStamp(&d.DecidedAt)
 }
 
-// capabilitiesText is "graphics_clock_max_mhz 210-2130MHz, power_limit_w
-// 100-350W (default 320W)".
 func capabilitiesText(c store.DeviceCapabilities) string {
 	span := func(values []int, unit string) string {
 		if len(values) == 0 {
@@ -231,8 +220,6 @@ func capabilitiesText(c store.DeviceCapabilities) string {
 	return strings.Join(parts, ", ")
 }
 
-// hardwareSet: kairo hardware set HOST DEVICE [--graphics-clock-max MHz]
-// [--memory-clock MHz] [--power-limit W] [--cpu-max-freq MHz | --cpu-max-perf PCT].
 func hardwareSet(args []string) error {
 	fs := newFlags("hardware set")
 	api := apiFlag(fs)
@@ -267,7 +254,6 @@ func hardwareSet(args []string) error {
 	return printSettingResult(payload, *asJSON, false)
 }
 
-// hardwareReset: kairo hardware reset HOST DEVICE.
 func hardwareReset(args []string) error {
 	fs := newFlags("hardware reset")
 	api := apiFlag(fs)
@@ -294,7 +280,6 @@ func settingsPath(host, device string) string {
 	return "/api/hardware/" + url.PathEscape(host) + "/" + url.PathEscape(device) + "/settings"
 }
 
-// printSettingResult prints what a set or a reset left in effect.
 func printSettingResult(payload []byte, asJSON, reset bool) error {
 	if asJSON {
 		_, err := os.Stdout.Write(payload)
@@ -320,7 +305,6 @@ func printSettingResult(payload []byte, asJSON, reset bool) error {
 	return nil
 }
 
-// optionalInt is an int flag that sets *target only when given.
 func optionalInt(fs *flag.FlagSet, target **int, name, usage string) {
 	fs.Func(name, usage, func(raw string) error {
 		v, err := strconv.Atoi(raw)

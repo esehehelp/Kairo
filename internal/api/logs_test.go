@@ -38,7 +38,6 @@ func TestAttemptLogServesRecordedPaths(t *testing.T) {
 	if err := os.WriteFile(stderrPath, []byte("0123456789"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// stdout is recorded but was never written.
 	if err := d.store.SetAttemptLogPaths(context.Background(), id, launch.Lease.CoordinationEpoch, filepath.Join(d.logs, id+".stdout.log"), stderrPath); err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +83,6 @@ func TestAttemptLogServesRecordedPaths(t *testing.T) {
 			t.Fatalf("%s: %d %s", c.path, response.StatusCode, body)
 		}
 	}
-	// A recorded log a node agent has not shipped yet reads as empty so far.
 	response, body := d.getLog(t, read, "/api/attempts/"+id+"/log?stream=stdout")
 	if response.StatusCode != http.StatusOK || len(body) != 0 || response.Header.Get("Kairo-Log-Size") != "0" || response.Header.Get("Kairo-Log-Next-Offset") != "0" {
 		t.Fatalf("unshipped log: %d %q size=%q", response.StatusCode, body, response.Header.Get("Kairo-Log-Size"))
@@ -157,7 +155,6 @@ func TestAttemptLogWithoutRecordedPath(t *testing.T) {
 	}
 }
 
-// Only a recorded path inside the daemon's log directory is ever served.
 func TestAttemptLogStaysInsideTheLogDirectory(t *testing.T) {
 	d := newTestDaemon(t, false)
 	launch := d.workerLaunch(t)

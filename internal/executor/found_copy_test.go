@@ -11,9 +11,6 @@ import (
 	"kairo/internal/store"
 )
 
-// A copy found on a durable store without a record is adopted only once its
-// pack and file list read back as its description says: adopted, it counts
-// as one of the object's copies (one that lets another be shed).
 func TestACopyFoundIsAdoptedOnlyAsItsDescriptionSays(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "objects", "202611")
@@ -35,12 +32,10 @@ func TestACopyFoundIsAdoptedOnlyAsItsDescriptionSays(t *testing.T) {
 	if err := checkFound(root, "202611", id, desc); err != nil {
 		t.Fatalf("a whole copy: %v", err)
 	}
-	// cut short
 	write(id+packSuffix, pack[:3])
 	if err := checkFound(root, "202611", id, desc); !errors.Is(err, errCopyMismatch) {
 		t.Fatalf("a copy cut short: %v", err)
 	}
-	// its list damaged
 	write(id+packSuffix, pack)
 	write(id+packSuffix+manifestSuffix, []byte("b\t1\n"))
 	if err := checkFound(root, "202611", id, desc); !errors.Is(err, errCopyMismatch) {

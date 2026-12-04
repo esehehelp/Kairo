@@ -15,7 +15,6 @@ import (
 	"kairo/internal/store"
 )
 
-// tokenDB creates an empty Kairo database and returns its connection string.
 func tokenDB(t *testing.T) string {
 	t.Helper()
 	dsn := pgtest.DSN(t)
@@ -65,7 +64,6 @@ func TestTokenCreateListRevoke(t *testing.T) {
 		t.Fatalf("list:\n%s", out)
 	}
 
-	// flags after the positional argument are parsed too
 	if _, err := captureStdout(t, func() error { return run([]string{"token", "revoke", "operator", "--database-url", db}) }); err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +164,7 @@ func TestTokenCreateSaveFeedsTheClient(t *testing.T) {
 func TestTokenCreateValidation(t *testing.T) {
 	isolateClientEnv(t)
 	db := tokenDB(t)
-	empty := pgtest.DSN(t) // a database without the Kairo schema
+	empty := pgtest.DSN(t)
 	for _, args := range [][]string{
 		{"create", "--database-url", db, "--name", "agent", "--role", "node"},
 		{"create", "--database-url", db, "--name", "x", "--role", "admin", "--node", "host-a"},

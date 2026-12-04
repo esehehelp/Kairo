@@ -12,12 +12,8 @@ import (
 	"kairo/internal/store"
 )
 
-// powercfgTimeout bounds each powercfg run.
 const powercfgTimeout = 20 * time.Second
 
-// processorFrequencySettings are the power settings capping the processor
-// frequency (MHz, 0: no cap): PROCFREQMAX, and PROCFREQMAX1 for the second
-// efficiency class of a hybrid CPU where Windows has it.
 var processorFrequencySettings = []string{"PROCFREQMAX", "PROCFREQMAX1"}
 
 var (
@@ -25,14 +21,8 @@ var (
 	hexValue   = regexp.MustCompile(`0x[0-9a-fA-F]+`)
 )
 
-// Powercfg changes a Windows host's maximum processor frequency: the AC
-// value of PROCFREQMAX (and PROCFREQMAX1) of the active power scheme, which
-// is then re-activated. What the user had there cannot be read back once it
-// was changed, so the values found are kept in State before the first change
-// and written back on reset.
 type Powercfg struct {
-	State *State
-	// Command runs powercfg (nil: powercfg.exe).
+	State   *State
 	Command func(ctx context.Context, args ...string) ([]byte, error)
 }
 
@@ -57,8 +47,6 @@ func (p *Powercfg) activeScheme(ctx context.Context) (string, error) {
 	return string(guid), nil
 }
 
-// query is a setting's AC value. The output is localized; its last two hex
-// values are the current AC and DC indexes, in that order.
 func (p *Powercfg) query(ctx context.Context, scheme, setting string) (uint32, error) {
 	out, err := p.run(ctx, "/qh", scheme, "SUB_PROCESSOR", setting)
 	if err != nil {
@@ -72,8 +60,6 @@ func (p *Powercfg) query(ctx context.Context, scheme, setting string) (uint32, e
 	return uint32(v), err
 }
 
-// current is the scheme's value of each processor frequency setting Windows
-// has (PROCFREQMAX at least).
 func (p *Powercfg) current(ctx context.Context, scheme string) (map[string]uint32, error) {
 	values := map[string]uint32{}
 	for i, setting := range processorFrequencySettings {
@@ -100,9 +86,6 @@ func (p *Powercfg) Capabilities(ctx context.Context, _ string) (store.DeviceCapa
 	return store.DeviceCapabilities{Settings: []string{store.SettingMaxFreq}}, nil
 }
 
-// Apply caps the active scheme's frequency at s.MaxFreqMHz, recording the
-// values it had first; every other scheme the controller changed (all of
-// them on a reset) gets its recorded values back.
 func (p *Powercfg) Apply(ctx context.Context, _ string, s store.DeviceSettings) error {
 	if s.MaxPerfPct != nil {
 		return errors.New("a Windows host takes max_freq_mhz, not max_perf_pct")
@@ -120,7 +103,6 @@ func (p *Powercfg) Apply(ctx context.Context, _ string, s store.DeviceSettings) 
 			if err != nil {
 				return err
 			}
-			// persisted before the first change: after that it cannot be read
 			if err = p.State.RecordProcessorScheme(active, original); err != nil {
 				return err
 			}
@@ -146,7 +128,6 @@ func (p *Powercfg) Apply(ctx context.Context, _ string, s store.DeviceSettings) 
 	return errors.Join(errs...)
 }
 
-// restore writes a scheme's recorded values back, then forgets them.
 func (p *Powercfg) restore(ctx context.Context, scheme string, active bool) error {
 	for setting, v := range p.State.ProcessorScheme(scheme) {
 		if _, err := p.run(ctx, "/setacvalueindex", scheme, "SUB_PROCESSOR", setting, strconv.FormatUint(uint64(v), 10)); err != nil {

@@ -8,9 +8,6 @@ import (
 	"testing"
 )
 
-// The digests were computed before env existed (and again once priority was
-// no longer read, issue #57): an execution without env must keep its digest,
-// or resubmitting it would be an idempotency conflict.
 func TestExecutionSpecWithoutEnvKeepsItsDigest(t *testing.T) {
 	_, _, plain, err := normalizeExecutionSpec(testExecutionSpec("pin"))
 	if err != nil {
@@ -84,8 +81,6 @@ func TestSubmitExecutionEnvReachesTheLaunch(t *testing.T) {
 	}
 }
 
-// A ProjectSpec task's env is copied into its execution; a gang rank's env is
-// merged over the task's for that rank only.
 func TestGangRankEnvMergesOverTaskEnv(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupGangInventory(t, store)

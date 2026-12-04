@@ -1,11 +1,3 @@
-# Install this host's Kairo agent: -New (a kairo.exe build: ops/build.sh) as
-# %LOCALAPPDATA%\Programs\kairo\kairo-agent.exe with supervise-agent.ps1 beside it, and the S4U scheduled task
-# "kairo-agent" (at boot, as this user without an interactive session) that runs it. The configuration is
-# %APPDATA%\kairo\agent.toml, written beforehand (README: Operating an installation). Run elevated:
-#   Start-Process pwsh -Verb RunAs -Wait -ArgumentList '-NoProfile -File D:\Dev\Kairo\ops\windows\install-agent.ps1 -New <build>'
-# An agent already running is stopped first, which is refused while this node holds a lease: an agent started
-# with another configuration or log directory cannot adopt its attempts. A task "kairo-daemon" (the daemon ran on
-# this host until 2026-10-28) is removed.
 param([Parameter(Mandatory)][string]$New)
 $ErrorActionPreference = 'Stop'
 $bin = Join-Path $env:LOCALAPPDATA 'Programs\kairo'
@@ -18,14 +10,12 @@ if (-not (Test-Path $cfg)) { Log "refused: $cfg is missing"; exit 1 }
 $version = (& $New version 2>$null | Select-Object -First 1)
 if ($version -notmatch '^kairo cli [0-9a-f]{12}$') { Log "refused: unexpected build $version"; exit 1 }
 $node = if ((Get-Content $cfg -Raw) -match '(?ms)^\[node\]\s*\r?\n.*?^id\s*=\s*"([^"]+)"') { $Matches[1] } else { throw "no [node] id in $cfg" }
-# not read (the daemon down, a token refused) is not none held: refused
 $status = & kairo resource status --json
 $resources = if ($LASTEXITCODE -eq 0 -and $status) { ($status | Out-String | ConvertFrom-Json).resources } else { $null }
 if ($null -eq $resources) { Log "refused: the leases of $node not read (kairo resource status: exit $LASTEXITCODE)"; exit 1 }
 $held = @($resources | Where-Object { $_.node_id -eq $node -and $_.derived_state -in 'leased', 'reserved' })
 if ($held.Count) { Log "refused: $node holds leases ($(($held | ForEach-Object { $_.stable_identity }) -join ', ')); install when nothing runs here"; exit 1 }
 
-# the supervisor first (it would start the agent again), then the agent: not its attempts' shims
 Stop-ScheduledTask -TaskName 'kairo-agent' -ErrorAction SilentlyContinue
 foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='pwsh.exe'" | Where-Object { $_.CommandLine -like '*supervise-agent.ps1*' })) {
   Stop-Process -Id $p.ProcessId -Force

@@ -11,9 +11,6 @@ import (
 	"kairo/internal/machine"
 )
 
-// setupSharedGPU: nodes "a" and "b" (two containers of one host), each with an
-// executor (labels site=a / site=b) and an nvidia provider, both declared for
-// the one GPU "GPU-S", and both providers reporting it.
 func setupSharedGPU(t *testing.T, store *Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -29,11 +26,9 @@ func setupSharedGPU(t *testing.T, store *Store) {
 	pollShared(t, store, false, false)
 }
 
-// pollShared: both nodes' providers report GPU-S, fresh (with an
-// unattributed-activity claim where aClaim / bClaim).
 func pollShared(t *testing.T, store *Store, aClaim, bClaim bool) {
 	t.Helper()
-	time.Sleep(2 * time.Millisecond) // (newer than the last coordination transition)
+	time.Sleep(2 * time.Millisecond)
 	if err := gpuPoll(t, store, "a-gpu", "a", "GPU-S", aClaim); err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +48,6 @@ func startShared(t *testing.T, store *Store, requestID, site string) *Launch {
 	return startSharedSpec(t, store, sharedSpec(requestID, site), site)
 }
 
-// startSharedSpec submits spec and runs it on site's executor.
 func startSharedSpec(t *testing.T, store *Store, spec ExecutionSpec, site string) *Launch {
 	t.Helper()
 	ctx := context.Background()
@@ -109,7 +103,6 @@ func TestSharedGPUHasARowOnEachOfItsNodes(t *testing.T) {
 			t.Fatalf("declaration: %+v", gpu)
 		}
 	}
-	// b's claim is filed under its own row and name; it blocks the device on both nodes
 	pollShared(t, store, false, true)
 	claims := openClaims(t, store)
 	if len(claims) != 1 || claims[0].ResourceID != "gpu-GPU-S@b" || !strings.HasSuffix(claims[0].ID, "@b") {
@@ -122,7 +115,6 @@ func TestSharedGPUHasARowOnEachOfItsNodes(t *testing.T) {
 	if claims = openClaims(t, store); len(claims) != 0 {
 		t.Fatalf("b's claim was not cleared: %+v", claims)
 	}
-	// a third poll keeps the same two rows
 	pollShared(t, store, false, false)
 	if all, _ := store.ListResourceStatus(ctx); len(all) != 2 {
 		t.Fatalf("rows: %+v", all)
@@ -153,7 +145,6 @@ func TestALeaseOnASharedGPUExcludesItsOtherNodes(t *testing.T) {
 	if err = store.ReleaseReservation(ctx, first.Lease.ID, first.Lease.CoordinationEpoch, "test"); err != nil {
 		t.Fatal(err)
 	}
-	// (on-a, waiting again and submitted first, would take the device back)
 	if err = store.WithdrawExecution(ctx, first.Execution.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +159,6 @@ func TestActivityTheOtherNodeCannotSeeIsTheLeaseHolders(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSharedGPU(t, store)
 	ctx := context.Background()
-	// unleased: activity no process explains blocks the device on both nodes
 	pollShared(t, store, false, true)
 	if _, _, err := store.SubmitExecution(ctx, sharedSpec("on-a", "a")); err != nil {
 		t.Fatal(err)
@@ -178,12 +168,10 @@ func TestActivityTheOtherNodeCannotSeeIsTheLeaseHolders(t *testing.T) {
 	}
 	pollShared(t, store, false, false)
 	launch := startPrepared(t, store, "exec-a")
-	// a holds it: what b sees there without a process is a's work
 	pollShared(t, store, false, true)
 	if claims := openClaims(t, store); len(claims) != 0 {
 		t.Fatalf("a's own work was filed as b's claim: %+v", claims)
 	}
-	// a's own provider seeing activity without a process on the device a holds is still a claim
 	pollShared(t, store, true, false)
 	if claims := openClaims(t, store); len(claims) != 1 || claims[0].ResourceID != "gpu-GPU-S" {
 		t.Fatalf("claims on a's own lease: %+v", claims)
@@ -193,8 +181,6 @@ func TestActivityTheOtherNodeCannotSeeIsTheLeaseHolders(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// a's attempt ended, its lease being released: what b still sees is
-	// not explained by it
 	if err := store.RecordTerminal(ctx, launch.Attempt.ID, launch.Lease.ID, launch.Lease.CoordinationEpoch, 0, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +190,6 @@ func TestActivityTheOtherNodeCannotSeeIsTheLeaseHolders(t *testing.T) {
 	}
 }
 
-// startPrepared: the waiting execution reserved on executor, prepared, authorized and active
 func startPrepared(t *testing.T, store *Store, executorID string) *Launch {
 	t.Helper()
 	ctx := context.Background()
@@ -232,7 +217,7 @@ func TestRoomReachesAPersistentVictimOnAnotherNodeOfASharedGPU(t *testing.T) {
 	persistent := sharedSpec("victim-on-b", "b")
 	persistent.Persistent, persistent.Checkpointable, persistent.Preemptible = true, false, false
 	victim := startSharedSpec(t, store, persistent, "b")
-	pollShared(t, store, true, false) // (b's work, as a sees it: dropped)
+	pollShared(t, store, true, false)
 	if _, _, err := store.SubmitExecution(ctx, sharedSpec("waiter-on-a", "a")); err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +231,6 @@ func TestRoomReachesAPersistentVictimOnAnotherNodeOfASharedGPU(t *testing.T) {
 	if terminations, err := store.ListQuarantineTerminations(ctx, "exec-b"); err != nil || len(terminations) != 1 || terminations[0].AttemptID != victim.Attempt.ID {
 		t.Fatalf("b's executor was not asked: %+v %v", terminations, err)
 	}
-	// finite work there stays
 	store2 := openCoordinationStore(t)
 	setupSharedGPU(t, store2)
 	startShared(t, store2, "victim-on-b", "b")
@@ -271,7 +255,6 @@ func TestMachineApplyKeepsALeasedSharedGPUOnItsNode(t *testing.T) {
 		t.Fatalf("dropping the unleased node: %+v %v", result, err)
 	}
 	if r := resourceByID(t, store, "gpu-GPU-S"); r.DerivedState != "leased" {
-		// (a's row is no longer declared; b's lease on the device still shows)
 		t.Fatalf("a's row: %+v", r)
 	}
 	machines, _ := store.ListMachines(ctx)

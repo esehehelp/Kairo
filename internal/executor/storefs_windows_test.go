@@ -1,5 +1,3 @@
-//go:build windows
-
 package executor
 
 import (
@@ -13,8 +11,6 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// mklinkJunction makes link a junction to target (no privilege needed, as
-// any user can).
 func mklinkJunction(t *testing.T, link, target string) {
 	t.Helper()
 	if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, target).CombinedOutput(); err != nil {
@@ -29,9 +25,6 @@ func mklinkJunction(t *testing.T, link, target string) {
 	}
 }
 
-// A junction in a scratch (at any depth) is removed itself, never what it
-// points at, and is not counted; a scratch directory or scratch parent that
-// is a junction is not removed, made in or scanned.
 func TestRemoveScratchNeverFollowsAJunction(t *testing.T) {
 	ctx := context.Background()
 	fs := localStoreFS{}
@@ -54,7 +47,6 @@ func TestRemoveScratchNeverFollowsAJunction(t *testing.T) {
 	}
 	checkKept(t, files)
 
-	// the scratch directory itself a junction to a directory with a marker
 	if err := os.WriteFile(filepath.Join(outside, scratchMarkerName), []byte("att_2\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +63,6 @@ func TestRemoveScratchNeverFollowsAJunction(t *testing.T) {
 	}
 	checkKept(t, files)
 
-	// the scratch parent a junction
 	elsewhere := t.TempDir()
 	makeTestScratch(t, elsewhere, "att_3", 10)
 	linked := t.TempDir()
@@ -87,8 +78,6 @@ func TestRemoveScratchNeverFollowsAJunction(t *testing.T) {
 	}
 }
 
-// The literal-name open must refuse a junction, including one swapped in
-// after a pack listed a plain directory.
 func TestOpenTreeEntryRefusesReservedNameJunction(t *testing.T) {
 	dir := t.TempDir()
 	outside, _ := outsideTree(t)
@@ -112,9 +101,6 @@ func TestOpenTreeEntryRefusesReservedNameJunction(t *testing.T) {
 	}
 }
 
-// A root on NTFS or exFAT is taken; on exFAT a deletion's clearing of the
-// read-only attribute can only reach the file deleted (no hard links). The
-// exFAT case runs where a drive is exFAT.
 func TestFilesystemTypeTakesNTFSAndExFAT(t *testing.T) {
 	if err := checkFilesystemType(os.Getenv("SystemDrive") + `\`); err != nil {
 		t.Fatalf("the system drive: %v", err)

@@ -1,5 +1,3 @@
-// Package buildinfo names the build a binary came from, so a CLI can tell
-// when it talks to a daemon built from different source.
 package buildinfo
 
 import (
@@ -33,6 +31,4 @@ var version = sync.OnceValue(func() string {
 	return revision
 })
 
-// Version is the VCS revision the binary was built from (12 hex digits,
-// "-dirty" when the tree had uncommitted changes), or "unknown".
 func Version() string { return version() }

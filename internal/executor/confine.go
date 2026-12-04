@@ -8,34 +8,10 @@ import (
 	"kairo/internal/store"
 )
 
-// Every attempt launched by an executor that serves a usable volatile store
-// gets its project's cache directory there, <root>/cache/<project scope id>
-// (marker .kairo-cache naming the project), named by KAIRO_CACHE_DIR: what
-// attempts of the project keep for one another (compiled kernels, package
-// caches), on the node, from one attempt to the next. Kairo removes it only
-// while no attempt of the project runs on the node: when the store is short
-// of room, or once unused for 14 days (store/caches.go, caches.go).
-//
-// A confined attempt (store.Launch.Confine) may write only to its scratch,
-// its run's output directory and its project's cache directory; everything
-// else it reads as before but cannot change. TMPDIR, TMP and TEMP name its
-// scratch. Without a scratch and an output directory (no usable volatile
-// store here) a confined launch is refused. How it is confined is the
-// platform's (confine_linux.go: its own mount namespace, everything read-only
-// but those directories, /tmp a directory of its scratch, and /dev/shm;
-// confine_windows.go: a token at Low integrity, those directories labelled
-// Low).
-
-// kindCache: a project's cache directory, <root>/cache/<project scope id>.
 var kindCache = dirKind{dir: "cache", marker: ".kairo-cache"}
 
-// errConfineHere: a confined launch this executor cannot carry out.
 var errConfineHere = errors.New("cannot confine the attempt here")
 
-// makeCache makes (or finds) the project's cache directory of an attempt
-// about to start on the store its scratch is made on and keeps its path for
-// the attempt's environment. Without one the attempt starts all the same
-// (unless confined).
 func (e *Local) makeCache(launch *store.Launch) {
 	project := launch.Execution.ProjectScopeID
 	if project == "" || !validScratchID(project) {
@@ -47,8 +23,6 @@ func (e *Local) makeCache(launch *store.Launch) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), scratchCallTimeout)
 	defer cancel()
-	// (not while an eviction removes it; once made, it is this attempt's
-	// until it ends)
 	e.cacheMu.Lock()
 	dir, err := s.fs.CreateKind(ctx, s.decl.Root, kindCache, project)
 	if err == nil {
@@ -67,7 +41,6 @@ func (e *Local) makeCache(launch *store.Launch) {
 	e.mu.Unlock()
 }
 
-// cacheEnv is KAIRO_CACHE_DIR of an attempt, once (the path is dropped).
 func (e *Local) cacheEnv(launch *store.Launch) []string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -79,9 +52,6 @@ func (e *Local) cacheEnv(launch *store.Launch) []string {
 	return []string{"KAIRO_CACHE_DIR=" + dir}
 }
 
-// confinedDirs are the directories a confined attempt may write, from its
-// environment: scratch, output directory, cache directory ("" when it has
-// none).
 func confinedDirs(env []string) (scratch, output, cache string) {
 	for _, kv := range env {
 		name, value, _ := strings.Cut(kv, "=")
@@ -97,7 +67,6 @@ func confinedDirs(env []string) (scratch, output, cache string) {
 	return scratch, output, cache
 }
 
-// setEnv replaces (or adds) name in env, as the OS compares names.
 func setEnv(env []string, name, value string) []string {
 	out := env[:0:0]
 	for _, kv := range env {

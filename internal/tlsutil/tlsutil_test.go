@@ -49,8 +49,6 @@ func parseCert(t *testing.T, path string) *x509.Certificate {
 	return cert
 }
 
-// startServer serves 200 OK over TLS with the server certificate in dir and
-// returns the server URL rewritten to 127.0.0.1.
 func startServer(t *testing.T, dir string) string {
 	t.Helper()
 	cert, err := tls.LoadX509KeyPair(filepath.Join(dir, ServerCertFile), filepath.Join(dir, ServerKeyFile))
@@ -242,8 +240,6 @@ func TestCertificateExtensions(t *testing.T) {
 	}
 }
 
-// During a CA rotation the CA file holds several certificates; attempts get
-// all of them.
 func TestCAEnvCarriesEveryCertificate(t *testing.T) {
 	first, second := t.TempDir(), t.TempDir()
 	for _, dir := range []string{first, second} {

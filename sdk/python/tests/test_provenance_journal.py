@@ -12,8 +12,6 @@ import pytest
 from kairo_sdk import CommandJournal, NoContinuationError, SuspendResult, provenance
 
 
-# --------------------------------------------------------------------------
-# CommandJournal
 
 
 def test_journal_round_trip_survives_a_new_instance(tmp_path: Path):
@@ -51,8 +49,6 @@ def test_journal_detects_a_foreign_entry(tmp_path: Path):
         journal.result("cmd_a")
 
 
-# --------------------------------------------------------------------------
-# provenance
 
 
 def test_capture_outside_git_with_inputs(tmp_path: Path, monkeypatch):
@@ -72,7 +68,7 @@ def test_capture_outside_git_with_inputs(tmp_path: Path, monkeypatch):
         }
     ]
     assert record["kairo"] is None
-    json.dumps(record)  # JSON-ready
+    json.dumps(record)
 
 
 def test_capture_defaults_to_sys_argv(tmp_path: Path, monkeypatch):

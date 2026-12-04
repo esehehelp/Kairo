@@ -9,9 +9,6 @@ import (
 	"time"
 )
 
-// A running run's snapshot holds the files of its output directory changed
-// since the previous one; the first, every file; the directory is left as
-// it is.
 func TestARunSnapshotHoldsTheFilesChangedSinceThePreviousOne(t *testing.T) {
 	ctx := context.Background()
 	root := filepath.Join(t.TempDir(), "store")

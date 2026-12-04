@@ -9,8 +9,6 @@ import (
 	"kairo/internal/store"
 )
 
-// task show prints a checkpoint's reference, its command, and where each
-// stream it reads stood: each rank's record and output within it.
 func TestCheckpointTextShowsWhereStreamsStood(t *testing.T) {
 	cp := store.CheckpointView{CommandID: "cmd_1", Kind: "suspend", Origin: "scope_pause", ContinuationRef: "/kairo/output/step_833.pt", At: "2026-11-26T06:00:00Z",
 		Streams: json.RawMessage(`{"wiki":{"world":2,"order":1,"positions":[{"rank":0,"record":15667,"sub":66},{"rank":1,"record":15666,"sub":0}]}}`)}
@@ -25,9 +23,6 @@ func TestCheckpointTextShowsWhereStreamsStood(t *testing.T) {
 	}
 }
 
-// task show prints what a stream's loader said last: each rank's position,
-// rates, what is made ahead, the share of the time its taker waited for data
-// and where its sources are read.
 func TestStreamTextShowsEachRank(t *testing.T) {
 	st := store.AttemptStream{Stream: "wiki", ObservedAt: "2026-11-26T10:00:00Z", Status: loader.Status{World: 2, WindowSeconds: 30, Ranks: []loader.RankStatus{
 		{Rank: 0, Position: loader.Position{Record: 120, Sub: 3}, Taker: true, Queued: 4096, QueuedBytes: 3 << 20, ItemsPerSecond: 850, BytesPerSecond: 2 << 20, StarvedShare: 0.125,

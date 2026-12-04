@@ -10,11 +10,6 @@ from kairo_sdk import runtime
 
 @pytest.fixture(autouse=True)
 def _isolated_kairo_environment(tmp_path_factory, monkeypatch: pytest.MonkeyPatch):
-    """No test sees the developer's Kairo variables, token or CA, or a stop signal.
-
-    Every KAIRO_* variable is removed and the user config dir (where the CLI
-    keeps <config>/kairo/token and ca.pem) points at an empty directory.
-    """
     for name in list(os.environ):
         if name.startswith("KAIRO_"):
             monkeypatch.delenv(name)
@@ -25,9 +20,7 @@ def _isolated_kairo_environment(tmp_path_factory, monkeypatch: pytest.MonkeyPatc
         monkeypatch.setenv("HOME", str(empty))
         monkeypatch.setenv("XDG_CONFIG_HOME", str(empty))
     if not Path("/proc/self/stat").exists():
-        # an attempt runs in a Linux container; run elsewhere, the tests give
-        # this process an identity of Linux's shape
-        identity = lambda: f"proc:{os.getpid()}:starttime:1"  # noqa: E731
+        identity = lambda: f"proc:{os.getpid()}:starttime:1"
         monkeypatch.setattr(runtime, "_current_process_identity", identity)
         from kairo_sdk import torch as kairo_torch
 

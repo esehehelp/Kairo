@@ -11,10 +11,6 @@ import (
 	"strings"
 )
 
-// Raw is [raws.NAME]: raw data a stream reads (issue #43), fetched from where
-// it is published while a task reads it; Kairo keeps its identity only (each
-// file's sha256 and chunk hashes, made the first time it is read). Either
-// URLs, one file each, or the files of a Hugging Face repository at a commit.
 type Raw struct {
 	URLs   []string `toml:"urls" json:"urls,omitempty"`
 	HF     *HFRaw   `toml:"hf" json:"hf,omitempty"`
@@ -53,9 +49,6 @@ func validObjectPath(p string) bool {
 	return true
 }
 
-// HFRaw is the files of a Hugging Face repository at a commit whose paths
-// match Files (path.Match patterns, "**" not supported: one per directory
-// level), resolved when the project is applied.
 type HFRaw struct {
 	Repo     string   `toml:"repo" json:"repo"`
 	Revision string   `toml:"revision" json:"revision"`
@@ -63,31 +56,21 @@ type HFRaw struct {
 	Type     string   `toml:"type" json:"type,omitempty"`
 }
 
-// RawFile is a file of a raw as an apply resolved it: its name (its path in
-// the raw), where it is fetched from and, when published, its size and
-// sha256 (a Hugging Face LFS file's).
 type RawFile struct {
-	Name   string `json:"name"`
-	URL    string `json:"url"`
-	Size   int64  `json:"size,omitempty"`
-	SHA256 string `json:"sha256,omitempty"`
-	// SizeKnown: Size was published (a listing's; 0 then means empty).
-	SizeKnown bool `json:"size_known,omitempty"`
+	Name      string `json:"name"`
+	URL       string `json:"url"`
+	Size      int64  `json:"size,omitempty"`
+	SHA256    string `json:"sha256,omitempty"`
+	SizeKnown bool   `json:"size_known,omitempty"`
 }
 
-// Stream is [streams.NAME]: the records of raws in a fixed order for the
-// ranks of a task's attempts (internal/loader).
 type Stream struct {
-	Sources []StreamSource `toml:"sources" json:"sources"`
-	Shuffle StreamShuffle  `toml:"shuffle" json:"shuffle"`
-	Stages  []StreamStage  `toml:"stages" json:"stages,omitempty"`
-	// Epochs of the first source the stream lasts: default 1, 0 no end.
-	Epochs *int64 `toml:"epochs" json:"epochs"`
-	// MemoryBytes is added to the task's RAM: what the loader holds.
-	MemoryBytes int64 `toml:"memory_bytes" json:"memory_bytes,omitempty"`
-	// WeightBy is what the sources' weights are shares of: the records read
-	// ("input", the default, kept as "") or what the stages give ("output").
-	WeightBy string `toml:"weight_by" json:"weight_by,omitempty"`
+	Sources     []StreamSource `toml:"sources" json:"sources"`
+	Shuffle     StreamShuffle  `toml:"shuffle" json:"shuffle"`
+	Stages      []StreamStage  `toml:"stages" json:"stages,omitempty"`
+	Epochs      *int64         `toml:"epochs" json:"epochs"`
+	MemoryBytes int64          `toml:"memory_bytes" json:"memory_bytes,omitempty"`
+	WeightBy    string         `toml:"weight_by" json:"weight_by,omitempty"`
 }
 
 type StreamSource struct {
@@ -104,17 +87,12 @@ type StreamShuffle struct {
 	Files bool   `toml:"files" json:"files,omitempty"`
 }
 
-// StreamStage is a project process records go through, run in the task's
-// image and source, from its cwd.
 type StreamStage struct {
 	Argv    []string `toml:"argv" json:"argv"`
 	Workers int      `toml:"workers" json:"workers,omitempty"`
 	Info    bool     `toml:"info" json:"info,omitempty"`
 }
 
-// StreamDecl is a stream a task reads, with the files of its raws as the
-// apply resolved them: part of the task's digest, so a task reads what it
-// was declared with, for good.
 type StreamDecl struct {
 	Name   string               `json:"name"`
 	Stream Stream               `json:"stream"`
@@ -128,15 +106,12 @@ var (
 	sha256Hex  = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
-// StreamEnv is the environment variable of stream name: KAIRO_STREAM_ and
-// the name upper-cased, anything not a letter or digit an underscore.
 func StreamEnv(name string) string {
 	return "KAIRO_STREAM_" + strings.ToUpper(notEnvChar.ReplaceAllString(name, "_"))
 }
 
 var notEnvChar = regexp.MustCompile(`[^A-Za-z0-9]`)
 
-// HFFileURL is where a file of a Hugging Face repository is fetched from.
 func HFFileURL(h HFRaw, name string) string {
 	prefix := "https://huggingface.co/"
 	if h.Type != "model" {
@@ -184,9 +159,6 @@ func objectRawFiles(name string, raw Raw, listings map[string][]RawFile) ([]RawF
 	return resolved, nil
 }
 
-// normalizeStreams checks [raws] and [streams], resolves each raw's files
-// (URLs, or the Hugging Face listing the apply sent in RawFiles) and puts in
-// each task the streams it reads (StreamDecls).
 func normalizeStreams(m *Manifest) error {
 	files := map[string][]RawFile{}
 	for name, raw := range m.Raws {
@@ -307,7 +279,7 @@ func normalizeStreams(m *Manifest) error {
 		}
 		switch s.WeightBy {
 		case "", "input":
-			s.WeightBy = "" // the default, kept as none: a declaration's digest stays
+			s.WeightBy = ""
 		case "output":
 			if len(s.Stages) == 0 {
 				return fmt.Errorf("stream %q: weight_by = \"output\" weighs what the stages give, and it has none", name)
@@ -374,9 +346,6 @@ func normalizeStreams(m *Manifest) error {
 	return nil
 }
 
-// RAMWithStreams is the RAM an execution of e holds: its capacity's and what
-// each stream's loader holds (memory_bytes). Declared and planned alike, a sum
-// past what is counted is refused, not taken as negative RAM.
 func (e Execution) RAMWithStreams() (int64, error) {
 	total := e.Capacity.RAMBytes
 	for _, d := range e.StreamDecls {

@@ -13,17 +13,13 @@ import (
 	"github.com/parquet-go/parquet-go"
 )
 
-// columnarBatchRows is how many rows a columnar file is read at a time.
 const columnarBatchRows = 1024
 
-// batchReader is an Arrow file's record batches in order, each read once.
 type batchReader interface {
-	next() (arrow.RecordBatch, error) // io.EOF after the last
+	next() (arrow.RecordBatch, error)
 	close()
 }
 
-// rowsReader gives an Arrow file's rows as records: with a field, that
-// string (or binary) column's value; without, the row as a JSON object.
 type rowsReader struct {
 	name    string
 	field   string
@@ -48,7 +44,6 @@ func (r *rowsReader) next() ([]byte, error) {
 	return out, nil
 }
 
-// records are a batch's rows as records.
 func (r *rowsReader) records(batch arrow.RecordBatch) ([][]byte, error) {
 	n := int(batch.NumRows())
 	out := make([][]byte, 0, n)
@@ -107,11 +102,8 @@ func (r *rowsReader) records(batch arrow.RecordBatch) ([][]byte, error) {
 	return out, nil
 }
 
-// arrowMagic opens an Arrow IPC file (random access); without it, a file
-// is an Arrow IPC stream (what Hugging Face datasets saves).
 var arrowMagic = []byte("ARROW1")
 
-// arrowBatches reads an Arrow IPC file or stream's record batches in order.
 type arrowBatches struct {
 	file   *ipc.FileReader
 	at     int
@@ -166,17 +158,12 @@ func (a *arrowBatches) close() {
 	}
 }
 
-// parquetReader gives a Parquet file's rows in order, row group by row
-// group: with a field, that top-level string (or binary) column's values,
-// read alone; without, each row as a JSON object.
 type parquetReader struct {
-	name  string
-	file  *parquet.File
-	field string
-	// whole rows
-	rows *parquet.GenericReader[any]
-	buf  []any
-	// one column
+	name   string
+	file   *parquet.File
+	field  string
+	rows   *parquet.GenericReader[any]
+	buf    []any
 	leaf   parquet.LeafColumn
 	group  int
 	pages  parquet.Pages
@@ -290,7 +277,6 @@ func (p *parquetReader) close() {
 	}
 }
 
-// parquetRows is how many rows a Parquet file says it holds.
 func parquetRows(r io.ReaderAt, size int64) (int64, error) {
 	f, err := parquet.OpenFile(r, size)
 	if err != nil {

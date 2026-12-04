@@ -19,10 +19,9 @@ import (
 	"kairo/internal/store"
 )
 
-// fakeSources serves the snapshots it holds as the daemon does.
 type fakeSources struct {
 	*fakeStores
-	files   map[string]string // "<id>/<pack|list>" -> path
+	files   map[string]string
 	fetched int
 }
 
@@ -40,10 +39,6 @@ func (f *fakeSources) FetchSource(_ context.Context, id, file string, w io.Write
 	return err
 }
 
-// A snapshot holds the regular files of the declared paths but what is
-// excluded; it is brought to the node once, checked, and unpacked under
-// <root>/sources/<id>, where an attempt then runs; a pack that is not what
-// the launch says is not unpacked.
 func TestACodeSnapshotIsPackedAndBroughtWhereItRuns(t *testing.T) {
 	ctx := context.Background()
 	repo := t.TempDir()
@@ -76,7 +71,6 @@ func TestACodeSnapshotIsPackedAndBroughtWhereItRuns(t *testing.T) {
 
 	root := filepath.Join(t.TempDir(), "volatile")
 	t.Cleanup(func() { makeTreeWritable(root) })
-	// the store's root, as refreshing the stores makes a volatile one's
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +95,6 @@ func TestACodeSnapshotIsPackedAndBroughtWhereItRuns(t *testing.T) {
 	if _, err = e.storeWork().ensureSource(ctx, src); err != nil || fake.fetched != 2 {
 		t.Fatalf("brought again: %d fetches, %v", fake.fetched, err)
 	}
-	// a launch naming another pack: not unpacked
 	bad := &store.LaunchSource{ID: "src_" + strings.Repeat("1", 32), PackBytes: sp.PackBytes, PackSHA256: strings.Repeat("ab", 32), ListSHA256: sp.ListSHA256}
 	fake.files[bad.ID+"/pack"], fake.files[bad.ID+"/list"] = sp.PackPath, sp.ListPath
 	if _, err = e.storeWork().ensureSource(ctx, bad); err == nil || exists(filepath.Join(root, sourcesDirName, bad.ID)) {
@@ -112,8 +105,6 @@ func TestACodeSnapshotIsPackedAndBroughtWhereItRuns(t *testing.T) {
 	}
 }
 
-// makeTreeWritable gives back the write bits an unpacked snapshot lost, so
-// that the test's directory can be removed.
 func makeTreeWritable(root string) {
 	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
 		if err == nil && d.Type()&os.ModeSymlink == 0 {
@@ -125,9 +116,6 @@ func makeTreeWritable(root string) {
 	})
 }
 
-// snapshotFixture packs files (path -> body; a body starting with "#!" is a
-// script) and returns the launch of it and an executor serving a volatile
-// store at root that fetches it from fake.
 func snapshotFixture(t *testing.T, files map[string]string) (*store.LaunchSource, *fakeSources, string, func(*bytes.Buffer) *Local) {
 	t.Helper()
 	repo := t.TempDir()
@@ -150,7 +138,6 @@ func snapshotFixture(t *testing.T, files map[string]string) (*store.LaunchSource
 	}
 	root := filepath.Join(t.TempDir(), "volatile")
 	t.Cleanup(func() { makeTreeWritable(root) })
-	// the store's root, as refreshing the stores makes a volatile one's
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -163,8 +150,6 @@ func snapshotFixture(t *testing.T, files map[string]string) (*store.LaunchSource
 	return &store.LaunchSource{ID: sp.ID, PackBytes: sp.PackBytes, PackSHA256: sp.PackSHA256, ListSHA256: sp.ListSHA256}, fake, root, executor
 }
 
-// A snapshot is unpacked read-only (its directories too, but on Windows),
-// a script executable: "./scripts/x.sh" runs, packed on Windows or not.
 func TestASnapshotIsUnpackedReadOnlyWithItsScriptsExecutable(t *testing.T) {
 	src, _, _, executor := snapshotFixture(t, map[string]string{
 		"scripts/x.sh": "#!/bin/sh\necho x\n",
@@ -200,9 +185,6 @@ func TestASnapshotIsUnpackedReadOnlyWithItsScriptsExecutable(t *testing.T) {
 	}
 }
 
-// What an attempt changed in the unpacked snapshot (a file added, one
-// written) is found at the next launch: the tree is set aside, an attempt
-// still running in it keeps it, and the snapshot is unpacked again.
 func TestASnapshotChangedInPlaceIsSetAsideAndUnpackedAgain(t *testing.T) {
 	src, fake, root, executor := snapshotFixture(t, map[string]string{
 		"src/pkg/a.py":   "print('a')\n",
@@ -255,8 +237,6 @@ func TestASnapshotChangedInPlaceIsSetAsideAndUnpackedAgain(t *testing.T) {
 	}
 }
 
-// Executors of one process unpacking the same snapshot at once: one brings
-// it, the others take it; nothing is left beside it.
 func TestASnapshotUnpackedAtOnceByTwoExecutorsIsBroughtOnce(t *testing.T) {
 	src, fake, root, executor := snapshotFixture(t, map[string]string{"src/a.py": "print('a')\n"})
 	var logs bytes.Buffer
@@ -282,7 +262,6 @@ func TestASnapshotUnpackedAtOnceByTwoExecutorsIsBroughtOnce(t *testing.T) {
 	}
 }
 
-// keepingSources is fakeSources that says which snapshots are in use.
 type keepingSources struct {
 	*fakeSources
 	inUse []string
@@ -293,13 +272,6 @@ func (k *keepingSources) SourcesInUse(context.Context, string) ([]string, error)
 	return k.inUse, k.err
 }
 
-// An unpacked snapshot no execution uses is removed once it was last
-// launched in long enough ago, read-only as it is; one in use, or launched
-// in lately, stays; a tree set aside as changed goes once its snapshot is
-// not in use, what an unpack left half done after a day; what Kairo does not
-// name there is never touched (a file elsewhere hard linked into a removed
-// tree keeps its mode), and nothing is removed without the daemon's word on
-// what is in use.
 func TestUnpackedSnapshotsNoLongerUsedAreRemoved(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "volatile")
 	base := filepath.Join(root, sourcesDirName)
@@ -307,7 +279,6 @@ func TestUnpackedSnapshotsNoLongerUsedAreRemoved(t *testing.T) {
 	now := time.Now()
 	old, recent := now.Add(-sourceKeep-time.Hour), now.Add(-time.Hour)
 	id := func(c string) string { return "src_" + strings.Repeat(c, 32) }
-	// outside: a read-only file elsewhere, hard linked into every tree
 	outside := filepath.Join(root, "outside.txt")
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		t.Fatal(err)
@@ -346,7 +317,6 @@ func TestUnpackedSnapshotsNoLongerUsedAreRemoved(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// a, unused for long; b, in use; c, launched in lately
 	for c, used := range map[string]time.Time{"a": old, "b": old, "c": recent} {
 		tree(id(c))
 		file(id(c)+stateSuffix, used)
@@ -354,7 +324,7 @@ func TestUnpackedSnapshotsNoLongerUsedAreRemoved(t *testing.T) {
 	tree(fmt.Sprintf("%s%s%d", id("a"), changedInfix, now.Add(-2*time.Hour).UnixNano()))
 	tree(fmt.Sprintf("%s%s%d", id("b"), changedInfix, now.Add(-2*time.Hour).UnixNano()))
 	tree(fmt.Sprintf("%s%s%d", id("c"), changedInfix, now.Add(-time.Minute).UnixNano()))
-	file(id("d")+stateSuffix, old) // a record without its tree
+	file(id("d")+stateSuffix, old)
 	file(id("e")+".0123456789ab"+packSuffix+partialSuffix, old)
 	file(id("e")+".ba9876543210"+packSuffix+partialSuffix, recent)
 	file("notes.txt", old)
@@ -399,9 +369,6 @@ func TestUnpackedSnapshotsNoLongerUsedAreRemoved(t *testing.T) {
 	}
 }
 
-// linkDir makes link a link to the directory target: a symbolic link or, on
-// Windows without the right to make one, a junction. The test is skipped if
-// neither can be made.
 func linkDir(t *testing.T, target, link string) {
 	t.Helper()
 	err := os.Symlink(target, link)
@@ -416,9 +383,6 @@ func linkDir(t *testing.T, target, link string) {
 	}
 }
 
-// A sources directory that is a link is neither cleaned up nor unpacked in:
-// old snapshots where it points are left as they are (and the problem is
-// reported), and the launch is refused.
 func TestASourcesDirectoryThatIsALinkIsNotUsed(t *testing.T) {
 	src, fake, root, executor := snapshotFixture(t, map[string]string{"src/a.py": "print('a')\n"})
 	elsewhere := filepath.Join(t.TempDir(), "elsewhere")

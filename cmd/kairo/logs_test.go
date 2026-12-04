@@ -8,8 +8,6 @@ import (
 	"testing"
 )
 
-// logsFixture: task "train" with execution #1 (att_1, exited) and #2
-// (att_2, running); task "gang" with a two-rank execution.
 func logsFixture() *contractAPI {
 	f := newContractAPI()
 	f.details["train"] = map[string]any{"name": "train", "queue": "gpu", "state": "running", "executions": []map[string]any{
@@ -281,7 +279,6 @@ func TestTaskLogsFollowStopsWhenTheAttemptExited(t *testing.T) {
 	if out != want {
 		t.Fatalf("follow output:\n%q\nwant\n%q", out, want)
 	}
-	// exited at the 3rd poll (with output), quiet at the 4th and 5th.
 	if clock.sleeps != 5 {
 		t.Fatalf("polls: %d", clock.sleeps)
 	}
@@ -330,7 +327,6 @@ func TestTaskLogsFollowWaitsForTheFirstAttempt(t *testing.T) {
 	if err != nil || out != "hello\n" {
 		t.Fatalf("follow before start: %v %q", err, out)
 	}
-	// While no attempt exists, the polls read the task's status, not its detail.
 	details, polls := 0, 0
 	for _, r := range f.seen() {
 		switch r {
@@ -375,8 +371,6 @@ func TestExecutionLogs(t *testing.T) {
 	}
 }
 
-// logAPI serves GET /api/attempts/att-1/log from a growing in-memory log,
-// recording each request's query.
 type logAPI struct {
 	mu       sync.Mutex
 	log      []byte
@@ -435,7 +429,6 @@ func TestLogsTailFetchesOnlyTheLastBytes(t *testing.T) {
 	if got := api.queries(); len(got) != 1 || got[0] != "stream=stderr&tail=3" {
 		t.Fatalf("requests %v", got)
 	}
-	// A tail longer than the log prints all of it.
 	if out, err = captureStdout(t, func() error {
 		return run([]string{"logs", "--api", server.URL, "--tail", "50", "att-1"})
 	}); err != nil || out != "0123456789" {
@@ -458,7 +451,6 @@ func TestLogsFollowPollsFromTheNextOffsetUntilInterrupted(t *testing.T) {
 	if err != nil || out != "abc" {
 		t.Fatalf("follow: %v %q", err, out)
 	}
-	// The log did not grow at the second poll: kairo logs keeps following.
 	want := "limit=8388608&offset=0&stream=stderr limit=8388608&offset=1&stream=stderr limit=8388608&offset=3&stream=stderr"
 	if got := api.queries(); strings.Join(got, " ") != want {
 		t.Fatalf("requests %v", got)

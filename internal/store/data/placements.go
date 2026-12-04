@@ -14,24 +14,6 @@ import (
 	"kairo/internal/store/selectors"
 )
 
-// An input not on the node an execution runs on is brought there
-// (inputs.go): its data object is fetched from a verified copy on a durable
-// store (or, while it is still there, from the pack where it was made) and
-// unpacked under <root>/inputs/<object id> on a volatile store of the node
-// (of those an executor of the node serves, the one
-// with the most room for the pack and unpacked tree, the first by id among
-// equals; a fetch still waiting for room moves to the one with the most room:
-// fetchRoomTx), by that executor, which checks the pack against its size and sha256 and each
-// file against the pack's file list (object_placements: fetching, then
-// ready). A fetch is ordered for each input an execution waiting on a node
-// lacks there (OrderInputFetches), or by kairo data fetch. What is brought
-// stays: it is read in place by every later execution on that node that
-// names it.
-
-// FetchOrder is an object its executor is to bring to the volatile store
-// StoreID at Root, unpacked under <root>/inputs/<object id>, from the pack
-// read from Source (a durable copy when Source.Month is set): the pack must
-// be PackBytes long with PackSHA256, its file list ManifestSHA256.
 type FetchOrder struct {
 	ObjectID       string     `json:"object_id"`
 	StoreID        string     `json:"store_id"`
@@ -41,32 +23,21 @@ type FetchOrder struct {
 	PackSHA256     string     `json:"pack_sha256"`
 	ManifestSHA256 string     `json:"manifest_sha256"`
 	Source         CopySource `json:"source"`
-	// RunID: the object is brought as this run's output directory
-	// (outputlandings.go): unpacked as <root>/outputs/<run id> with its
-	// marker, not as an input.
-	RunID string `json:"run_id,omitempty"`
-	// LeaveFree is what the fetch leaves free on the store's filesystem:
-	// its reserve and the room what runs there writes into (growth.go).
-	LeaveFree int64 `json:"leave_free,omitempty"`
+	RunID          string     `json:"run_id,omitempty"`
+	LeaveFree      int64      `json:"leave_free,omitempty"`
 }
 
-// FetchMade is an object an executor brought: where it is unpacked and the
-// bytes it holds.
 type FetchMade struct {
 	ObjectID   string `json:"object_id"`
 	StoreID    string `json:"store_id"`
 	ExecutorID string `json:"executor_id"`
 	Path       string `json:"path"`
 	Bytes      int64  `json:"bytes"`
-	// RunID: brought as this run's output directory (FetchOrder.RunID).
-	RunID string `json:"run_id,omitempty"`
+	RunID      string `json:"run_id,omitempty"`
 }
 
-// fetchTokenLife is how long a fetch's token can be used.
 const fetchTokenLife = 12 * time.Hour
 
-// inputDirOf is <root>/inputs/<object id>, spelled with the root's own
-// separators.
 func inputDirOf(root, objectID string) string {
 	sep := "/"
 	if !strings.HasPrefix(root, "/") && strings.Contains(root, `\`) {
@@ -75,12 +46,6 @@ func inputDirOf(root, objectID string) string {
 	return strings.TrimRight(root, `/\`) + sep + "inputs" + sep + objectID
 }
 
-// fetchRoomTx is what each volatile store of stores can still take for a
-// fetch: its free bytes as last reported (usable), less its
-// reserve_free_bytes (at least MinFetchHeadroom), its filesystem's growth
-// (the room what runs there writes into, growth.go) and the pack and
-// unpacked tree of each pending fetch except objectID's own; unknownRoom for
-// one never reported.
 func fetchRoomTx(ctx context.Context, q dbtx.Queryer, stores []machine.Store, objectID string) (map[string]int64, error) {
 	room := map[string]int64{}
 	for _, s := range stores {
@@ -89,12 +54,12 @@ func fetchRoomTx(ctx context.Context, q dbtx.Queryer, stores []machine.Store, ob
 		err := q.QueryRowContext(ctx, `SELECT free_bytes,usable FROM store_observations WHERE store_id=$1`, s.ID).Scan(&free, &usable)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
-			room[s.ID] = unknownRoom // never reported: taken as having room
+			room[s.ID] = unknownRoom
 			continue
 		case err != nil:
 			return nil, err
 		case !usable:
-			room[s.ID] = 0 // reported unusable (a disk gone, a probe failed): none
+			room[s.ID] = 0
 			continue
 		case !free.Valid:
 			room[s.ID] = unknownRoom
@@ -114,17 +79,10 @@ func fetchRoomTx(ctx context.Context, q dbtx.Queryer, stores []machine.Store, ob
 	return room, nil
 }
 
-// FetchMoveAfter: a fetch not ready this long after it was ordered, on a
-// store without room for it, is moved (moveWaitingFetchesTx).
 const FetchMoveAfter = time.Hour
 
-// MinFetchHeadroom is what a fetch leaves free on a store declaring no
-// reserve (the agent's own check: executor/pack.go headroom).
 const MinFetchHeadroom = 1 << 30
 
-// placementStoreTx is the volatile store of a node objects are brought to,
-// and the executor that brings them: the first store by id that an executor
-// of the node serves.
 func placementStoreTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, nodeID string) (machine.Store, string, bool, error) {
 	stores, err := placementStoresTx(ctx, q, declared, nodeID)
 	if err != nil || len(stores) == 0 {
@@ -133,11 +91,6 @@ func placementStoreTx(ctx context.Context, q dbtx.Queryer, declared []machine.St
 	return stores[0].store, stores[0].executor, true, nil
 }
 
-// placementStoreWithRoomTx is the store of placementStoresTx with the most
-// room (fetchRoomTx), the first by id among equals: the volatile stores of a
-// node are one pool, none preferred for its id (user 2026-11-16: 「Volatileに
-// node以外の区別はしない方が正しい」; bringing to the first by id with room
-// filled a system drive that sorts first).
 func placementStoreWithRoomTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, nodeID, objectID string) (machine.Store, string, bool, error) {
 	stores, err := placementStoresTx(ctx, q, declared, nodeID)
 	if err != nil || len(stores) == 0 {
@@ -165,9 +118,6 @@ type placementStore struct {
 	executor string
 }
 
-// placementStoresTx are the volatile stores of a node objects can be brought
-// to, by id, each with the executor that brings them: one of the node
-// serving it.
 func placementStoresTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, nodeID string) ([]placementStore, error) {
 	var executorIDs []string
 	err := dbtx.EachRow(ctx, q, `SELECT id FROM executors WHERE node_id=$1 ORDER BY id`, []any{nodeID}, func(rows *sql.Rows) error {
@@ -181,8 +131,6 @@ func placementStoresTx(ctx context.Context, q dbtx.Queryer, declared []machine.S
 	if err != nil {
 		return nil, err
 	}
-	// a store being moved takes nothing new: it is used again once the move
-	// is done, which can take hours (stores_moved.go)
 	stores := make([]machine.Store, 0, len(declared))
 	for _, d := range declared {
 		if d.Node == nodeID && d.Class == machine.StoreVolatile && d.MovedFrom == "" {
@@ -206,22 +154,11 @@ func placementStoresTx(ctx context.Context, q dbtx.Queryer, declared []machine.S
 	return out, nil
 }
 
-// moveWaitingFetchesTx moves each fetch executorID is to make whose store
-// has no room for its pack and unpacked tree to the other volatile store
-// of the node it serves with the most room, if one has room for it (event
-// fetch_moved): a fetch waiting
-// for room it will not get would keep its execution waiting for good. Only
-// a fetch ordered FetchMoveAfter ago or more is moved: the agent checks the
-// room before it writes anything, but the daemon cannot tell a fetch it
-// refused from one it is writing (that store's free bytes fall as it
-// writes), and one being written is done well within that.
 func moveWaitingFetchesTx(ctx context.Context, tx *sql.Tx, me executorInfo, executorID string, declared []machine.Store, byID map[string]machine.Store) error {
 	type waiting struct {
 		objectID, storeID, projectID string
 		bytes                        int64
 	}
-	// and at once one to a store being moved, ordered at its new root (one at
-	// its old root may be being written: the move waits for that)
 	var fetches []waiting
 	err := dbtx.EachRow(ctx, tx, `SELECT p.object_id,p.store_id,p.root,p.created_at::timestamptz<$2::text::timestamptz,COALESCE(d.project_scope_id,''),COALESCE(d.pack_bytes,0)+COALESCE(d.content_bytes,0) FROM object_placements p JOIN data_objects d ON d.id=p.object_id
 		WHERE p.executor_id=$1 AND p.state='fetching' ORDER BY p.created_at,p.object_id`, []any{executorID, time.Now().UTC().Add(-FetchMoveAfter).Format(time.RFC3339Nano)}, func(rows *sql.Rows) error {
@@ -257,7 +194,6 @@ func moveWaitingFetchesTx(ctx context.Context, tx *sql.Tx, me executorInfo, exec
 		if _, declaredHere := byID[w.storeID]; declaredHere && room[w.storeID] >= w.bytes {
 			continue
 		}
-		// the other store with the most room for it (one pool: placementStoreWithRoomTx)
 		var to []machine.Store
 		for _, s := range mine {
 			if s.ID == w.storeID || room[s.ID] < w.bytes {
@@ -288,10 +224,6 @@ func moveWaitingFetchesTx(ctx context.Context, tx *sql.Tx, me executorInfo, exec
 			}
 			break
 		}
-		// A fetch to a store being moved, ordered before the move, that no
-		// other store takes because the object is brought to (or is on)
-		// another store of the node already: dropped, or the move waits for
-		// it for good (its executor fetches nothing to a store being moved).
 		if d, ok := byID[w.storeID]; !moved && ok && d.MovedFrom != "" {
 			result, err := tx.ExecContext(ctx, `DELETE FROM object_placements p WHERE p.object_id=$1 AND p.store_id=$2 AND p.executor_id=$3 AND p.state='fetching'
 				AND EXISTS(SELECT 1 FROM object_placements o JOIN executors x ON x.id=o.executor_id WHERE o.object_id=$1 AND o.store_id<>$2 AND x.node_id=$4)`, w.objectID, w.storeID, executorID, me.nodeID)
@@ -312,11 +244,7 @@ func moveWaitingFetchesTx(ctx context.Context, tx *sql.Tx, me executorInfo, exec
 	return nil
 }
 
-// orderFetchTx orders an object brought to a node, unless it is there or
-// being brought already (or the node has no store to bring it to).
 func orderFetchTx(ctx context.Context, tx *sql.Tx, declared []machine.Store, objectID, nodeID string) (bool, error) {
-	// one on a store being moved is not there: no input is read from it
-	// until the move is done, and the move can take hours
 	moving := map[string]bool{}
 	for _, d := range declared {
 		if d.MovedFrom != "" {
@@ -362,8 +290,6 @@ func orderFetchTx(ctx context.Context, tx *sql.Tx, declared []machine.Store, obj
 	return true, dbtx.AppendEvent(ctx, tx, "fetch_ordered", project, "object", objectID, nil, map[string]any{"node": nodeID, "store_id": s.ID, "executor_id": executorID})
 }
 
-// FetchRequest asks for data objects of a project brought to a node (kairo
-// data fetch): by name (the newest packed with it) or by id.
 type FetchRequest struct {
 	Project string   `json:"project"`
 	Node    string   `json:"node"`
@@ -371,14 +297,11 @@ type FetchRequest struct {
 	Objects []string `json:"objects,omitempty"`
 }
 
-// FetchedObject is an object a fetch request names and whether a fetch was
-// ordered for it now (false: there or on its way already).
 type FetchedObject struct {
 	ObjectID string `json:"object_id"`
 	Ordered  bool   `json:"ordered"`
 }
 
-// FetchData orders the objects a request names brought to its node.
 func (s *Store) FetchData(ctx context.Context, req FetchRequest) ([]FetchedObject, error) {
 	if len(req.Data)+len(req.Objects) == 0 {
 		return nil, fmt.Errorf("%w: a fetch names data or objects", ErrImportRefused)
@@ -439,16 +362,12 @@ func (s *Store) FetchData(ctx context.Context, req FetchRequest) ([]FetchedObjec
 	return out, tx.Commit()
 }
 
-// PlacementStatus is the state of a fetch on a node. Its path is only
-// available once the object is ready to read.
 type PlacementStatus struct {
 	State   string `json:"state"`
 	Path    string `json:"path,omitempty"`
 	Problem string `json:"problem,omitempty"`
 }
 
-// DataPlacement reads the placement on a node and checks whether a pending
-// fetch still has a pack to read. Executors retry errors that may clear.
 func (s *Store) DataPlacement(ctx context.Context, objectID, node string) (PlacementStatus, error) {
 	var status PlacementStatus
 	var objectState, lifecycle, transfer, sourceState string
@@ -462,10 +381,6 @@ func (s *Store) DataPlacement(ctx context.Context, objectID, node string) (Place
 	if err != nil {
 		return status, err
 	}
-	// its placement on the node: one ready first, then one being brought;
-	// one on a store being moved (or declared at another root now) only
-	// while there is none of those: it is not read there until the move is
-	// done, and is told as being brought
 	declared, err := DeclaredStores(ctx, s.db)
 	if err != nil {
 		return status, err
@@ -529,11 +444,6 @@ func (s *Store) DataPlacement(ctx context.Context, objectID, node string) (Place
 	return status, nil
 }
 
-// FetchesToMake is what an executor is to bring now: its placements being
-// fetched whose object is packed, each with where to read the pack: a
-// verified durable copy or the pack where it was made, on a store this
-// executor serves (Local) before another node's agent (with a token issued
-// now, the fetch's earlier one no longer working).
 func (s *Store) FetchesToMake(ctx context.Context, executorID string) ([]FetchOrder, error) {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
@@ -583,7 +493,7 @@ func (s *Store) FetchesToMake(ctx context.Context, executorID string) ([]FetchOr
 	for _, x := range rows {
 		d, ok := byID[x.order.StoreID]
 		if !ok || d.Class != machine.StoreVolatile || d.Root != x.order.Root || !me.Serves(d, executorID) {
-			continue // brought only to the store as it is still declared, by an executor serving it
+			continue
 		}
 		if _, ok := leave[d.ID]; !ok {
 			if leave[d.ID], err = LeaveFreeTx(ctx, tx, d, time.Now()); err != nil {
@@ -615,7 +525,6 @@ func (s *Store) FetchesToMake(ctx context.Context, executorID string) ([]FetchOr
 				local = append(local, source{src: CopySource{Local: true, StoreID: c.storeID, Root: c.root, Month: c.month}})
 				continue
 			}
-			// read through whoever serves the copy's store now
 			info, found, err := storeServerTx(ctx, tx, d)
 			if err != nil {
 				return nil, err
@@ -624,7 +533,6 @@ func (s *Store) FetchesToMake(ctx context.Context, executorID string) ([]FetchOr
 				remote = append(remote, source{src: CopySource{StoreID: c.storeID, Root: c.root, Month: c.month, Addr: info.attrs["pack_addr"]}, node: info.nodeID})
 			}
 		}
-		// the pack where it was made, until its source is settled (it goes then)
 		if d, ok := byID[x.packStore]; ok && d.Root == x.packRoot && (x.sourceState == "present" || x.sourceState == SourceDeleting) {
 			if me.Serves(d, executorID) {
 				local = append(local, source{src: CopySource{Local: true, StoreID: x.packStore, Root: x.packRoot}})
@@ -638,7 +546,6 @@ func (s *Store) FetchesToMake(ctx context.Context, executorID string) ([]FetchOr
 		switch {
 		case len(local) > 0:
 			o.Source = local[0].src
-			// A local read needs no token, but it still keeps its copy from being shed.
 			if _, err = tx.ExecContext(ctx, `UPDATE object_placements SET token_hash=NULL,token_expires_at=NULL,source_store_id=$1,source_root=$2,source_month=$3,source_node_id=$4,updated_at=$5
 				WHERE object_id=$6 AND store_id=$7`, o.Source.StoreID, o.Source.Root, dbtx.Nullable(o.Source.Month), me.nodeID, dbtx.Now(), o.ObjectID, o.StoreID); err != nil {
 				return nil, err
@@ -664,11 +571,10 @@ func (s *Store) FetchesToMake(ctx context.Context, executorID string) ([]FetchOr
 				o.Source.Token = token
 			}
 		default:
-			continue // nowhere to read it from now
+			continue
 		}
 		out = append(out, o)
 	}
-	// runs' output directories to bring here (outputlandings.go)
 	landings, err := landingFetchOrdersTx(ctx, tx, me, executorID, byID)
 	if err != nil {
 		return nil, err
@@ -677,9 +583,6 @@ func (s *Store) FetchesToMake(ctx context.Context, executorID string) ([]FetchOr
 	return out, tx.Commit()
 }
 
-// RecordFetch records an object an executor brought, unpacked at
-// <root>/inputs/<object id> of the store it was ordered to. Recording it
-// again is no error.
 func (s *Store) RecordFetch(ctx context.Context, made FetchMade) error {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
@@ -687,7 +590,6 @@ func (s *Store) RecordFetch(ctx context.Context, made FetchMade) error {
 	}
 	defer tx.Rollback()
 	if made.RunID != "" {
-		// brought as a run's output directory (outputlandings.go)
 		if err := recordLandingTx(ctx, tx, made); err != nil {
 			return err
 		}
@@ -712,7 +614,7 @@ func (s *Store) RecordFetch(ctx context.Context, made FetchMade) error {
 		return fmt.Errorf("object %s: impossible size", made.ObjectID)
 	}
 	if state != "fetching" {
-		return tx.Commit() // ready, or being evicted
+		return tx.Commit()
 	}
 	t := dbtx.Now()
 	if err := checkTransition(recPlacement, state, "ready"); err != nil {
@@ -732,9 +634,6 @@ func (s *Store) RecordFetch(ctx context.Context, made FetchMade) error {
 	return tx.Commit()
 }
 
-// OrderInputFetches orders brought, for every execution waiting on a node
-// (its executor selector naming one), each input it lacks there that is a
-// packed object.
 func (s *Store) OrderInputFetches(ctx context.Context) error {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {

@@ -1,9 +1,3 @@
-# Replace this host's Kairo agent with -New (a kairo.exe build: ops/build.sh) and let the supervisor start it again.
-# Run elevated: the agent runs in the S4U task's session 0, which an unelevated shell cannot stop.
-#   Start-Process pwsh -Verb RunAs -Wait -ArgumentList '-NoProfile -File D:\Dev\Kairo\ops\windows\replace-agent.ps1 -New <build> -Adopting'
-# A node holding a lease is refused unless -Adopting: an agent from main 2026-11-08 on runs its attempts under shims,
-# which the new agent adopts (README: Agent restarts). Only the agent process is stopped (the shims are
-# kairo-agent.exe too, and run its image, which is renamed aside, not overwritten).
 param([Parameter(Mandatory)][string]$New, [switch]$Adopting)
 $ErrorActionPreference = 'Stop'
 $bin = Join-Path $env:LOCALAPPDATA 'Programs\kairo'
@@ -17,10 +11,6 @@ $version = (& $New version 2>$null | Select-Object -First 1)
 if ($version -notmatch '^kairo cli [0-9a-f]{12}$') { Log "refused: unexpected build $version"; exit 1 }
 $node = if ((Get-Content $cfg -Raw) -match '(?ms)^\[node\]\s*\r?\n.*?^id\s*=\s*"([^"]+)"') { $Matches[1] } else { throw "no [node] id in $cfg" }
 New-Item -ItemType File -Force $hold | Out-Null
-# Checked right before the stop, with the hold file in place: an attempt that starts between an earlier check and
-# the stop would be lost. Anything this node holds is a live attempt.
-# Not read (the daemon down, a token refused) is not none held: refused, unless adopting (which takes over whatever
-# runs here either way).
 $status = & kairo resource status --json
 $resources = if ($LASTEXITCODE -eq 0 -and $status) { ($status | Out-String | ConvertFrom-Json).resources } else { $null }
 if ($null -eq $resources -and -not $Adopting) {
@@ -43,11 +33,8 @@ foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='kairo-agent.exe'" 
   Wait-Process -Id $p.ProcessId -Timeout 30 -ErrorAction SilentlyContinue
   Log "stopped agent pid $($p.ProcessId)"
 }
-# renamed, not copied over: the shims of running attempts keep the image open
 $backup = Join-Path $bin "kairo-agent-before-$(Get-Date -Format yyyyMMddHHmmss).exe"
 Move-Item $exe $backup -Force
-# The stopped agent's image can stay locked for a moment. Retry; if it never goes through, start the old agent
-# again rather than leave the node without one.
 $copied = $false
 for ($i = 0; $i -lt 30 -and -not $copied; $i++) {
   try { Copy-Item $New $exe -Force -ErrorAction Stop; $copied = $true } catch { Start-Sleep -Seconds 1 }
@@ -55,8 +42,6 @@ for ($i = 0; $i -lt 30 -and -not $copied; $i++) {
 if (-not $copied) { Move-Item $backup $exe -Force }
 Remove-Item $hold -Force
 if (-not $copied) { Log "copy of $New failed; the old agent starts again"; exit 1 }
-# The Linux build beside it is the init of wslc containers (ops/build.sh makes both). Unlinked, not written over:
-# running containers hold hard links to the old one.
 $linuxNew = $New -replace '\.exe$', '-linux'
 if (Test-Path $linuxNew) {
   $linux = Join-Path $bin 'kairo-linux'
@@ -64,8 +49,6 @@ if (Test-Path $linuxNew) {
   Copy-Item $linuxNew $linux
   Log "installed $linuxNew as $linux (the init of wslc containers)"
 }
-# The supervisor's script, current for its next start (the running one is not restarted: it would lose the agent's
-# exit code it watches for, issue #19).
 $supervisor = Join-Path $bin 'supervise-agent.ps1'
 if ((Get-FileHash (Join-Path $PSScriptRoot 'supervise-agent.ps1')).Hash -ne (Get-FileHash $supervisor -ErrorAction SilentlyContinue).Hash) {
   Copy-Item (Join-Path $PSScriptRoot 'supervise-agent.ps1') $supervisor -Force

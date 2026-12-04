@@ -1,10 +1,3 @@
-// Package tlsutil generates Kairo's TLS material (a private CA and server
-// certificates it signs) and builds the client and server tls.Configs.
-//
-// Certificates carry the extensions strict verifiers require (Python 3.13's
-// VERIFY_X509_STRICT, rustls/webpki): explicit SubjectKeyId on both
-// certificates, AuthorityKeyId on the leaf, critical key usage, server-auth
-// extended key usage and subjectAltName entries for every host.
 package tlsutil
 
 import (
@@ -32,7 +25,6 @@ import (
 	"kairo/internal/secfile"
 )
 
-// File names written into the TLS directory.
 const (
 	CACertFile     = "ca.pem"
 	CAKeyFile      = "ca-key.pem"
@@ -46,9 +38,6 @@ const (
 	backdate       = time.Hour
 )
 
-// InitCA creates dir if needed and writes a new ECDSA P-256 CA certificate
-// (ca.pem) and its PKCS#8 private key (ca-key.pem, mode 0600). It refuses to
-// run when either file already exists.
 func InitCA(dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -105,10 +94,6 @@ func InitCA(dir string) error {
 	return nil
 }
 
-// IssueServer signs a new ECDSA P-256 server certificate with the CA in dir
-// and writes server.pem and server-key.pem (mode 0600), replacing existing
-// server files. Each host is an IP address or a DNS name; at least one is
-// required and the first becomes the subject common name.
 func IssueServer(dir string, hosts []string) error {
 	var ips []net.IP
 	var names []string
@@ -177,7 +162,6 @@ func IssueServer(dir string, hosts []string) error {
 	return writeReplace(filepath.Join(dir, ServerCertFile), encodeCert(der), 0o644)
 }
 
-// LoadCertPool returns a pool holding the PEM certificates in caPEM.
 func LoadCertPool(caPEM []byte) (*x509.CertPool, error) {
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(caPEM) {
@@ -186,8 +170,6 @@ func LoadCertPool(caPEM []byte) (*x509.CertPool, error) {
 	return pool, nil
 }
 
-// ClientConfig returns a TLS 1.3 client config trusting the certificates in
-// caPEM, or the system roots when caPEM is empty.
 func ClientConfig(caPEM []byte) (*tls.Config, error) {
 	cfg := &tls.Config{MinVersion: tls.VersionTLS13}
 	if len(bytes.TrimSpace(caPEM)) == 0 {
@@ -201,14 +183,10 @@ func ClientConfig(caPEM []byte) (*tls.Config, error) {
 	return cfg, nil
 }
 
-// ServerConfig returns the TLS 1.3 server config; the caller adds certificates.
 func ServerConfig() *tls.Config {
 	return &tls.Config{MinVersion: tls.VersionTLS13}
 }
 
-// CAEnv encodes every certificate in caPEM (several during a CA rotation) as
-// single-line base64 of their concatenated DER, safe to pass in an
-// environment variable.
 func CAEnv(caPEM []byte) (string, error) {
 	var der []byte
 	rest := caPEM
@@ -232,7 +210,6 @@ func CAEnv(caPEM []byte) (string, error) {
 	return base64.StdEncoding.EncodeToString(der), nil
 }
 
-// CAFromEnv decodes a CAEnv value back into PEM.
 func CAFromEnv(value string) ([]byte, error) {
 	der, err := base64.StdEncoding.DecodeString(strings.TrimSpace(value))
 	if err != nil {
@@ -252,8 +229,6 @@ func CAFromEnv(value string) ([]byte, error) {
 	return out, nil
 }
 
-// VerifyServer checks that cert chains to a certificate of caPEM and covers
-// host, the address clients and attempts reach the daemon at.
 func VerifyServer(cert tls.Certificate, caPEM []byte, host string) error {
 	pool, err := LoadCertPool(caPEM)
 	if err != nil {
@@ -349,7 +324,6 @@ func encodeKey(key *ecdsa.PrivateKey) ([]byte, error) {
 	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), nil
 }
 
-// writeExclusive creates path, failing if it already exists.
 func writeExclusive(path string, data []byte, mode os.FileMode) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 	if err != nil {
@@ -367,8 +341,6 @@ func writeExclusive(path string, data []byte, mode os.FileMode) error {
 	return restrictSecret(path, mode)
 }
 
-// restrictSecret makes an owner-only file owner-only on Windows too, where
-// the mode is ignored and the directory's entries are inherited.
 func restrictSecret(path string, mode os.FileMode) error {
 	if mode&0o077 != 0 {
 		return nil
@@ -380,8 +352,6 @@ func restrictSecret(path string, mode os.FileMode) error {
 	return nil
 }
 
-// writeReplace writes data to a temporary file beside path and renames it
-// into place, so the final file has mode regardless of any previous file.
 func writeReplace(path string, data []byte, mode os.FileMode) error {
 	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp*")
 	if err != nil {

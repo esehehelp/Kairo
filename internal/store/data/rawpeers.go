@@ -10,33 +10,16 @@ import (
 	"kairo/internal/store/dbtx"
 )
 
-// Raw files over the LAN (issue #43): a node's raw cache that does not keep
-// a file identified before asks the daemon where else it is kept
-// (RawSources) before reading it from upstream, and reads it from another
-// node's agent (its transfer endpoint, GET /raw/<sha256>) with a token the
-// daemon issued for that one read (raw_reads; AuthorizeRawRead), checking
-// every chunk against the file's identity as it would upstream's. A file
-// read this way is placed and recorded like one read from upstream.
-
-// RawSource is another node's agent keeping a raw file: its transfer
-// endpoint and a token it takes for that file, for a while.
 type RawSource struct {
 	NodeID string `json:"node_id"`
 	Addr   string `json:"addr"`
 	Token  string `json:"token"`
 }
 
-// rawReadTTL is how long a raw read's token is taken.
 const rawReadTTL = time.Hour
 
-// maxRawSources bounds the sources given for one file.
 const maxRawSources = 4
 
-// RawSources are the other nodes keeping the file url was identified as
-// (ready on a store of theirs, with a transfer endpoint), newest used
-// first, each with a token for reading it there; for the raw cache of
-// executorID's node, whose leased executions' streams read url. None when
-// url was never identified or no other node keeps it.
 func (s *Store) RawSources(ctx context.Context, executorID, url string) ([]RawSource, error) {
 	wants, _, err := leasedStreamFileTx(ctx, s.db, executorID, url)
 	if err != nil {
@@ -100,10 +83,6 @@ func (s *Store) RawSources(ctx context.Context, executorID, url string) ([]RawSo
 	return out, tx.Commit()
 }
 
-// AuthorizeRawRead is where nodeID's agent keeps the raw file sha256 that
-// token was issued to read there (RawSources): ErrNotFound for a token not
-// issued for it, for another node, expired, or of a file no longer kept
-// ready there.
 func (s *Store) AuthorizeRawRead(ctx context.Context, nodeID, sha256, token string) (PackRead, error) {
 	var read PackRead
 	var expires string
@@ -123,8 +102,6 @@ func (s *Store) AuthorizeRawRead(ctx context.Context, nodeID, sha256, token stri
 	return read, nil
 }
 
-// NodePackAddrTx is the transfer endpoint a node's agent serves (an enabled
-// executor's pack_addr), "" for none.
 func NodePackAddrTx(ctx context.Context, q dbtx.Queryer, nodeID string) (string, error) {
 	var addr string
 	err := q.QueryRowContext(ctx, `SELECT COALESCE((attributes_json::jsonb)->>'pack_addr','') FROM executors WHERE node_id=$1 AND enabled

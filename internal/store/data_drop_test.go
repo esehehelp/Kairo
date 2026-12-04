@@ -13,11 +13,6 @@ import (
 	"kairo/internal/store/data"
 )
 
-// Dropping data keeps only its file list: nothing changes without Confirm;
-// with it, the object is temporal, every copy on a durable store is removed
-// whatever room is there (the file list beside one sent and kept first, none
-// removed before), and what was brought to a volatile store is evicted
-// whatever room is there; only packed durable data is dropped.
 func TestDroppedDataKeepsOnlyItsFileList(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -68,7 +63,6 @@ func TestDroppedDataKeepsOnlyItsFileList(t *testing.T) {
 	if _, err := store.DropData(ctx, data.DropRequest{Project: "corpus", Objects: []string{"obj_none"}}, "tester"); !errors.Is(err, data.ErrDropRefused) {
 		t.Fatalf("an object not there: %v", err)
 	}
-	// without Confirm, only what would go
 	got, err := store.DropData(ctx, data.DropRequest{Project: "corpus", NamePrefix: "datasets/"}, "tester")
 	if err != nil || len(got) != 2 {
 		t.Fatalf("dry run %+v %v", got, err)
@@ -87,7 +81,6 @@ func TestDroppedDataKeepsOnlyItsFileList(t *testing.T) {
 		t.Fatalf("dropped object %s %v", l, dropped)
 	}
 
-	// each copy is to go, its list sent first; none goes before it is kept
 	orders, err := store.CopiesToMake(ctx, "durable-exec")
 	if err != nil {
 		t.Fatal(err)
@@ -127,7 +120,6 @@ func TestDroppedDataKeepsOnlyItsFileList(t *testing.T) {
 			t.Fatalf("the list asked for again: %+v", o)
 		}
 	}
-	// both copies go, though no other copy is left
 	for _, s := range []string{"c-durable", "e-durable"} {
 		if err := store.ClaimShed(ctx, "durable-exec", "obj_mix", s); err != nil {
 			t.Fatalf("%s: %v", s, err)
@@ -142,7 +134,6 @@ func TestDroppedDataKeepsOnlyItsFileList(t *testing.T) {
 		}
 	}
 
-	// what was brought to the volatile store goes, though it has room
 	evictions, err := store.EvictionsToMake(ctx, "durable-exec")
 	if err != nil || len(evictions) != 1 || evictions[0].ObjectID != "obj_mix" || evictions[0].Kind != data.EvictPlacement {
 		t.Fatalf("evictions %+v %v", evictions, err)
@@ -151,12 +142,10 @@ func TestDroppedDataKeepsOnlyItsFileList(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// a reader of it waits for the project to make it again and import it
 	why, hard, err := data.RegenerationWaitTx(ctx, store.db, "obj_mix", "node")
 	if err != nil || !hard || !strings.Contains(why, "dropped data") {
 		t.Fatalf("reader's wait %q %v %v", why, hard, err)
 	}
-	// dropping it again is no change
 	if got, err = store.DropData(ctx, data.DropRequest{Project: "corpus", Objects: []string{"obj_mix"}, Confirm: true}, "tester"); err != nil || len(got) != 1 || !got[0].Dropped {
 		t.Fatalf("again %+v %v", got, err)
 	}

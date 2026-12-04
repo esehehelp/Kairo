@@ -1,5 +1,3 @@
-//go:build linux
-
 package processidentity
 
 import (
@@ -28,8 +26,6 @@ func TestLineageOfAChildNamesThisProcessAndItsAttempt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Just after exec the environment may read empty for a moment (the new
-	// image has not set it up yet): read again until it is there.
 	var got Lineage
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 		got = LineageOf(cmd.Process.Pid, child)

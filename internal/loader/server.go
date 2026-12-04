@@ -15,22 +15,6 @@ import (
 	"time"
 )
 
-// The protocol between a loader and the processes taking its records, over
-// a local socket: frames of a 4-byte little-endian length (of what follows),
-// a type byte and the payload.
-//
-//	1 hello  (taker)  JSON {"version":1,"rank":R,"world":W,"position":{"record":K,"sub":S}}
-//	                  (position only when coming back: where the taker is)
-//	2 ready  (loader) JSON {"position":{"rank":R,"record":K,"sub":S},"world":W}
-//	3 credit (taker)  4 bytes: how many more items it takes
-//	4 item   (loader) 8 bytes record, 4 bytes sub, 1 byte flags (1: the last of its
-//	                  record), then the item's bytes
-//	5 skip   (loader) 8 bytes record: it gave no item (takes no credit)
-//	6 end    (loader) JSON {"reason":...}: no more items
-//	7 error  (loader) JSON {"message":...,"hard":true}: the stream failed
-//
-// A taker's position after an item is (record+1, 0) if it was the last of
-// its record, else (record, sub+1); after a skip (record+1, 0).
 const (
 	frameHello  = 1
 	frameReady  = 2
@@ -41,52 +25,36 @@ const (
 	frameError  = 7
 )
 
-// maxRecord and maxSub bound a position (record*W+rank stays far from
-// overflowing).
 const (
 	maxRecord = int64(1) << 48
 	maxSub    = int64(1) << 31
 )
 
-// rankReleaseWait is how long a hello waits for the connection its rank
-// had to be noticed gone (a handler notices within its take wait).
 const rankReleaseWait = 5 * time.Second
 
-// ProtocolVersion is the protocol's version a hello names.
 const ProtocolVersion = 1
 
-// maxFrame bounds a frame read from a taker.
 const maxFrame = 1 << 20
 
-// Hello is a taker's first frame.
 type Hello struct {
 	Version  int       `json:"version"`
 	Rank     int       `json:"rank"`
 	World    int       `json:"world"`
 	Position *Position `json:"position,omitempty"`
-	// Session is the one a ready gave: a taker coming back says it with
-	// its position (none: a first hello, which starts where the loader says).
-	Session string `json:"session,omitempty"`
+	Session  string    `json:"session,omitempty"`
 }
 
-// Ready answers a hello: where the rank starts, and the session to come
-// back with.
 type Ready struct {
 	Position Position `json:"position"`
 	World    int      `json:"world"`
 	Session  string   `json:"session"`
 }
 
-// Server hands a loader's records to its takers, one connection per rank.
 type Server struct {
-	Loader *Loader
-	// Positions are where each rank starts the first time (resuming a run),
-	// nil for the start; World the ranks (0: the first hello's).
+	Loader    *Loader
 	Positions []Position
 	World     int
-	// Session names this stream to takers coming back (the same across
-	// the loader's restarts in one attempt; "" for a random one).
-	Session string
+	Session   string
 
 	mu      sync.Mutex
 	started bool
@@ -94,7 +62,6 @@ type Server struct {
 	ctx     context.Context
 }
 
-// Serve takes connections on ln until ctx ends.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	s.mu.Lock()
 	s.ctx, s.taken = ctx, map[int]bool{}
@@ -143,7 +110,7 @@ func (s *Server) handle(ctx context.Context, conn net.Conn) {
 		return
 	}
 	credits := make(chan uint32, 16)
-	go func() { // the taker's credits; closed when it goes
+	go func() {
 		defer close(credits)
 		for {
 			kind, payload, err := readFrame(r)
@@ -171,7 +138,7 @@ func (s *Server) handle(ctx context.Context, conn net.Conn) {
 			if err := w.Flush(); err != nil {
 				return
 			}
-			select { // a taker that went is noticed while it waits
+			select {
 			case n, more := <-credits:
 				if !more {
 					return
@@ -214,9 +181,6 @@ func (s *Server) handle(ctx context.Context, conn net.Conn) {
 	}
 }
 
-// join admits a taker of rank hello.Rank: the first starts the stream;
-// one coming back at a position other than where it was handed to makes the
-// stream again from there.
 func (s *Server) join(hello Hello) (int, error) {
 	if hello.Version != ProtocolVersion {
 		return 0, fmt.Errorf("protocol version %d, not %d", hello.Version, ProtocolVersion)
@@ -226,7 +190,7 @@ func (s *Server) join(hello Hello) (int, error) {
 	if !s.started {
 		world := s.World
 		if world == 0 {
-			world = s.Loader.keptWorld() // started before (StateDir)
+			world = s.Loader.keptWorld()
 		}
 		if world == 0 {
 			world = hello.World
@@ -246,8 +210,6 @@ func (s *Server) join(hello Hello) (int, error) {
 	if hello.Position != nil && hello.Position.Rank != hello.Rank {
 		return 0, fmt.Errorf("rank %d comes back with rank %d's position", hello.Rank, hello.Position.Rank)
 	}
-	// a taker coming back right after its connection broke may find the old
-	// one not noticed gone yet: it is given a while to go
 	for deadline := time.Now().Add(rankReleaseWait); s.taken[hello.Rank]; {
 		if time.Now().After(deadline) {
 			return 0, fmt.Errorf("%w: rank %d is being taken by another process", ErrRankTaken, hello.Rank)
@@ -257,9 +219,6 @@ func (s *Server) join(hello Hello) (int, error) {
 		s.mu.Lock()
 	}
 	if hello.Position == nil && s.Loader.servedBefore(hello.Rank) {
-		// (after the old connection went: it may have been handed items
-		// meanwhile) what was handed ahead to the process before may not
-		// have been taken: only its position says where it stands
 		return 0, fmt.Errorf("rank %d was served before: it comes back with its position and session (one stream per rank, kept open)", hello.Rank)
 	}
 	if hello.Position != nil && hello.Session != s.Session {
@@ -281,7 +240,6 @@ func (s *Server) join(hello Hello) (int, error) {
 	return hello.Rank, nil
 }
 
-// randomSession is a session no one could have been given before.
 func randomSession() string {
 	var b [16]byte
 	_, _ = rand.Read(b[:])
@@ -335,5 +293,4 @@ func writeJSONFrame(w *bufio.Writer, kind byte, v any) error {
 	return w.Flush()
 }
 
-// ErrStreamFailed: the loader said the stream failed.
 var ErrStreamFailed = errors.New("stream failed")

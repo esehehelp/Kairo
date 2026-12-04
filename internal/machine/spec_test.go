@@ -51,7 +51,6 @@ nodes = ["win"]
 		"host-a GPU-a gpu 0.05 true host-a-host true",
 		"host-a GPU-b gpu 0.1 true host-a-host true",
 		"host-a cpu cpu 0.05 false host-a-host false",
-		// no max_slowdown: 0, nothing tuned; no controller: observe only
 		"win-host GPU-w gpu 0 true - false",
 		"win-host cpu cpu 0 true - false",
 	}

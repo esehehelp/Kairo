@@ -17,8 +17,6 @@ import (
 	"kairo/internal/store"
 )
 
-// hardwareBench: kairo hardware bench HOST DEVICE [--kinds K,...] [--node
-// NODE] [--dry-run] [--json].
 func hardwareBench(args []string) error {
 	fs := newFlags("hardware bench")
 	api := apiFlag(fs)
@@ -58,7 +56,6 @@ func hardwareBench(args []string) error {
 	return renderBenchPlan(os.Stdout, plan)
 }
 
-// renderBenchPlan says what a bench measures, where, and what it holds.
 func renderBenchPlan(w io.Writer, plan store.BenchPlan) error {
 	run, e := plan.Run, plan.Execution
 	where := run.NodeID
@@ -66,7 +63,6 @@ func renderBenchPlan(w io.Writer, plan store.BenchPlan) error {
 		where += " and " + *run.PeerNodeID
 	}
 	if run.Class == store.BenchNetwork && run.PeerNodeID != nil {
-		// between two agents, with no task
 		verb := "bench " + run.ID + " of"
 		if plan.DryRun {
 			verb = "would bench"
@@ -117,8 +113,6 @@ func formatSize(bytes int64) string {
 	return fmt.Sprintf("%d B", bytes)
 }
 
-// hardwareBenchRun: kairo hardware bench-run --run RUN_ID, the argv of a
-// bench execution.
 func hardwareBenchRun(args []string) error {
 	fs := newFlags("hardware bench-run")
 	runID := fs.String("run", "", "the bench run this attempt carries out")
@@ -129,11 +123,9 @@ func hardwareBenchRun(args []string) error {
 	if *runID == "" || len(positional) != 0 {
 		return usageError("hardware bench-run requires --run RUN_ID and no arguments (it runs inside a bench's attempt)")
 	}
-	// The driver handles its stop signals itself: the first leaves the run.
 	return hwbench.Main(context.Background(), *runID)
 }
 
-// hardwareProfile: kairo hardware profile HOST [DEVICE] [--json].
 func hardwareProfile(args []string) error {
 	fs := newFlags("hardware profile")
 	api := apiFlag(fs)
@@ -175,9 +167,6 @@ func hardwareProfile(args []string) error {
 	return renderProfile(os.Stdout, body.Host, body.Runs, device)
 }
 
-// renderProfile is a block per device: its runs, then per kind the curve of
-// its latest valid run (the point for its max_slowdown marked *), and the
-// drift from the device's previous run of that kind.
 func renderProfile(w io.Writer, host store.HardwareHost, runs []store.BenchRun, only string) error {
 	slowdown := map[string]float64{}
 	var devices []string
@@ -212,7 +201,6 @@ func renderProfile(w io.Writer, host store.HardwareHost, runs []store.BenchRun, 
 			fmt.Fprintf(w, "  not benched (kairo hardware bench %s %s)\n", host.ID, device)
 			continue
 		}
-		// the latest three runs, newest first
 		for i := len(deviceRuns) - 1; i >= max(0, len(deviceRuns)-3); i-- {
 			fmt.Fprintf(w, "  %s\n", benchRunText(deviceRuns[i]))
 		}
@@ -253,14 +241,10 @@ func benchKindOrder(kind string) int {
 	return math.MaxInt
 }
 
-// benchRunText is "bnc_1 finished 10-27 10:01-12:10, valid; GPU driver
-// 560.35, idle 34 °C"; a partially valid run is "partial ..., valid for 7
-// of 8 kinds: gemm: references spread ...", a suspended one "bnc_1
-// suspended since 10-27 10:01, 3 of 8 kinds done".
 func benchRunText(run store.BenchRun) string {
 	state := run.State
 	if run.State == store.BenchWaiting && run.StartedAt != nil {
-		state = "suspended" // waiting for its continuation
+		state = "suspended"
 	}
 	text := run.ID + " " + state
 	switch {
@@ -309,7 +293,6 @@ func benchRunText(run store.BenchRun) string {
 	return text
 }
 
-// renderCurve is one kind: its reference, its points, and its drift.
 func renderCurve(w io.Writer, curve hwbench.Curve, runs []store.BenchRun, s float64, swept bool) error {
 	ref := curve.Reference
 	line := fmt.Sprintf("  %s (%s): reference %s", curve.Kind, curve.RunID, rateText(ref.Mean, ref.Unit))
@@ -369,9 +352,6 @@ func renderCurve(w io.Writer, curve hwbench.Curve, runs []store.BenchRun, s floa
 	return nil
 }
 
-// driftText compares a curve's reference with the device's previous run
-// with a valid reference of the same kind: "drift from bnc_0 (10-20 09:00):
-// work/s -0.8%, energy/work +1.2%".
 func driftText(curve hwbench.Curve, runs []store.BenchRun) string {
 	var previous *store.BenchRun
 	for i := range runs {
@@ -410,7 +390,6 @@ func optional(v *float64, format string) string {
 	return fmt.Sprintf(format, *v)
 }
 
-// siPrefixes scale a positive value into [1, 1000).
 var siPrefixes = []struct {
 	factor float64
 	prefix string
@@ -425,7 +404,6 @@ func si(v float64) (float64, string) {
 	return v / 1e-15, "f"
 }
 
-// unitSymbol is a bench unit as printed: byte -> B.
 func unitSymbol(unit string) string {
 	switch unit {
 	case "byte":
@@ -436,13 +414,11 @@ func unitSymbol(unit string) string {
 	return unit
 }
 
-// rateText is "61.2 Tflop/s".
 func rateText(v float64, unit string) string {
 	scaled, prefix := si(v)
 	return fmt.Sprintf("%.3g %s%s/s", scaled, prefix, unitSymbol(unit))
 }
 
-// perWorkText is "4.90 pJ/flop".
 func perWorkText(joules float64, unit string) string {
 	scaled, prefix := si(joules)
 	return fmt.Sprintf("%.3g %sJ/%s", scaled, prefix, unitSymbol(unit))

@@ -11,11 +11,6 @@ import (
 	"kairo/internal/store/data"
 )
 
-// Why an object is not packed yet, as the executor to pack it says, shows in
-// kairo data list and in the wait of a task reading it on another node, and
-// is gone once it is packed (issue #53: a 0.3 MB import waited for a 12 GiB
-// reserve and only the agent's log said so). Another executor's word does
-// not count.
 func TestWhyAnObjectIsNotPackedShows(t *testing.T) {
 	store := importFixture(t)
 	ctx := context.Background()

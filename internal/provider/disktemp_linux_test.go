@@ -1,5 +1,3 @@
-//go:build linux
-
 package provider
 
 import (
@@ -8,9 +6,6 @@ import (
 	"testing"
 )
 
-// A filesystem on LVM over a partition is on the partition's whole disk,
-// whose hwmon (an NVMe controller's, or a SATA disk's drivetemp) gives its
-// temperature in millidegrees.
 func TestADiskUnderLVMAndAPartitionIsFound(t *testing.T) {
 	sys := t.TempDir()
 	disk := filepath.Join(sys, "nvme0n1")

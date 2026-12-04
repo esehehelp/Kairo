@@ -1,18 +1,3 @@
-"""Extract a scheduling trace from a Kairo database snapshot.
-
-Reads the restored snapshot (default: database kairo_sim in the local test
-container kairo-pg-test) through `docker exec ... psql` and writes one JSON
-file with the nodes, the GPUs, the executors and every job:
-
-- a job is an orchestrated Task (all its executions, reruns included) or a
-  direct execution that belongs to no Task;
-- arrival is when the Task was declared (or the execution submitted);
-- work is the wall time its attempts ran, summed over every execution;
-- deps are the Tasks it waited for.
-
-    python sim/extract.py --out local/sim/trace.json
-"""
-
 import argparse
 import json
 import os
@@ -32,7 +17,6 @@ def query(container, database, sql):
 def ts(value):
     if not value:
         return None
-    # RFC 3339 with up to 9 fractional digits; Python takes 6.
     head, _, tail = value.rstrip("Z").partition(".")
     frac = (tail + "000000")[:6] if tail else "000000"
     return datetime.fromisoformat(f"{head}.{frac}+00:00").timestamp()
@@ -89,12 +73,6 @@ select json_agg(x) from (
 
 
 def gpu_membership(history, trace_start):
-    """When each GPU belonged to which node, from the leases that used it.
-
-    A GPU that moved is taken to have moved halfway between its last lease on
-    the old node and its first on the new one; one first used more than two
-    days after the trace starts appeared at its first lease. A shared row
-    (another node's view of a GPU) counts from its first lease."""
     out = []
     by_device = {}
     for h in history:
@@ -137,7 +115,6 @@ def main():
         else:
             n[c["kind"]] = c["total"] or 0
 
-    # Gang members by gang, so a Task's leader brings its other ranks.
     gangs = {}
     for e in execs.values():
         if e["gang_id"]:

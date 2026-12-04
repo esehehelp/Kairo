@@ -19,10 +19,6 @@ import (
 	"kairo/internal/store"
 )
 
-// The project and task views of the API (GET /api/projects/{p} and
-// GET /api/projects/{p}/tasks/{t}) as the CLI reads them, and the
-// formatting shared by list, show, wait and watch.
-
 type projectStatus struct {
 	Name        string         `json:"name"`
 	StateCounts map[string]int `json:"state_counts"`
@@ -40,9 +36,7 @@ type taskStatus struct {
 	UpdatedAt  string          `json:"updated_at"`
 	Result     json.RawMessage `json:"result,omitempty"`
 	Executions []taskExecution `json:"executions"`
-	// Paused is the closed gate holding a live task back (a view of the
-	// daemon; the stored state stays pending or running).
-	Paused *store.TaskGate `json:"paused"`
+	Paused     *store.TaskGate `json:"paused"`
 }
 
 type taskExecution struct {
@@ -63,13 +57,11 @@ type taskExecution struct {
 	Progress         json.RawMessage             `json:"progress"`
 	AdmissionWait    *string                     `json:"admission_wait"`
 	StreamEpochs     map[string]map[string]int64 `json:"stream_epochs"`
-	// Task detail only.
-	Attempts []attemptInfo        `json:"attempts"` // at most one
-	Gang     []store.TaskGangRank `json:"gang"`
-	Waiting  []map[string]any     `json:"waiting"`
-	Outputs  []store.TaskOutput   `json:"outputs"`
-	// FromCheckpoint: the checkpoint it goes on from.
-	FromCheckpoint *store.CheckpointView `json:"from_checkpoint"`
+	Attempts         []attemptInfo               `json:"attempts"`
+	Gang             []store.TaskGangRank        `json:"gang"`
+	Waiting          []map[string]any            `json:"waiting"`
+	Outputs          []store.TaskOutput          `json:"outputs"`
+	FromCheckpoint   *store.CheckpointView       `json:"from_checkpoint"`
 }
 
 type attemptInfo struct {
@@ -97,7 +89,6 @@ type attemptInfo struct {
 	Streams         []store.AttemptStream  `json:"streams"`
 }
 
-// ended reports whether the attempt's process is gone for good.
 func (a attemptInfo) ended() bool {
 	switch a.State {
 	case "exited", "lost", "quiesced":
@@ -115,7 +106,6 @@ type taskDetail struct {
 	Image        string              `json:"image"`
 }
 
-// taskResult is the part of a task's result the CLI shows.
 type taskResult struct {
 	Reason        string  `json:"reason"`
 	ExitCode      *int    `json:"exit_code"`
@@ -131,7 +121,6 @@ func (t taskStatus) result() taskResult {
 	return r
 }
 
-// latest is the execution with the highest ordinal (nil when none).
 func (t taskStatus) latest() *taskExecution {
 	var best *taskExecution
 	for i := range t.Executions {
@@ -142,8 +131,6 @@ func (t taskStatus) latest() *taskExecution {
 	return best
 }
 
-// execution is the execution `--attempt which` names: the latest, or #N
-// (nil when there is none).
 func (t taskStatus) execution(which string) *taskExecution {
 	if which == "latest" {
 		return t.latest()
@@ -160,8 +147,6 @@ func (t taskStatus) execution(which string) *taskExecution {
 	return nil
 }
 
-// attemptID is the execution's attempt, "" before it starts: an execution
-// has at most one.
 func (e *taskExecution) attemptID() string {
 	if len(e.Attempts) > 0 {
 		return e.Attempts[0].ID
@@ -172,22 +157,19 @@ func (e *taskExecution) attemptID() string {
 	return ""
 }
 
-// liveState: a task in it can still run; terminalState: it ended.
 func liveState(state string) bool { return state == "pending" || state == "running" }
 
 func terminalState(state string) bool {
 	return !liveState(state) && slices.Contains(store.TaskStates, state)
 }
 
-// projectQuery is the filter of GET /api/projects/{p}.
 type projectQuery struct {
 	tasks  []string
 	match  string
 	states []string
 	live   bool
-	since  string // RFC3339
-	// raw keeps the response as the daemon sent it (task list --json).
-	raw bool
+	since  string
+	raw    bool
 }
 
 func (q projectQuery) path(project string) string {
@@ -198,8 +180,6 @@ func (q projectQuery) path(project string) string {
 	return withQuery("/api/projects/"+url.PathEscape(project), values)
 }
 
-// keep applies the filter on the client: a daemon that predates the filters
-// returns every task.
 func (q projectQuery) keep(t taskStatus) bool {
 	if len(q.tasks) > 0 && !slices.Contains(q.tasks, t.Name) {
 		return false
@@ -221,8 +201,6 @@ func (q projectQuery) keep(t taskStatus) bool {
 	return true
 }
 
-// projectResponse is GET /api/projects/{p}: the parsed status and, with
-// projectQuery.raw, the body and each task as the daemon sent them.
 type projectResponse struct {
 	Project  projectStatus
 	payload  []byte
@@ -248,7 +226,6 @@ func fetchProject(client *apiClient, project string, q projectQuery) (*projectRe
 	if q.raw {
 		resp.payload, resp.rawTasks = payload, map[string]json.RawMessage{}
 	}
-	// A daemon that counts the states also applies the filters.
 	filtered := wire.Project.StateCounts != nil
 	for _, raw := range wire.Project.Tasks {
 		var t taskStatus
@@ -266,8 +243,6 @@ func fetchProject(client *apiClient, project string, q projectQuery) (*projectRe
 	return resp, nil
 }
 
-// fetchLiveAndRecent is the tasks of q that are live plus those updated
-// since: two calls, made at once, merged.
 func fetchLiveAndRecent(client *apiClient, project string, q projectQuery, since time.Time) (*projectResponse, error) {
 	liveQuery, recentQuery := q, q
 	liveQuery.live = true
@@ -291,7 +266,6 @@ func fetchLiveAndRecent(client *apiClient, project string, q projectQuery, since
 	return live, nil
 }
 
-// merge adds the tasks of other not already in r.
 func (r *projectResponse) merge(other *projectResponse) {
 	seen := map[string]bool{}
 	for _, t := range r.Project.Tasks {
@@ -307,8 +281,6 @@ func (r *projectResponse) merge(other *projectResponse) {
 	}
 }
 
-// json is the response (fetched with projectQuery.raw) with only the kept
-// tasks, in their current order.
 func (r *projectResponse) json() ([]byte, error) {
 	var wire struct {
 		Project map[string]json.RawMessage `json:"project"`
@@ -328,10 +300,8 @@ func (r *projectResponse) json() ([]byte, error) {
 	return json.MarshalIndent(map[string]any{"project": wire.Project}, "", "  ")
 }
 
-// stateOrder is how summaries list the states.
 var stateOrder = []string{"running", "pending", "succeeded", "failed", "blocked", "stopped", "cancelled"}
 
-// stateSummary is "3 running, 12 pending, 2373 succeeded".
 func stateSummary(counts map[string]int) string {
 	var parts []string
 	done := map[string]bool{}
@@ -365,9 +335,6 @@ func countStates(tasks []taskStatus) map[string]int {
 	return counts
 }
 
-// Time and size formatting. Every timestamp of the API is RFC 3339 (UTC).
-
-// nowFunc and sleepFunc are the clock of polling commands (tests replace them).
 var (
 	nowFunc   = time.Now
 	sleepFunc = func(ctx context.Context, d time.Duration) bool {
@@ -393,15 +360,10 @@ func parseStamp(s *string) (time.Time, bool) {
 	return t, true
 }
 
-// displayZone is where times are shown: the local zone (tests set another
-// instead of changing time.Local, which other goroutines read).
 var displayZone = time.Local
 
-// clock is the HH:MM:SS of event lines.
 func clock(t time.Time) string { return t.In(displayZone).Format("15:04:05") }
 
-// shortTime is the MM-DD HH:MM of tables; shortStamp is that of a
-// timestamp, "-" when unknown.
 func shortTime(t time.Time) string { return t.In(displayZone).Format("01-02 15:04") }
 
 func shortStamp(s *string) string {
@@ -411,12 +373,8 @@ func shortStamp(s *string) string {
 	return "-"
 }
 
-// longTime is a full local time for task show; longStamp is that of a
-// timestamp, "-" when unknown.
 func longTime(t time.Time) string { return t.In(displayZone).Format("2006-01-02 15:04:05") }
 
-// declaredTimes is a task's not_before, start_by and finish_by, in the local
-// zone ("" when it has none).
 func declaredTimes(e orchestration.Execution) string {
 	var parts []string
 	for _, field := range []struct {
@@ -437,7 +395,6 @@ func longStamp(s *string) string {
 	return "-"
 }
 
-// compactDuration is 45s, 12m5s, 3h12m, 2d4h.
 func compactDuration(d time.Duration) string {
 	if d < 0 {
 		d = 0
@@ -467,7 +424,6 @@ func byteSize(n int64) string {
 	}
 }
 
-// startedAt is when the execution's (latest) attempt started.
 func (e *taskExecution) startedAt() (time.Time, bool) {
 	if t, ok := parseStamp(e.AttemptStartedAt); ok {
 		return t, true
@@ -475,7 +431,6 @@ func (e *taskExecution) startedAt() (time.Time, bool) {
 	return parseStamp(e.StartedAt)
 }
 
-// endedAt is when the execution ended (exit or terminal).
 func (e *taskExecution) endedAt() (time.Time, bool) {
 	if t, ok := parseStamp(e.ExitedAt); ok {
 		return t, true
@@ -483,8 +438,6 @@ func (e *taskExecution) endedAt() (time.Time, bool) {
 	return parseStamp(e.TerminalAt)
 }
 
-// elapsed is the run time of a task's latest execution: so far while it
-// runs, start to end once it ended; "" when it never started.
 func elapsed(t taskStatus, now time.Time) string {
 	e := t.latest()
 	if e == nil {
@@ -503,7 +456,6 @@ func elapsed(t taskStatus, now time.Time) string {
 	return ""
 }
 
-// progressText is "120/500 steps" (plus the message), "" without progress.
 func progressText(raw json.RawMessage) string {
 	if len(raw) == 0 || string(raw) == "null" {
 		return ""
@@ -567,7 +519,6 @@ func joinNotes(notes ...string) string {
 	return strings.Join(kept, "; ")
 }
 
-// exitText is "exit 1", "signal SIGKILL" or "".
 func exitText(code *int, signal *string) string {
 	switch {
 	case signal != nil && *signal != "":
@@ -578,8 +529,6 @@ func exitText(code *int, signal *string) string {
 	return ""
 }
 
-// taskNote is the short explanation of a task's state used by list, wait
-// and watch: progress while running, the exit or reason once ended.
 func taskNote(t taskStatus) string {
 	e := t.latest()
 	if note := pausedNote(t, e); note != "" {
@@ -593,7 +542,6 @@ func taskNote(t taskStatus) string {
 				return joinNotes(p, repeats)
 			}
 			if e.AttemptID == nil && e.State != "" && e.State != "started" {
-				// Submitted, not started yet (waiting for resources or a gate).
 				if e.AdmissionWait != nil {
 					return "execution " + e.State + ": " + *e.AdmissionWait
 				}
@@ -631,10 +579,6 @@ func taskNote(t taskStatus) string {
 	return ""
 }
 
-// pausedNote is the note of a live task held back by a closed gate:
-// "paused: task gate closed by alice" once nothing of it runs, "pausing"
-// while its execution is still started (a suspend in progress), "" when no
-// gate of it is closed.
 func pausedNote(t taskStatus, e *taskExecution) string {
 	g := t.Paused
 	if g == nil || !liveState(t.State) {
@@ -653,8 +597,6 @@ func pausedNote(t taskStatus, e *taskExecution) string {
 	return text
 }
 
-// stdoutLine writes one event line; stdout is unbuffered, so every line
-// reaches a pipe (or a Monitor tool) as soon as it is printed.
 func stdoutLine(format string, args ...any) {
 	fmt.Fprintf(os.Stdout, format+"\n", args...)
 }

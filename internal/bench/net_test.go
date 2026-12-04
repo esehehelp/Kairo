@@ -12,7 +12,6 @@ import (
 	"time"
 )
 
-// syncBuffer is a bytes.Buffer the server goroutine writes while the test reads.
 type syncBuffer struct {
 	mu sync.Mutex
 	b  bytes.Buffer
@@ -39,7 +38,6 @@ func (s *syncBuffer) lines(t *testing.T) []map[string]any {
 	return out
 }
 
-// startServer serves on a loopback port until the test ends.
 func startServer(t *testing.T, cfg ServeConfig) (addr string, out *syncBuffer, done <-chan error) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -76,7 +74,7 @@ func TestNetLatencyAndBandwidthAgainstServe(t *testing.T) {
 		t.Fatalf("device %v", dev)
 	}
 	if dev["interface"] == nil || dev["mtu"] == nil {
-		t.Logf("loopback interface not resolved: %v", dev) // some systems list no loopback address
+		t.Logf("loopback interface not resolved: %v", dev)
 	}
 	lat := end["latency"].(map[string]any)
 	if lat["count"].(float64) != end["work"].(map[string]any)["request"].(float64) || lat["p50_ns"].(float64) <= 0 || lat["p99_ns"].(float64) < lat["p50_ns"].(float64) {
@@ -99,7 +97,6 @@ func TestNetLatencyAndBandwidthAgainstServe(t *testing.T) {
 			t.Fatalf("%s: end %v", dir, end)
 		}
 	}
-	// Every connection ended and was reported: 1 echo + 4 sink + 4 source.
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		modes := map[string]int{}

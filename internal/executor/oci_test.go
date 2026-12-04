@@ -11,7 +11,6 @@ import (
 	"testing"
 )
 
-// fakeRuntime is a runtime that runs nothing: its containers are a list.
 type fakeRuntime struct {
 	list    []ociContainer
 	removed []string
@@ -24,7 +23,7 @@ func (f *fakeRuntime) run(_ context.Context, spec containerSpec, _ func(string, 
 	if !starting("ctr-" + spec.Instance) {
 		return "ctr-" + spec.Instance, exitStoppedBeforeStart, nil
 	}
-	writeShimExit(filepath.Join(spec.RunDir, "exit"), f.exit) // as the container's init does
+	writeShimExit(filepath.Join(spec.RunDir, "exit"), f.exit)
 	code, _ := readExitFile(filepath.Join(spec.RunDir, "exit"))
 	return "ctr-" + spec.Instance, code, nil
 }
@@ -40,8 +39,6 @@ func (f *fakeRuntime) remove(_ context.Context, h string) error {
 }
 func (f *fakeRuntime) containers(context.Context) ([]ociContainer, error) { return f.list, nil }
 
-// The sweep removes the containers of attempts that no longer run here,
-// running or not; never one whose attempt runs here.
 func TestTheSweepRemovesContainersOfAttemptsNoLongerRunning(t *testing.T) {
 	f := &fakeRuntime{list: []ociContainer{
 		{attempt: "att_a", handle: "stopped"},
@@ -57,7 +54,6 @@ func TestTheSweepRemovesContainersOfAttemptsNoLongerRunning(t *testing.T) {
 	}
 }
 
-// Docker-style sizes, as wslc prints them.
 func TestParseSize(t *testing.T) {
 	for in, want := range map[string]int64{"859MiB": 859 << 20, "6.79MB": 6790000, "0B": 0, "1.5GiB": 3 << 29, "826kB": 826000} {
 		if got, err := parseSize(in); err != nil || got != want {
@@ -69,9 +65,6 @@ func TestParseSize(t *testing.T) {
 	}
 }
 
-// The runner has the spec's runtime run the container, exits with the exit
-// its init wrote, removes the container and the spec (which holds the
-// attempt's token).
 func TestTheRunnerRunsAndRemovesTheContainer(t *testing.T) {
 	f := &fakeRuntime{exit: 7}
 	old := runtimeFor
@@ -90,14 +83,12 @@ func TestTheRunnerRunsAndRemovesTheContainer(t *testing.T) {
 	if _, err := os.Stat(specPath); !os.IsNotExist(err) {
 		t.Fatalf("the spec stayed: %v", err)
 	}
-	// a runtime that does not run here: never started
 	spec.Runtime = "wslc"
 	body, _ = json.Marshal(spec)
 	os.WriteFile(specPath, body, 0o600)
 	if exit := ociRun(specPath); exit != shimNotStarted {
 		t.Fatalf("an unknown runtime: exit %d", exit)
 	}
-	// a spec from before runtimes were named: Incus
 	if specRuntime(containerSpec{}) != "incus" {
 		t.Fatal("old specs' runtimes")
 	}

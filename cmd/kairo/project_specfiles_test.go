@@ -13,12 +13,6 @@ import (
 	"kairo/internal/store"
 )
 
-// A project is applied from the files it is declared from only (issues #51,
-// #52): a second spec file is refused; split writes kairo_project.toml and
-// kairo_task.toml (the tasks that can still run) and declares the project
-// from them instead; the spec file it was split from is then refused; another
-// repository's kairo_task.toml names the project and is applied once added;
-// prune may leave a kairo_task.toml with no task.
 func TestAProjectIsAppliedFromItsFiles(t *testing.T) {
 	isolateClientEnv(t)
 	st, err := store.Open(pgtest.DSN(t))
@@ -63,7 +57,6 @@ func TestAProjectIsAppliedFromItsFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// split: report, then write
 	out, err := cli("project", "split", spec)
 	if err != nil || !strings.Contains(out, "2 task(s) can still run") || !strings.Contains(out, "nothing changed") {
 		t.Fatalf("split report: %v\n%s", err, out)
@@ -94,7 +87,6 @@ func TestAProjectIsAppliedFromItsFiles(t *testing.T) {
 		t.Fatalf("the spec file it was split from: %v", err)
 	}
 
-	// another repository's tasks
 	dictTasks := "project = \"p\"\n\n" + strings.Replace(applySpec[strings.Index(applySpec, "[[tasks]]"):strings.Index(applySpec, "[[tasks]]\nname = \"u\"")], `name = "t"`, `name = "dict-build"`, 1)
 	write(filepath.Join(dict, "kairo_task.toml"), dictTasks)
 	if _, err := cli("project", "apply", dict); err == nil || !strings.Contains(err.Error(), "is declared from") {
@@ -107,7 +99,6 @@ func TestAProjectIsAppliedFromItsFiles(t *testing.T) {
 		t.Fatalf("apply the other repository's tasks: %v %q", err, out)
 	}
 
-	// every task of the repository's file finished: pruned to none
 	if _, err := st.CancelTask(ctx, "p", "dict-build", "operator", false); err != nil {
 		t.Fatal(err)
 	}
@@ -123,9 +114,6 @@ func TestAProjectIsAppliedFromItsFiles(t *testing.T) {
 	}
 }
 
-// Split in place keeps every table of the file but the tasks: [defaults]
-// written after the last task, which a split would leave out with it, is
-// refused rather than lost.
 func TestSplitKeepsWhatFollowsTheTasks(t *testing.T) {
 	text := []byte(applySpec + "[defaults]\nqueue = \"q\"\n")
 	validated, err := parseSpec(text)

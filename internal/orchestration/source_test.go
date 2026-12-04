@@ -22,10 +22,6 @@ argv = ["uv", "run", "train"]
 source = "code"
 `
 
-// A task runs in a declared source, its cwd relative to the snapshot ("."
-// when not written); the snapshots an apply sends are not part of the
-// digest; a source not declared, a path outside the root or an absolute
-// cwd are refused.
 func TestATaskRunsInADeclaredSource(t *testing.T) {
 	v, err := Parse([]byte(sourceManifest))
 	if err != nil {

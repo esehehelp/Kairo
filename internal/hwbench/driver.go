@@ -22,120 +22,65 @@ import (
 	"kairo/internal/store"
 )
 
-// Daemon is the daemon as a bench driver reaches it with its attempt token
-// (Client): its own run only.
 type Daemon interface {
 	Status(ctx context.Context) (store.BenchStatus, error)
-	// SetSetting makes s the run's bench setting; the zero setting clears it.
 	SetSetting(ctx context.Context, s store.DeviceSettings) (store.DeviceSettingResult, error)
-	// CPUEnergy is the host's CPU package energy over [from, to]; nothing
-	// covered (no samples) is a zero CPUEnergy, not an error.
 	CPUEnergy(ctx context.Context, from, to time.Time) (store.CPUEnergy, error)
 	Start(ctx context.Context, start store.BenchStart) error
 	AddPoints(ctx context.Context, points []store.BenchPoint) error
-	// RecordKind records a kind's reference as soon as the kind is done: a
-	// resumed run does not measure it again.
 	RecordKind(ctx context.Context, kind string, ref store.BenchReference) error
 	Finish(ctx context.Context, finish store.BenchFinish) error
-	// Commands are the attempt's pending commands (the worker API's, as an
-	// SDK's safe point polls them); Ack acknowledges one.
 	Commands(ctx context.Context) ([]store.Command, error)
 	Ack(ctx context.Context, commandID, phase string, payload map[string]any) error
 }
 
-// Process is a running primitive.
 type Process interface {
-	// Next is its next record; io.EOF after the last.
 	Next() (Record, error)
-	// Stop ends it (it writes its end record and exits); Wait reaps it.
 	Stop() error
 	Wait() error
 }
 
-// Runner starts primitives.
 type Runner interface {
 	Start(ctx context.Context, argv []string) (Process, error)
 }
 
-// Timing is how long each step of a bench takes. The settle, measure, apply
-// and warm-up times are seconds of the primitive's own stream (its interval
-// records), so the driver's clock is the work it watches; the waits for other
-// work and the network server are wall time.
 type Timing struct {
-	// Settle follows a change of setting before measuring; ShortSettle the
-	// start of a kind measured once.
-	Settle, ShortSettle float64
-	Measure             float64
-	// ApplyTimeout is how long the controller has to report a setting
-	// applied.
-	ApplyTimeout float64
-	// SteadyWindow and SteadyMax: the warm-up's steady-state window, and
-	// the longest it waits for it.
+	Settle, ShortSettle     float64
+	Measure                 float64
+	ApplyTimeout            float64
 	SteadyWindow, SteadyMax float64
-	// OtherWorkWait is how long the device may be in use by something else
-	// before the run gives up; Poll how often it looks again (and how often
-	// a network server looks whether its run has ended).
-	OtherWorkWait, Poll time.Duration
-	// ServerWait is how long a network client waits for its server.
-	ServerWait time.Duration
-	// CommandPoll is how often (stream seconds) the warm-up looks for a
-	// suspend; every point looks once before it starts.
-	CommandPoll float64
+	OtherWorkWait, Poll     time.Duration
+	ServerWait              time.Duration
+	CommandPoll             float64
 }
 
-// DefaultTiming is the agreed procedure: 20 s settle, 30 s measurement, 60 s
-// for a setting to apply, a warm-up of up to 5 minutes until the temperature
-// changes by less than 0.5 °C/min over 60 s.
 func DefaultTiming() Timing {
 	return Timing{Settle: 20, ShortSettle: 5, Measure: 30, ApplyTimeout: 60, SteadyWindow: 60, SteadyMax: 300,
 		OtherWorkWait: 10 * time.Minute, Poll: 5 * time.Second, ServerWait: 2 * time.Minute, CommandPoll: 15}
 }
 
-// Driver carries out one bench run from inside its attempt.
 type Driver struct {
-	Daemon Daemon
-	Runner Runner
-	Logger *slog.Logger
-	// Env reads the attempt's environment (the gang variables).
-	Env    func(string) string
-	Timing Timing
-	// Sleep and Dial are the wall-clock waits and the network server probe
-	// (tests replace them).
-	Sleep func(ctx context.Context, d time.Duration) error
-	Dial  func(ctx context.Context, addr string) error
-	// Continuation is KAIRO_CONTINUATION_REF: what the attempt this one
-	// resumes published when it was suspended (a Continuation).
-	Continuation string
-	// Stopping reports whether a stop signal came (SIGTERM, CTRL_BREAK: the
-	// graceful phase of a force stop); nil: none comes.
-	Stopping func() bool
-	// GPU gives the GPU workload's program when the node names none (its
-	// container builds it: BuildGPU); nil: the node's is used.
-	GPU func(ctx context.Context) (string, error)
-	// Disk is where a storage bench writes (KAIRO_BENCH_DISK: a directory
-	// of the filesystem measured, handed to its container); "": the
-	// filesystem itself.
-	Disk string
-	// Kairo is the kairo binary that runs the CPU, storage and network
-	// workloads when the status names none (a network bench's agent:
-	// itself); PackCA is the CA a network bench's endpoint chains to.
+	Daemon        Daemon
+	Runner        Runner
+	Logger        *slog.Logger
+	Env           func(string) string
+	Timing        Timing
+	Sleep         func(ctx context.Context, d time.Duration) error
+	Dial          func(ctx context.Context, addr string) error
+	Continuation  string
+	Stopping      func() bool
+	GPU           func(ctx context.Context) (string, error)
+	Disk          string
 	Kairo, PackCA string
 
-	status   store.BenchStatus
-	seq      int
-	versions map[string]store.BenchVersion
-	started  bool
-	// recorded are the kinds this attempt recorded as done.
-	recorded map[string]bool
-	// checkpoints are the continuations published, by command: a command
-	// delivered again gets the same one.
+	status      store.BenchStatus
+	seq         int
+	versions    map[string]store.BenchVersion
+	started     bool
+	recorded    map[string]bool
 	checkpoints map[string]string
 }
 
-// Continuation is the continuation_ref a suspended run publishes: the run,
-// and the kinds it is done with (their references are in the store). The
-// attempt that resumes it measures the others, the interrupted one from the
-// start.
 type Continuation struct {
 	Run  string   `json:"run"`
 	Done []string `json:"done"`
@@ -146,7 +91,6 @@ func (c Continuation) String() string {
 	return string(body)
 }
 
-// ParseContinuation reads a Continuation.
 func ParseContinuation(ref string) (Continuation, error) {
 	var c Continuation
 	if err := json.Unmarshal([]byte(ref), &c); err != nil || c.Run == "" {
@@ -155,9 +99,6 @@ func ParseContinuation(ref string) (Continuation, error) {
 	return c, nil
 }
 
-// interrupted leaves the run before it is done: a suspend command, which is
-// acknowledged with a checkpoint once the workload is stopped, or (no
-// command) a stop signal.
 type interrupted struct{ command *store.Command }
 
 func (e interrupted) Error() string {
@@ -167,14 +108,11 @@ func (e interrupted) Error() string {
 	return "suspended (" + e.command.Origin + ")"
 }
 
-// daemonError is a failure to talk to the daemon, which ends the run: what
-// cannot be reported cannot be measured.
 type daemonError struct{ err error }
 
 func (e daemonError) Error() string { return "daemon: " + e.err.Error() }
 func (e daemonError) Unwrap() error { return e.err }
 
-// errEnded: the primitive wrote its end record (or its output ended).
 var errEnded = errors.New("the primitive ended")
 
 func (d *Driver) logger() *slog.Logger {
@@ -196,8 +134,6 @@ func (d *Driver) sleep(ctx context.Context, wait time.Duration) error {
 	}
 }
 
-// call runs a daemon call, retrying what may pass (the daemon unreachable or
-// busy) a few times; what is left is a daemonError.
 func (d *Driver) call(ctx context.Context, what string, f func() error) error {
 	var err error
 	for attempt, wait := 0, 2*time.Second; attempt < 4; attempt, wait = attempt+1, 2*wait {
@@ -226,15 +162,10 @@ func (d *Driver) refresh(ctx context.Context) (store.BenchStatus, error) {
 	return d.status, err
 }
 
-// controlled reports whether the run sweeps settings (GPU and CPU benches).
 func (d *Driver) controlled() bool {
 	return d.status.Run.Class == store.BenchGPU || d.status.Run.Class == store.BenchCPU
 }
 
-// Run carries out the run runID: the token's run, which runID must name. A
-// resumed run (its earlier attempt suspended) measures only the kinds it is
-// not done with. Suspended or stopped by a signal, Run leaves at the next
-// point with nil (the attempt exits 0); see safePoint.
 func (d *Driver) Run(ctx context.Context, runID string) error {
 	if d.Timing == (Timing{}) {
 		d.Timing = DefaultTiming()
@@ -252,7 +183,6 @@ func (d *Driver) Run(ctx context.Context, runID string) error {
 	}
 	d.seq = status.NextSeq
 	log := d.logger().With("run", runID, "host", status.Run.HostID, "device", status.Run.DeviceID)
-	// The kinds an earlier attempt finished, as the store has them.
 	references := map[string]store.BenchReference{}
 	for kind, ref := range status.Run.References {
 		references[kind] = ref
@@ -271,8 +201,6 @@ func (d *Driver) Run(ctx context.Context, runID string) error {
 		}
 		log.Info("resuming the bench run", "done", d.doneKinds())
 	}
-	// Whatever else uses the device (a process Kairo did not start, a gang
-	// across the nodes) is waited out, for a while.
 	for deadline := time.Now().Add(d.Timing.OtherWorkWait); len(d.status.OtherWork) != 0; {
 		if time.Now().After(deadline) {
 			reason := FlagOtherWork + ": " + strings.Join(d.status.OtherWork, "; ")
@@ -308,7 +236,6 @@ func (d *Driver) Run(ctx context.Context, runID string) error {
 		ref, err := d.runKind(ctx, kind)
 		var intr interrupted
 		if errors.As(err, &intr) || err != nil && d.stopping() {
-			// (a stop signal reaches the primitive too, which then ends)
 			log.Info("leaving the bench run", "kind", kind, "error", err)
 			return d.leave(ctx, intr)
 		}
@@ -338,8 +265,6 @@ func (d *Driver) Run(ctx context.Context, runID string) error {
 
 func (d *Driver) stopping() bool { return d.Stopping != nil && d.Stopping() }
 
-// recordKind records a kind as done. A daemon that cannot (one from before
-// runs were resumed) only makes a resumed run measure the kind again.
 func (d *Driver) recordKind(ctx context.Context, kind string, ref store.BenchReference) {
 	if err := d.call(ctx, "record kind", func() error { return d.Daemon.RecordKind(ctx, kind, ref) }); err != nil {
 		d.logger().Warn("cannot record the kind as done; a resumed run measures it again", "kind", kind, "error", err)
@@ -348,7 +273,6 @@ func (d *Driver) recordKind(ctx context.Context, kind string, ref store.BenchRef
 	d.recorded[kind] = true
 }
 
-// doneKinds are the run's kinds the store has a reference of.
 func (d *Driver) doneKinds() []string {
 	var done []string
 	for _, kind := range d.status.Run.Kinds {
@@ -359,20 +283,11 @@ func (d *Driver) doneKinds() []string {
 	return done
 }
 
-// gone: the daemon no longer has what the request names (a command
-// withdrawn meanwhile).
 func gone(err error) bool {
 	var apiErr *APIError
 	return errors.As(err, &apiErr) && apiErr.Status == 404
 }
 
-// safePoint is where the run may be left, as an SDK's safe point: before
-// every point (and kind), every CommandPoll seconds of a warm-up, and while
-// waiting for other work. A stop signal leaves at once. A suspend command is
-// acknowledged accepted and checkpointing and leaves (leave publishes the
-// checkpoint once the workload is stopped); one withdrawn meanwhile is
-// skipped, as are other kinds of command. Commands that cannot be polled are
-// looked for at the next safe point.
 func (d *Driver) safePoint(ctx context.Context) error {
 	if d.stopping() {
 		return interrupted{}
@@ -415,12 +330,6 @@ func (d *Driver) ack(ctx context.Context, commandID, phase string, payload map[s
 	return d.call(ctx, "ack "+phase, func() error { return d.Daemon.Ack(ctx, commandID, phase, payload) })
 }
 
-// leave ends the attempt at an interruption (err, from safePoint; any other
-// error is returned as it is), its workload stopped: the bench setting is
-// cleared (the lease's release would anyway, returning the device to its
-// defaults), and a suspend is acknowledged checkpointed with the run's
-// Continuation, the same for a command delivered again. A stop signal
-// publishes nothing: a force stop plans no continuation, and its run fails.
 func (d *Driver) leave(ctx context.Context, err error) error {
 	var intr interrupted
 	if !errors.As(err, &intr) {
@@ -455,8 +364,6 @@ func (d *Driver) start(ctx context.Context, start store.BenchStart) error {
 	return err
 }
 
-// finish clears the bench setting (the lease's release would) and reports
-// the outcome.
 func (d *Driver) finish(ctx context.Context, references map[string]store.BenchReference, reason string) error {
 	if d.controlled() {
 		if err := d.call(ctx, "clear setting", func() error { _, err := d.Daemon.SetSetting(ctx, store.DeviceSettings{}); return err }); err != nil {
@@ -468,17 +375,14 @@ func (d *Driver) finish(ctx context.Context, references map[string]store.BenchRe
 	})
 }
 
-// stream reads a primitive's records.
 type stream struct {
 	proc  Process
 	start Record
-	wall  time.Time // the start record's wall time
+	wall  time.Time
 	unit  string
-	// at is the stream time (seconds) of the latest interval's end.
-	at float64
+	at    float64
 }
 
-// open reads up to the start record.
 func (s *stream) open() error {
 	for {
 		r, err := s.proc.Next()
@@ -513,7 +417,6 @@ func endError(r Record) error {
 	return fmt.Errorf("%w (%s)", errEnded, text)
 }
 
-// next is the next interval record; errEnded at the end record.
 func (s *stream) next() (Record, error) {
 	for {
 		r, err := s.proc.Next()
@@ -533,21 +436,15 @@ func (s *stream) next() (Record, error) {
 	}
 }
 
-// kindRun is one kind's process and points.
 type kindRun struct {
-	d      *Driver
-	kind   store.BenchKind
-	work   workload
-	s      *stream
-	points []store.BenchPoint
-	// firstRef is the first reference's throughput, which points are
-	// compared with until every reference is in.
+	d        *Driver
+	kind     store.BenchKind
+	work     workload
+	s        *stream
+	points   []store.BenchPoint
 	firstRef float64
 }
 
-// next is the stream's next interval, unless a stop signal came: the run is
-// left within a second of it (a force stop's grace period is short), the
-// point it was measuring dropped.
 func (k *kindRun) next() (Record, error) {
 	if k.d.stopping() {
 		return Record{}, interrupted{}
@@ -555,23 +452,17 @@ func (k *kindRun) next() (Record, error) {
 	return k.s.next()
 }
 
-// seconds bounds a kind's primitive run: the whole procedure with every wait
-// at its longest, and a margin.
 func (d *Driver) seconds(kind store.BenchKind, w workload, points int) int {
 	t := d.Timing
 	if w.untilEnd {
 		return 3600
 	}
-	// one point (runKind): a kind without a sweep, or without a grid
 	if kind.Sweep == "" || points == 0 {
 		return int(t.ShortSettle+t.ApplyTimeout+t.Measure) + 60
 	}
 	return int(t.SteadyMax+float64(points+3)*(t.ApplyTimeout+t.Settle+t.Measure+5)) + 120
 }
 
-// peer is the network server: rank 0's address and port.
-// peer is a network bench's server: the transfer endpoint (pack_addr) of
-// the node it measures.
 func (d *Driver) peer() string {
 	return d.status.Peer
 }
@@ -629,10 +520,6 @@ func (d *Driver) runKind(ctx context.Context, name string) (store.BenchReference
 	if err = d.start(ctx, store.BenchStart{DriverVersion: device.DriverVersion, Device: k.s.start.Device}); err != nil {
 		return store.BenchReference{}, err
 	}
-	// a kind without a sweep, or one whose settings this device cannot be
-	// set to (a CPU without frequency ranges, a GPU without clock control):
-	// one point at its own settings (a sweep of none would lack its middle
-	// reference, and be invalid)
 	if kind.Sweep == "" || len(grid) == 0 {
 		p, err := k.point(ctx, store.PhaseMeasure, store.DeviceSettings{}, d.Timing.ShortSettle, nil)
 		if p == nil {
@@ -643,7 +530,6 @@ func (d *Driver) runKind(ctx context.Context, name string) (store.BenchReference
 	return k.sweep(ctx, grid)
 }
 
-// stopAtEnd: a kind measured until its end record ended as it should.
 func stopAtEnd(err error, w workload) error {
 	if w.untilEnd && errors.Is(err, errEnded) {
 		return nil
@@ -651,8 +537,6 @@ func stopAtEnd(err error, w workload) error {
 	return err
 }
 
-// sweep: the defaults, a warm-up, then the references around the two halves
-// of the grid.
 func (k *kindRun) sweep(ctx context.Context, grid []store.DeviceSettings) (store.BenchReference, error) {
 	d := k.d
 	if err := k.request(ctx, store.DeviceSettings{}); err != nil {
@@ -673,7 +557,6 @@ func (k *kindRun) sweep(ctx context.Context, grid []store.DeviceSettings) (store
 			notes = append(notes, fmt.Sprintf("%s after %.0f s", FlagNotSteady, k.s.at-begin))
 			break
 		}
-		// A warm-up may take minutes: a suspend need not wait for it.
 		if k.s.at-polled >= d.Timing.CommandPoll {
 			polled = k.s.at
 			if err = d.safePoint(ctx); err != nil {
@@ -705,8 +588,6 @@ func (k *kindRun) sweep(ctx context.Context, grid []store.DeviceSettings) (store
 			break
 		}
 	}
-	// Left part-way: the kind is measured again from the start, and its
-	// points so far go.
 	if intr := (interrupted{}); errors.As(stepErr, &intr) || stepErr != nil && d.stopping() {
 		return store.BenchReference{}, stepErr
 	}
@@ -717,8 +598,6 @@ func (k *kindRun) sweep(ctx context.Context, grid []store.DeviceSettings) (store
 	} else if len(refs) != 3 {
 		ref.Valid, ref.Reason = false, fmt.Sprintf("%d of 3 references", len(refs))
 	}
-	// The points against the mean of every reference, replacing the copies
-	// sent as they were measured.
 	for i := range k.points {
 		if ref.Mean > 0 {
 			k.points[i].Metrics.RelPerf = ptr(k.points[i].Metrics.WorkPerSecond / ref.Mean)
@@ -736,7 +615,6 @@ func (k *kindRun) sweep(ctx context.Context, grid []store.DeviceSettings) (store
 	return ref, nil
 }
 
-// reference is a kind's reference from its reference points.
 func (k *kindRun) reference(refs []store.BenchPoint) store.BenchReference {
 	ref := store.BenchReference{Unit: k.s.unit, WorkPerSecond: []float64{}, Valid: len(refs) != 0}
 	var power, jpw, utilGPU, utilMem []float64
@@ -775,12 +653,8 @@ func (k *kindRun) reference(refs []store.BenchPoint) store.BenchReference {
 	return ref
 }
 
-// MaxReferenceSpread is the most a kind's references may disagree ((max -
-// min) / mean) for its curve to be trusted.
 const MaxReferenceSpread = 0.01
 
-// request asks for s as the bench setting (the zero setting clears it). A
-// setting the daemon refuses is no error: the wait for it reports it.
 func (k *kindRun) request(ctx context.Context, s store.DeviceSettings) error {
 	d := k.d
 	if !d.controlled() {
@@ -801,9 +675,6 @@ func (k *kindRun) request(ctx context.Context, s store.DeviceSettings) error {
 	return err
 }
 
-// holds reports whether the device is known to hold want: its controller
-// applied the generation in effect, and what is in effect is want (the
-// defaults: no setting at all, not even the policy's).
 func holds(status store.BenchStatus, want store.DeviceSettings) bool {
 	if !status.Applies() || !status.Applied.Equal(want) {
 		return false
@@ -814,13 +685,8 @@ func holds(status store.BenchStatus, want store.DeviceSettings) bool {
 	return status.Effective != nil && status.Effective.Owner.Kind == store.OwnerBench && status.Effective.Settings.Equal(want)
 }
 
-// point measures one setting: request it, wait until its controller reports
-// it applied, settle, measure, and look again at what else uses the device.
-// The point is uploaded as soon as it is measured. A nil point comes with an
-// error that ended the kind before anything was measured.
 func (k *kindRun) point(ctx context.Context, phase string, want store.DeviceSettings, settle float64, notes []string) (*store.BenchPoint, error) {
 	d := k.d
-	// Between points the run may be left (suspended, or stopped).
 	if err := d.safePoint(ctx); err != nil {
 		return nil, err
 	}
@@ -938,18 +804,13 @@ func (k *kindRun) point(ctx context.Context, phase string, want store.DeviceSett
 	return &p, ended
 }
 
-// clockTarget is the graphics clock a GPU point should reach: its cap, else
-// the greatest supported clock.
 func (k *kindRun) clockTarget(want store.DeviceSettings) float64 {
 	if want.GraphicsClockMaxMHz != nil {
 		return float64(*want.GraphicsClockMaxMHz)
 	}
-	// Uncapped (the defaults, a power limit): what the GPU does with its heat
-	// is what the point measures, so there is no clock it falls short of.
 	return 0
 }
 
-// waitServer waits until the network bench's server accepts connections.
 func (d *Driver) waitServer(ctx context.Context, addr string) error {
 	dial := d.Dial
 	if dial == nil {
@@ -976,12 +837,9 @@ func (d *Driver) waitServer(ctx context.Context, addr string) error {
 	}
 }
 
-// ExecRunner runs primitives as child processes, reading their records from
-// stdout; their stderr goes to Stderr.
 type ExecRunner struct {
 	Stderr io.Writer
-	// Env is added to the primitive's environment (a network bench's token).
-	Env []string
+	Env    []string
 }
 
 func (r ExecRunner) Start(ctx context.Context, argv []string) (Process, error) {
@@ -1020,10 +878,6 @@ func (p *execProcess) Next() (Record, error) {
 	return Record{}, io.EOF
 }
 
-// Stop asks the primitive to end: SIGTERM, which it handles by writing its
-// final interval and end record. Windows cannot signal a child that way, so
-// it is killed: the primitives leave nothing behind (their test files are
-// deleted on close, GPU memory goes with the process).
 func (p *execProcess) Stop() error {
 	if p.cmd.Process == nil || p.cmd.ProcessState != nil {
 		return nil
@@ -1034,8 +888,6 @@ func (p *execProcess) Stop() error {
 	return p.cmd.Process.Signal(syscall.SIGTERM)
 }
 
-// Wait reads what is left of the output (so the child never blocks on a full
-// pipe) and reaps it.
 func (p *execProcess) Wait() error {
 	for p.scanner.Scan() {
 	}

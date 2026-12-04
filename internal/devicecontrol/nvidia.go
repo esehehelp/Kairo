@@ -16,19 +16,11 @@ import (
 	"kairo/internal/store"
 )
 
-// nvidiaSMITimeout bounds each nvidia-smi run.
 const nvidiaSMITimeout = 20 * time.Second
 
-// nvidiaNotSupported is nvidia-smi's exit code for an operation the device
-// does not offer (a GeForce memory clock lock, say).
 const nvidiaNotSupported = 3
 
-// NVIDIA changes a GPU, named by its UUID, with nvidia-smi: the graphics
-// clock maximum (-lgc / -rgc), a locked memory clock (-lmc / -rmc) and the
-// power limit (-pl, back to power.default_limit). Every default can be read
-// from the hardware, so it keeps no state.
 type NVIDIA struct {
-	// Command runs nvidia-smi (nil: the nvidia-smi on PATH).
 	Command func(ctx context.Context, args ...string) ([]byte, error)
 	Timeout time.Duration
 
@@ -82,8 +74,6 @@ func (n *NVIDIA) Capabilities(ctx context.Context, uuid string) (store.DeviceCap
 	return caps, nil
 }
 
-// parseSupportedClocks reads `nvidia-smi -q -d SUPPORTED_CLOCKS`: "Memory :
-// 9501 MHz" lines, each followed by its "Graphics : 2130 MHz" lines.
 func parseSupportedClocks(out []byte) store.DeviceCapabilities {
 	var caps store.DeviceCapabilities
 	scanner := bufio.NewScanner(bytes.NewReader(out))
@@ -113,14 +103,11 @@ func parseSupportedClocks(out []byte) store.DeviceCapabilities {
 func watts(field string) *float64 {
 	v, err := strconv.ParseFloat(strings.TrimSpace(field), 64)
 	if err != nil {
-		return nil // [N/A]
+		return nil
 	}
 	return &v
 }
 
-// Apply sets or resets each of the three settings; one that fails does not
-// keep the others from being made. A reset the device does not offer (exit
-// code 3) is already at its default.
 func (n *NVIDIA) Apply(ctx context.Context, uuid string, s store.DeviceSettings) error {
 	n.mu.Lock()
 	caps, known := n.caps[uuid]
@@ -132,8 +119,6 @@ func (n *NVIDIA) Apply(ctx context.Context, uuid string, s store.DeviceSettings)
 			if !s.IsDefault() {
 				return err
 			}
-			// A reset needs no capabilities but the default power limit:
-			// the clocks are reset all the same.
 			errs = append(errs, fmt.Errorf("power limit not reset: %w", err))
 		}
 	}
@@ -144,7 +129,6 @@ func (n *NVIDIA) Apply(ctx context.Context, uuid string, s store.DeviceSettings)
 		}
 	}
 	if v := s.GraphicsClockMaxMHz; v != nil {
-		// the range runs from the lowest supported graphics clock to the maximum
 		low := *v
 		if len(caps.GraphicsClocksMHz) != 0 {
 			low = min(caps.GraphicsClocksMHz[0], *v)
@@ -164,12 +148,9 @@ func (n *NVIDIA) Apply(ctx context.Context, uuid string, s store.DeviceSettings)
 	case caps.PowerLimitDefaultW != nil:
 		step(true, "-pl", strconv.FormatFloat(*caps.PowerLimitDefaultW, 'f', -1, 64))
 	}
-	// (a default limit nvidia-smi reports as [N/A]: the card has no power
-	// limit to change, so it cannot have been changed)
 	return errors.Join(errs...)
 }
 
-// exitCode is the exit code of a command that ran and failed, else -1.
 func exitCode(err error) int {
 	var exit interface{ ExitCode() int }
 	if errors.As(err, &exit) {

@@ -1,5 +1,3 @@
-//go:build linux
-
 package executor
 
 import (
@@ -13,9 +11,6 @@ import (
 	"time"
 )
 
-// An Incus instance is made with a gang member's NIC on its segment's
-// bridge and, when the daemon's API is on the fabric, a proxy device that
-// listens in the container and connects from the host.
 func TestAnIncusInstanceHasTheGangNICAndTheAPIProxy(t *testing.T) {
 	previous := incusCommand
 	t.Cleanup(func() { incusCommand = previous })
@@ -54,8 +49,6 @@ func TestAnIncusInstanceHasTheGangNICAndTheAPIProxy(t *testing.T) {
 	}
 }
 
-// The API proxy is added once the init has put the daemon's address on lo,
-// listening at that address only.
 func TestTheAPIProxyListensAtTheDaemonsAddressOnly(t *testing.T) {
 	previous := incusCommand
 	t.Cleanup(func() { incusCommand = previous })

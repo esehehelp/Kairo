@@ -12,8 +12,6 @@ import (
 	"kairo/internal/store"
 )
 
-// A read token reads the hardware history: its series with the step and
-// window used, and the lease intervals; a bad window or step is refused.
 func TestHardwareHistoryRoutes(t *testing.T) {
 	d := newTestDaemon(t, false)
 	ctx := context.Background()

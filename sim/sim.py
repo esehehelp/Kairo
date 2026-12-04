@@ -1,33 +1,3 @@
-"""Discrete-event replay of a Kairo trace under different admission policies.
-
-Every job of the trace (see extract.py) arrives when it was declared, becomes
-ready once its dependencies have finished, and runs for the wall time it
-really ran. Nodes, GPUs (one device shared by the nodes that list it), CPU and
-RAM are reserved as Kairo reserves them. After every batch of events one
-planning pass runs, as Kairo's planner does:
-
-    order the ready jobs -> place each on its best node -> a job that fits
-    nowhere either preempts (if the policy allows) or holds, on the node it
-    would run on, what it can already use there.
-
-Policies:
-    current  Kairo today: priority, then project dominant share, then
-             submission; preempts lower-priority checkpointable work whenever
-             a job fits nowhere.
-    deps     priority replaced by the dependency structure: negative-priority
-             work is background (runs last, yields at once, never preempts);
-             the rest is ordered by critical path (own work + longest chain of
-             dependants) and preempts another batch job only when the two
-             chains finish earlier by more than margin x (stop + restart).
-    fifo     submission order, no preemption.
-
-Durations are taken from the trace (the policy knows them exactly unless
---noise is given). Pauses, outages and failures of the real run are not
-replayed: compare policies with each other, not with the real timeline.
-
-    python sim/sim.py local/sim/trace.json --policy current deps fifo
-"""
-
 import argparse
 import heapq
 import json
@@ -36,7 +6,7 @@ import random
 import statistics
 from collections import defaultdict
 
-STOP_COST = 10.0  # s, suspend request -> lease released (measured median ~3-33 s)
+STOP_COST = 10.0
 
 
 class Part:
@@ -68,11 +38,11 @@ class Job:
         self.reset()
 
     def reset(self):
-        self.state = "future"  # future -> waiting -> ready -> running -> done
+        self.state = "future"
         self.remaining = self.work
         self.ready_at = self.start = self.end = None
         self.run_token = 0
-        self.alloc = None  # [(node, devices, cpu, ram)]
+        self.alloc = None
         self.segment_start = None
         self.suspending = False
         self.preemptions = 0
@@ -86,7 +56,6 @@ class Sim:
         self.hold_mode = hold
         self.node_names = list(trace["nodes"])
         self.cap = {n: {"cpu": v["cpu"], "ram": v["ram"], "gpus": v["gpus"]} for n, v in trace["nodes"].items()}
-        # Which GPU sat in which node when (they moved during the trace).
         self.membership = trace.get("gpu_membership") or []
         t0 = min(j["arrival"] for j in trace["jobs"])
         self.set_inventory(t0)
@@ -101,7 +70,6 @@ class Sim:
             self.estimate = {j.id: estimates["estimates"].get(j.id, default) for j in self.jobs.values()}
         else:
             self.estimate = {j.id: (j.work * math.exp(rng.gauss(0, noise)) if noise else j.work) for j in self.jobs.values()}
-        # DAG (weakly connected component) of each job and the estimated work it has left.
         self.comp = {}
         for g in components(self.jobs, keep_empty=True):
             root = g[0].id
@@ -110,10 +78,10 @@ class Sim:
         self.comp_left = defaultdict(float)
         for x in self.jobs.values():
             self.comp_left[self.comp[x.id]] += self.estimate[x.id]
-        self.chain = {}  # critical path from a job's start: own estimate + longest dependant chain
+        self.chain = {}
         for j in sorted(self.jobs.values(), key=lambda x: -x.arrival):
             self._chain(j)
-        self.holder = {}  # device -> job id
+        self.holder = {}
         self.cpu_used = defaultdict(int)
         self.ram_used = defaultdict(int)
         self.events, self.seq = [], 0
@@ -139,7 +107,6 @@ class Sim:
             stack.extend((d, False) for d in x.dependants if d.id not in self.chain)
         return self.chain[j.id]
 
-    # ---- events -------------------------------------------------------
     def push(self, t, kind, job, token=0):
         self.seq += 1
         heapq.heappush(self.events, (t, self.seq, kind, job.id if job else None, token))
@@ -184,13 +151,13 @@ class Sim:
         elif kind == "stopped" and token == j.run_token:
             self.release(j)
             j.suspending = False
-            j.state, j.ready_at = "ready", now  # its continuation is submitted now
+            j.state, j.ready_at = "ready", now
             self.ready.add(j.id)
 
     def maybe_ready(self, now, j):
         if j.state != "waiting" or j.pending_deps > 0:
             return
-        if j.work <= 0:  # never ran for real: passes through
+        if j.work <= 0:
             j.state, j.start, j.end = "done", now, now
             for d in j.dependants:
                 d.pending_deps -= 1
@@ -208,10 +175,6 @@ class Sim:
             self.ram_used[node] -= ram
         j.alloc = None
 
-    # ---- capacity -------------------------------------------------------
-    # A pass's view holds only the holds it has handed out: placements go
-    # straight into the real state. A hold reserves resources from `until` on
-    # (the blocked job's estimated start); a job that ends by then may use them.
     def free(self, node, view, freed=frozenset(), end=None):
         held_devices, held_cpu, held_ram = set(), 0, 0
         for h in view["holds"]:
@@ -239,7 +202,6 @@ class Sim:
         return len(c["gpus"]) >= part.gpu and c["cpu"] >= part.cpu and c["ram"] >= part.ram
 
     def assign(self, j, view, test):
-        """Distinct nodes for every part, all or nothing; best node first."""
         order = sorted(range(len(j.parts)), key=lambda i: len(j.parts[i].nodes))
         chosen = {}
 
@@ -274,14 +236,12 @@ class Sim:
         elapsed = now - x.segment_start
         left = self.left(x) - elapsed
         if left <= 0:
-            # Past its estimate: expect it to run about as long again as it has.
             left = max(60.0, elapsed)
         return now + left
 
     def shadow(self, j, nodes, view, now):
-        """When j could start on nodes if running work ends as estimated."""
         if self.hold_mode == "all":
-            return now  # Kairo today: held from now on
+            return now
         when = now
         for part, node in zip(j.parts, nodes):
             devices, cpu, ram = self.free(node, view)
@@ -304,7 +264,7 @@ class Sim:
                 if len(devices) >= part.gpu and cpu >= part.cpu and ram >= part.ram:
                     t = e
             when = max(when, t)
-        return now if when == math.inf else when  # no estimate frees it: held from now on
+        return now if when == math.inf else when
 
     def hold(self, j, nodes, view, until):
         for part, node in zip(j.parts, nodes):
@@ -313,7 +273,6 @@ class Sim:
                                   "cpu": max(0, min(part.cpu, cpu)), "ram": max(0, min(part.ram, ram)),
                                   "until": until})
 
-    # ---- policy -----------------------------------------------------------
     def order(self, now):
         ready = [self.jobs[i] for i in self.ready]
         if self.policy == "fifo":
@@ -321,10 +280,7 @@ class Sim:
         if self.policy == "deps":
             return sorted(ready, key=lambda j: (j.background, -self.chain[j.id], j.ready_at, j.id))
         if self.policy == "dag":
-            # Across DAGs the one with the least work left first; inside one,
-            # the longest chain of dependants first.
             return sorted(ready, key=lambda j: (j.background, self.comp_left[self.comp[j.id]], -self.chain[j.id], j.ready_at, j.id))
-        # current: priority, then dominant share of the project, recomputed as the pass places work
         return ready
 
     def share(self, held, project):
@@ -343,11 +299,8 @@ class Sim:
                 return False
             if victim.background:
                 return True
-            # Both batch. A job that has just (re)started first earns back
-            # what starting cost it.
             if now - victim.segment_start < self.min_run:
                 return False
-            # Preempt only if the later of the two chains ends sooner.
             cost = STOP_COST + self.restart
             rem_v = max(0.0, self.left(victim) - (now - victim.segment_start))
             down_v = self.chain[victim.id] - self.estimate[victim.id]
@@ -358,7 +311,6 @@ class Sim:
         return False
 
     def left(self, j):
-        """Estimated work left at the start of j's current (or next) segment."""
         return self.estimate[j.id] * j.remaining / max(j.work, 1e-9)
 
     def plan(self, now):
@@ -375,7 +327,7 @@ class Sim:
                     held[x.project]["ram"] += ram
         key = lambda x: (-x.priority, self.share(held, x.project), x.ready_at, x.id)
         remaining = sorted(self.order(now), key=key) if current else self.order(now)
-        failed = {}  # demand signature -> target, reused while no hold changed the view
+        failed = {}
         i = 0
         while i < len(remaining):
             j = remaining[i]
@@ -464,7 +416,6 @@ class Sim:
         self.push(now + STOP_COST, "stopped", v, v.run_token)
 
 
-# ---- metrics ---------------------------------------------------------------
 def components(jobs, keep_empty=False):
     parent = {j: j for j in jobs}
 

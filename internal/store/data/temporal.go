@@ -13,24 +13,6 @@ import (
 	"kairo/internal/store/dbtx"
 )
 
-// Temporal data is data that can be made again: an orchestrated task
-// declares its output regenerable ([tasks.execution] regenerable), and a
-// directory can be imported as made by such a task (ImportRequest
-// RegenerableBy). Its data object has lifecycle temporal: it is not packed
-// and not copied to a durable store (the durable store keeps what cannot be
-// made again); only its identity is made, the file list a pack would have
-// (path, bytes, sha256, mtime of each file), written beside where its pack
-// would be and kept here (manifest). The directory stays on its volatile
-// store, read in place by every execution that names it as an input (and
-// pinned while one waits to), until room runs short there and it is evicted
-// (least recently used first, evictions.go), and it is made again by
-// rerunning the task when an execution needs it, the new identity compared
-// with the old (regenerate.go).
-
-// recordIdentityTx records the identity an executor made for a temporal
-// object (made.Identity): the file list at <root>/packs/<object id>.tar.zst
-// .files.tsv (no pack beside it) and the list itself, whose sha256 it must
-// have. Recording the same identity again is no error.
 func recordIdentityTx(ctx context.Context, tx *sql.Tx, made PackMade, root, state, kind, sourceID string, projectID, listSHA sql.NullString) error {
 	if state == "packed" {
 		if listSHA.String == made.ManifestSHA256 {
@@ -75,8 +57,6 @@ func recordIdentityTx(ctx context.Context, tx *sql.Tx, made PackMade, root, stat
 	return tx.Commit()
 }
 
-// regenerableTaskTx is the task scope of a task of a project declared
-// regenerable (what an import made by it names); ErrImportRefused otherwise.
 func regenerableTaskTx(ctx context.Context, q dbtx.Queryer, projectScopeID, task string) (string, error) {
 	var scope, template string
 	err := q.QueryRowContext(ctx, `SELECT task_scope_id,execution_template_json FROM orchestration_tasks WHERE project_scope_id=$1 AND name=$2`, projectScopeID, task).Scan(&scope, &template)

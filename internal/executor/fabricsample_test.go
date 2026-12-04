@@ -9,7 +9,6 @@ import (
 	"testing"
 )
 
-// A sample is served to a peer on the fabric only.
 func TestAFabricSampleIsServedToAPeerOnTheFabricOnly(t *testing.T) {
 	p := &PackServer{Logger: slog.Default(), FabricPeer: func(host string) bool { return host == "10.66.0.2" }}
 	for _, x := range []struct {
@@ -25,7 +24,6 @@ func TestAFabricSampleIsServedToAPeerOnTheFabricOnly(t *testing.T) {
 			t.Fatalf("%s: %d, %d bytes", x.remote, w.Code, len(body))
 		}
 	}
-	// a peer whose endpoint is off the fabric sends one
 	r := httptest.NewRequest(http.MethodPost, FabricSamplePath, strings.NewReader(strings.Repeat("x", 5<<20)))
 	r.RemoteAddr = "10.66.0.2:40000"
 	w := httptest.NewRecorder()

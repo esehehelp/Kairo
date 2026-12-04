@@ -7,9 +7,6 @@ import (
 	"time"
 )
 
-// A process that exited is absent although it is not reaped yet (a Linux
-// zombie) or its object is still open (Windows: this test holds its handle
-// until Wait), which keeps its pid and creation identity readable.
 func TestExitedProcessIsAbsentWhileItsObjectIsKept(t *testing.T) {
 	cmd := exec.Command("sleep", "1")
 	if runtime.GOOS == "windows" {

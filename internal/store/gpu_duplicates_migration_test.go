@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// Migrating to the device-wide lease guard stops, naming the device, when one
-// physical GPU is already held by two live leases through two nodes' rows.
 func TestMigrationRefusesAGPUAlreadyHeldByTwoLiveLeases(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSharedGPU(t, store)

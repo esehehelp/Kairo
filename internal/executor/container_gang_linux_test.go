@@ -1,5 +1,3 @@
-//go:build linux
-
 package executor
 
 import (
@@ -16,8 +14,6 @@ import (
 	"net/netip"
 )
 
-// gangMembers are n members on loopback addresses (127.0.0.11, .12, ...),
-// as on a segment.
 func gangMembers(n int) []string {
 	out := make([]string, n)
 	for i := range out {
@@ -26,8 +22,6 @@ func gangMembers(n int) []string {
 	return out
 }
 
-// Every member returns from the barrier once each has reached every other
-// and been reached by it, whatever order they come in.
 func TestGangBarrierPassesOnceEveryMemberReachedEveryOther(t *testing.T) {
 	members := gangMembers(3)
 	errs := make([]error, len(members))
@@ -36,7 +30,6 @@ func TestGangBarrierPassesOnceEveryMemberReachedEveryOther(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			// the last one comes a second late
 			if r == len(members)-1 {
 				time.Sleep(time.Second)
 			}
@@ -52,12 +45,8 @@ func TestGangBarrierPassesOnceEveryMemberReachedEveryOther(t *testing.T) {
 	}
 }
 
-// A member that never comes holds the others at the barrier until it gives
-// up, saying who was not reached; a hello of another placement is not one
-// of this gang's.
 func TestGangBarrierGivesUpOnAMissingMember(t *testing.T) {
 	members := gangMembers(2)
-	// member 1's address answers with another placement's hello only
 	stranger, err := net.Listen("tcp", net.JoinHostPort("127.0.0.12", strconv.Itoa(gangBarrierPort)))
 	if err != nil {
 		t.Fatal(err)
@@ -97,7 +86,6 @@ func TestGangBarrierGivesUpOnAMissingMember(t *testing.T) {
 	}
 }
 
-// A stop at the barrier ends it.
 func TestGangBarrierEndsOnAStop(t *testing.T) {
 	members := gangMembers(2)
 	stop := make(chan os.Signal, 1)
@@ -108,8 +96,6 @@ func TestGangBarrierEndsOnAStop(t *testing.T) {
 	}
 }
 
-// The init gives an interface an address and brings it up over rtnetlink
-// (no ip(8) in the image): here loopback, in the test's own namespace.
 func TestAnInterfaceIsGivenItsAddressOverNetlink(t *testing.T) {
 	lo, err := net.InterfaceByName("lo")
 	if err != nil {
@@ -133,8 +119,6 @@ func TestAnInterfaceIsGivenItsAddressOverNetlink(t *testing.T) {
 	}
 }
 
-// A hello is a member's only from that member's address: one saying it is
-// member 1 from another address is not member 1's.
 func TestGangBarrierTakesAHelloOnlyFromItsMember(t *testing.T) {
 	members := gangMembers(2)
 	self := netip.MustParsePrefix(members[0]).Addr()

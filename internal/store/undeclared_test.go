@@ -10,9 +10,6 @@ import (
 	"kairo/internal/store/data"
 )
 
-// An executor its node's agent no longer declares is disabled when the agent
-// registers: its live lease goes stale, it serves no store, an event says so,
-// and declaring it again enables it.
 func TestAnExecutorNoLongerDeclaredIsDisabled(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -24,7 +21,7 @@ func TestAnExecutorNoLongerDeclaredIsDisabled(t *testing.T) {
 	if err := store.UpsertExecutor(ctx, other); err != nil {
 		t.Fatal(err)
 	}
-	launch := authorizeScratchTest(t, store, "undeclared") // on "executor"
+	launch := authorizeScratchTest(t, store, "undeclared")
 
 	gone, err := store.UndeclareExecutors(ctx, "node", []string{"other"})
 	if err != nil || !slices.Equal(gone, []string{"executor"}) {
@@ -49,7 +46,6 @@ func TestAnExecutorNoLongerDeclaredIsDisabled(t *testing.T) {
 		t.Fatalf("events %d %v", events, err)
 	}
 
-	// declared again
 	if err := store.UpsertExecutor(ctx, Executor{ID: "executor", NodeID: "node", Kind: "local", Attributes: json.RawMessage(`{}`), Enabled: true}); err != nil {
 		t.Fatal(err)
 	}

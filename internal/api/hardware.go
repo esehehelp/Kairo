@@ -9,10 +9,6 @@ import (
 	"kairo/internal/store"
 )
 
-// Device settings: operators (kairo hardware) and bench runs set the desired
-// settings of a host's devices; the host's controller polls them through the
-// agent API with its node token and reports what is in place.
-
 func (s *Server) listHardware(w http.ResponseWriter, r *http.Request) {
 	hosts, err := s.Store.ListHardware(r.Context(), r.URL.Query().Get("host"))
 	if err != nil {
@@ -22,8 +18,6 @@ func (s *Server) listHardware(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"hosts": hosts})
 }
 
-// deviceSettingBody sets or clears a setting. Owner defaults to manual; a
-// bench or policy owner names its lease in owner.ref.
 type deviceSettingBody struct {
 	Actor    string               `json:"actor"`
 	Owner    *store.DeviceOwner   `json:"owner"`
@@ -65,9 +59,6 @@ func (s *Server) clearDeviceSetting(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, result)
 }
 
-// Controller operations on the agent API, for the controller's own node
-// (declared in internal/agentops).
-
 func (s *Server) controllerOps() []agentOp {
 	byNode := func(_ context.Context, b agentops.NodeRequest) (string, error) { return b.NodeID, nil }
 	return []agentOp{
@@ -76,9 +67,6 @@ func (s *Server) controllerOps() []agentOp {
 			func(ctx context.Context, b agentops.ControllerRegisterRequest) (agentops.ControllerRegisterAnswer, error) {
 				return agentops.ControllerRegisterAnswer{OK: true, Version: buildinfo.Version()}, s.Store.RegisterDeviceController(ctx, b.Node, b.Version)
 			}),
-		// An observe-only daemon changes nothing: the controller is told it
-		// controls no device, so it only returns those it may have changed to
-		// their defaults.
 		handle(s, agentops.DeviceSettings, byNode,
 			func(ctx context.Context, b agentops.NodeRequest) (agentops.DevicesAnswer, error) {
 				devices, err := s.Store.PollDeviceSettings(ctx, b.NodeID)

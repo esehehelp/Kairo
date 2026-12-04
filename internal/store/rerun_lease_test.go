@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// A task whose attempt was lost (its executor restarted) keeps a stale lease
-// whose processes may still run: it is rerun only once that lease is
-// reconciled, never alongside them.
 func TestRerunWaitsUntilALostAttemptsLeaseIsReleased(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)

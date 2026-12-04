@@ -24,7 +24,7 @@ func TestADeviceLeavingControlAfterFailuresIsStillReset(t *testing.T) {
 	gpus.take()
 	gpus.fail = nil
 	daemon.devices = nil
-	c.Step(ctx) // within the retry delay of the last failure, yet tried at once
+	c.Step(ctx)
 	if got := gpus.take(); !slices.Equal(got, []string{"GPU-1 defaults"}) {
 		t.Fatalf("left control: %v", got)
 	}
@@ -80,7 +80,7 @@ func TestNVIDIAResetsClocksWithoutCapabilities(t *testing.T) {
 	var calls []string
 	n := &NVIDIA{Command: func(_ context.Context, args ...string) ([]byte, error) {
 		if slices.Contains(args, "SUPPORTED_CLOCKS") {
-			return nil, exitError(15) // fallen off the bus, say
+			return nil, exitError(15)
 		}
 		calls = append(calls, strings.Join(args, " "))
 		return nil, nil

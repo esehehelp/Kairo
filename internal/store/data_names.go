@@ -2,9 +2,6 @@ package store
 
 import "kairo/internal/store/data"
 
-// The data lifecycle's names (store/data), as callers outside the store
-// (the API, the CLI, the agent) use them.
-
 type (
 	AdoptedCopy       = data.AdoptedCopy
 	AttemptScratch    = data.AttemptScratch
@@ -89,6 +86,4 @@ var (
 	ErrStreamReportRefused = data.ErrStreamReportRefused
 )
 
-// RunOfSnapshot is the run a snapshot's source id names
-// (data.RunOfSnapshot).
 func RunOfSnapshot(sourceID string) string { return data.RunOfSnapshot(sourceID) }

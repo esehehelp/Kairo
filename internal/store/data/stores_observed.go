@@ -13,18 +13,6 @@ import (
 	"kairo/internal/store/dbtx"
 )
 
-// StoreObservation is what the executor serving a store reports of it, at
-// Root (the root as declared when the executor last read the declaration).
-// Usable is whether its root exists and is on the declared filesystem
-// (Problem says why not); TotalBytes and FreeBytes are the filesystem's.
-// Scratch is each Kairo scratch directory found under the root (one holding
-// the marker that names it), by attempt id, with its size, or -1 when it was
-// not measured this time (a running attempt's is measured at every report, a
-// kept one's once, when it is kept) or could not be read. ScratchScanned
-// says the whole of <root>/scratch was read; only then is a record at that
-// root whose directory was not found taken as missing, and not one made
-// during the scan (ScanSeconds long). Only what is under the root and Kairo
-// made is counted.
 type StoreObservation struct {
 	StoreID        string           `json:"store_id"`
 	ExecutorID     string           `json:"executor_id"`
@@ -36,33 +24,19 @@ type StoreObservation struct {
 	Scratch        map[string]int64 `json:"scratch,omitempty"`
 	ScratchScanned bool             `json:"scratch_scanned,omitempty"`
 	ScanSeconds    float64          `json:"scan_seconds,omitempty"`
-	// Outputs are the run output directories found under the root (run id ->
-	// bytes, -1 when found but not measured this time); OutputsScanned says
-	// the whole of <root>/outputs was read.
 	Outputs        map[string]int64 `json:"outputs,omitempty"`
 	OutputsScanned bool             `json:"outputs_scanned,omitempty"`
-	// MovedFrom: the store being moved from there is at Root now, moved by
-	// its executor (the move's marker found there): the move is over
-	// (completeStoreMove).
-	MovedFrom string `json:"moved_from,omitempty"`
-	// Caches are the project cache directories found under the root
-	// (project scope id -> bytes, -1 when found but not measured this time;
-	// caches.go); CachesScanned says the whole of <root>/cache was read.
-	Caches        map[string]int64 `json:"caches,omitempty"`
-	CachesScanned bool             `json:"caches_scanned,omitempty"`
+	MovedFrom      string           `json:"moved_from,omitempty"`
+	Caches         map[string]int64 `json:"caches,omitempty"`
+	CachesScanned  bool             `json:"caches_scanned,omitempty"`
 
 	RootIdentity string `json:"root_identity,omitempty"`
 }
 
-// StoreStaleAfter is how old a store's latest observation may be before its
-// status is stale (its executor reports every few minutes).
 const StoreStaleAfter = 15 * time.Minute
 
-// scratchScanMargin is added to a scan's duration before a record the scan
-// did not find is taken as missing: one made while the scan ran is not.
 const scratchScanMargin = time.Minute
 
-// StoreNode is the node of a declared store (for checking who reports it).
 func (s *Store) StoreNode(ctx context.Context, storeID string) (string, error) {
 	var nodeID string
 	err := s.db.QueryRowContext(ctx, `SELECT node_id FROM machine_stores WHERE id=$1`, storeID).Scan(&nodeID)
@@ -72,18 +46,6 @@ func (s *Store) StoreNode(ctx context.Context, storeID string) (string, error) {
 	return nodeID, err
 }
 
-// RecordStoreObservation keeps a store's latest observation and what it says
-// of the store's scratch records at the observed root, each in one
-// statement: a found directory's measured bytes, a missing record found
-// again (active again, or kept once settled), and, after a whole scan, a
-// record whose directory was not found marked missing (bytes 0; Kairo did not
-// delete it, so it is not deleted). Bytes found under the root without any
-// record (a scratch whose recording failed) are kept as unrecorded. An
-// observation of a root the store is no longer declared at is refused.
-// Space decisions read committed reports without locking them. Reports take
-// no decision lock: they lock the machine_stores row first to serialize
-// reports and declaration changes for one store, and change shared records
-// with single statements that recheck their conditions under row locks.
 func (s *Store) RecordStoreObservation(ctx context.Context, obs StoreObservation) error {
 	if obs.MovedFrom != "" {
 		if err := s.completeStoreMove(ctx, obs); err != nil {
@@ -145,8 +107,6 @@ func (s *Store) RecordStoreObservation(ctx context.Context, obs StoreObservation
 			return err
 		}
 	}
-	// Unrecorded: no record of any state (one deleted since this report was
-	// measured is not counted again).
 	var unrecorded, active, kept int64
 	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(r.bytes),0)::bigint FROM jsonb_to_recordset(($1)::jsonb) AS r(attempt_id text,bytes bigint)
 		WHERE r.bytes>0 AND NOT EXISTS(SELECT 1 FROM attempt_scratch k WHERE k.attempt_id=r.attempt_id AND k.store_id=$2)`,
@@ -164,7 +124,6 @@ func (s *Store) RecordStoreObservation(ctx context.Context, obs StoreObservation
 	if err = recordCachesObservedTx(ctx, tx, obs, t); err != nil {
 		return err
 	}
-	// cache: the objects brought here for executions to read (placements.go)
 	var cache int64
 	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(bytes),0)::bigint FROM object_placements WHERE store_id=$1 AND state='ready'`, obs.StoreID).Scan(&cache); err != nil {
 		return err
@@ -189,12 +148,6 @@ func (s *Store) RecordStoreObservation(ctx context.Context, obs StoreObservation
 	return tx.Commit()
 }
 
-// recordOutputsObservedTx applies what a report found of the store's run
-// output directories at the observed root, as RecordStoreObservation does
-// for scratch: a found directory's measured bytes, a missing one found again
-// active again, and, after a whole scan, one not found missing (bytes 0).
-// It returns the bytes of the store's output directories: the recorded
-// ones' and those found without a record.
 func recordOutputsObservedTx(ctx context.Context, tx *sql.Tx, obs StoreObservation, t string) (int64, error) {
 	type found struct {
 		RunID string `json:"run_id"`
@@ -239,13 +192,10 @@ func recordOutputsObservedTx(ctx context.Context, tx *sql.Tx, obs StoreObservati
 	return recorded + unrecorded, nil
 }
 
-// KeptScratch is an attempt's scratch kept on a store (its attempt failed or
-// was lost), or missing from it (MissingAt: its directory was no longer
-// found, without Kairo deleting it).
 type KeptScratch struct {
 	AttemptID   string  `json:"attempt_id"`
 	ExecutionID string  `json:"execution_id"`
-	Task        string  `json:"task,omitempty"` // project/queue/task
+	Task        string  `json:"task,omitempty"`
 	Path        string  `json:"path"`
 	Bytes       *int64  `json:"bytes,omitempty"`
 	Reason      *string `json:"reason,omitempty"`
@@ -253,58 +203,34 @@ type KeptScratch struct {
 	MissingAt   *string `json:"missing_at,omitempty"`
 }
 
-// StoreStatus is a store with what its executor last reported. State is
-// "unknown" (never reported: no agent serves it yet, or one older than
-// stores), "ready", "unusable" (Problem says why), "stale" (no report for
-// StoreStaleAfter) or "undeclared" (no longer declared, but kept or missing
-// scratch is recorded there). The scratch classes are the records' bytes as
-// they are now (the kept ones with what the last report found without a
-// record); ExternalBytes is what the filesystem uses that Kairo does not
-// know: used minus Kairo's classes. Missing lists the scratch whose
-// directory was no longer found.
 type StoreStatus struct {
 	machine.Store
-	State              string  `json:"state"`
-	Problem            *string `json:"problem,omitempty"`
-	ObservedAt         *string `json:"observed_at,omitempty"`
-	ObservedBy         *string `json:"observed_by,omitempty"`
-	TotalBytes         *int64  `json:"total_bytes,omitempty"`
-	FreeBytes          *int64  `json:"free_bytes,omitempty"`
-	ScratchActiveBytes int64   `json:"scratch_active_bytes"`
-	ScratchKeptBytes   int64   `json:"scratch_kept_bytes"`
-	PinnedBytes        int64   `json:"pinned_bytes"`
-	CacheBytes         int64   `json:"cache_bytes"`
-	// OutputBytes are the store's run output directories as its last report
-	// found them; Outputs counts the recorded ones there now.
-	OutputBytes int64 `json:"output_bytes"`
-	Outputs     int   `json:"outputs"`
-	// PackBytes are the packs made on the store and still there (their
-	// source neither deleted nor kept: a kept source's pack is removed);
-	// Packs counts them.
-	PackBytes int64 `json:"pack_bytes"`
-	Packs     int   `json:"packs"`
-	// CopyBytes are the verified copies on a durable store; Copies counts
-	// them; Damaged lists those that did not read back as their pack.
-	CopyBytes int64 `json:"copy_bytes"`
-	// RawBytes are the raw files streams placed on the store (its raw
-	// cache, streams.go); Raws counts them.
-	RawBytes      int64  `json:"raw_bytes"`
-	Raws          int    `json:"raws"`
-	Copies        int    `json:"copies"`
-	ExternalBytes *int64 `json:"external_bytes,omitempty"`
-	// TemperatureC is the latest temperature of the disk the store's
-	// filesystem is on (its node's disk resource), HotSince since when it
-	// has been hot (store/thermal.go).
-	TemperatureC *float64      `json:"temperature_c,omitempty"`
-	HotSince     *string       `json:"hot_since,omitempty"`
-	Kept         []KeptScratch `json:"kept"`
-	Missing      []KeptScratch `json:"missing"`
-	Damaged      []DamagedCopy `json:"damaged"`
+	State              string        `json:"state"`
+	Problem            *string       `json:"problem,omitempty"`
+	ObservedAt         *string       `json:"observed_at,omitempty"`
+	ObservedBy         *string       `json:"observed_by,omitempty"`
+	TotalBytes         *int64        `json:"total_bytes,omitempty"`
+	FreeBytes          *int64        `json:"free_bytes,omitempty"`
+	ScratchActiveBytes int64         `json:"scratch_active_bytes"`
+	ScratchKeptBytes   int64         `json:"scratch_kept_bytes"`
+	PinnedBytes        int64         `json:"pinned_bytes"`
+	CacheBytes         int64         `json:"cache_bytes"`
+	OutputBytes        int64         `json:"output_bytes"`
+	Outputs            int           `json:"outputs"`
+	PackBytes          int64         `json:"pack_bytes"`
+	Packs              int           `json:"packs"`
+	CopyBytes          int64         `json:"copy_bytes"`
+	RawBytes           int64         `json:"raw_bytes"`
+	Raws               int           `json:"raws"`
+	Copies             int           `json:"copies"`
+	ExternalBytes      *int64        `json:"external_bytes,omitempty"`
+	TemperatureC       *float64      `json:"temperature_c,omitempty"`
+	HotSince           *string       `json:"hot_since,omitempty"`
+	Kept               []KeptScratch `json:"kept"`
+	Missing            []KeptScratch `json:"missing"`
+	Damaged            []DamagedCopy `json:"damaged"`
 }
 
-// ListStoreStatus is every declared store with its latest observation and
-// kept and missing scratch, then the stores no longer declared that still
-// have some.
 func (s *Store) ListStoreStatus(ctx context.Context) ([]StoreStatus, error) {
 	tx, err := s.beginRead(ctx)
 	if err != nil {
@@ -507,7 +433,6 @@ func (s *Store) ListStoreStatus(ctx context.Context) ([]StoreStatus, error) {
 	if err != nil {
 		return nil, err
 	}
-	// the temperature of each store's disk
 	type diskKey struct{ node, filesystem string }
 	type diskTemp struct {
 		c        *float64
@@ -533,8 +458,6 @@ func (s *Store) ListStoreStatus(ctx context.Context) ([]StoreStatus, error) {
 			out[i].TemperatureC, out[i].HotSince = d.c, d.hotSince
 		}
 	}
-	// a drained store, usable: draining while it holds copies, then drained
-	// (it can be undeclared)
 	for i := range out {
 		if out[i].Drain && out[i].State == "ready" {
 			out[i].State = "draining"

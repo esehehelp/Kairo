@@ -19,19 +19,14 @@ import (
 	"kairo/internal/thinpool"
 )
 
-// markerOpenFlags: a marker is opened without waiting, so a FIFO put in its
-// place does not block the open.
 const markerOpenFlags = syscall.O_NONBLOCK
 
-// isLink reports whether fi (from Lstat) is a symbolic link.
 func isLink(fi os.FileInfo) bool { return fi.Mode()&os.ModeSymlink != 0 }
 
 func openTreeEntry(r *os.Root, name string, flags int) (*os.File, error) {
 	return r.OpenFile(name, flags, 0)
 }
 
-// deviceOf is the device of the filesystem fi is on (a mount point has
-// another than its parent).
 func deviceOf(fi os.FileInfo) uint64 {
 	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
 		return uint64(st.Dev)
@@ -39,10 +34,6 @@ func deviceOf(fi os.FileInfo) uint64 {
 	return 0
 }
 
-// onFilesystem reports whether root is on the filesystem mounted at
-// filesystem (/, /srv): filesystem is a mount point (where /proc tells: a
-// disk not mounted leaves a plain directory there, on its parent's device)
-// and root is on the same device.
 func onFilesystem(root, filesystem string) (bool, error) {
 	a, err := os.Stat(root)
 	if err != nil {
@@ -60,8 +51,6 @@ func onFilesystem(root, filesystem string) (bool, error) {
 	return deviceOf(a) == deviceOf(b), nil
 }
 
-// isMountPoint reports whether p is a mount point, from
-// /proc/self/mountinfo; known is false where there is none.
 func isMountPoint(p string) (mounted, known bool, err error) {
 	if _, err := os.Stat("/proc/self/mountinfo"); errors.Is(err, fs.ErrNotExist) {
 		return false, false, nil
@@ -79,8 +68,6 @@ func isMountPoint(p string) (mounted, known bool, err error) {
 	return false, true, nil
 }
 
-// checkResolvesTo checks that root resolves to itself (no link anywhere on
-// its path).
 func checkResolvesTo(root string) error {
 	resolved, err := filepath.EvalSymlinks(root)
 	if err != nil {
@@ -92,16 +79,10 @@ func checkResolvesTo(root string) error {
 	return nil
 }
 
-// checkFilesystemType: a file's mode does not matter to its deletion here, so
-// any filesystem will do.
 func checkFilesystemType(string) error { return nil }
 
-// stableFileIDs: a file's device and inode are its id wherever it is listed
-// or opened.
 func stableFileIDs(string) bool { return true }
 
-// diskUsage is the total and the free bytes (available to an unprivileged
-// writer) of the filesystem holding dir.
 func diskUsage(dir string) (int64, int64, error) {
 	var st unix.Statfs_t
 	if err := unix.Statfs(dir, &st); err != nil {
@@ -110,8 +91,6 @@ func diskUsage(dir string) (int64, int64, error) {
 	return int64(uint64(st.Blocks) * uint64(st.Bsize)), thinpool.Cap(dir, int64(uint64(st.Bavail)*uint64(st.Bsize))), nil
 }
 
-// mountsUnder is the mount points (bind mounts included) at or under dir,
-// from /proc/self/mountinfo; none where there is no /proc (not Linux).
 func mountsUnder(dir string) ([]string, error) {
 	f, err := os.Open("/proc/self/mountinfo")
 	if errors.Is(err, fs.ErrNotExist) {
@@ -124,9 +103,6 @@ func mountsUnder(dir string) ([]string, error) {
 	return parseMountsUnder(bufio.NewScanner(f), filepath.Clean(dir))
 }
 
-// parseMountsUnder reads mountinfo lines (the mount point is the fifth
-// field, with spaces and the like escaped as \ooo) and keeps the mount points
-// at or under dir.
 func parseMountsUnder(lines *bufio.Scanner, dir string) ([]string, error) {
 	lines.Buffer(make([]byte, 64*1024), 1024*1024)
 	var out []string
@@ -143,10 +119,6 @@ func parseMountsUnder(lines *bufio.Scanner, dir string) ([]string, error) {
 	return out, lines.Err()
 }
 
-// placeOf is where p (absolute, cleaned, without links) really is: the
-// device of the filesystem mounted over it and its path within that
-// filesystem, bind mounts undone ("8:1:/data/d" for /data/v bound from
-// /data/d), from /proc/self/mountinfo; "" where there is no /proc.
 func placeOf(p string) (string, error) {
 	f, err := os.Open("/proc/self/mountinfo")
 	if errors.Is(err, fs.ErrNotExist) {
@@ -159,10 +131,6 @@ func placeOf(p string) (string, error) {
 	return parsePlace(bufio.NewScanner(f), p)
 }
 
-// parsePlace reads mountinfo lines (the device is the third field, the
-// mounted directory of its filesystem the fourth, the mount point the fifth)
-// and places p under the mount that covers it: the longest mount point
-// holding it, the last of those (one mounted over another hides it).
 func parsePlace(lines *bufio.Scanner, p string) (string, error) {
 	lines.Buffer(make([]byte, 64*1024), 1024*1024)
 	best, place := -1, ""
@@ -191,7 +159,6 @@ func parsePlace(lines *bufio.Scanner, p string) (string, error) {
 	return place, lines.Err()
 }
 
-// unescapeMountField undoes mountinfo's octal escapes (\040 for a space).
 func unescapeMountField(s string) string {
 	if !strings.Contains(s, `\`) {
 		return s
@@ -210,8 +177,6 @@ func unescapeMountField(s string) string {
 	return b.String()
 }
 
-// syncRenamed makes the renames of names in dir durable: the directory
-// synced.
 func syncRenamed(dir *os.Root, _ ...string) error {
 	f, err := dir.Open(".")
 	if err != nil {

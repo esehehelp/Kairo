@@ -1,5 +1,3 @@
-//go:build windows
-
 package executor
 
 import (
@@ -14,9 +12,6 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// isLink reports whether fi (from Lstat) is a link of any kind: a symlink, a
-// junction, or any other reparse point (Go reports junctions as irregular
-// rather than as symlinks; the attribute says it either way).
 func isLink(fi os.FileInfo) bool {
 	if fi.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 		return true
@@ -27,9 +22,6 @@ func isLink(fi os.FileInfo) bool {
 	return false
 }
 
-// openTreeEntry reads through os.Root unless it refuses a reserved name.
-// Native handle-relative opens bypass DOS device names without reopening
-// an absolute path whose ancestors could have been replaced by links.
 func openTreeEntry(r *os.Root, name string, flags int) (*os.File, error) {
 	rel := filepath.ToSlash(name)
 	if !reservedWindowsPath(rel) {
@@ -50,8 +42,6 @@ func openTreeEntry(r *os.Root, name string, flags int) (*os.File, error) {
 	return f, nil
 }
 
-// openLiteralChild opens one validated component, refusing every reparse
-// point on the handle itself, before it can be read or used as a parent.
 func openLiteralChild(parent *os.File, name string) (*os.File, error) {
 	ntName, err := windows.NewNTUnicodeString(name)
 	if err != nil {
@@ -84,21 +74,13 @@ func openLiteralChild(parent *os.File, name string) (*os.File, error) {
 	return os.NewFile(uintptr(h), filepath.Join(parent.Name(), name)), nil
 }
 
-// deviceOf: a volume mounted inside another is a reparse point (isLink), so
-// every plain directory is on its parent's volume.
 func deviceOf(os.FileInfo) uint64 { return 0 }
 
-// onFilesystem reports whether root is on filesystem, a drive (E:). With
-// checkResolvesTo the drive in root's path is the volume it is on.
 func onFilesystem(root, filesystem string) (bool, error) {
 	volume := strings.TrimRight(filepath.VolumeName(root), `\/`)
 	return volume != "" && strings.EqualFold(volume, strings.TrimRight(filesystem, `\/`)), nil
 }
 
-// checkResolvesTo checks that the directory opened at root is root itself:
-// the final path of its handle (normalized, with a drive letter) is root, so
-// no junction, mount point, substituted drive or short (8.3) name stands in
-// its path and the drive in it is the volume it is on.
 func checkResolvesTo(root string) error {
 	path, err := windows.UTF16PtrFromString(root)
 	if err != nil {
@@ -111,7 +93,6 @@ func checkResolvesTo(root string) error {
 	}
 	defer windows.CloseHandle(h)
 	buf := make([]uint16, windows.MAX_LONG_PATH)
-	// 0: FILE_NAME_NORMALIZED | VOLUME_NAME_DOS
 	n, err := windows.GetFinalPathNameByHandle(h, &buf[0], uint32(len(buf)), 0)
 	if err != nil {
 		return err
@@ -127,8 +108,6 @@ func checkResolvesTo(root string) error {
 	return nil
 }
 
-// diskUsage is the total and the free bytes (available to this user) of the
-// volume holding dir.
 func diskUsage(dir string) (int64, int64, error) {
 	path, err := windows.UTF16PtrFromString(dir)
 	if err != nil {
@@ -141,15 +120,8 @@ func diskUsage(dir string) (int64, int64, error) {
 	return int64(total), int64(available), nil
 }
 
-// markerOpenFlags: nothing a marker's open could wait on can be put in its
-// place here.
 const markerOpenFlags = 0
 
-// checkFilesystemType checks that root is on NTFS, where Go deletes a file
-// ignoring its read-only attribute (FILE_DISPOSITION_IGNORE_READONLY_ATTRIBUTE),
-// or on exFAT, which has no hard links (nor reparse points): elsewhere Go
-// clears the attribute first, which a hard link shares with the file
-// outside it points at, and on exFAT that file can only be the one deleted.
 func checkFilesystemType(root string) error {
 	fsName, err := filesystemName(root)
 	if err != nil {
@@ -161,7 +133,6 @@ func checkFilesystemType(root string) error {
 	return nil
 }
 
-// filesystemName is the name of the filesystem p is on (NTFS, exFAT, ...).
 func filesystemName(p string) (string, error) {
 	path, err := windows.UTF16PtrFromString(p)
 	if err != nil {
@@ -178,26 +149,15 @@ func filesystemName(p string) (string, error) {
 	return windows.UTF16ToString(name), nil
 }
 
-// stableFileIDs reports whether the files under p keep one id that a
-// directory listing and an opened handle agree on: not on exFAT or FAT,
-// where an id is where a file's directory entry is and a listing need not
-// carry it. Unknown: taken as stable (the stricter check).
 func stableFileIDs(p string) bool {
 	name, err := filesystemName(p)
 	return err != nil || name != "exFAT" && name != "FAT32" && name != "FAT"
 }
 
-// placeOf: with checkResolvesTo a root's path is where it is, and roots are
-// compared by path when they are declared; there is no other place to tell.
 func placeOf(string) (string, error) { return "", nil }
 
-// mountsUnder: a volume mounted in a folder is a reparse point there, which
-// nothing enters or deletes through; there is no mount to look for.
 func mountsUnder(string) ([]string, error) { return nil, nil }
 
-// syncRenamed makes the renames of names in dir durable as far as Windows
-// lets it: a directory cannot be flushed, so each file renamed is (with its
-// directory entry on exFAT, its metadata and the journal on NTFS).
 func syncRenamed(dir *os.Root, names ...string) error {
 	for _, name := range names {
 		f, err := dir.OpenFile(name, os.O_WRONLY, 0)

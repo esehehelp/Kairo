@@ -1,6 +1,3 @@
--- The database's dump in each hourly control snapshot (README: Kairo keeps itself): whole, a base (its chunk table
--- kept for the deltas after it: dumpdelta), or the difference from a base, which a snapshot holds as a recipe and
--- the chunks its base does not have.
 CREATE TABLE control_dumps(
  execution_id TEXT PRIMARY KEY REFERENCES execution_requests(id),
  kind TEXT NOT NULL CHECK(kind IN('base','delta')),

@@ -4,8 +4,6 @@ package main
 
 import "errors"
 
-// inputReport is Windows's (input_report_windows.go): elsewhere no owner sits
-// at a node's keyboard. Its flags are read all the same (its help).
 func inputReport(args []string) error {
 	fs := newFlags("input-report")
 	fs.String("out", "", "the file to write (the agent's [owner_use] input_file)")

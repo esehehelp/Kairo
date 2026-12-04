@@ -6,10 +6,6 @@ import (
 	"testing"
 )
 
-// A task may depend on, and take as input, a task the file does not declare:
-// one of the project's tasks declared by another file, which the daemon
-// resolves when applying (issue #12). Depending on itself, or a cycle among
-// the file's tasks, is still refused.
 func TestATaskDependsOnATaskOfAnotherFile(t *testing.T) {
 	spec := func(tasks string) string {
 		return `schema_version = 1

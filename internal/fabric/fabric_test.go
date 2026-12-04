@@ -15,13 +15,12 @@ import (
 	"kairo/internal/store"
 )
 
-// fakeLink is an interface in memory.
 type fakeLink struct {
 	address    string
 	handshakes map[string]time.Time
 	endpoints  map[string]string
-	segs       map[int]string // VNI: "local:port mtu M"
-	inUse      map[int]bool   // a container is on it
+	segs       map[int]string
+	inUse      map[int]bool
 	frr        fakeRouter
 	sampleMu   sync.Mutex
 	samples    []string
@@ -42,7 +41,7 @@ func (f *fakeLink) peers(context.Context, string) (map[string]peerSeen, error) {
 
 func (f *fakeLink) setPeer(_ context.Context, _, key, _, endpoint string) error {
 	if _, on := f.endpoints[key]; !on || endpoint != "" {
-		f.endpoints[key] = endpoint // "" keeps where it is heard from, as WireGuard does
+		f.endpoints[key] = endpoint
 	}
 	return nil
 }
@@ -78,8 +77,6 @@ func (f *fakeLink) removeSegment(_ context.Context, _ string, vni int) error {
 
 func (f *fakeLink) router(string, string, string) router { return &f.frr }
 
-// sampleFrom: every sample is 32 MiB in half a second; the URLs asked are
-// kept.
 func (f *fakeLink) sampleFrom(_ context.Context, url string, send bool) (int64, time.Duration, error) {
 	f.sampleMu.Lock()
 	defer f.sampleMu.Unlock()
@@ -90,7 +87,6 @@ func (f *fakeLink) sampleFrom(_ context.Context, url string, send bool) (int64, 
 	return 32 << 20, 500 * time.Millisecond, nil
 }
 
-// fakeRouter keeps the files FRR was last given.
 type fakeRouter struct {
 	files   map[string]string
 	applied int
@@ -110,10 +106,6 @@ func (r *fakeRouter) remove(context.Context) error {
 
 func (r *fakeRouter) show(context.Context, string) ([]byte, error) { return nil, nil }
 
-// A node's key is made once and kept (its public key the same at every
-// start), its address kept beside it. A peer is put at its first endpoint;
-// one that gives no handshake within the trial is tried at its next, one
-// that does keeps its endpoint; a peer no longer named is taken off.
 func TestTheFabricKeepsPeersAtAnEndpointThatAnswers(t *testing.T) {
 	dir := t.TempDir()
 	keyFile := filepath.Join(dir, "fabric.key")
@@ -143,7 +135,6 @@ func TestTheFabricKeepsPeersAtAnEndpointThatAnswers(t *testing.T) {
 		t.Fatalf("endpoints %v", link.endpoints)
 	}
 	public := said.PublicKey
-	// c answers, b does not: after the trial b is tried at its next
 	link.handshakes["KC"] = now
 	now = now.Add(endpointTrial)
 	link.handshakes["KC"] = now
@@ -153,8 +144,6 @@ func TestTheFabricKeepsPeersAtAnEndpointThatAnswers(t *testing.T) {
 	if link.endpoints["KB"] != "203.0.113.2:51820" || link.endpoints["KC"] != "192.0.2.3:51820" {
 		t.Fatalf("after the trial: %v", link.endpoints)
 	}
-	// c is heard from elsewhere (a NAT's mapping): it is left there while
-	// it answers
 	link.endpoints["KC"] = "198.51.100.3:40000"
 	if err := m.Once(ctx); err != nil {
 		t.Fatal(err)
@@ -162,8 +151,6 @@ func TestTheFabricKeepsPeersAtAnEndpointThatAnswers(t *testing.T) {
 	if link.endpoints["KC"] != "198.51.100.3:40000" {
 		t.Fatalf("an answering peer was moved: %v", link.endpoints)
 	}
-	// d says no endpoint (it reaches out itself): still a peer, so that its
-	// handshakes are taken
 	view.Peers = append(view.Peers, store.FabricNode{NodeID: "d", Address: "10.66.0.4", PublicKey: "KD"})
 	if err := m.Once(ctx); err != nil {
 		t.Fatal(err)
@@ -172,7 +159,6 @@ func TestTheFabricKeepsPeersAtAnEndpointThatAnswers(t *testing.T) {
 		t.Fatalf("a peer with no endpoint: %q %v", e, on)
 	}
 	view.Peers = view.Peers[:2]
-	// c is no longer a peer
 	view.Peers = view.Peers[:1]
 	if err := m.Once(ctx); err != nil {
 		t.Fatal(err)
@@ -180,7 +166,6 @@ func TestTheFabricKeepsPeersAtAnEndpointThatAnswers(t *testing.T) {
 	if _, on := link.endpoints["KC"]; on {
 		t.Fatal("c still a peer")
 	}
-	// a new start: the same key
 	again := &Manager{KeyFile: keyFile, link: link, Sync: m.Sync, Interface: "kairo0", ListenPort: 51820}
 	if err := again.Once(ctx); err != nil {
 		t.Fatal(err)
@@ -190,8 +175,6 @@ func TestTheFabricKeepsPeersAtAnEndpointThatAnswers(t *testing.T) {
 	}
 }
 
-// A node that starts again is put back on the fabric as it was last (the
-// view kept beside its key), before the daemon is asked anything.
 func TestARestartedNodeIsBackOnTheFabricBeforeAskingTheDaemon(t *testing.T) {
 	keyFile := filepath.Join(t.TempDir(), "fabric.key")
 	view := store.FabricView{Address: "10.66.0.4", Prefix: "10.66.0.0/16", Peers: []store.FabricNode{
@@ -214,15 +197,11 @@ func TestARestartedNodeIsBackOnTheFabricBeforeAskingTheDaemon(t *testing.T) {
 	if link.address != "10.66.0.4" || link.endpoints["KB"] != "192.0.2.2:51820" || again.Address() != "10.66.0.4" {
 		t.Fatalf("restored %q %v", link.address, link.endpoints)
 	}
-	// nothing kept: nothing done
 	if err := (&Manager{KeyFile: filepath.Join(t.TempDir(), "none.key")}).Restore(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// A transfer received from a peer's transfer endpoint (by its fabric
-// address) is said with the next report, with each peer's endpoint and
-// latest handshake; one from elsewhere is none of the fabric's.
 func TestLinksAreSaidWithWhatWasReceived(t *testing.T) {
 	keyFile := filepath.Join(t.TempDir(), "fabric.key")
 	view := store.FabricView{Address: "10.66.0.1", Prefix: "10.66.0.0/16", Peers: []store.FabricNode{
@@ -245,17 +224,11 @@ func TestLinksAreSaidWithWhatWasReceived(t *testing.T) {
 		said[0].Peers[0].HandshakeAt == "" || len(said[0].Received) != 1 || said[0].Received[0].From != "b" || said[0].Received[0].Seconds != 2 {
 		t.Fatalf("said %+v", said)
 	}
-	// said once
 	if err := m.report(context.Background()); err != nil || len(said[1].Received) != 0 {
 		t.Fatalf("again: %+v %v", said, err)
 	}
 }
 
-// A node that routes is given its segments (each a VXLAN from its fabric
-// address on the fabric's VXLAN port) and FRR's files: iBGP in the fabric's
-// ASN to the reflectors over the fabric, EVPN for every local VNI; a
-// reflector listens to the whole fabric. A segment no longer its is taken
-// down; a node told it routes no more has FRR taken away.
 func TestARoutingNodeIsGivenItsSegmentsAndFRR(t *testing.T) {
 	keyFile := filepath.Join(t.TempDir(), "fabric.key")
 	routing := &store.FabricRouting{ASN: 4200000000, VXLANPort: 4790, Reflectors: []string{"10.66.0.1", "10.66.0.2"}}
@@ -292,7 +265,6 @@ func TestARoutingNodeIsGivenItsSegmentsAndFRR(t *testing.T) {
 	if !strings.Contains(link.frr.files["daemons"], "-l 10.66.0.4") {
 		t.Fatalf("bgpd listens beyond the fabric address:\n%s", link.frr.files["daemons"])
 	}
-	// it becomes a reflector; segment 10001 is no longer its
 	routing.Reflector, routing.Reflectors = true, []string{"10.66.0.1", "10.66.0.4"}
 	view.Segments = view.Segments[:1]
 	if err := m.Once(ctx); err != nil {
@@ -310,7 +282,6 @@ func TestARoutingNodeIsGivenItsSegmentsAndFRR(t *testing.T) {
 	if strings.Contains(conf, "neighbor 10.66.0.4 ") {
 		t.Fatalf("a reflector names itself:\n%s", conf)
 	}
-	// it routes no more
 	view.Routing = nil
 	if err := m.Once(ctx); err != nil {
 		t.Fatal(err)
@@ -320,9 +291,6 @@ func TestARoutingNodeIsGivenItsSegmentsAndFRR(t *testing.T) {
 	}
 }
 
-// A gang member's segment is put on the node at its launch, before a sync
-// would: a sync whose view does not have it yet leaves it a while, and none
-// takes it down while a container is on it.
 func TestASegmentPutUpForALaunchIsKept(t *testing.T) {
 	keyFile := filepath.Join(t.TempDir(), "fabric.key")
 	view := store.FabricView{Address: "10.66.0.4", Prefix: "10.66.0.0/16", Peers: []store.FabricNode{},
@@ -344,7 +312,6 @@ func TestASegmentPutUpForALaunchIsKept(t *testing.T) {
 	if err != nil || device != segmentDevice("tf", 100000) || link.segs[100000] != "10.66.0.4:4790 mtu 1370" {
 		t.Fatalf("ensured %q %v: %v", device, err, link.segs)
 	}
-	// a sync that does not have it yet
 	now = now.Add(time.Minute)
 	if err := m.Once(ctx); err != nil {
 		t.Fatal(err)
@@ -352,7 +319,6 @@ func TestASegmentPutUpForALaunchIsKept(t *testing.T) {
 	if _, on := link.segs[100000]; !on {
 		t.Fatal("a launch's segment taken down by a stale sync")
 	}
-	// later, with a container on it
 	now = now.Add(launchedSegmentKept)
 	link.inUse[100000] = true
 	if err := m.Once(ctx); err != nil {
@@ -361,7 +327,6 @@ func TestASegmentPutUpForALaunchIsKept(t *testing.T) {
 	if _, on := link.segs[100000]; !on {
 		t.Fatal("a segment taken down under a container")
 	}
-	// the container gone
 	delete(link.inUse, 100000)
 	if err := m.Once(ctx); err != nil {
 		t.Fatal(err)
@@ -371,9 +336,6 @@ func TestASegmentPutUpForALaunchIsKept(t *testing.T) {
 	}
 }
 
-// A node asked for the bandwidth of a link to it fetches a sample from the
-// peer over the fabric and reports it as a transfer received; not again
-// for the same ask.
 func TestANodeAskedToMeasureALinkFetchesASample(t *testing.T) {
 	keyFile := filepath.Join(t.TempDir(), "fabric.key")
 	view := store.FabricView{Address: "10.66.0.4", Prefix: "10.66.0.0/16",
@@ -388,7 +350,7 @@ func TestANodeAskedToMeasureALinkFetchesASample(t *testing.T) {
 	if err := m.Once(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.Once(ctx); err != nil { // asked again: not sampled again
+	if err := m.Once(ctx); err != nil {
 		t.Fatal(err)
 	}
 	for deadline := time.Now().Add(5 * time.Second); ; {
@@ -414,8 +376,6 @@ func TestANodeAskedToMeasureALinkFetchesASample(t *testing.T) {
 	}
 }
 
-// A node asked to time a link from it to a peer whose endpoint serves
-// samples (its own does not) sends the peer one, and reports it sent.
 func TestANodeSendsASampleWhenItServesNone(t *testing.T) {
 	keyFile := filepath.Join(t.TempDir(), "fabric.key")
 	view := store.FabricView{Address: "10.66.0.4", Prefix: "10.66.0.0/16",
@@ -442,16 +402,11 @@ func TestANodeSendsASampleWhenItServesNone(t *testing.T) {
 	if err := m.report(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// both ways with the one peer
 	if len(reports) != 1 || len(reports[0].Sent) != 1 || reports[0].Sent[0].From != "b" || len(reports[0].Received) != 1 {
 		t.Fatalf("reports %+v", reports)
 	}
 }
 
-// The ingress guard drops the fabric's UDP and BGP that did not come over
-// its interface, and what the host routes onto the fabric or off it but to
-// what its containers may reach (the daemon's API) and its replies, in a
-// table of the installation's own.
 func TestTheIngressGuardKeepsTheFabricsUDPToItsInterface(t *testing.T) {
 	rules := ingressRules("tf", "kairo-t0", "10.99.0.7", 4790, []netip.AddrPort{netip.MustParseAddrPort("10.99.0.1:7474"), netip.MustParseAddrPort("[fd00::1]:443")}, nil)
 	for _, want := range []string{"table inet tffabric {}\ndelete table inet tffabric\n", "hook input", `ip daddr 10.99.0.7 udp dport { 4790, 3784, 3785, 4784 } iifname != "kairo-t0" drop`,
@@ -462,7 +417,6 @@ func TestTheIngressGuardKeepsTheFabricsUDPToItsInterface(t *testing.T) {
 			t.Fatalf("rules lack %q:\n%s", want, rules)
 		}
 	}
-	// what may be reached goes before the drops
 	if strings.Index(rules, "tcp dport 7474 accept") > strings.Index(rules, `oifname "kairo-t0" drop`) {
 		t.Fatalf("reach after the drop:\n%s", rules)
 	}

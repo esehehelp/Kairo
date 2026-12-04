@@ -1,5 +1,3 @@
-"""Replay sdk/conformance/*.json, the contract every Kairo client follows."""
-
 from __future__ import annotations
 
 import base64
@@ -53,8 +51,6 @@ def _ca_der(name: str) -> bytes:
     return ssl.PEM_cert_to_DER_cert((DATA / name).read_text(encoding="ascii"))
 
 
-# --------------------------------------------------------------------------
-# loopback.json, token_transport.json
 
 
 @pytest.mark.parametrize("case", cases("loopback.json"))
@@ -69,16 +65,13 @@ def test_token_transport(case):
     else:
         with pytest.raises(ValueError) as raised:
             _http.require_token_transport(case["url"])
-        assert "pw" not in str(raised.value)  # never echo userinfo
+        assert "pw" not in str(raised.value)
 
 
-# --------------------------------------------------------------------------
-# operator_resolution.json
 
 
 @pytest.fixture
 def operator_dirs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
-    """'{config}' and '{tmp}' for a case, with the config dir located as Go does."""
     if os.name == "nt":
         root = tmp_path / "appdata"
         monkeypatch.setenv("APPDATA", str(root))
@@ -106,7 +99,7 @@ def test_operator_resolution(case, operator_dirs, monkeypatch):
         path.parent.mkdir(parents=True, exist_ok=True)
         if content == "<CA>":
             content = (DATA / "ca.pem").read_text(encoding="ascii")
-        path.write_bytes(content.encode("utf-8"))  # byte for byte: keep "\r\n"
+        path.write_bytes(content.encode("utf-8"))
     for name, value in case["env"].items():
         monkeypatch.setenv(name, _expand(value, operator_dirs))
     api_url = case.get("arg", {}).get("url")
@@ -126,7 +119,7 @@ def test_operator_resolution(case, operator_dirs, monkeypatch):
         expect["token"],
         expected_ca,
     )
-    client = KairoControllerClient(api_url)  # resolution never touches the network
+    client = KairoControllerClient(api_url)
     assert (client.api_url, client._token, client.ca_file) == (
         expect["url"],
         expect["token"],
@@ -135,8 +128,6 @@ def test_operator_resolution(case, operator_dirs, monkeypatch):
     assert expect["token"] is None or expect["token"] not in repr(settings)
 
 
-# --------------------------------------------------------------------------
-# worker_env.json
 
 _CA_PLACEHOLDERS = {
     "<CA1>": lambda: base64.b64encode(_ca_der("ca.pem")).decode("ascii"),
@@ -173,9 +164,6 @@ def test_worker_environment(case, monkeypatch):
     } == expect
 
 
-# --------------------------------------------------------------------------
-# identity.json (an attempt runs in a Linux container: Linux's rule; Windows'
-# is the agent's own, internal/processidentity)
 
 
 @pytest.mark.parametrize("case", cases("identity.json", "linux"))
@@ -183,8 +171,6 @@ def test_linux_process_identity(case):
     assert process_identity_from_proc_stat(case["pid"], case["stat"]) == case["expect"]
 
 
-# --------------------------------------------------------------------------
-# classify.json
 
 
 def _transport_error(kind: str) -> urllib.error.URLError:
@@ -226,8 +212,6 @@ def test_classify(case):
         assert type(error) is KairoAPIError
 
 
-# --------------------------------------------------------------------------
-# worker_scenarios.json
 
 TOKEN = "kairo_worker_scenario"
 
@@ -237,7 +221,6 @@ class _CallbackError(Exception):
 
 
 class _ScriptedDaemon:
-    """Serves the exchanges in order; anything else is recorded as a failure."""
 
     def __init__(self) -> None:
         self.exchanges: list[dict[str, Any]] = []
@@ -249,7 +232,7 @@ class _ScriptedDaemon:
         with self.lock:
             if headers.get("Authorization") != f"Bearer {TOKEN}":
                 self.failures.append(f"{method} {path}: Authorization {headers.get('Authorization')!r}")
-            if self.setup:  # registration and the first heartbeat, before the scenario
+            if self.setup:
                 if method == "POST" and path in ("/api/worker/processes", "/api/worker/heartbeat"):
                     return 202, {"ok": True}
                 self.failures.append(f"unexpected setup request {method} {path}")
@@ -285,10 +268,10 @@ def scripted_daemon() -> Iterator[tuple[_ScriptedDaemon, str]]:
         def log_message(self, *_args) -> None:
             pass
 
-        def do_GET(self) -> None:  # noqa: N802
+        def do_GET(self) -> None:
             self._serve(None)
 
-        def do_POST(self) -> None:  # noqa: N802
+        def do_POST(self) -> None:
             length = int(self.headers.get("Content-Length") or 0)
             raw = self.rfile.read(length)
             self._serve(json.loads(raw) if raw else None)
@@ -347,7 +330,7 @@ def test_worker_scenario(scenario, scripted_daemon):
         poll_interval_seconds=0,
         heartbeat_interval_seconds=10_000,
     )
-    session.heartbeat({"unit": "step", "current": 1})  # registered, heartbeat just sent
+    session.heartbeat({"unit": "step", "current": 1})
     daemon.setup = False
     daemon.exchanges = list(scenario["exchanges"])
     checkpoint, _calls = _callback(scenario["callback"])

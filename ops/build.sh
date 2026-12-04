@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Build the checkout's HEAD for Windows and Linux, as ops/deploy-daemon.sh and the agent replacements take it:
-#   bash ops/build.sh            -> <state>/builds/kairo-<sha>.exe and kairo-<sha>-linux (ops/site.sh)
-# The tree must be clean: the build carries its commit (kairo version), and a modified one would say so.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . ops/site.sh

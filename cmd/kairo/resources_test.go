@@ -34,7 +34,6 @@ func TestResourceStatusIsATableByNodeAndJSONOnRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := strings.Split(out, "\n")
-	// The header, then host before host-a, and per node GPUs, cpu, ram, disk.
 	want := [][]string{
 		{"NODE", "KIND", "RESOURCE", "STATE", "TOTAL", "FREE", "RESERVED", "TEMP", "POWER", "CLOCKS", "HELD", "BY"},
 		{"host", "gpu", "GPU-bbbb", "quarantined", "(fan", "noise)", "-", "-", "-", "-", "-", "-", "-"},
@@ -63,9 +62,6 @@ func TestResourceStatusIsATableByNodeAndJSONOnRequest(t *testing.T) {
 	}
 }
 
-// The resources of a disabled node (retired, replaced) are left out of the
-// table, with its claims and the GPUs it reported, and said to be; --all
-// shows them.
 func TestResourceStatusLeavesOutDisabledNodes(t *testing.T) {
 	payload := `{"resources":[
  {"id":"live-gpu","node_id":"live","provider_id":"nv","kind":"gpu","stable_identity":"GPU-live","admin_state":"enabled","derived_state":"available","total_bytes":1073741824,"free_bytes":1073741824,"utilization":0},

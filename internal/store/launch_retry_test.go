@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// An AuthorizeLaunch asked again (its answer was lost) hands over the same
-// attempt with new tokens; only the new authorization activates, and once it
-// is consumed a repeat is refused.
 func TestAuthorizeLaunchAskedAgainReissuesTheUnconsumedAuthorization(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -53,8 +50,6 @@ func TestAuthorizeLaunchAskedAgainReissuesTheUnconsumedAuthorization(t *testing.
 	}
 }
 
-// An ActivateLaunch asked again with the same launcher is answered the same;
-// another process is refused.
 func TestActivateLaunchAskedAgainIsAnsweredTheSame(t *testing.T) {
 	store, _, launch := startCooperativeExecution(t, "reactivate")
 	ctx := context.Background()
@@ -71,9 +66,6 @@ func TestActivateLaunchAskedAgainIsAnsweredTheSame(t *testing.T) {
 	}
 }
 
-// The leases an executor holds that never reached a running attempt are
-// listed for it (for a lost answer); a running one, or another executor's, is
-// not.
 func TestUnlaunchedLeasesListReservationsOnly(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)

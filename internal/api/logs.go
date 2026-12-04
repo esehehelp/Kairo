@@ -16,26 +16,11 @@ import (
 )
 
 const (
-	// defaultLogLimit and maxLogLimit bound one GET /api/attempts/{id}/log.
 	defaultLogLimit = 1 << 20
 	maxLogLimit     = 8 << 20
-	// CodeNoLog means an ended execution's attempt has no path for the stream.
-	CodeNoLog = "no_log"
+	CodeNoLog       = "no_log"
 )
 
-// attemptLog serves a slice of an attempt's stdout or stderr log as raw
-// bytes: ?stream=stdout|stderr (default stderr), then either ?offset=
-// (default 0) and ?limit= (default 1 MiB, at most 8 MiB), or ?tail=N for the
-// last N bytes (at most 8 MiB). Only the path recorded for the attempt is
-// ever read, and only inside the daemon's log directory. Kairo-Log-Size
-// carries the file's current size and Kairo-Log-Next-Offset the offset where
-// the next read continues (the first byte served is at that offset minus the
-// body's length). An offset at or past the end returns an empty body, so a
-// follower polls from the next offset. A log that has not arrived yet reads
-// as empty. After the execution ends, an unrecorded stream returns 409 no_log
-// with the cause and any recorded scratch location.
-// attemptProgress is the progress kept of an attempt (?since= RFC 3339:
-// from then), oldest first.
 func (s *Server) attemptProgress(w http.ResponseWriter, r *http.Request) {
 	var since time.Time
 	if v := r.URL.Query().Get("since"); v != "" {
@@ -120,7 +105,6 @@ func (s *Server) attemptLog(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case path == "" || errors.Is(err, fs.ErrNotExist):
-		// Not recorded or shipped yet: an empty log so far.
 		if tail >= 0 {
 			offset = 0
 		}
@@ -138,8 +122,6 @@ func (s *Server) attemptLog(w http.ResponseWriter, r *http.Request) {
 			writeError(w, fmt.Errorf("%w: the %s log of attempt %s is not a file", store.ErrNotFound, stream, attemptID))
 			return
 		}
-		// The log may grow while it is read: serve what existed at Stat, so the
-		// size header and the body agree.
 		size = info.Size()
 		if tail >= 0 {
 			limit = min(tail, maxLogLimit)
@@ -164,9 +146,6 @@ func (s *Server) attemptLog(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(body)
 }
 
-// logFile resolves a recorded log path and refuses one outside the daemon's
-// log directory (after following symbolic links), so a recorded path can
-// never make the daemon serve another file.
 func (s *Server) logFile(path string) (string, error) {
 	if s.LogDirectory == "" {
 		return "", fmt.Errorf("%w: the daemon has no log directory", store.ErrNotFound)
@@ -191,9 +170,6 @@ func (s *Server) logFile(path string) (string, error) {
 	return file, nil
 }
 
-// logDirectory is the daemon's log directory, absolute and with its links
-// followed. It is resolved again on each call until it exists (it may be
-// created after the server starts), then kept.
 func (s *Server) logDirectory() (string, error) {
 	s.logDirMu.Lock()
 	defer s.logDirMu.Unlock()
@@ -212,8 +188,6 @@ func (s *Server) logDirectory() (string, error) {
 	return resolved, nil
 }
 
-// resolveLinks follows the symbolic links of an existing path; a path that
-// does not exist is returned as is.
 func resolveLinks(path string) string {
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		return resolved
@@ -221,8 +195,6 @@ func resolveLinks(path string) string {
 	return path
 }
 
-// logSize is the current size of a recorded log, or nil when it cannot be
-// read (not recorded, outside the log directory, not shipped yet).
 func (s *Server) logSize(path *string) *int64 {
 	if path == nil || *path == "" {
 		return nil
@@ -239,8 +211,6 @@ func (s *Server) logSize(path *string) *int64 {
 	return &size
 }
 
-// logQueryInt parses a non-negative integer query value; unlike queryInt it
-// refuses a malformed one rather than falling back.
 func logQueryInt(raw string, fallback int64) (int64, error) {
 	if raw == "" {
 		return fallback, nil

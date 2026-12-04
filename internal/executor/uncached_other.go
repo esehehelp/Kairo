@@ -7,9 +7,6 @@ import (
 	"os"
 )
 
-// hashUncachedFile is the sha256 (hex) and size of name in dir (a regular
-// file), and the file read, as its handle stats it. Elsewhere than Windows
-// and Linux it is read as the system gives it.
 func hashUncachedFile(dir *os.Root, name, fullPath string) (string, int64, os.FileInfo, error) {
 	fi, err := dir.Lstat(name)
 	if err != nil {

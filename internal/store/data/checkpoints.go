@@ -13,23 +13,6 @@ import (
 	"kairo/internal/store/dbtx"
 )
 
-// Checkpoints of running work (README: Checkpoints of running work). A run
-// keeps what it writes to its output directory only once it has ended; a
-// checkpoint it publishes before that is kept at once: a checkpoint whose
-// reference (continuation_ref) is an absolute path on the attempt's node, a
-// file or a directory outside every store, is imported into the attempt's
-// project as checkpoints/<task>/<name> (ProtectCheckpoint), packed and copied
-// to the durable stores like any import, the path only read. A running
-// checkpointable attempt that has published none for a while is asked for
-// one (RequestDueCheckpoints: a checkpoint command, origin data_protection,
-// which the attempt answers at its next safe point and carries on) when its
-// project has published a path checkpoint before: what a worker does for a
-// checkpoint is its own (one serving a model may stop the server and name
-// that by a URI), and only a path is kept.
-
-// ProtectCheckpoint imports the checkpoint ref attemptID published: the
-// object made (or the one already made of that path), "" when ref names no
-// path of the node.
 func (s *Store) ProtectCheckpoint(ctx context.Context, attemptID, ref string) (string, error) {
 	if !NodePath(ref) {
 		return "", nil
@@ -45,13 +28,9 @@ func (s *Store) ProtectCheckpoint(ctx context.Context, attemptID, ref string) (s
 	if err != nil {
 		return "", err
 	}
-	// An attempt in a container names its own paths (/kairo/output/...),
-	// not the node's: what it writes is in its run's output directory, kept
-	// by the run's snapshots (runsnapshots.go), ordered once it is published.
 	if image.Valid {
 		return "", nil
 	}
-	// once a path: a repeated acknowledgement imports nothing again
 	var existing string
 	err = s.db.QueryRowContext(ctx, `SELECT d.id FROM data_objects d JOIN executors x ON x.id=d.executor_id
 		WHERE d.kind='import' AND x.node_id=$1 AND d.source_path=$2 AND d.state<>'abandoned' ORDER BY d.created_at LIMIT 1`, node, ref).Scan(&existing)
@@ -61,8 +40,6 @@ func (s *Store) ProtectCheckpoint(ctx context.Context, attemptID, ref string) (s
 	if !errors.Is(err, sql.ErrNoRows) {
 		return "", err
 	}
-	// one inside a store (the run's output directory) is kept by the run's
-	// snapshots (runsnapshots.go), ordered once it is published
 	declared, err := DeclaredStores(ctx, s.db)
 	if err != nil {
 		return "", err
@@ -79,8 +56,6 @@ func (s *Store) ProtectCheckpoint(ctx context.Context, attemptID, ref string) (s
 	return objects[0].ObjectID, nil
 }
 
-// NodePath: ref is an absolute path of a node (C:\..., C:/..., /...), not a
-// URI or a UNC path.
 func NodePath(ref string) bool {
 	if len(ref) >= 3 && ref[1] == ':' && (ref[2] == '\\' || ref[2] == '/') {
 		c := ref[0] | 0x20
@@ -89,8 +64,6 @@ func NodePath(ref string) bool {
 	return strings.HasPrefix(ref, "/") && !strings.HasPrefix(ref, "//")
 }
 
-// CheckpointName is checkpoints/<task>/<the path's last component>, the task
-// left out when that is too long a name.
 func CheckpointName(task, ref string) string {
 	base := ref[strings.LastIndexAny(strings.TrimRight(ref, `/\`), `/\`)+1:]
 	base = strings.TrimRight(base, `/\`)
@@ -104,10 +77,6 @@ func CheckpointName(task, ref string) string {
 	return name
 }
 
-// RequestDueCheckpoints asks every running checkpointable attempt that has
-// run for every and has had no checkpoint asked of it for every (nor has one
-// in flight, nor a suspend), of a project that has published a checkpoint
-// that is a path before, for a checkpoint: the commands made.
 func (s *Store) RequestDueCheckpoints(ctx context.Context, every time.Duration) ([]string, error) {
 	if every <= 0 {
 		return nil, nil

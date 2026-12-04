@@ -9,9 +9,6 @@ import (
 	"kairo/internal/loader"
 )
 
-// The agent reads what each stream's loader of a container attempt wrote
-// last, from the node's side of /kairo/run; a file not there or not whole is
-// left out.
 func TestTheAgentReadsWhatAttemptsLoadersSaid(t *testing.T) {
 	e := &Local{LogDir: t.TempDir()}
 	if got := e.streamStatuses("att_1"); got != nil {

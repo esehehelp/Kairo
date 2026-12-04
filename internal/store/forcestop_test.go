@@ -8,7 +8,6 @@ import (
 	"time"
 )
 
-// forceProject declares "job" and "after" (which depends on job).
 func forceProject(t *testing.T, store *Store, checkpointable bool) {
 	t.Helper()
 	cp := "false"
@@ -95,7 +94,6 @@ func TestForcePauseTerminatesARunningTaskAndStopsIt(t *testing.T) {
 	if err != nil || op.Force == nil || op.Force.GraceSeconds != 5 {
 		t.Fatalf("force pause: %+v %v", op, err)
 	}
-	// idempotent by request ID, and the request ID cannot change meaning
 	if again, err := store.ForcePauseScope(ctx, scope, "tester", "force-1", ForceStopSpec{GraceSeconds: 5, Reason: "wrong config"}); err != nil || again.ID != op.ID {
 		t.Fatalf("replay: %+v %v", again, err)
 	}
@@ -109,7 +107,7 @@ func TestForcePauseTerminatesARunningTaskAndStopsIt(t *testing.T) {
 		t.Fatal("negative grace accepted")
 	}
 	reconcilePauses(t, store)
-	reconcilePauses(t, store) // idempotent
+	reconcilePauses(t, store)
 	orders, err := store.ForceStopOrders(ctx, "executor")
 	if err != nil || len(orders) != 1 || orders[0].AttemptID != launch.Attempt.ID || orders[0].State != "pending" || orders[0].PID == nil || *orders[0].PID != 100 || orders[0].KillAfterSeconds != 5 {
 		t.Fatalf("orders: %+v %v", orders, err)
@@ -122,7 +120,6 @@ func TestForcePauseTerminatesARunningTaskAndStopsIt(t *testing.T) {
 	if operation.State != "quiescing" || len(targets) != 1 || targets[0].State != "quiescing" {
 		t.Fatalf("operation=%+v targets=%+v", operation, targets)
 	}
-	// the executor sends the graceful stop; the grace period counts down
 	if err = store.AckForceStop(ctx, launch.Attempt.ID, "signalled", json.RawMessage(`{"executor_id":"executor"}`)); err != nil {
 		t.Fatal(err)
 	}
@@ -130,20 +127,18 @@ func TestForcePauseTerminatesARunningTaskAndStopsIt(t *testing.T) {
 	if len(orders) != 1 || orders[0].State != "signalled" || orders[0].KillAfterSeconds > 5 || orders[0].KillAfterSeconds < 4 {
 		t.Fatalf("signalled order: %+v", orders)
 	}
-	// the tree is killed: the launcher exits non-zero, the executor confirms
 	if err = store.RecordTerminal(ctx, launch.Attempt.ID, launch.Lease.ID, launch.Lease.CoordinationEpoch, 1, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err = store.AckForceStop(ctx, launch.Attempt.ID, "terminated", json.RawMessage(`{"killed":true}`)); err != nil {
 		t.Fatal(err)
 	}
-	if err = store.AckForceStop(ctx, launch.Attempt.ID, "signalled", nil); err != nil { // never moves back
+	if err = store.AckForceStop(ctx, launch.Attempt.ID, "signalled", nil); err != nil {
 		t.Fatal(err)
 	}
 	if orders, _ = store.ForceStopOrders(ctx, "executor"); len(orders) != 0 {
 		t.Fatalf("terminated order still delivered: %+v", orders)
 	}
-	// not stopped before the lease is released
 	if tasks := projectTasks(t, store, "orchestrated"); tasks["job"].State != "running" {
 		t.Fatalf("task ended before quiescence: %+v", tasks["job"])
 	}
@@ -159,7 +154,7 @@ func TestForcePauseTerminatesARunningTaskAndStopsIt(t *testing.T) {
 	if err != nil || execution.TerminalCause == nil || *execution.TerminalCause != "force_stopped" {
 		t.Fatalf("terminal cause: %+v %v", execution, err)
 	}
-	projectTasks(t, store, "orchestrated") // a dependant is evaluated on the next pass
+	projectTasks(t, store, "orchestrated")
 	tasks := projectTasks(t, store, "orchestrated")
 	job := tasks["job"]
 	if job.State != "stopped" || len(job.Executions) != 1 || job.Executions[0].TerminalCause == nil || *job.Executions[0].TerminalCause != "force_stopped" {
@@ -180,7 +175,6 @@ func TestForcePauseTerminatesARunningTaskAndStopsIt(t *testing.T) {
 	if err = store.db.QueryRow(`SELECT COUNT(*) FROM coordination_events WHERE event_type IN('force_stop_requested','force_stop_signalled','force_stop_terminated')`).Scan(&events); err != nil || events != 3 {
 		t.Fatalf("events: %d %v", events, err)
 	}
-	// the task stays stopped: nothing is planned after it
 	if tasks = projectTasks(t, store, "orchestrated"); len(tasks["job"].Executions) != 1 {
 		t.Fatalf("stopped task ran again: %+v", tasks["job"])
 	}
@@ -193,7 +187,6 @@ func TestForcePauseDoesNotWaitForACheckpoint(t *testing.T) {
 	ctx := context.Background()
 	launch := launchNext(t, store)
 	scope := taskScopeID(t, store, "orchestrated", "work", "job")
-	// an ordinary pause: the suspend is accepted, then the job hangs
 	if _, err := store.PauseScope(ctx, scope, "tester", "pause-1"); err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +208,6 @@ func TestForcePauseDoesNotWaitForACheckpoint(t *testing.T) {
 	if len(orders) != 1 || orders[0].KillAfterSeconds != 0 {
 		t.Fatalf("hung checkpointing attempt got no force stop: %+v", orders)
 	}
-	// even a checkpoint published during the grace period does not continue the task
 	if err = store.AckCommand(ctx, launch.Attempt.ID, launch.Lease.ID, epoch, commandID, "checkpointed", json.RawMessage(`{"continuation_ref":"ckpt://1"}`)); err != nil {
 		t.Fatal(err)
 	}
@@ -255,7 +247,7 @@ func TestForcePauseWithdrawsWhatHasNotStarted(t *testing.T) {
 	if execution.State != "terminal" || *execution.TerminalCause != "withdrawn_before_start" {
 		t.Fatalf("execution: %+v", execution)
 	}
-	projectTasks(t, store, "orchestrated") // a dependant is evaluated on the next pass
+	projectTasks(t, store, "orchestrated")
 	tasks := projectTasks(t, store, "orchestrated")
 	if tasks["job"].State != "stopped" || tasks["after"].State != "blocked" {
 		t.Fatalf("tasks: %+v", tasks)
@@ -280,7 +272,6 @@ func TestForcePauseRevokesAReservedLease(t *testing.T) {
 	if operation, _ := store.GetPauseOperation(ctx, op.ID); operation.State != "quiescing" {
 		t.Fatalf("operation before the executor released: %+v", operation)
 	}
-	// the executor finds its reservation revoked and releases it
 	refreshSchedulerGPU(t, store)
 	if err = store.ReleaseReservation(ctx, reservation.Lease.ID, reservation.Lease.CoordinationEpoch, "revoked"); err != nil {
 		t.Fatal(err)
@@ -329,18 +320,15 @@ func TestForceStopNotPickedUpIsReported(t *testing.T) {
 		}
 		return *targets[0].BlockerReason + "/" + operation.State
 	}
-	// nothing has polled: the executor is not reachable
 	if got := blocker(); got != "executor_unreachable/blocked" {
 		t.Fatalf("blocker = %s", got)
 	}
-	// an executor that polls but has not picked the force stop up
 	if _, err = store.ListQuiescenceCandidates(ctx, "executor"); err != nil {
 		t.Fatal(err)
 	}
 	if got := blocker(); got != "force_stop_not_picked_up/blocked" {
 		t.Fatalf("blocker = %s", got)
 	}
-	// once an executor picks it up, the target converges again
 	if err = store.AckForceStop(ctx, launch.Attempt.ID, "signalled", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -367,7 +355,6 @@ func TestForcePauseStopsEveryGangRank(t *testing.T) {
 			t.Fatalf("%s orders: %+v", r.executor, orders)
 		}
 	}
-	// rank 1 dies first; one-fate reconciliation must not add its own termination
 	finishGangRank(t, store, rank1, 137)
 	if err = store.ReconcileGangs(ctx); err != nil {
 		t.Fatal(err)
@@ -397,7 +384,6 @@ func TestForcePauseOfAPlacedGangReleasesEveryLease(t *testing.T) {
 	setupGangInventory(t, store)
 	gangProject(t, store, false)
 	ctx := context.Background()
-	// rank 1's executor received its lease; rank 0's lease is placed but undelivered
 	rb, err := store.ReserveNext(ctx, "exec-b")
 	if err != nil || rb == nil || rb.Gang == nil {
 		t.Fatalf("exec-b reservation: %+v %v", rb, err)
@@ -428,9 +414,6 @@ func TestForcePauseOfAPlacedGangReleasesEveryLease(t *testing.T) {
 	}
 }
 
-// A forced pause of a gang not placed yet withdraws every member, and the
-// task stops: a member never given a lease holds nothing (the task was left
-// running, its members' leases taken for still being released).
 func TestForcePauseOfAGangNotPlacedStopsIt(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupGangInventory(t, store)

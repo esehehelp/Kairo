@@ -12,9 +12,6 @@ import (
 	"kairo/internal/store"
 )
 
-// A project's cache is reported with its bytes, and removed when ordered
-// evicted, but not while an attempt of the project launched here uses it
-// (issue #54 (c)).
 func TestAProjectsCacheIsReportedAndEvictedWhenUnused(t *testing.T) {
 	ctx := context.Background()
 	root := filepath.Join(t.TempDir(), "volatile")

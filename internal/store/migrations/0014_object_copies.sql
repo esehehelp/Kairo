@@ -1,10 +1,3 @@
--- A data object's copy on a durable store: its pack and file list at
--- <root>/objects/<YYYYMM>/<object id>.tar.zst (the month the object was
--- made). copying from when the store's executor is told to copy it (taken by
--- one executor) until it reports the copy read back from disk and matching
--- the pack's size and sha256; verified then. A copy fetched from another
--- node's agent is read with a token: only its hash is kept, with when it
--- expires.
 CREATE TABLE object_copies(
  object_id TEXT NOT NULL REFERENCES data_objects(id),
  store_id TEXT NOT NULL,

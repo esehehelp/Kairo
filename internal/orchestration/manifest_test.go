@@ -12,7 +12,6 @@ func TestParseNodeAndDevicePinsKeepOtherDigests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A task that pins nothing has the JSON (and digest) it had before pins.
 	if body, _ := json.Marshal(before.Manifest.Tasks[1].Execution); strings.Contains(string(body), `"node"`) || strings.Contains(string(body), `"device"`) {
 		t.Fatalf("an unpinned task's JSON names a pin: %s", body)
 	}

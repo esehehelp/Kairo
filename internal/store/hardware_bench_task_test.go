@@ -25,7 +25,6 @@ func TestBenchMigrationKeepsAPopulatedDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	// The schema before benches were tasks, with runs of every state.
 	if err = CreateSchemaAt(ctx, tx, 1); err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +60,6 @@ func TestBenchMigrationKeepsAPopulatedDatabase(t *testing.T) {
 			t.Fatalf("%s is %s, want %s", run.ID, run.State, want[run.ID])
 		}
 	}
-	// A run from before has no task: it fails once its execution ended.
 	if err = store.ReconcileBenchRuns(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +68,6 @@ func TestBenchMigrationKeepsAPopulatedDatabase(t *testing.T) {
 	}
 }
 
-// quiesce ends an attempt that exited with exitCode and releases its lease.
 func quiesce(t *testing.T, store *Store, launch *Launch, exitCode int) {
 	t.Helper()
 	ctx := context.Background()
@@ -101,7 +98,6 @@ func TestAGPUBenchIsPreemptedAndItsContinuationCarriesOnTheRun(t *testing.T) {
 	if _, err = store.SetBenchSetting(ctx, first.Attempt.ID, first.Lease.ID, DeviceSettings{GraphicsClockMaxMHz: intp(1800)}); err != nil {
 		t.Fatal(err)
 	}
-	// gemm is done; copy is half measured.
 	gemm := BenchReference{Unit: "flop", WorkPerSecond: []float64{6e13, 6e13, 6e13}, Mean: 6e13, Valid: true}
 	points := []BenchPoint{{Seq: 0, Kind: "gemm", Phase: PhaseReference, Valid: true}, {Seq: 1, Kind: "gemm", Phase: PhaseSweep, Valid: true}, {Seq: 2, Kind: "copy", Phase: PhaseReference, Valid: true}}
 	if err = store.AddBenchPoints(ctx, first.Attempt.ID, points[:2]); err != nil {
@@ -113,8 +109,6 @@ func TestAGPUBenchIsPreemptedAndItsContinuationCarriesOnTheRun(t *testing.T) {
 	if err = store.AddBenchPoints(ctx, first.Attempt.ID, points[2:]); err != nil {
 		t.Fatal(err)
 	}
-	// Finite work needs the GPU: the bench is suspended. It
-	// runs in an image, as all work does (exec-a runs containers).
 	work := sharedSpec("train", "a")
 	work.Image = testImagePin
 	if _, _, err = store.SubmitExecution(ctx, work); err != nil {
@@ -138,7 +132,6 @@ func TestAGPUBenchIsPreemptedAndItsContinuationCarriesOnTheRun(t *testing.T) {
 		}
 	}
 	quiesce(t, store, first, 0)
-	// Its setting went with its lease.
 	if hardware, _ := store.ListHardware(ctx, "h"); hardware[0].Devices[0].Effective != nil {
 		t.Fatalf("the bench setting outlived its lease: %+v", hardware[0].Devices[0].Effective)
 	}
@@ -148,7 +141,6 @@ func TestAGPUBenchIsPreemptedAndItsContinuationCarriesOnTheRun(t *testing.T) {
 	if err = store.ReconcileBenchRuns(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// The continuation carries on the run: gemm stays, copy's points go.
 	run, err := store.GetBenchRun(ctx, plan.Run.ID)
 	if err != nil || run.State != BenchWaiting || run.ExecutionID == plan.Run.ExecutionID || len(run.Points) != 2 || run.Points[1].Kind != "gemm" || !run.References["gemm"].Valid {
 		t.Fatalf("suspended run: %+v %v", run, err)
@@ -160,7 +152,6 @@ func TestAGPUBenchIsPreemptedAndItsContinuationCarriesOnTheRun(t *testing.T) {
 	if eventCount(t, store, "hardware_bench_continued") != 1 || eventCount(t, store, "hardware_bench_invalid") != 0 {
 		t.Fatal("events of the continuation")
 	}
-	// The work that preempted it runs first, then the continuation.
 	train := launchOn(t, store, "exec-a")
 	if train.Lease.ExecutionID == run.ExecutionID {
 		t.Fatal("the bench went before the work that preempted it")
@@ -180,7 +171,6 @@ func TestAGPUBenchIsPreemptedAndItsContinuationCarriesOnTheRun(t *testing.T) {
 	if eventCount(t, store, "hardware_bench_started") != 1 || eventCount(t, store, "hardware_bench_resumed") != 1 {
 		t.Fatal("a resumed run is not started again")
 	}
-	// It sets the device again, under its own lease.
 	if result, err := store.SetBenchSetting(ctx, second.Attempt.ID, second.Lease.ID, DeviceSettings{GraphicsClockMaxMHz: intp(1800)}); err != nil || result.Effective == nil || result.Effective.Owner.Ref != second.Lease.ID {
 		t.Fatalf("setting of the continuation: %+v %v", result, err)
 	}
@@ -198,7 +188,6 @@ func TestAGPUBenchIsPreemptedAndItsContinuationCarriesOnTheRun(t *testing.T) {
 	if err = store.ReconcileBenchRuns(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// Suspended and resumed, the run ends valid.
 	run, err = store.GetBenchRun(ctx, plan.Run.ID)
 	if err != nil || run.State != BenchFinished || run.Valid == nil || !*run.Valid || len(run.References) != 2 || len(run.Points) != 3 {
 		t.Fatalf("resumed run: %+v %v", run, err)
@@ -206,7 +195,6 @@ func TestAGPUBenchIsPreemptedAndItsContinuationCarriesOnTheRun(t *testing.T) {
 	if project, _ := store.GetProjectStatus(ctx, BenchProject); project.Tasks[0].State != "succeeded" || len(project.Tasks[0].Executions) != 2 {
 		t.Fatalf("bench task: %+v", project.Tasks[0])
 	}
-	// Both executions are the run's (the policy sees their leases as a bench's).
 	var n int
 	if err = store.db.QueryRow(`SELECT COUNT(*) FROM bench_run_executions WHERE run_id=$1`, plan.Run.ID).Scan(&n); err != nil || n != 2 {
 		t.Fatalf("run executions: %d %v", n, err)
@@ -244,8 +232,6 @@ func TestAForceStoppedBenchFailsWithoutItsResults(t *testing.T) {
 	if run, _ := store.GetBenchRun(ctx, plan.Run.ID); run.State != BenchRunning {
 		t.Fatalf("the run of a task being stopped ended: %+v", run)
 	}
-	// The driver leaves at its stop signal; the task is stopped once its
-	// lease is released, and the run fails.
 	quiesce(t, store, launch, 0)
 	if err = store.AckForceStop(ctx, launch.Attempt.ID, "terminated", nil); err != nil {
 		t.Fatal(err)

@@ -12,16 +12,6 @@ import (
 	"kairo/internal/machine"
 )
 
-// Device settings are desired state: an owner asks for settings of one
-// device of a host (a GPU by UUID, or "cpu"), and the host's controller
-// (`kairo controller`) carries them out and reports what is in place. Nothing
-// here is read by admission: a setting that fails never holds back a job, it
-// is recorded as a fact.
-
-// Owners of a device setting, by precedence: Kairo's thermal setting (a GPU
-// held to a lower power limit while a disk of its host is hot: thermal.go)
-// overrides a manual setting, which overrides a bench run's, which overrides
-// the policy's.
 const (
 	OwnerThermal = "thermal"
 	OwnerManual  = "manual"
@@ -29,17 +19,10 @@ const (
 	OwnerPolicy  = "policy"
 )
 
-// HostPolicyRef is the Ref of a CPU's policy setting, which belongs to its
-// host rather than to a lease.
 const HostPolicyRef = "host"
 
-// ErrDeviceSettingConflict: the device's bench or policy setting belongs to
-// another lease.
 var ErrDeviceSettingConflict = errors.New("device setting belongs to another lease")
 
-// DeviceOwner is who asked for a setting: Ref is the actor of a manual
-// setting, the lease a bench or policy setting belongs to; a CPU's policy
-// setting belongs to its host (HostPolicyRef), not to a lease.
 type DeviceOwner struct {
 	Kind string `json:"kind"`
 	Ref  string `json:"ref,omitempty"`
@@ -52,8 +35,6 @@ func (o DeviceOwner) String() string {
 	return o.Kind + " " + o.Ref
 }
 
-// Setting names, as JSON fields of DeviceSettings and in
-// DeviceCapabilities.Settings.
 const (
 	SettingGraphicsClockMax = "graphics_clock_max_mhz"
 	SettingMemoryClock      = "memory_clock_mhz"
@@ -62,17 +43,11 @@ const (
 	SettingMaxPerf          = "max_perf_pct"
 )
 
-// kindSettings are the settings of each kind of device.
 var kindSettings = map[string][]string{
 	"gpu": {SettingGraphicsClockMax, SettingMemoryClock, SettingPowerLimit},
 	"cpu": {SettingMaxFreq, SettingMaxPerf},
 }
 
-// DeviceSettings are what a controller sets on a device; a field left out is
-// the hardware's default, so the zero value is the defaults. A GPU takes a
-// graphics clock maximum, a locked memory clock and a power limit; a CPU a
-// maximum frequency (Windows, Linux cpufreq) or a maximum performance
-// percentage (Linux intel_pstate).
 type DeviceSettings struct {
 	GraphicsClockMaxMHz *int `json:"graphics_clock_max_mhz,omitempty"`
 	MemoryClockMHz      *int `json:"memory_clock_mhz,omitempty"`
@@ -97,7 +72,6 @@ func (s DeviceSettings) named() []namedSetting {
 	}
 }
 
-// Names are the settings s sets.
 func (s DeviceSettings) Names() []string {
 	var out []string
 	for _, f := range s.named() {
@@ -108,7 +82,6 @@ func (s DeviceSettings) Names() []string {
 	return out
 }
 
-// IsDefault reports whether s sets nothing.
 func (s DeviceSettings) IsDefault() bool { return len(s.Names()) == 0 }
 
 func (s DeviceSettings) Equal(o DeviceSettings) bool {
@@ -121,8 +94,6 @@ func (s DeviceSettings) Equal(o DeviceSettings) bool {
 	return true
 }
 
-// String is s as "graphics_clock_max_mhz=1800MHz power_limit_w=250W", or
-// "defaults".
 func (s DeviceSettings) String() string {
 	var parts []string
 	for _, f := range s.named() {
@@ -136,26 +107,18 @@ func (s DeviceSettings) String() string {
 	return strings.Join(parts, " ")
 }
 
-// DeviceCapabilities are what a controller can change on a device, as it
-// reads them from the hardware: the settings it supports and their ranges.
 type DeviceCapabilities struct {
-	Settings []string `json:"settings"`
-	// GPU: the supported clocks (nvidia-smi -q -d SUPPORTED_CLOCKS), sorted,
-	// and the power limit range and default.
+	Settings           []string `json:"settings"`
 	GraphicsClocksMHz  []int    `json:"graphics_clocks_mhz,omitempty"`
 	MemoryClocksMHz    []int    `json:"memory_clocks_mhz,omitempty"`
 	PowerLimitMinW     *float64 `json:"power_limit_min_w,omitempty"`
 	PowerLimitMaxW     *float64 `json:"power_limit_max_w,omitempty"`
 	PowerLimitDefaultW *float64 `json:"power_limit_default_w,omitempty"`
-	// CPU: the range of max_freq_mhz (Linux cpufreq; Windows has none), or the
-	// least max_perf_pct (intel_pstate; the most is 100).
-	MaxFreqMinMHz *int `json:"max_freq_min_mhz,omitempty"`
-	MaxFreqMaxMHz *int `json:"max_freq_max_mhz,omitempty"`
-	MaxPerfPctMin *int `json:"max_perf_pct_min,omitempty"`
+	MaxFreqMinMHz      *int     `json:"max_freq_min_mhz,omitempty"`
+	MaxFreqMaxMHz      *int     `json:"max_freq_max_mhz,omitempty"`
+	MaxPerfPctMin      *int     `json:"max_perf_pct_min,omitempty"`
 }
 
-// Check refuses settings the device does not support or values outside the
-// ranges it reported.
 func (c DeviceCapabilities) Check(s DeviceSettings) error {
 	for _, name := range s.Names() {
 		if !slices.Contains(c.Settings, name) {
@@ -224,7 +187,6 @@ func orNone(names []string) string {
 	return strings.Join(names, ", ")
 }
 
-// DeviceSetting is one owner's setting of a device.
 type DeviceSetting struct {
 	HostID      string         `json:"host_id"`
 	DeviceID    string         `json:"device_id"`
@@ -234,19 +196,14 @@ type DeviceSetting struct {
 	RequestedAt string         `json:"requested_at"`
 }
 
-// DeviceSettingResult is a device after a setting was set or cleared: its
-// generation and the setting now in effect (nil: the defaults).
 type DeviceSettingResult struct {
 	HostID     string         `json:"host_id"`
 	DeviceID   string         `json:"device_id"`
 	Generation int64          `json:"generation"`
 	Effective  *DeviceSetting `json:"effective"`
-	// Cleared reports, for a clear, whether there was a setting to remove.
-	Cleared bool `json:"cleared,omitempty"`
+	Cleared    bool           `json:"cleared,omitempty"`
 }
 
-// ControlledDevice is a device as its controller is told to keep it: the
-// effective setting (zero: the defaults) and its generation.
 type ControlledDevice struct {
 	HostID     string         `json:"host_id"`
 	DeviceID   string         `json:"device_id"`
@@ -256,12 +213,6 @@ type ControlledDevice struct {
 	Settings   DeviceSettings `json:"settings"`
 }
 
-// DeviceReport is what a controller reports of one device. Applied is what is
-// in place after its latest successful change ({} for the defaults) and
-// AppliedGeneration the generation that change carried out; nil when the
-// controller reset the device on its own (Note says why: stopping, the
-// daemon unreachable). Error is the latest change's failure, empty when it
-// succeeded. Capabilities, when present, replace the ones reported before.
 type DeviceReport struct {
 	HostID            string              `json:"host_id"`
 	DeviceID          string              `json:"device_id"`
@@ -272,27 +223,20 @@ type DeviceReport struct {
 	Capabilities      *DeviceCapabilities `json:"capabilities,omitempty"`
 }
 
-// HardwareHost is a declared host with its controller and devices, for
-// `kairo hardware show`.
 type HardwareHost struct {
-	ID          string   `json:"id"`
-	Nodes       []string `json:"nodes"`
-	Controller  *string  `json:"controller,omitempty"`
-	MaxSlowdown float64  `json:"max_slowdown"`
-	// ControllerStartedAt and ControllerLastSeenAt: when the controller last
-	// started and last polled.
+	ID                   string           `json:"id"`
+	Nodes                []string         `json:"nodes"`
+	Controller           *string          `json:"controller,omitempty"`
+	MaxSlowdown          float64          `json:"max_slowdown"`
 	ControllerStartedAt  *string          `json:"controller_started_at,omitempty"`
 	ControllerLastSeenAt *string          `json:"controller_last_seen_at,omitempty"`
 	ControllerVersion    *string          `json:"controller_version,omitempty"`
 	Devices              []HardwareDevice `json:"devices"`
 }
 
-// HardwareDevice is a device's policy, desired and applied settings.
 type HardwareDevice struct {
 	machine.DevicePolicy
-	Generation int64 `json:"generation"`
-	// Effective is the setting in effect (nil: the defaults); Settings every
-	// owner's, by precedence.
+	Generation        int64               `json:"generation"`
 	Effective         *DeviceSetting      `json:"effective,omitempty"`
 	Settings          []DeviceSetting     `json:"settings"`
 	AppliedGeneration *int64              `json:"applied_generation,omitempty"`
@@ -304,19 +248,10 @@ type HardwareDevice struct {
 	Capabilities      *DeviceCapabilities `json:"capabilities,omitempty"`
 	CapabilitiesAt    *string             `json:"capabilities_at,omitempty"`
 	ReportedAt        *string             `json:"reported_at,omitempty"`
-	// Policy is the operating-point policy's latest decision; Bench the
-	// device's latest bench run (without its points).
-	Policy *PolicyDecision `json:"policy,omitempty"`
-	Bench  *BenchRun       `json:"bench,omitempty"`
+	Policy            *PolicyDecision     `json:"policy,omitempty"`
+	Bench             *BenchRun           `json:"bench,omitempty"`
 }
 
-// SetDeviceSetting stores owner's setting of a device, replacing the one the
-// owner kind had. The device must be controllable, s must set something the
-// device's controller reported it supports, within its ranges, and a bench
-// or policy setting needs a live lease (owner.Ref) on the host that, for a
-// GPU, holds that GPU; a CPU's policy setting belongs to its host instead
-// (HostPolicyRef). Another lease's bench or policy setting is
-// ErrDeviceSettingConflict: the owner clears its own first.
 func (s *Store) SetDeviceSetting(ctx context.Context, hostID, deviceID string, owner DeviceOwner, settings DeviceSettings, actor string) (DeviceSettingResult, error) {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
@@ -361,8 +296,6 @@ func (s *Store) SetDeviceSetting(ctx context.Context, hostID, deviceID string, o
 		owner.Ref = actor
 	case OwnerBench, OwnerPolicy:
 		if owner.Kind == OwnerPolicy && policy.Kind == machine.CPU {
-			// A host's CPU is shared by whatever runs on it: its policy
-			// setting belongs to the host, not to a lease.
 			if owner.Ref != "" && owner.Ref != HostPolicyRef {
 				return DeviceSettingResult{}, fmt.Errorf("the policy setting of a host's cpu belongs to the host, not to lease %s", owner.Ref)
 			}
@@ -408,9 +341,6 @@ func (s *Store) SetDeviceSetting(ctx context.Context, hostID, deviceID string, o
 	return result, tx.Commit()
 }
 
-// ClearDeviceSetting removes the owner kind's setting of a device (for a
-// bench or policy owner with a Ref, only that lease's), so the device follows
-// the next owner's setting, or returns to its defaults.
 func (s *Store) ClearDeviceSetting(ctx context.Context, hostID, deviceID string, owner DeviceOwner, actor string) (DeviceSettingResult, error) {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
@@ -445,9 +375,6 @@ func (s *Store) ClearDeviceSetting(ctx context.Context, hostID, deviceID string,
 	return result, err
 }
 
-// checkSettingLeaseTx: a bench or policy setting needs a lease that is
-// reserved, prepared or active, on a node of the host and, for a GPU,
-// holding a row of that GPU.
 func checkSettingLeaseTx(ctx context.Context, tx *sql.Tx, policy machine.DevicePolicy, host machine.Host, leaseID string) error {
 	if leaseID == "" {
 		return errors.New("a bench or policy setting names the lease it belongs to")
@@ -479,8 +406,6 @@ func checkSettingLeaseTx(ctx context.Context, tx *sql.Tx, policy machine.DeviceP
 	return nil
 }
 
-// deviceSettingsTx are a device's settings by precedence (the first is in
-// effect).
 func deviceSettingsTx(ctx context.Context, q queryer, hostID, deviceID string) ([]DeviceSetting, error) {
 	rows, err := q.QueryContext(ctx, `SELECT owner_kind,owner_ref,settings_json,requested_by,requested_at FROM device_settings WHERE host_id=$1 AND device_id=$2
 		ORDER BY CASE owner_kind WHEN 'thermal' THEN 0 WHEN 'manual' THEN 1 WHEN 'bench' THEN 2 ELSE 3 END`, hostID, deviceID)
@@ -517,8 +442,6 @@ func sameEffective(a, b *DeviceSetting) bool {
 	return a.Owner == b.Owner && a.Settings.Equal(b.Settings)
 }
 
-// settingChangedTx bumps the device's generation when its effective setting
-// differs from before's, and returns the device as it is now.
 func settingChangedTx(ctx context.Context, tx *sql.Tx, hostID, deviceID string, before []DeviceSetting) (DeviceSettingResult, error) {
 	after, err := deviceSettingsTx(ctx, tx, hostID, deviceID)
 	if err != nil {
@@ -545,8 +468,6 @@ func deviceResultTx(ctx context.Context, tx *sql.Tx, hostID, deviceID string) (D
 	return result, nil
 }
 
-// deleteDeviceSettingTx removes one setting (event device_setting_cleared,
-// with why).
 func deleteDeviceSettingTx(ctx context.Context, tx *sql.Tx, setting DeviceSetting, reason string) error {
 	before, err := deviceSettingsTx(ctx, tx, setting.HostID, setting.DeviceID)
 	if err != nil {
@@ -563,9 +484,6 @@ func deleteDeviceSettingTx(ctx context.Context, tx *sql.Tx, setting DeviceSettin
 		"host_id": setting.HostID, "device_id": setting.DeviceID, "owner": setting.Owner, "settings": setting.Settings, "reason": reason, "generation": result.Generation})
 }
 
-// clearReleasedLeaseSettingsTx removes the settings of leases that have been
-// released: no setting outlives its lease. Every path that releases a lease
-// calls it in the releasing transaction.
 func clearReleasedLeaseSettingsTx(ctx context.Context, tx *sql.Tx) error {
 	rows, err := tx.QueryContext(ctx, `SELECT s.host_id,s.device_id,s.owner_kind,s.owner_ref,s.settings_json FROM device_settings s JOIN leases l ON l.id=s.lease_id WHERE l.state='released'`)
 	if err != nil {
@@ -596,9 +514,6 @@ func clearReleasedLeaseSettingsTx(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
-// uncontrollableSettingsTx are the stored settings of devices that policies
-// do not make controllable, and the policy settings of devices whose
-// max_slowdown is 0.
 func uncontrollableSettingsTx(ctx context.Context, tx *sql.Tx, policies []machine.DevicePolicy) ([]DeviceSetting, error) {
 	controllable := map[[2]string]bool{}
 	noSlowdown := map[[2]string]bool{}
@@ -660,8 +575,6 @@ func uncontrollableSettingsTx(ctx context.Context, tx *sql.Tx, policies []machin
 	return out, nil
 }
 
-// pruneDeviceStateTx forgets what controllers reported of devices that are
-// no longer declared.
 func pruneDeviceStateTx(ctx context.Context, tx *sql.Tx, policies []machine.DevicePolicy) error {
 	declared := map[[2]string]bool{}
 	for _, policy := range policies {
@@ -694,10 +607,6 @@ func pruneDeviceStateTx(ctx context.Context, tx *sql.Tx, policies []machine.Devi
 	return nil
 }
 
-// RegisterDeviceController records that node's controller started. A node
-// not known yet is created (a controller's node has no executors and is
-// never scheduled); a known one, such as a node that also runs an agent, is
-// left as it is.
 func (s *Store) RegisterDeviceController(ctx context.Context, node Node, version string) error {
 	if node.ID == "" || node.Name == "" || node.OS == "" || node.Architecture == "" {
 		return errors.New("node id, name, os, and architecture are required")
@@ -719,9 +628,6 @@ func (s *Store) RegisterDeviceController(ctx context.Context, node Node, version
 	return tx.Commit()
 }
 
-// PollDeviceSettings is a controller's poll (and heartbeat): the devices
-// node controls (control = true on the host naming it) with the setting each
-// is to have. Settings of released leases are removed first.
 func (s *Store) PollDeviceSettings(ctx context.Context, nodeID string) ([]ControlledDevice, error) {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
@@ -758,9 +664,6 @@ func (s *Store) PollDeviceSettings(ctx context.Context, nodeID string) ([]Contro
 	return out, tx.Commit()
 }
 
-// ReportDevices records what node's controller reports of its devices
-// (events device_setting_applied and device_setting_failed). A report of a
-// device node does not control is skipped and returned.
 func (s *Store) ReportDevices(ctx context.Context, nodeID string, reports []DeviceReport) ([]string, error) {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
@@ -854,8 +757,6 @@ func recordDeviceReportTx(ctx context.Context, tx *sql.Tx, report DeviceReport, 
 	return err
 }
 
-// ListHardware is every declared host (or only hostID) with its controller
-// and its devices' policies, settings and what the controller reports.
 func (s *Store) ListHardware(ctx context.Context, hostID string) ([]HardwareHost, error) {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {

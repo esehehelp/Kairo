@@ -1,63 +1,5 @@
 package store
 
-// Admission planning. Every reserve and preemption call of every executor runs
-// one deterministic pass over the whole installation: all waiting executions,
-// all nodes with a live executor, every lease and claim. The pass, not the
-// executor that happens to poll first, decides where each execution goes:
-//
-//   - order: what Kairo shortens is the sum of the finite executions'
-//     completion times (there is no priority). Finite executions go first:
-//     one with a start_by or finish_by first, the one that must start
-//     soonest first (a finish_by less its estimated run time); then the
-//     earliest submission plus estimated run time left (unknownRunTime when
-//     nothing tells it): of work submitted together the shortest first,
-//     which makes the sum of completion times least, and none waits for
-//     work submitted later longer than its own run time; then the earlier
-//     submission. The hardware bench waits for every other finite
-//     execution, and persistent executions (Persistent@v1, persistent.go)
-//     come after all finite ones, in submission order: they take what is
-//     free now, what is held for finite work expected to start later too
-//     (that work kills them for room when it starts; overlayHolding), but
-//     never what the pass placed. A wait that misses a start_by or
-//     finish_by says so; neither makes anything stop.
-//   - not_before: an execution is not admitted, and holds nothing, before
-//     its not_before; from notBeforeHold before it, it holds what it needs
-//     where it is going from its not_before, as backfill holds are (work
-//     expected to end by then may use it meanwhile).
-//   - placement: an execution goes to the node it fits on best, the one left
-//     with the fewest free GPUs (CPU work stays off GPU nodes, GPU work packs),
-//     then the most free CPU. It is reserved when that node's executor polls.
-//   - backfill: an execution that fits nowhere holds what it can use on its
-//     closest node, and only when what stops it is other leases (they end),
-//     from when it is expected to start there (estimate.go: when enough of
-//     those leases are expected to have ended; now when no estimate tells).
-//     Later executions run on whatever nobody holds, and on what it holds
-//     if they are expected to end by then. An execution blocked by
-//     something that does not end by itself (a foreign GPU process, a stale
-//     observation, a node too small) holds nothing.
-//   - room: running finite work is never stopped for waiting work. A finite
-//     execution that fits nowhere has persistent executions killed, and the
-//     hardware bench suspended, when their GPUs, RAM or host ports are what
-//     stops it, the fewest needed (room.go). CPU is never a reason to stop
-//     anything: too little of it slows work down, it breaks nothing.
-//   - accounting: a lease's capacity is counted once. CPU is total minus
-//     what each lease is counted for (cpuCounted): its cpu_millis_min when
-//     it declared one (it lends the rest of its reservation, running
-//     slower instead of being stopped), else what its attempt took at most
-//     over the last window its executor sampled, with headroom, up to its
-//     reservation (all of it until a whole window was sampled); a
-//     persistent lease's CPU is finite work's, and persistent work borrows
-//     nothing of finite leases'. Incus containers share a node's CPU by
-//     weight in proportion to their reservations; RAM is what is
-//     observed free minus the part of each reservation its attempt does not
-//     use yet (attempt_usage), a reservation counted only up to what runs
-//     like it were seen to take (estimate.go), when enough of them were;
-//     disk is what is observed free minus every reservation, since bytes
-//     written overstate what stays on disk.
-//   - a node with a filesystem under the free-space watermark admits nothing.
-//
-// Every waiting execution's reason is kept in admission_waits.
-
 import (
 	"context"
 	"database/sql"
@@ -77,40 +19,24 @@ import (
 	"kairo/internal/store/selectors"
 )
 
-// notBeforeHold is how long before its not_before an execution starts to hold
-// what it needs (planner.notYet).
 const notBeforeHold = 2 * time.Hour
 
-// SchedulingPolicy holds the installation-wide admission settings.
 type SchedulingPolicy struct {
-	// DiskMinFreeBytes is the free space every registered filesystem keeps,
-	// capped at 5% of its size: a node with a filesystem under it admits
-	// nothing, and no admission may take a filesystem under it. 0 disables it.
-	DiskMinFreeBytes int64
-	// GangSegmentPrefix is where the segments of gangs' generations take
-	// their subnets (the daemon's [fabric] segment_prefix): without it no
-	// gang is placed (its members meet on a segment of the fabric).
+	DiskMinFreeBytes  int64
 	GangSegmentPrefix string
 }
 
-// DefaultDiskMinFreeBytes is the default filesystem watermark (5 GiB).
 const DefaultDiskMinFreeBytes = 5 << 30
 
-// SetSchedulingPolicy replaces the admission settings.
 func (s *Store) SetSchedulingPolicy(p SchedulingPolicy) { s.policy = p }
 
-// SchedulingPolicy is the admission settings in force.
 func (s *Store) SchedulingPolicy() SchedulingPolicy { return s.policy }
 
 const (
-	// executorLiveWindow: an executor not seen for this long gets no
-	// placements (one never seen yet is assumed live).
 	executorLiveWindow = time.Minute
-	// usageFreshness: an older usage sample counts as no sample.
-	usageFreshness = 2 * time.Minute
+	usageFreshness     = 2 * time.Minute
 )
 
-// liveLeaseStates are the lease states that hold their resources.
 const liveLeaseStates = dbtx.LiveLeaseStates
 
 type planExecutor struct {
@@ -124,10 +50,10 @@ type planGPU struct {
 }
 
 type planDevice struct {
-	lease                  string // the live lease on any row of the device
+	lease                  string
 	external, unattributed bool
-	owner                  bool   // its owner uses it (owneruse.go)
-	evidence               string // a foreign process on it, for messages
+	owner                  bool
+	evidence               string
 }
 
 type capKey struct{ node, kind, filesystem string }
@@ -135,14 +61,8 @@ type capKey struct{ node, kind, filesystem string }
 type planCapacity struct {
 	resourceID  string
 	total, free sql.NullInt64
-	// floor is what the node's owner keeps free of its RAM (its provider's
-	// evidence floor_bytes, owneruse.go): not counted as free, so that what
-	// is placed does not take the node under it and is not suspended at
-	// once for its owner
-	floor int64
-	// growth: of a disk, the room what runs on it writes into (data/growth.go):
-	// a disk reservation is admitted only above it
-	growth int64
+	floor       int64
+	growth      int64
 }
 
 type planLease struct {
@@ -150,25 +70,18 @@ type planLease struct {
 	epoch                                                            int64
 	gang                                                             bool
 	startedAt                                                        time.Time
-	// persistent: its execution is a persistent task's (killed for room);
-	// bench: the hardware bench's (suspended for room)
-	persistent, bench bool
-	// victim: a running attempt that may be stopped for room (persistent:
-	// killed; the bench: suspended); suspending: it already has a live
-	// suspend command; terminating: a kill for room is asked of it.
-	victim, suspending, terminating, allowsUnattributed bool
-	preemptionCommand                                   string
-	devices                                             []string
-	capacity                                            map[capKey]int64
-	used                                                map[capKey]int64 // taken up, of capacity
-	cpuMin                                              int64            // its cpu_millis_min (-1: none declared)
-	ramExpected                                         int64            // RAM runs like it took at most, with headroom (0: not known)
-	// For its run-time estimate (estimate.go): the execution's queue, Task
-	// and argv, and when its attempt started and whether it has exited.
-	queueID, taskID *string
-	argvJSON        string
-	attemptStarted  string
-	attemptExited   bool
+	persistent, bench                                                bool
+	victim, suspending, terminating, allowsUnattributed              bool
+	preemptionCommand                                                string
+	devices                                                          []string
+	capacity                                                         map[capKey]int64
+	used                                                             map[capKey]int64
+	cpuMin                                                           int64
+	ramExpected                                                      int64
+	queueID, taskID                                                  *string
+	argvJSON                                                         string
+	attemptStarted                                                   string
+	attemptExited                                                    bool
 }
 
 type gpuDemand struct {
@@ -184,13 +97,10 @@ type capDemand struct {
 }
 
 type planDemand struct {
-	// persistent: a persistent execution's demand, which borrows only the
-	// lendable CPU of persistent leases (a finite one borrows the lendable
-	// CPU of finite leases and the CPU of persistent ones)
 	persistent          bool
 	gpus                []gpuDemand
 	capacity            []capDemand
-	ports               []int // host ports its container publishes (ports.go)
+	ports               []int
 	chooseStore         bool
 	project             string
 	homeNode, homeStore string
@@ -205,28 +115,17 @@ type planRank struct {
 
 type planCandidate struct {
 	executionCandidate
-	// bench: the hardware bench's execution (it waits for every other
-	// finite one)
-	bench  bool
-	label  string
-	demand planDemand
-	gangID string
-	ranks  []planRank
-	// links: what the gang says its members' links must be (nil: any)
-	links     *gangLinks
-	submitted time.Time
-	// inputsWait: why it is not admitted yet for its inputs (data/inputs.go);
-	// empty when it has none, or each is where it is planned.
+	bench      bool
+	label      string
+	demand     planDemand
+	gangID     string
+	ranks      []planRank
+	links      *gangLinks
+	submitted  time.Time
 	inputsWait string
-	// storeWait: why it is not admitted yet for the store it names (its
-	// store is being moved: data/stores_moved.go).
-	storeWait string
-	// endsIn is how long it is expected to run once admitted (0: no
-	// estimate, it may use nothing held for others).
-	endsIn time.Duration
-	// output: where its run's output directory is, and its landing
-	// (outputhome.go); nil when it has neither.
-	output *candidateOutput
+	storeWait  string
+	endsIn     time.Duration
+	output     *candidateOutput
 
 	nodeFromInputs bool
 	inputCosts     []data.InputCost
@@ -239,45 +138,29 @@ type planCandidate struct {
 }
 
 type planModel struct {
-	stamp     time.Time
-	policy    SchedulingPolicy
-	executors []planExecutor
-	gpus      map[string][]planGPU // by node, ordered by id
-	devices   map[string]*planDevice
-	capacity  map[capKey]planCapacity
-	leases    map[string]*planLease
-	leaseIDs  []string
-	lowDisk   map[string][]string // node -> messages
-	// storeMoving: node -> why nothing is placed there (every volatile store
-	// of it being moved)
+	stamp       time.Time
+	policy      SchedulingPolicy
+	executors   []planExecutor
+	gpus        map[string][]planGPU
+	devices     map[string]*planDevice
+	capacity    map[capKey]planCapacity
+	leases      map[string]*planLease
+	leaseIDs    []string
+	lowDisk     map[string][]string
 	storeMoving map[string]string
 	workStores  map[string][]planStore
 	caches      map[string]map[string]int64
-	// portHolders: portKey -> the live lease whose execution publishes it
 	portHolders map[string]string
-	labels      map[string]string // scope id -> name
-	// benchQueue: the scope id of the hardware bench's queue (none: "")
-	benchQueue string
-	// leaseEnds is when each live lease is expected to give back what it
-	// holds (estimate.go); a lease without one is not expected to.
-	leaseEnds map[string]time.Time
-	// perf is what benches measured of nodes and the paths between them,
-	// and landable the nodes with a volatile store a live executor serves:
-	// where a run's output directory can be brought (outputhome.go).
-	perf     *nodePerf
-	landable map[string]bool
-	// owners are the nodes whose CPU or RAM their owner uses: the kinds
-	// (owneruse.go)
-	owners map[string][]string
-	// routing: the nodes that route on the fabric (run FRR); reach: the
-	// pairs of them that reach each other now (each reported a handshake
-	// with the other within handshakeFresh: fabricPair)
-	routing map[string]bool
-	reach   map[[2]string]bool
-	// links: what was measured of each directed link between them;
-	// metered: the nodes whose uplink is (fabric_evidence.go)
-	links   map[[2]string]linkEvidence
-	metered map[string]bool
+	labels      map[string]string
+	benchQueue  string
+	leaseEnds   map[string]time.Time
+	perf        *nodePerf
+	landable    map[string]bool
+	owners      map[string][]string
+	routing     map[string]bool
+	reach       map[[2]string]bool
+	links       map[[2]string]linkEvidence
+	metered     map[string]bool
 
 	rootPools map[string]rootPool
 
@@ -300,14 +183,10 @@ const (
 	rootReserveAttribute = "root_reserve_bytes"
 )
 
-// planOverlay is what the pass has handed out so far: devices placed on or
-// held for an execution, and capacity placed or held per node. The pass
-// keeps placements (and room made by preemption) in one, and the holds of
-// waiting executions apart (planner.holds, overlayFor).
 type planOverlay struct {
 	devices  map[string]string
 	capacity map[capKey]int64
-	ports    map[string]string // portKey -> execution placed now
+	ports    map[string]string
 	takers   map[capKey][]string
 }
 
@@ -338,15 +217,13 @@ type planCapacityChoice struct {
 	quantity   int64
 }
 
-// planFit is one execution's fit on one node: what it gets (all of it when
-// ok, what is free of it otherwise) or why not.
 type planFit struct {
 	ok       bool
 	node     string
-	gpus     []string // resource ids
+	gpus     []string
 	devices  []string
 	capacity []planCapacityChoice
-	ports    []string // portKey
+	ports    []string
 	reason   string
 	message  string
 	terminal bool
@@ -362,8 +239,6 @@ func (f *planFit) fail(reason, message string, terminal bool) {
 	f.message += "; " + strings.TrimPrefix(message, f.node+": ")
 }
 
-// assignedRank holds, in an overlay, what assign gave a rank of the placement
-// it is building.
 const assignedRank = "(another rank of this placement)"
 
 func (o planOverlay) take(f planFit, executionID string) {
@@ -421,10 +296,6 @@ func loadPlanModel(ctx context.Context, tx *sql.Tx, policy SchedulingPolicy, cal
 	return m, nil
 }
 
-// findMovingStores notes each node whose volatile stores are all being moved
-// (data/stores_moved.go): an attempt there gets no scratch nor output directory
-// until a move is done, so nothing is placed there meanwhile (store_moving).
-// pve1's CI checks failed at launch while its one store moved (2026-11-29).
 func (m *planModel) findMovingStores(ctx context.Context, tx *sql.Tx) error {
 	declared, err := data.DeclaredStores(ctx, tx)
 	if err != nil {
@@ -452,9 +323,6 @@ func (m *planModel) findMovingStores(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
-// loadLabels adds the names of scopes not named yet: only those of leases and
-// candidates are read, not every scope there is (a pass runs several times a
-// second per executor, and scopes only grow).
 func (m *planModel) loadLabels(ctx context.Context, tx *sql.Tx, scopeIDs []string) error {
 	var missing []string
 	for _, scopeID := range scopeIDs {
@@ -512,8 +380,6 @@ func (m *planModel) loadExecutors(ctx context.Context, tx *sql.Tx, callerID stri
 		return err
 	}
 	rows.Close()
-	// the nodes that route on the fabric: a gang's members go there only,
-	// and only to ones that reach each other
 	m.routing, m.reach = map[string]bool{}, map[[2]string]bool{}
 	if err := eachRow(ctx, tx, `SELECT node_id FROM fabric_nodes WHERE routing`, nil, func(rows *sql.Rows) error {
 		var node string
@@ -539,7 +405,7 @@ func (m *planModel) loadExecutors(ctx context.Context, tx *sql.Tx, callerID stri
 		return nil
 	})
 	for pair, n := range ways {
-		m.reach[pair] = n == 2 // both ways
+		m.reach[pair] = n == 2
 	}
 	if err != nil {
 		return err
@@ -617,8 +483,6 @@ func (m *planModel) loadResources(ctx context.Context, tx *sql.Tx) error {
 		if err = claims.Scan(&identity, &kind, &node, &claimKind, &evidence); err != nil {
 			return err
 		}
-		// its owner's use of the node's CPU or RAM keeps work off the node
-		// (owneruse.go)
 		if kind != "gpu" {
 			if m.owners == nil {
 				m.owners = map[string][]string{}
@@ -683,7 +547,6 @@ func (m *planModel) loadLeases(ctx context.Context, tx *sql.Tx) error {
 			rows.Close()
 			return err
 		}
-		// the host ports its execution publishes are the node's while it lives
 		if ports, err := decodePorts(portsRaw); err == nil {
 			for _, p := range ports {
 				m.portHolders[portKey(l.nodeID, p.Host)] = l.id
@@ -733,8 +596,6 @@ func (m *planModel) loadLeases(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 	for _, l := range m.leases {
-		// A victim's GPUs must be safe to hand over once it suspends: on its
-		// executor's node, observed, and without foreign activity.
 		for _, identity := range l.devices {
 			device := m.devices[identity]
 			if device == nil || device.external || device.unattributed && !l.allowsUnattributed || !m.deviceObserved(identity, l.nodeID) {
@@ -746,9 +607,6 @@ func (m *planModel) loadLeases(ctx context.Context, tx *sql.Tx) error {
 		if !running[l.id] || !u.at.Valid || parseErr != nil || m.stamp.Sub(at) > usageFreshness {
 			continue
 		}
-		// Bytes written are not taken as disk used: a rewritten checkpoint
-		// or a deleted temporary file counts in them, so they could only
-		// shrink a reservation too far.
 		for _, key := range sortedCapKeys(l.capacity) {
 			switch {
 			case key.kind == "ram" && u.ram.Valid:
@@ -794,7 +652,6 @@ func (m *planModel) loadLeases(ctx context.Context, tx *sql.Tx) error {
 	if err = commands.Err(); err != nil {
 		return err
 	}
-	// a persistent attempt asked to be killed for room (persistent.go)
 	terminating, err := tx.QueryContext(ctx, `SELECT attempt_id FROM yield_terminations WHERE state='pending'`)
 	if err != nil {
 		return err
@@ -831,10 +688,6 @@ func (m *planModel) loadLeases(ctx context.Context, tx *sql.Tx) error {
 	if err = made.Err(); err != nil {
 		return err
 	}
-	// An attempt that rejected a suspend is not suspended again for room
-	// (that rejection is its answer, and asking again would loop): it is no
-	// victim, so the planner looks for room elsewhere instead of choosing it
-	// every pass.
 	for l := range refused {
 		if !l.suspending {
 			l.victim = false
@@ -852,9 +705,6 @@ func (m *planModel) executor(executorID string) (planExecutor, bool) {
 	return planExecutor{}, false
 }
 
-// onNode is the executor a slot runs on: the caller when it is on the slot's
-// node and matches the selector (executors of one node share its resources),
-// else the one the pass chose.
 func (m *planModel) onNode(slot planSlot, caller planExecutor, selector string) planExecutor {
 	if caller.id != "" && caller.nodeID == slot.executor.nodeID && selectors.Matches(selector, caller.nodeID, caller.attributes) {
 		return caller
@@ -862,7 +712,6 @@ func (m *planModel) onNode(slot planSlot, caller planExecutor, selector string) 
 	return slot.executor
 }
 
-// deviceObserved reports whether the device has a fresh row on node.
 func (m *planModel) deviceObserved(identity, node string) bool {
 	for _, g := range m.gpus[node] {
 		if g.device == identity {
@@ -886,7 +735,6 @@ func sortedCapKeys(capacity map[capKey]int64) []capKey {
 	return keys
 }
 
-// watermark is the free space a filesystem keeps.
 func (m *planModel) watermark(c planCapacity) int64 {
 	if m.policy.DiskMinFreeBytes <= 0 || !c.total.Valid {
 		return 0
@@ -924,9 +772,6 @@ func sortedPlanKeys(capacity map[capKey]planCapacity) []capKey {
 	return keys
 }
 
-// available is what capacity key offers to an execution (persistent: a
-// persistent one's) before this pass hands any out, with the leases freed()
-// names counted as gone.
 func (m *planModel) available(key capKey, c planCapacity, freed func(string) bool, persistent bool) (int64, bool) {
 	var reserved, outstanding, reclaimed int64
 	for _, leaseID := range m.leaseIDs {
@@ -937,8 +782,6 @@ func (m *planModel) available(key capKey, c planCapacity, freed func(string) boo
 		}
 		used, measured := l.used[key]
 		if freed(leaseID) {
-			// A suspended attempt gives back the RAM it uses; what it wrote
-			// stays on disk.
 			if key.kind == "ram" && measured {
 				reclaimed += used
 			}
@@ -948,11 +791,6 @@ func (m *planModel) available(key capKey, c planCapacity, freed func(string) boo
 			reserved += l.cpuCounted(quantity, used, measured, persistent)
 			continue
 		}
-		// A RAM reservation counts up to what runs like it were seen to
-		// take (with headroom), never less than its attempt uses now; one
-		// whose use is not known now counts in full, and so does one holding
-		// a GPU: the host memory CUDA pins is not in the samples (RSS, PSS,
-		// working set), and a host without swap hangs when it runs out.
 		counted := quantity
 		if key.kind == "ram" && l.ramExpected > 0 && measured && len(l.devices) == 0 {
 			counted = min(quantity, max(used, l.ramExpected))
@@ -967,34 +805,14 @@ func (m *planModel) available(key capKey, c planCapacity, freed func(string) boo
 		if !c.total.Valid || !c.free.Valid {
 			return 0, false
 		}
-		// what is free now, less its owner's floor, holds what reservations
-		// have still to take and what is placed now
 		return min(c.total.Int64-reserved, min(c.total.Int64, c.free.Int64+reclaimed)-outstanding-c.floor), true
 	default:
 		return c.free.Int64 - outstanding, c.free.Valid
 	}
 }
 
-// cpuHeadroom is added to the CPU a lease was measured to take, after a
-// quarter again, for what it is counted for (cpuCounted).
 const cpuHeadroom = 250
 
-// cpuCounted is the CPU (millicores) a lease reserving quantity is counted
-// for against a demand (persistent: a persistent execution's):
-//   - by a finite demand, a persistent lease: none (all of its CPU is
-//     finite work's);
-//   - by a persistent demand, a finite lease: all of it (persistent work
-//     borrows nothing of finite work's);
-//   - a lease that declared cpu_millis_min: that, whatever it takes (it
-//     lends the rest; the hardware bench keeps all it reserved so);
-//   - any other: what its attempt took at most over its executor's last
-//     window (measured: used), plus a quarter and cpuHeadroom, up to its
-//     reservation; all of it while that is not known (a run that has not
-//     run a whole window may not have shown yet what it takes).
-//
-// Work that takes more than it is counted for shares the node's CPU with
-// the rest by weight, in proportion to what each reserved (the cpu.weight
-// of Incus containers), and slows down: CPU stops nothing.
 func (l *planLease) cpuCounted(quantity, used int64, measured, persistent bool) int64 {
 	switch {
 	case !persistent && l.persistent:
@@ -1012,7 +830,6 @@ func (l *planLease) cpuCounted(quantity, used int64, measured, persistent bool) 
 func noneFreed(string) bool { return false }
 func allFreed(string) bool  { return true }
 
-// fit places demand on node against what ov has handed out.
 func (m *planModel) fit(node string, demand planDemand, ov planOverlay, freed func(string) bool) planFit {
 	f := planFit{ok: true, node: node}
 	if low := m.lowDisk[node]; len(low) != 0 {
@@ -1023,7 +840,6 @@ func (m *planModel) fit(node string, demand planDemand, ov planOverlay, freed fu
 		f.fail("store_moving", moving, false)
 		return f
 	}
-	// a host port is the node's: one execution publishes it at a time
 	for _, host := range demand.ports {
 		key := portKey(node, host)
 		if id := m.portHolders[key]; id != "" && !freed(id) {
@@ -1091,7 +907,6 @@ func (m *planModel) fit(node string, demand planDemand, ov planOverlay, freed fu
 			if !g.total.Valid || g.total.Int64 < d.constraints.MinTotal {
 				continue
 			}
-			// A suspending victim's memory is given back with the device.
 			if !released && (!g.free.Valid || g.free.Int64 < d.constraints.MinFree) {
 				lowMemory = true
 				continue
@@ -1226,7 +1041,6 @@ func (m *planModel) leaseLabel(leaseID string) string {
 	return label
 }
 
-// freeGPUs counts node's GPUs nobody has or holds, apart from taken.
 func (m *planModel) freeGPUs(node string, ov planOverlay, taken []string) int {
 	n := 0
 	for _, g := range m.gpus[node] {
@@ -1238,7 +1052,6 @@ func (m *planModel) freeGPUs(node string, ov planOverlay, taken []string) int {
 	return n
 }
 
-// better reports whether fit a leaves its node in a better state than b.
 func (m *planModel) better(a, b planFit, ov planOverlay) bool {
 	if fa, fb := m.freeGPUs(a.node, ov, a.devices), m.freeGPUs(b.node, ov, b.devices); fa != fb {
 		return fa < fb
@@ -1249,7 +1062,6 @@ func (m *planModel) better(a, b planFit, ov planOverlay) bool {
 	return a.node < b.node
 }
 
-// cpuLeft is the fraction of its node's CPU left after fit.
 func (m *planModel) cpuLeft(f planFit, ov planOverlay) float64 {
 	key := capKey{f.node, "cpu", ""}
 	row, ok := m.capacity[key]
@@ -1276,44 +1088,29 @@ type planSlot struct {
 	fit      planFit
 }
 
-// planPlacement is the pass's decision for one candidate: slots to reserve
-// (every rank of a gang), a terminal reason, or a wait.
 type planPlacement struct {
 	slots    []planSlot
 	terminal string
 	wait     planWait
 	victims  []*planLease
-	// move: its run's output directory is to be moved first (outputhome.go)
-	move   *planMove
-	replan *inputsReplan
+	move     *planMove
+	replan   *inputsReplan
 }
 
 type planner struct {
-	m  *planModel
-	ov planOverlay
-	// room: the pass may stop persistent executions and the hardware bench
-	// to make room for finite ones (room.go)
-	room bool
-	// victims are leases already chosen to make room in this pass.
-	victims map[string]bool
-	// holds are what waiting executions hold (place), apart from ov.
-	holds []planHold
-	// anyReach: assign places a gang's members whether or not their nodes
-	// reach each other (to tell a partition from want of room)
+	m        *planModel
+	ov       planOverlay
+	room     bool
+	victims  map[string]bool
+	holds    []planHold
 	anyReach bool
-	// want: what the gang being placed says its members' links must be;
-	// missing: the links assign found no measurement of; measure: the links
-	// to ask a sample of (fabric_evidence.go)
-	want    *gangLinks
-	missing map[[2]string]bool
-	measure map[[2]string]bool
+	want     *gangLinks
+	missing  map[[2]string]bool
+	measure  map[[2]string]bool
 
 	claimed map[string]time.Time
 }
 
-// reachesAll reports whether node reaches every node of others on the
-// fabric now (a gang's members go only to nodes that all do: issue #47,
-// partitions). One node alone reaches all.
 func (p *planner) reachesAll(node string, others map[string]bool) bool {
 	if p.anyReach {
 		return true
@@ -1336,7 +1133,6 @@ func (p *planner) reachesAll(node string, others map[string]bool) bool {
 	return true
 }
 
-// fabricPair is the key of the pair a, b in planModel.reach.
 func fabricPair(a, b string) [2]string {
 	if b < a {
 		a, b = b, a
@@ -1348,12 +1144,8 @@ func newPlanner(m *planModel, room bool) *planner {
 	return &planner{m: m, ov: newOverlay(), room: room, victims: map[string]bool{}, measure: map[[2]string]bool{}, claimed: map[string]time.Time{}}
 }
 
-// unknownRunTime is the run time a finite execution is taken to have, for
-// its order (due), when no run like it ended yet.
 const unknownRunTime = time.Hour
 
-// class orders kinds of candidates: finite executions, then the hardware
-// bench, then persistent executions.
 func (c *planCandidate) class() int {
 	switch {
 	case c.execution.Persistent:
@@ -1364,12 +1156,6 @@ func (c *planCandidate) class() int {
 	return 0
 }
 
-// due is when a finite candidate would end had it started when it was
-// submitted: its submission plus its estimated run time left
-// (unknownRunTime when none). The earliest goes first: of candidates
-// submitted together the shortest (the order that makes the sum of their
-// completion times least); and as every later submission is due after it
-// was submitted, none waits for later ones longer than its own run time.
 func (c *planCandidate) due() time.Time {
 	run := c.endsIn
 	if run <= 0 {
@@ -1378,10 +1164,6 @@ func (c *planCandidate) due() time.Time {
 	return c.submitted.Add(run)
 }
 
-// order yields the finite candidates first: those with a start_by or
-// finish_by, the latest they may start to keep it first, then the earliest
-// due, then submission; then the hardware bench, then persistent
-// candidates, by submission.
 func (p *planner) order(candidates []*planCandidate, visit func(*planCandidate) (bool, error)) error {
 	remaining := append([]*planCandidate(nil), candidates...)
 	latest := make(map[*planCandidate]time.Time, len(candidates))
@@ -1443,9 +1225,6 @@ func (p *planner) order(candidates []*planCandidate, visit func(*planCandidate) 
 	return nil
 }
 
-// slotsFor lists, per node, the executor a demand would run on there (a
-// gang member's: only on a node that routes on the fabric, where its
-// generation's segment can be).
 func (p *planner) slotsFor(selector string, gang bool) []planExecutor {
 	var slots []planExecutor
 	seen := map[string]bool{}
@@ -1462,8 +1241,6 @@ func (p *planner) slotsFor(selector string, gang bool) []planExecutor {
 	return slots
 }
 
-// place decides one candidate and records the decision in the overlay; a
-// wait says when it misses the candidate's start_by or finish_by.
 func (p *planner) place(c *planCandidate) planPlacement {
 	placement, start := p.decide(c)
 	if len(placement.slots) == 0 && placement.terminal == "" {
@@ -1485,10 +1262,7 @@ func (p *planner) pinNote(c *planCandidate) string {
 	return note
 }
 
-// decide is place without the deadline note; start is when the candidate is
-// expected to start when it waits (zero: not known).
 func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
-	// a gang's members' links must be what it says (fabric_evidence.go)
 	p.want = c.links
 	defer func() { p.want = nil }()
 	ranks := c.ranks
@@ -1517,8 +1291,6 @@ func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 			return planPlacement{wait: wait}, time.Time{}
 		}
 	}
-	// Where its run's output directory is (outputhome.go): it waits for it,
-	// has it moved, or goes where it is.
 	if placement, done := p.planOutput(c, ranks, options); done {
 		return placement, time.Time{}
 	}
@@ -1534,15 +1306,11 @@ func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 	if notBefore, ok := instant.Parse(deref(c.execution.NotBefore)); ok && notBefore.After(p.m.stamp) {
 		return p.notYet(c, ranks, options, notBefore)
 	}
-	// What the pass has handed out, as c sees it: what is held for an
-	// execution expected to start only after c would end does not stop it.
 	ov := p.overlayFor(c)
 	if slots, ok := p.assign(ranks, options, ov, noneFreed); ok {
 		p.commit(c, slots)
 		return planPlacement{slots: slots}, time.Time{}
 	}
-	// Nowhere to go now. A single execution whose every node refuses it by
-	// its own policy ends here.
 	if c.gangID == "" {
 		terminal, reason := true, ""
 		for _, e := range options[0] {
@@ -1554,12 +1322,9 @@ func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 			return planPlacement{terminal: reason}, time.Time{}
 		}
 	}
-	// Where it would go once the leases in its way end, if anywhere.
 	p.missing = map[[2]string]bool{}
 	target, transient := p.assign(ranks, options, newOverlay(), allFreed)
 	if !transient && len(ranks) > 1 && p.want != nil {
-		// would it fit on nodes that reach each other but for what it says
-		// its links must be: the measurements are missing, or short of it
 		missing, want := p.missing, p.want
 		p.want = nil
 		_, fits := p.assign(ranks, options, newOverlay(), allFreed)
@@ -1575,8 +1340,6 @@ func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 		}
 	}
 	if !transient && len(ranks) > 1 {
-		// members that would fit but on nodes that do not all reach each
-		// other on the fabric now (a partition): it waits, placed across none
 		p.anyReach = true
 		_, fits := p.assign(ranks, options, newOverlay(), allFreed)
 		p.anyReach = false
@@ -1595,11 +1358,6 @@ func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 		}
 		return planPlacement{wait: planWait{reason: f.reason, node: f.node, message: rankPrefix(c, ranks[0]) + message}}, time.Time{}
 	}
-	// Nothing is stopped for room that only an execution waiting for its
-	// not_before holds: it is free until then, and stopping work now would
-	// leave it idle (the execution waits, holding as below, instead).
-	// Nor for room it would not make: what would still be short is then the
-	// reason it waits. Only a finite execution has room made (room.go).
 	var stuck planWait
 	if !p.onlyNotBeforeInTheWay(c, ranks, options) {
 		stuck = p.stillShort(c, ranks, target, ov)
@@ -1630,8 +1388,6 @@ func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 			return planPlacement{victims: victims, wait: planWait{reason: "making_room", node: slots[0].fit.node, message: strings.Join(doing, "; ") + " to make room"}}, time.Time{}
 		}
 	}
-	// Hold what it can use where it is going, from when it is expected to
-	// start there: work expected to end by then may use it meanwhile.
 	all := p.overlayFor(nil)
 	start, gone, known := p.startFreeing(ranks, target, all)
 	if !known {
@@ -1650,8 +1406,6 @@ func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 			wait = planWait{reason: f.reason, node: f.node, message: rankPrefix(c, ranks[i]) + f.message}
 		}
 	}
-	// What it may stop would not make room: the reason is what would still
-	// be short (RAM, say, where a GPU it could have is leased).
 	if stuck.reason != "" {
 		message := stuck.message + ", so none is stopped for it"
 		if wait.reason != stuck.reason && wait.message != "" {
@@ -1694,11 +1448,6 @@ func (p *planner) keepOffRoomMade(options [][]planExecutor) (planWait, bool) {
 	return planWait{}, false
 }
 
-// notYet decides a candidate before its not_before: nothing is placed and
-// nothing suspended for it. Within notBeforeHold of it, what it needs is held
-// where it is going (as for a blocked execution, place) from its not_before,
-// or from when what runs there is expected to end if that is later: only
-// work expected to end by then may use it meanwhile.
 func (p *planner) notYet(c *planCandidate, ranks []planRank, options [][]planExecutor, notBefore time.Time) (planPlacement, time.Time) {
 	zone := notBefore.Location()
 	wait := planWait{reason: "not_before", message: "not admitted before its not_before " + formatInstant(notBefore, zone)}
@@ -1706,9 +1455,6 @@ func (p *planner) notYet(c *planCandidate, ranks []planRank, options [][]planExe
 		wait.message += "; nothing is held for it before " + formatInstant(notBefore.Add(-notBeforeHold), zone)
 		return planPlacement{wait: wait}, notBefore
 	}
-	// Where it fits by its not_before: beside what the pass has handed out,
-	// once the leases expected to end by then have; else where it would go
-	// once every lease in its way ends.
 	all := p.overlayFor(nil)
 	endsBy := func(id string) bool {
 		end, known := p.m.leaseEnds[id]
@@ -1753,11 +1499,8 @@ func (p *planner) notYet(c *planCandidate, ranks []planRank, options [][]planExe
 	return planPlacement{wait: wait}, start
 }
 
-// staleDeadline: a start_by or finish_by further past than this (a rerun
-// days later of a task that declared one) neither orders nor is reported.
 const staleDeadline = 12 * time.Hour
 
-// deadline is a start_by or finish_by of c, unless it is stale.
 func (c *planCandidate) deadline(stamp time.Time, value *string) (time.Time, bool) {
 	t, ok := instant.Parse(deref(value))
 	if !ok || stamp.Sub(t) > staleDeadline {
@@ -1766,9 +1509,6 @@ func (c *planCandidate) deadline(stamp time.Time, value *string) (time.Time, boo
 	return t, true
 }
 
-// mustStartBy is the latest c may start to keep its start_by and its
-// finish_by (less its estimated run time, when there is one); ok is false
-// when it has neither (or only stale ones).
 func (c *planCandidate) mustStartBy(stamp time.Time) (time.Time, bool) {
 	at, ok := c.deadline(stamp, c.execution.StartBy)
 	if finishBy, has := c.deadline(stamp, c.execution.FinishBy); has {
@@ -1780,9 +1520,6 @@ func (c *planCandidate) mustStartBy(stamp time.Time) (time.Time, bool) {
 	return at, ok
 }
 
-// deadlineNote is what a wait of c says of its start_by and finish_by: that
-// one has passed, or that it is expected to be missed (start: when c is
-// expected to start, zero when not known).
 func (p *planner) deadlineNote(c *planCandidate, start time.Time) string {
 	var notes []string
 	if startBy, ok := c.deadline(p.m.stamp, c.execution.StartBy); ok {
@@ -1811,13 +1548,10 @@ func (p *planner) deadlineNote(c *planCandidate, start time.Time) string {
 	return "; " + strings.Join(notes, "; ")
 }
 
-// formatInstant is a time as a wait shows it, in zone (the one it was
-// declared with).
 func formatInstant(t time.Time, zone *time.Location) string {
 	return t.In(zone).Format("2006-01-02 15:04 -07:00")
 }
 
-// deref is *s, or "" for nil.
 func deref(s *string) string {
 	if s == nil {
 		return ""
@@ -1825,29 +1559,17 @@ func deref(s *string) string {
 	return *s
 }
 
-// planHold is what a waiting execution holds where it is going.
 type planHold struct {
-	// from is when it is expected to start there (the pass's stamp when no
-	// estimate says): an execution expected to end by then may use the hold.
-	from time.Time
-	fit  planFit
-	by   string
-	// notBefore: held for an execution waiting for its not_before (notYet).
+	from      time.Time
+	fit       planFit
+	by        string
 	notBefore bool
 }
 
-// overlayFor is what the pass has handed out as c sees it: every placement,
-// and every hold unless c is expected to end by the time the hold starts
-// (c nil, or without an estimate: every hold).
 func (p *planner) overlayFor(c *planCandidate) planOverlay {
 	return p.overlayHolding(c, func(planHold) bool { return true })
 }
 
-// overlayHolding is overlayFor(c) with only the holds keep accepts. A
-// persistent execution sees none: it may start on what is held for finite
-// work expected to start later, which, when it does, has it killed for the
-// GPUs, RAM and ports it needs (room.go) and counts none of its CPU
-// (cpuCounted). It still never takes what this pass placed.
 func (p *planner) overlayHolding(c *planCandidate, keep func(planHold) bool) planOverlay {
 	if len(p.holds) == 0 || c != nil && c.execution.Persistent {
 		return p.ov
@@ -1865,8 +1587,6 @@ func (p *planner) overlayHolding(c *planCandidate, keep func(planHold) bool) pla
 	return ov
 }
 
-// onlyNotBeforeInTheWay reports whether c would fit now but for what is held
-// for executions waiting for their not_before.
 func (p *planner) onlyNotBeforeInTheWay(c *planCandidate, ranks []planRank, options [][]planExecutor) bool {
 	held := false
 	for _, h := range p.holds {
@@ -1880,11 +1600,6 @@ func (p *planner) onlyNotBeforeInTheWay(c *planCandidate, ranks []planRank, opti
 	return ok
 }
 
-// startAt is when ranks could start on target if what runs there ends as
-// estimated: per rank, when enough of the leases in its way will have ended
-// for it to fit beside what ov hands out, and the latest of those. known is
-// false when the estimates cannot tell (a lease in the way has none, or all
-// the leases with one ending is not enough).
 func (p *planner) startAt(ranks []planRank, target []planSlot, ov planOverlay) (time.Time, bool) {
 	start, _, known := p.startFreeing(ranks, target, ov)
 	return start, known
@@ -1990,8 +1705,6 @@ func (p *planner) heldPart(f planFit, demand planDemand, ov planOverlay, gone ma
 	return held
 }
 
-// formatAbout is a rough duration: minutes under an hour, else hours and
-// minutes.
 func formatAbout(d time.Duration) string { return dbtx.FormatAbout(d) }
 
 func rankPrefix(c *planCandidate, r planRank) string {
@@ -2001,11 +1714,8 @@ func rankPrefix(c *planCandidate, r planRank) string {
 	return fmt.Sprintf("rank %d: ", r.rank)
 }
 
-// assignBudget bounds the nodes assign tries for one placement.
 const assignBudget = 20000
 
-// assign puts every rank on a distinct node (all or nothing), each on the
-// best node left for it, trying the most constrained rank first.
 func (p *planner) assign(ranks []planRank, options [][]planExecutor, ov planOverlay, freed func(string) bool) ([]planSlot, bool) {
 	order := make([]int, len(ranks))
 	for i := range order {
@@ -2013,7 +1723,6 @@ func (p *planner) assign(ranks []planRank, options [][]planExecutor, ov planOver
 	}
 	sort.SliceStable(order, func(a, b int) bool { return len(options[order[a]]) < len(options[order[b]]) })
 	slots := make([]planSlot, len(ranks))
-	// every rank on a node of its own: not when the nodes are fewer
 	nodes := map[string]bool{}
 	for _, opts := range options {
 		for _, e := range opts {
@@ -2023,8 +1732,6 @@ func (p *planner) assign(ranks []planRank, options [][]planExecutor, ov planOver
 	if len(nodes) < len(ranks) {
 		return slots, false
 	}
-	// the search is bounded (it runs under the decision lock): a gang it
-	// gives up on waits, as one that does not fit
 	budget := assignBudget
 	used := map[string]bool{}
 	var walk func(int, planOverlay) bool
@@ -2048,9 +1755,6 @@ func (p *planner) assign(ranks []planRank, options [][]planExecutor, ov planOver
 		sort.SliceStable(fits, func(a, b int) bool { return p.m.better(fits[a].fit, fits[b].fit, ov) })
 		for _, s := range fits {
 			next := ov.clone()
-			// Taken for a rank of this placement: the other ranks must see
-			// its devices as held (a GPU shared by two nodes is one device,
-			// and an empty holder would not count as one).
 			next.take(s.fit, assignedRank)
 			used[s.executor.nodeID] = true
 			slots[i] = s
@@ -2070,21 +1774,18 @@ func (p *planner) commit(c *planCandidate, slots []planSlot) {
 	}
 }
 
-// makeRoom finds the fewest leases of persistent executions (killed) and of
-// the hardware bench (suspended) whose end lets every rank of the finite c
-// fit on its target node.
 func (p *planner) makeRoom(c *planCandidate, ranks []planRank, target []planSlot, ov planOverlay) ([]*planLease, []planSlot, bool) {
 	pool := p.victimPool(c, target)
 	sort.SliceStable(pool, func(a, b int) bool {
 		x, y := pool[a], pool[b]
 		if gx, gy := x.suspending || x.terminating, y.suspending || y.terminating; gx != gy {
-			return gx // already going: costs nothing
+			return gx
 		}
 		if x.bench != y.bench {
-			return x.bench // goes on from where it was, unlike a killed one
+			return x.bench
 		}
 		if x.gang != y.gang {
-			return !x.gang // a gang victim stops every rank
+			return !x.gang
 		}
 		if !x.startedAt.Equal(y.startedAt) {
 			return x.startedAt.After(y.startedAt)
@@ -2117,7 +1818,6 @@ func (p *planner) makeRoom(c *planCandidate, ranks []planRank, target []planSlot
 	if !ok {
 		return nil, nil, false
 	}
-	// Drop any pick the others make unnecessary.
 	for i := 0; i < len(picked); i++ {
 		delete(chosen, picked[i].id)
 		if s, still := fits(chosen); still {
@@ -2131,10 +1831,6 @@ func (p *planner) makeRoom(c *planCandidate, ranks []planRank, target []planSlot
 	return picked, slots, true
 }
 
-// victimPool lists the leases the finite c may stop to go to target: of a
-// persistent execution or the hardware bench (not for the bench itself),
-// running (or already going), holding something there, and not chosen for
-// another execution of this pass. A persistent c stops nothing.
 func (p *planner) victimPool(c *planCandidate, target []planSlot) []*planLease {
 	if c.execution.Persistent {
 		return nil
@@ -2154,11 +1850,6 @@ func (p *planner) victimPool(c *planCandidate, target []planSlot) []*planLease {
 	return pool
 }
 
-// stillShort says, for c that may stop leases to go to target, what would
-// still be short there were all of them stopped (a GPU it could have coming
-// free, but not the RAM others hold, say): stopping them would not make
-// room, and so none is. It is empty when that would make room, or c may stop
-// nothing (what is in its way is then the reason).
 func (p *planner) stillShort(c *planCandidate, ranks []planRank, target []planSlot, ov planOverlay) planWait {
 	pool := p.victimPool(c, target)
 	if len(pool) == 0 {
@@ -2183,7 +1874,6 @@ func (p *planner) stillShort(c *planCandidate, ranks []planRank, target []planSl
 	return planWait{}
 }
 
-// reaches reports whether lease l holds anything on one of nodes.
 func (p *planner) reaches(l *planLease, nodes map[string]bool) bool {
 	if nodes[l.nodeID] {
 		return true
@@ -2198,13 +1888,6 @@ func (p *planner) reaches(l *planLease, nodes map[string]bool) bool {
 	return false
 }
 
-// loadPlanCandidates returns every waiting execution that may be admitted
-// now (its scope chain open, no live lease; a gang by its leader).
-//
-// It costs a fixed number of queries whatever the number of candidates (one
-// round trip each, which matters with the database across a network): the
-// candidates with their gangs, the members of those gangs, and the resource
-// requests of all of them.
 func loadPlanCandidates(ctx context.Context, tx *sql.Tx, m *planModel) ([]*planCandidate, error) {
 	var candidates []*planCandidate
 	var gangIDs []string
@@ -2249,7 +1932,6 @@ func loadPlanCandidates(ctx context.Context, tx *sql.Tx, m *planModel) ([]*planC
 			return nil, err
 		}
 	}
-	// what each gang says its members' links must be (fabric_evidence.go)
 	links := map[string]*gangLinks{}
 	if len(gangIDs) > 0 {
 		err = eachRow(ctx, tx, `SELECT id,COALESCE(max_rtt_ms,0),COALESCE(min_bytes_per_second,0),metered FROM execution_gangs WHERE id=ANY($1::text[])`, []any{gangIDs}, func(rows *sql.Rows) error {
@@ -2344,8 +2026,6 @@ func loadPlanCandidates(ctx context.Context, tx *sql.Tx, m *planModel) ([]*planC
 	return candidates, nil
 }
 
-// loadDemandsTx returns the demand of each execution (demandOf), in one
-// query.
 func loadDemandsTx(ctx context.Context, tx *sql.Tx, executionIDs []string) (map[string]planDemand, error) {
 	requests := map[string][]requestRow{}
 	err := eachRow(ctx, tx, `SELECT execution_id,id,request_type,kind,quantity,filesystem,constraints_json,policy_json FROM resource_requests
@@ -2385,9 +2065,6 @@ func loadDemandsTx(ctx context.Context, tx *sql.Tx, executionIDs []string) (map[
 	return demands, err
 }
 
-// demandOf groups an execution's resource requests (in loadResourceRequestsTx
-// order): exclusive requests one by one, capacity requests summed per kind
-// and filesystem.
 func demandOf(requests []requestRow) planDemand {
 	var d planDemand
 	groups := map[string]int{}
@@ -2419,13 +2096,8 @@ func demandOf(requests []requestRow) planDemand {
 	return d
 }
 
-// waitRefresh: a wait whose reason and node stay the same is rewritten (for
-// numbers in its message) at most this often.
 const waitRefresh = 30 * time.Second
 
-// saveWaitsTx records the pass's wait reasons: a row is rewritten when its
-// reason changes (its message at most every waitRefresh) and, after a
-// complete pass, dropped for executions that no longer wait.
 func saveWaitsTx(ctx context.Context, tx *sql.Tx, waits map[string]planWait, complete bool) error {
 	rows, err := tx.QueryContext(ctx, `SELECT execution_id,reason_code,COALESCE(node_id,''),detail_json,updated_at FROM admission_waits`)
 	if err != nil {
@@ -2483,8 +2155,6 @@ func saveWaitsTx(ctx context.Context, tx *sql.Tx, waits map[string]planWait, com
 	return nil
 }
 
-// saveNodeAlertsTx keeps node_alerts in step with the low filesystems the
-// pass found, with an event when one starts or ends.
 func saveNodeAlertsTx(ctx context.Context, tx *sql.Tx, m *planModel) error {
 	current := map[[2]string]string{}
 	for node, messages := range m.lowDisk {
@@ -2536,19 +2206,11 @@ func saveNodeAlertsTx(ctx context.Context, tx *sql.Tx, m *planModel) error {
 	return nil
 }
 
-// AttemptUsage is what an attempt's process tree uses; a nil field is not
-// known.
 type AttemptUsage struct {
-	// RAMBytes is the RAM it uses now; DiskWrittenBytes the most bytes it
-	// was seen to have written.
 	RAMBytes, DiskWrittenBytes *int64
-	// CPUMillis is the most CPU it took lately, in millicores: the most of
-	// the means between its executor's samples over the last window
-	// (executor/usage.go), known only once they cover a whole window.
-	CPUMillis *int64
+	CPUMillis                  *int64
 }
 
-// RecordAttemptUsage stores what an attempt's process tree uses now.
 func (s *Store) RecordAttemptUsage(ctx context.Context, attemptID string, u AttemptUsage) error {
 	result, err := s.exec(ctx, `INSERT INTO attempt_usage(attempt_id,ram_bytes,disk_written_bytes,cpu_millis,observed_at) SELECT id,$1,$2,$3,$4 FROM attempts WHERE id=$5
 		ON CONFLICT(attempt_id) DO UPDATE SET ram_bytes=excluded.ram_bytes,disk_written_bytes=excluded.disk_written_bytes,cpu_millis=excluded.cpu_millis,observed_at=excluded.observed_at`,
@@ -2562,7 +2224,6 @@ func (s *Store) RecordAttemptUsage(ctx context.Context, attemptID string, u Atte
 	return nil
 }
 
-// AdmissionWait is why a waiting execution has not been admitted yet.
 type AdmissionWait struct {
 	ExecutionID string  `json:"execution_id"`
 	Reason      string  `json:"reason"`
@@ -2571,8 +2232,6 @@ type AdmissionWait struct {
 	Since       string  `json:"since"`
 }
 
-// AdmissionWaits returns the recorded wait of each of executionIDs that has
-// one.
 func (s *Store) AdmissionWaits(ctx context.Context, executionIDs []string) (map[string]AdmissionWait, error) {
 	waits := map[string]AdmissionWait{}
 	err := eachRow(ctx, s.db, `SELECT execution_id,reason_code,node_id,detail_json,since FROM admission_waits WHERE execution_id=ANY($1::text[])`, []any{executionIDs}, func(rows *sql.Rows) error {

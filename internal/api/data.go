@@ -8,7 +8,6 @@ import (
 	"kairo/internal/store"
 )
 
-// importData imports directories of a node (kairo data import).
 func (s *Server) importData(w http.ResponseWriter, r *http.Request) {
 	var body store.ImportRequest
 	if err := decode(r, &body); err != nil {
@@ -23,8 +22,6 @@ func (s *Server) importData(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]any{"objects": objects})
 }
 
-// dropData drops data Kairo is not to keep the bytes of (kairo data drop),
-// or says what it would drop.
 func (s *Server) dropData(w http.ResponseWriter, r *http.Request) {
 	var body store.DropRequest
 	if err := decode(r, &body); err != nil {
@@ -39,8 +36,6 @@ func (s *Server) dropData(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"objects": objects})
 }
 
-// releaseSources releases sources Kairo kept once copied (kairo data
-// release), or says what it would release.
 func (s *Server) releaseSources(w http.ResponseWriter, r *http.Request) {
 	var body store.ReleaseRequest
 	if err := decode(r, &body); err != nil {
@@ -55,7 +50,6 @@ func (s *Server) releaseSources(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"sources": sources})
 }
 
-// cancelImport abandons an import not packed yet (kairo data cancel).
 func (s *Server) cancelImport(w http.ResponseWriter, r *http.Request) {
 	if err := s.Store.CancelImport(r.Context(), r.PathValue("id"), actorOr(r, "")); err != nil {
 		writeError(w, err)
@@ -64,8 +58,6 @@ func (s *Server) cancelImport(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-// listDataObjects lists data objects, newest first (kairo data list):
-// ?project=, ?kind=, ?task=, ?execution= and ?limit= narrow it.
 func (s *Server) listDataObjects(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	filter := store.DataObjectFilter{Project: q.Get("project"), Kind: q.Get("kind"), Task: q.Get("task"), Execution: q.Get("execution")}
@@ -85,7 +77,6 @@ func (s *Server) listDataObjects(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"objects": objects})
 }
 
-// getDataPlacement reports where an object is being unpacked on a node.
 func (s *Server) getDataPlacement(w http.ResponseWriter, r *http.Request) {
 	node := r.URL.Query().Get("node")
 	if node == "" {
@@ -100,7 +91,6 @@ func (s *Server) getDataPlacement(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, placement)
 }
 
-// fetchData orders data objects brought to a node (kairo data fetch).
 func (s *Server) fetchData(w http.ResponseWriter, r *http.Request) {
 	var body store.FetchRequest
 	if err := decode(r, &body); err != nil {

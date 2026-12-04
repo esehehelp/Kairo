@@ -1,8 +1,3 @@
--- A GPU is in at most one live lease, by device: a GPU two nodes share (two
--- containers of one host) has a resource row on each node, and a lease of
--- either row holds the device. The guard compared resource ids only, so two
--- ranks of one gang placement could each lease the same device through its
--- two rows.
 CREATE OR REPLACE FUNCTION exclusive_resource_lease_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF NEW.resource_id IS NOT NULL AND NEW.kind='gpu' AND EXISTS(

@@ -17,8 +17,6 @@ import (
 	"kairo/internal/store"
 )
 
-// fakeCopies orders copies, authorizes pack reads for one token, and records
-// what is copied.
 type fakeCopies struct {
 	*fakePacks
 	cmu     sync.Mutex
@@ -56,8 +54,6 @@ func newFakeCopies() *fakeCopies {
 	return &fakeCopies{fakePacks: &fakePacks{fakeOutputs: &fakeOutputs{fakeScratch: &fakeScratch{fakeStores: &fakeStores{}}}}}
 }
 
-// packed makes a run's output directory with files and packs it as obj_1 on
-// the volatile store at root.
 func packed(t *testing.T, root string) packResult {
 	t.Helper()
 	ctx := context.Background()
@@ -83,9 +79,6 @@ func orderFor(res packResult, durable string, source store.CopySource) store.Cop
 		PackSHA256: res.packSHA256, ManifestSHA256: res.manifestHash, Source: source}
 }
 
-// A pack on a store this executor serves is copied to the durable store
-// locally, read back and recorded; a copy that does not match is not
-// renamed or recorded and its partial files go.
 func TestCopyToTheDurableStoreLocally(t *testing.T) {
 	base := t.TempDir()
 	volatile, durable := filepath.Join(base, "volatile"), filepath.Join(base, "durable")
@@ -100,7 +93,6 @@ func TestCopyToTheDurableStoreLocally(t *testing.T) {
 	if err := os.MkdirAll(durable, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// a copy that does not match: nothing renamed, recorded, or left
 	bad := orderFor(res, durable, store.CopySource{Local: true, StoreID: "c-scratch", Root: volatile})
 	bad.PackSHA256 = strings.Repeat("0", 64)
 	fake.copies = []store.CopyOrder{bad}
@@ -126,16 +118,12 @@ func TestCopyToTheDurableStoreLocally(t *testing.T) {
 	if left, _ := filepath.Glob(filepath.Join(dir, "*"+partialSuffix)); len(left) != 0 {
 		t.Fatalf("partial files left: %v", left)
 	}
-	// ordered again (recorded after all, or not): read back as it is
 	e.storeWork().copyDue(context.Background())
 	if len(fake.copied) != 2 || fake.copied[1] != want {
 		t.Fatalf("copied again %+v", fake.copied)
 	}
 }
 
-// A pack on another node is fetched from its agent's pack server with the
-// copy's token, an interrupted fetch resumed with a range request; a wrong
-// token, or a name that is not a pack, gets nothing.
 func TestCopyFetchesFromThePacksAgent(t *testing.T) {
 	base := t.TempDir()
 	volatile, durable := filepath.Join(base, "volatile"), filepath.Join(base, "durable")
@@ -163,7 +151,6 @@ func TestCopyFetchesFromThePacksAgent(t *testing.T) {
 		t.Fatalf("copied with a wrong token: %+v\n%s", fake.copied, logs.String())
 	}
 
-	// half the pack is there from a fetch cut short: the rest is asked for
 	dir := filepath.Join(durable, objectsDirName, "202611")
 	half, err := os.ReadFile(res.packPath)
 	if err != nil {
@@ -187,7 +174,6 @@ func TestCopyFetchesFromThePacksAgent(t *testing.T) {
 		t.Fatalf("requests %q", ranges)
 	}
 
-	// what is not a pack is never served
 	for _, p := range []string{"/packs/obj_1.tar.zst/../x", "/packs/..%2Fobj_1.tar.zst", "/packs/obj_1", "/outputs/exe_1"} {
 		req, _ := http.NewRequest(http.MethodGet, server.URL+p, nil)
 		req.Header.Set("Authorization", "Bearer kairo_pack_secret")
@@ -202,10 +188,9 @@ func TestCopyFetchesFromThePacksAgent(t *testing.T) {
 	}
 }
 
-// What is read around the cache is what was written.
 func TestHashUncachedReadsWhatWasWritten(t *testing.T) {
 	dir := t.TempDir()
-	body := bytes.Repeat([]byte("kairo"), 300001) // not a multiple of any sector
+	body := bytes.Repeat([]byte("kairo"), 300001)
 	if err := os.WriteFile(filepath.Join(dir, "f"), body, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -226,9 +211,6 @@ func TestHashUncachedReadsWhatWasWritten(t *testing.T) {
 	}
 }
 
-// A snapshot's file list is covered by its run's output's when each of its
-// files (path, size, sha256; whatever its mtime) is in the output's, and it
-// lists one at least.
 func TestASnapshotListIsCoveredByItsOutputs(t *testing.T) {
 	header := manifestHeader + "\n"
 	output := header + "ckpt/step_10.pt\t100\taaaa\t1\nlog.txt\t5\tbbbb\t2\n"
@@ -241,7 +223,6 @@ func TestASnapshotListIsCoveredByItsOutputs(t *testing.T) {
 	if listCovers(output, header+"ckpt/step_5.pt\t100\taaaa\t1\n") {
 		t.Fatal("a file removed since covered")
 	}
-	// a list of no file (links only, or read short) covers nothing
 	if listCovers(output, header) || listCovers(output, "") {
 		t.Fatal("a list of no file covered")
 	}

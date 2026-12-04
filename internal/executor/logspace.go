@@ -8,23 +8,10 @@ import (
 	"kairo/internal/store"
 )
 
-// An attempt's stdout and stderr are files in the executor's log directory,
-// written by the attempt's processes themselves (they keep running when the
-// executor restarts). The executor cannot see a write of theirs fail, so it
-// guards the filesystem instead: it does not launch while that has less than
-// the minimum free, and while its attempts run it records on each of them when
-// the space falls below the minimum or runs out.
-
-// DefaultMinLogFreeBytes is the free space the filesystem holding the attempt
-// logs must have for an executor to launch (log_min_free_mib).
 const DefaultMinLogFreeBytes = 1 << 30
 
-// logSpaceExhaustedBelow is the free space below which writes to the logs
-// fail, or are about to.
 const logSpaceExhaustedBelow = 1 << 20
 
-// defaultLogCheckInterval is how often a running executor checks the space
-// left for its attempts' logs; freeSpaceTimeout bounds one check.
 const (
 	defaultLogCheckInterval = 15 * time.Second
 	freeSpaceTimeout        = 10 * time.Second
@@ -37,10 +24,6 @@ func (e *Local) minLogFree() int64 {
 	return DefaultMinLogFreeBytes
 }
 
-// logFree measures the free space of the filesystem holding the log
-// directory, waiting at most freeSpaceTimeout. A measurement that has not
-// returned by then (a hung network filesystem) is abandoned, and no other
-// starts until it returns.
 func (e *Local) logFree() (int64, error) {
 	measure := e.FreeSpace
 	if measure == nil {
@@ -59,8 +42,6 @@ func (e *Local) logFree() (int64, error) {
 	done := make(chan result, 1)
 	go func() {
 		free, err := measure(e.LogDir)
-		// Under the lock, so that the waiter either sees the result or has
-		// already marked the check abandoned (and the mark is cleared here).
 		e.mu.Lock()
 		e.freeSpaceStuck = false
 		done <- result{free, err}
@@ -84,8 +65,6 @@ func (e *Local) logFree() (int64, error) {
 	}
 }
 
-// checkLaunchLogSpace refuses a launch while the log filesystem has less than
-// the minimum free: the attempt's output would be lost.
 func (e *Local) checkLaunchLogSpace() error {
 	free, err := e.logFree()
 	if err != nil {
@@ -97,8 +76,6 @@ func (e *Local) checkLaunchLogSpace() error {
 	return nil
 }
 
-// logSpaceProblem is the problem free space means for running attempts' logs
-// (nil: none).
 func (e *Local) logSpaceProblem(free int64) *store.LogProblem {
 	minimum := e.minLogFree()
 	switch {
@@ -110,8 +87,6 @@ func (e *Local) logSpaceProblem(free int64) *store.LogProblem {
 	return nil
 }
 
-// reportLogProblem records a problem on an attempt once; a report the store
-// did not take is made again at the next check.
 func (e *Local) reportLogProblem(ctx context.Context, attemptID string, p store.LogProblem) {
 	key := p.Problem + "/" + p.Stream
 	e.mu.Lock()
@@ -135,9 +110,6 @@ func (e *Local) reportLogProblem(ctx context.Context, attemptID string, p store.
 	e.mu.Unlock()
 }
 
-// watchLogSpace checks, every LogCheckInterval while attempts of this
-// executor run, the space left for their logs, and records a shortage on each
-// of them.
 func (e *Local) watchLogSpace(ctx context.Context) {
 	interval := e.LogCheckInterval
 	if interval == 0 {
@@ -171,8 +143,6 @@ func (e *Local) watchLogSpace(ctx context.Context) {
 	}
 }
 
-// checkLogSpaceAtExit records a shortage of log space seen as an attempt
-// exits: a short run may end between two checks.
 func (e *Local) checkLogSpaceAtExit(attemptID string) {
 	free, err := e.logFree()
 	if err != nil {
@@ -187,14 +157,12 @@ func (e *Local) checkLogSpaceAtExit(attemptID string) {
 	}
 }
 
-// forgetLogProblems drops what was reported for an attempt that has ended.
 func (e *Local) forgetLogProblems(attemptID string) {
 	e.mu.Lock()
 	delete(e.logProblems, attemptID)
 	e.mu.Unlock()
 }
 
-// formatBytes is 512 B, 12.0 MiB, 1.0 GiB.
 func formatBytes(n int64) string {
 	switch {
 	case n < 1<<10:

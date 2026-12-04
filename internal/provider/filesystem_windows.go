@@ -1,5 +1,3 @@
-//go:build windows
-
 package provider
 
 import (
@@ -42,8 +40,6 @@ func (p *Filesystem) Observe(context.Context) (Snapshot, error) {
 			continue
 		}
 		totalI, freeI := int64(total), int64(available)
-		// the disks it is on: their temperature (the hottest's), and their
-		// health as evidence
 		disks := diskHealth(filesystem)
 		evidence := json.RawMessage(`{}`)
 		if len(disks) > 0 {

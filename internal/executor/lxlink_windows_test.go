@@ -1,5 +1,3 @@
-//go:build windows
-
 package executor
 
 import (
@@ -9,9 +7,6 @@ import (
 	"testing"
 )
 
-// makeLXLink makes path a WSL symbolic link to target, as a Linux container's
-// ln -s on an NTFS drive does (skipped where the filesystem takes no such
-// reparse point).
 func makeLXLink(t *testing.T, path, target string) {
 	t.Helper()
 	data := make([]byte, 12+len(target))
@@ -24,10 +19,6 @@ func makeLXLink(t *testing.T, path, target string) {
 	}
 }
 
-// A WSL symbolic link (Go takes it for an irregular file) is packed as the
-// link it is, and a store moved to another filesystem keeps it a link: a
-// venv whose bin/python went missing in either was broken (windows-f's
-// move, 2026-11-29).
 func TestAWSLSymbolicLinkIsALink(t *testing.T) {
 	dir := t.TempDir()
 	from := filepath.Join(dir, "from")

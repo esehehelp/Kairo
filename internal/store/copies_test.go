@@ -11,8 +11,6 @@ import (
 	"kairo/internal/store/data"
 )
 
-// copiesOnly are orders but the describe-only ones (data/descriptions.go) and
-// the shed ones (data/shed.go).
 func copiesOnly(orders []data.CopyOrder) []data.CopyOrder {
 	var out []data.CopyOrder
 	for _, o := range orders {
@@ -23,7 +21,6 @@ func copiesOnly(orders []data.CopyOrder) []data.CopyOrder {
 	return out
 }
 
-// insertPacked makes a packed object of executorID on storeID at root.
 func insertPacked(t *testing.T, store *Store, objectID, executorID, storeID, root, sha string) {
 	t.Helper()
 	if _, err := store.testExec(`INSERT INTO data_objects(id,kind,source_id,store_id,executor_id,root,source_path,state,pack_path,manifest_path,content_bytes,files,skipped,pack_bytes,pack_sha256,manifest_sha256,created_at,updated_at,packed_at)
@@ -33,12 +30,6 @@ func insertPacked(t *testing.T, store *Store, objectID, executorID, storeID, roo
 	}
 }
 
-// A packed object goes to the first durable store by id, taken by one
-// executor serving it: read locally when its pack is on a store that
-// executor serves, else from the pack's agent with a token that only that
-// agent's node can use, until the next order replaces it; the copy is
-// verified only as <root>/objects/<month>/<object id>.tar.zst matching the
-// pack.
 func TestCopiesGoToTheDurableStoreLocallyOrWithAToken(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -55,7 +46,6 @@ func TestCopiesGoToTheDurableStoreLocallyOrWithAToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	addTestDisk(t, store, "third", "/")
-	// the node's stores name durable-exec, the one executor serving them
 	if err := store.UpsertExecutor(ctx, Executor{ID: "durable-exec", NodeID: "node", Kind: "windows", Attributes: json.RawMessage(`{"environment":"windows"}`), Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -69,8 +59,6 @@ func TestCopiesGoToTheDurableStoreLocallyOrWithAToken(t *testing.T) {
 	insertPacked(t, store, "obj_local", "executor", "d-scratch", "D:/kairo", shaLocal)
 	insertPacked(t, store, "obj_remote", "remote-exec", "r-pool", "/srv/kairo", shaRemote)
 
-	// only an executor serving the first durable store (e-durable) takes them:
-	// not the remote one, nor the node's other one
 	if orders, err := store.CopiesToMake(ctx, "executor"); err != nil || len(orders) != 0 {
 		t.Fatalf("an executor not serving the store took %+v %v", orders, err)
 	}
@@ -107,7 +95,6 @@ func TestCopiesGoToTheDurableStoreLocallyOrWithAToken(t *testing.T) {
 			t.Fatalf("a read %s: %v", what, err)
 		}
 	}
-	// the next order's token replaces it
 	again, err := store.CopiesToMake(ctx, "durable-exec")
 	if err != nil || len(again) != 2 {
 		t.Fatalf("orders again %+v %v", again, err)
@@ -115,7 +102,6 @@ func TestCopiesGoToTheDurableStoreLocallyOrWithAToken(t *testing.T) {
 	if _, err := store.AuthorizePackRead(ctx, "remote", "obj_remote", remote.Source.Token); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("an old token still reads: %v", err)
 	}
-	// an expired token reads nothing
 	var fresh string
 	for _, o := range again {
 		if o.ObjectID == "obj_remote" {
@@ -158,8 +144,6 @@ func TestCopiesGoToTheDurableStoreLocallyOrWithAToken(t *testing.T) {
 		t.Fatalf("after the local copy was verified: %+v %v", orders, err)
 	}
 
-	// a durable store on the pack's node takes a new object before one
-	// elsewhere, read where it is; the copied one is not copied again
 	declareTestStore(t, store,
 		machine.Store{ID: "a-durable", Class: machine.StoreDurable, Node: "remote", Root: "/srv/first", Filesystem: "/"},
 		machine.Store{ID: "e-durable", Class: machine.StoreDurable, Node: "node", Executor: "durable-exec", Root: "E:/kairo", Filesystem: "D:"},
@@ -179,9 +163,6 @@ func TestCopiesGoToTheDurableStoreLocallyOrWithAToken(t *testing.T) {
 	}
 }
 
-// A packed object goes to the first durable store by id with room for it:
-// its free bytes as last reported, less its reserve and the packs of the
-// copies being made there; a store never reported is taken as having room.
 func TestCopiesGoToTheFirstDurableStoreWithRoom(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -198,7 +179,6 @@ func TestCopiesGoToTheFirstDurableStoreWithRoom(t *testing.T) {
 	sha := strings.Repeat("aa", 32)
 	insertPacked(t, store, "obj_a", "executor", "d-scratch", "D:/kairo", sha)
 	insertPacked(t, store, "obj_b", "executor", "d-scratch", "D:/kairo", sha)
-	// room for one pack of 100 bytes on c-durable: 1150 free, 1000 kept
 	free, total := int64(1150), int64(10000)
 	if err := store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: "c-durable", ExecutorID: "durable-exec", Root: "C:/_kairo-durable", Usable: true, FreeBytes: &free, TotalBytes: &total}); err != nil {
 		t.Fatal(err)
@@ -216,10 +196,6 @@ func TestCopiesGoToTheFirstDurableStoreWithRoom(t *testing.T) {
 	}
 }
 
-// A copy is described as it is written (its order carries the description:
-// whose it is and what it holds); one made without a description is
-// described afterwards (a describe-only order), and is no longer once that
-// is recorded, by an executor serving its store.
 func TestDurableCopiesAreDescribed(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -271,9 +247,6 @@ func TestDurableCopiesAreDescribed(t *testing.T) {
 	}
 }
 
-// An object with a verified copy is copied to each other durable store the
-// executor serves too, read from that copy (its pack may be gone), after any
-// object nowhere durable yet; a store without room for it takes none.
 func TestADurableObjectIsReplicatedToEveryDurableStore(t *testing.T) {
 	store := openCoordinationStore(t)
 	store.SetDataPolicy(data.DataPolicy{Replicas: true})
@@ -298,7 +271,6 @@ func TestADurableObjectIsReplicatedToEveryDurableStore(t *testing.T) {
 		ManifestPath: "C:/_kairo-durable/objects/202611/obj_a.tar.zst.files.tsv", Bytes: 100, SHA256: sha, ManifestSHA256: sha}); err != nil {
 		t.Fatal(err)
 	}
-	// a new object, nowhere durable yet, goes before the replica
 	insertPacked(t, store, "obj_b", "executor", "d-scratch", "D:/kairo", sha)
 	orders, err = store.CopiesToMake(ctx, "durable-exec")
 	if orders = copiesOnly(orders); err != nil || len(orders) != 2 {
@@ -313,9 +285,6 @@ func TestADurableObjectIsReplicatedToEveryDurableStore(t *testing.T) {
 	}
 }
 
-// A durable store on another node takes a replica of an object whose copies
-// are all elsewhere, read from one of them through the pack server of the
-// agent that made it, with a token only that agent's node can use.
 func TestAReplicaIsReadFromADurableCopyOnAnotherNode(t *testing.T) {
 	store := openCoordinationStore(t)
 	store.SetDataPolicy(data.DataPolicy{Replicas: true})
@@ -339,7 +308,6 @@ func TestAReplicaIsReadFromADurableCopyOnAnotherNode(t *testing.T) {
 	)
 	sha := strings.Repeat("ef", 32)
 	insertPacked(t, store, "obj_x", "executor", "d-scratch", "D:/kairo", sha)
-	// its first copy on its own node's store, though p-durable sorts first
 	orders, err := store.CopiesToMake(ctx, "durable-exec")
 	if orders = copiesOnly(orders); err != nil || len(orders) != 1 || orders[0].StoreID != "e-durable" || !orders[0].Source.Local {
 		t.Fatalf("first copy %+v %v", orders, err)

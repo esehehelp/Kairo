@@ -21,12 +21,9 @@ MEMBERS, PER_MEMBER = 2, 2
 
 
 class _GangHandler(BaseHTTPRequestHandler):
-    """Two members' attempts (tokens tok_m0 and tok_m1). Member 1 holds its
-    command from its first poll; member 0 gets its own only at its third
-    (the daemon passing it on): the gang must wait for it."""
 
     kind = "suspend"
-    refuse = ""  # a token whose checkpointed acknowledgement is refused (409)
+    refuse = ""
     polls: dict[str, int] = {}
     published: set[str] = set()
     posts: list[tuple[str, str, dict]] = []
@@ -38,7 +35,7 @@ class _GangHandler(BaseHTTPRequestHandler):
     def _token(self) -> str:
         return self.headers.get("Authorization", "").removeprefix("Bearer ")
 
-    def do_GET(self) -> None:  # noqa: N802
+    def do_GET(self) -> None:
         token = self._token()
         member = token.removeprefix("tok_")
         with type(self).lock:
@@ -50,7 +47,7 @@ class _GangHandler(BaseHTTPRequestHandler):
             commands = [{"id": f"cmd_{member}", "kind": type(self).kind, "reason": "test", "delivery_count": 1}]
         self._send({"commands": commands})
 
-    def do_POST(self) -> None:  # noqa: N802
+    def do_POST(self) -> None:
         size = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(size) or b"{}")
         token = self._token()
@@ -131,8 +128,6 @@ def _run_gang(tmp_path: Path) -> list[dict]:
         server.server_close()
 
 
-# A member whose part of a suspend is refused for good: every rank of the
-# gang ends together (the gang cannot stop as one), none waits forever.
 def test_a_refused_part_of_a_suspend_ends_every_rank(tmp_path: Path):
     _GangHandler.kind, _GangHandler.refuse = "suspend", "tok_m1"
     _GangHandler.polls, _GangHandler.published, _GangHandler.posts = {}, set(), []
@@ -159,18 +154,14 @@ def test_a_gang_checkpoints_together_once_every_member_holds_the_command(tmp_pat
             join=True,
         )
         results = [json.loads((tmp_path / f"rank-{r}.json").read_text()) for r in range(MEMBERS * PER_MEMBER)]
-        # every rank checkpointed once, at the same step: when member 0 got
-        # its command too (its third poll, the third safe point)
         assert {tuple(r["checkpointed_at"]) for r in results} == {(2,)}
         if kind == "suspend":
             assert {r["stopped_at"] for r in results} == {2}
         else:
             assert {r["stopped_at"] for r in results} == {None}
-        # each member registered its own processes with its own attempt
         for member in range(MEMBERS):
             ranks = {body["rank"] for token, path, body in _GangHandler.posts if token == f"tok_m{member}" and path == "/api/worker/processes"}
             assert ranks == {member * PER_MEMBER + i for i in range(PER_MEMBER)}
-        # each member published its own part, of one round
         parts = {token: body["payload"] for token, path, body in _GangHandler.posts if path.endswith("/acks") and body["phase"] == "checkpointed"}
         assert set(parts) == {"tok_m0", "tok_m1"}
         assert parts["tok_m0"]["continuation_ref"].endswith("m0-step2.pt")

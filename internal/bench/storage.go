@@ -15,22 +15,10 @@ import (
 	"unsafe"
 )
 
-// The storage workloads read or write one test file in --path, bypassing
-// the OS cache. Safety: the file must fit in the free space less
-// --keep-free and a 1 GiB margin; every byte written (probe and prefill
-// included) counts against --max-write-bytes, and the run stops when the
-// next request would pass it; a write run stops when free space falls below
-// --keep-free; the file is removed on every exit — Windows opens it
-// FILE_FLAG_DELETE_ON_CLOSE and Linux unlinks it once open, so even a
-// killed run leaves nothing behind.
-
-// storageMargin is the free space a test file must leave on top of --keep-free.
 const storageMargin = gib
 
-// prefillChunk is the request size of the prefill.
 const prefillChunk = mib
 
-// fileHandle is a test file handle as the workloads use it.
 type fileHandle interface {
 	io.ReaderAt
 	io.WriterAt
@@ -39,14 +27,12 @@ type fileHandle interface {
 	dropDirect() error
 }
 
-// writeBudget enforces --max-write-bytes across the run.
 type writeBudget struct {
 	limit    int64
 	reserved atomic.Int64
 	written  atomic.Int64
 }
 
-// reserve claims n bytes before a write; false when they would pass the limit.
 func (b *writeBudget) reserve(n int64) bool {
 	if b.reserved.Add(n) > b.limit {
 		b.reserved.Add(-n)
@@ -59,16 +45,12 @@ func (b *writeBudget) exhausted() error {
 	return &limitError{"max-write-bytes", fmt.Sprintf("the next write would pass --max-write-bytes %s", formatBytes(b.limit))}
 }
 
-// alignedBuffer is a size-byte buffer starting at a multiple of align (Go
-// does not move heap objects).
 func alignedBuffer(size, align int) []byte {
 	b := make([]byte, size+align)
 	off := (align - int(uintptr(unsafe.Pointer(&b[0]))%uintptr(align))) % align
 	return b[off : off+size : off+size]
 }
 
-// fillPattern fills b with xorshift bytes: incompressible, so compressing
-// filesystems and drives store what was asked.
 func fillPattern(b []byte, seed uint64) {
 	x := seed | 1
 	for i := 0; i+8 <= len(b); i += 8 {
@@ -79,8 +61,6 @@ func fillPattern(b []byte, seed uint64) {
 	}
 }
 
-// stamp writes the file offset of every 4 KiB sector of b into its first
-// bytes, so no two sectors of the file are equal (deduplication).
 func stamp(b []byte, off int64) {
 	for s := 0; s < len(b); s += 4096 {
 		binary.LittleEndian.PutUint64(b[s:], uint64(off)+uint64(s))
@@ -165,7 +145,6 @@ func prepareStorage(ctx context.Context, cfg *Config, p *plan) error {
 	if err := s.open(qd, true); err != nil {
 		return err
 	}
-	// A probe write: some filesystems accept O_DIRECT at open and refuse the request.
 	probe := alignedBuffer(int(s.block), align)
 	fillPattern(probe, 1)
 	if err := s.write(s.handles[0], probe, 0); err != nil {
@@ -211,7 +190,6 @@ func toInt(v any) int {
 	return 0
 }
 
-// open opens qd handles of the test file, the first creating it.
 func (s *storageRun) open(qd int, wantDirect bool) error {
 	for i := range qd {
 		f, direct, err := openTestFile(s.path, i == 0, wantDirect && (i == 0 || s.direct))
@@ -226,8 +204,6 @@ func (s *storageRun) open(qd int, wantDirect bool) error {
 	return nil
 }
 
-// reopenBuffered moves the handles to buffered I/O after the device
-// refused direct requests.
 func (s *storageRun) reopenBuffered(qd int) error {
 	dropped := true
 	for _, h := range s.handles {
@@ -246,7 +222,6 @@ func (s *storageRun) reopenBuffered(qd int) error {
 	return s.open(qd, false)
 }
 
-// write writes b at off through h, counted against the budget.
 func (s *storageRun) write(h fileHandle, b []byte, off int64) error {
 	if !s.budget.reserve(int64(len(b))) {
 		return s.budget.exhausted()
@@ -262,8 +237,6 @@ func (s *storageRun) write(h fileHandle, b []byte, off int64) error {
 	return err
 }
 
-// prefill writes the whole file once, so reads and overwrites meet
-// allocated, written blocks.
 func (s *storageRun) prefill(ctx context.Context, align int) error {
 	var cursor atomic.Int64
 	size := s.cfg.FileSize
@@ -333,7 +306,6 @@ func (s *storageRun) work(ctx context.Context, m *meter, align int) error {
 	return err
 }
 
-// checkFree stops a write run when free space falls below --keep-free.
 func (s *storageRun) checkFree() error {
 	free, err := s.free(s.dir)
 	if err != nil || free >= s.cfg.KeepFree {
@@ -354,7 +326,6 @@ func (s *storageRun) closeHandles() {
 	}
 }
 
-// finish closes and removes the test file and reports what was written.
 func (s *storageRun) finish(end *endRecord) {
 	s.closeHandles()
 	written := s.budget.written.Load()
@@ -368,7 +339,6 @@ func (s *storageRun) finish(end *endRecord) {
 	end.FileRemoved = &removed
 }
 
-// runWorkers runs n workers; the first error cancels the others and is returned.
 func runWorkers(ctx context.Context, n int, worker func(ctx context.Context, i int) error) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)

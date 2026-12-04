@@ -1,5 +1,3 @@
-"""A small programmable Kairo API for unit tests."""
-
 from __future__ import annotations
 
 import json
@@ -16,7 +14,6 @@ Route = Response | Callable[["Request"], Response]
 
 @dataclass
 class Raw:
-    """A non-JSON response body (attempt logs), with extra headers."""
 
     body: bytes
     headers: dict[str, str] = field(default_factory=dict)
@@ -32,11 +29,6 @@ class Request:
 
 @dataclass
 class FakeDaemon:
-    """Answers ``(method, path)`` from ``routes``; a list value is consumed in order.
-
-    Paths match exactly, including the query string. Unrouted requests get
-    404 ``not_found`` and are recorded in ``requests`` like every other.
-    """
 
     routes: dict[tuple[str, str], Route | list[Route]] = field(default_factory=dict)
     requests: list[Request] = field(default_factory=list)
@@ -67,10 +59,10 @@ def serve(daemon: FakeDaemon | None = None) -> Iterator[FakeDaemon]:
         def log_message(self, *_args) -> None:
             pass
 
-        def do_GET(self) -> None:  # noqa: N802
+        def do_GET(self) -> None:
             self._serve(None)
 
-        def do_POST(self) -> None:  # noqa: N802
+        def do_POST(self) -> None:
             length = int(self.headers.get("Content-Length") or 0)
             raw = self.rfile.read(length)
             self._serve(json.loads(raw) if raw else None)
@@ -109,7 +101,6 @@ OK: Response = (202, {"ok": True})
 def worker_routes(
     extra: dict[str, Route | list[Route]] | None = None,
 ) -> dict[tuple[str, str], Route | list[Route]]:
-    """The worker API answering OK, plus ``{"METHOD /path": route}`` overrides."""
     routes: dict[tuple[str, str], Route | list[Route]] = {
         ("POST", "/api/worker/processes"): OK,
         ("POST", "/api/worker/heartbeat"): OK,

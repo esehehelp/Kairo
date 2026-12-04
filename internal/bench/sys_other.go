@@ -9,9 +9,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Other systems run the workloads without device identity, pinning or
-// cache bypass.
-
 func cpuModel() string { return "" }
 
 func osVersion() string { return "" }

@@ -1,5 +1,3 @@
-//go:build linux
-
 package executor
 
 import (
@@ -31,8 +29,6 @@ import (
 	"kairo/internal/imageref"
 )
 
-// runContainerHelpers runs a container's runner or init (container.go) when
-// args name one, and never returns then.
 func runContainerHelpers(args []string) {
 	if len(args) < 3 {
 		return
@@ -43,8 +39,6 @@ func runContainerHelpers(args []string) {
 	runOCIHelper(args)
 }
 
-// incusCommand runs the incus client with stdin (nil: none) and returns
-// what it printed; a failure says what it printed on stderr.
 var incusCommand = func(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "incus", args...)
 	ownProcessGroup(cmd)
@@ -59,14 +53,10 @@ var incusCommand = func(ctx context.Context, stdin []byte, args ...string) ([]by
 	return out.Bytes(), nil
 }
 
-// incusNotFound reports whether a failed incus call failed for want of
-// the instance.
 func incusNotFound(err error) bool {
 	return err != nil && strings.Contains(strings.ToLower(err.Error()), "not found")
 }
 
-// incusRuntime runs attempts' containers with Incus (oci.go): a container
-// is an instance named by its instance name.
 type incusRuntime struct{}
 
 func (incusRuntime) run(ctx context.Context, spec containerSpec, logf func(string, ...any), starting func(string) bool) (string, int, error) {
@@ -87,9 +77,6 @@ func (incusRuntime) kill(ctx context.Context, name string) error {
 	return nil
 }
 
-// stats reads the instance's state: its memory in use and the CPU time it
-// has taken (Incus says nothing of the bytes it wrote; a CPU time of 0 is
-// one it does not know).
 func (incusRuntime) stats(ctx context.Context, name string) (usageSample, error) {
 	out, err := incusCommand(ctx, nil, "query", "/1.0/instances/"+name+"/state")
 	if err != nil {
@@ -98,8 +85,6 @@ func (incusRuntime) stats(ctx context.Context, name string) (usageSample, error)
 	return incusUsage(out)
 }
 
-// remove deletes an instance (whatever the container wrote outside what
-// Kairo handed it goes with it).
 func (incusRuntime) remove(ctx context.Context, name string) error {
 	if _, err := incusCommand(ctx, nil, "delete", "--force", name); err != nil && !incusNotFound(err) {
 		return err
@@ -128,8 +113,6 @@ func (incusRuntime) containers(ctx context.Context) ([]ociContainer, error) {
 	return list, nil
 }
 
-// runInstance makes, starts and waits for the attempt's instance; made is
-// called once it exists.
 func runInstance(ctx context.Context, spec containerSpec, logf func(string, ...any), made func(), starting func() bool) (int, error) {
 	ref, err := imageref.ParsePinned(spec.Image)
 	if err != nil {
@@ -139,14 +122,6 @@ func runInstance(ctx context.Context, spec containerSpec, logf func(string, ...a
 	if err != nil {
 		return shimNotStarted, err
 	}
-	// On a host the container is unprivileged: its root is the first of
-	// root's subordinate ids (as a Proxmox container's), and what it
-	// writes to is handed to its attempt user (containerUID) before it
-	// starts, so that what earlier containers on the node wrote it can write
-	// again. Nested in
-	// an unprivileged container (a Proxmox LXC) it cannot have a uid map of
-	// its own and is privileged instead: the outer container's root,
-	// unprivileged on the host.
 	nested := inUserNamespace()
 	devices := map[string]map[string]string{}
 	for i, m := range spec.Mounts {
@@ -164,31 +139,24 @@ func runInstance(ctx context.Context, spec containerSpec, logf func(string, ...a
 	}
 
 	if g := spec.Gang; g != nil {
-		// a gang member: a second NIC on its generation's segment (its
-		// init gives it its address)
 		devices["kairo-gang"] = map[string]string{"type": "nic", "nictype": "bridged", "parent": g.Device, "mtu": strconv.Itoa(g.MTU), "name": gangNIC}
 	}
 	if s := spec.Service; s != nil {
 		devices["kairo-service"] = map[string]string{"type": "nic", "nictype": "bridged", "parent": s.Device, "mtu": strconv.Itoa(s.MTU), "name": serviceNIC}
 	}
-	// its published ports: the host's loopback port forwarded into it
 	for name, d := range portDevices(spec.Ports) {
 		devices[name] = d
 	}
 	rawLXC := "lxc.mount.entry = tmpfs dev/shm tmpfs rw,nosuid,nodev,size=" + containerShm + ",create=dir 0 0"
 	if spec.CPUMillis > 0 && !nested && cgroupController("cpu") {
-		// its share of the node's CPU when more is wanted than there is
 		rawLXC += "\nlxc.cgroup2.cpu.weight = " + strconv.FormatInt(cpuWeight(spec.CPUMillis), 10)
 	}
 	body, err := json.Marshal(map[string]any{
 		"config": map[string]string{
 			"security.privileged": strconv.FormatBool(nested),
-			// Incus's own init is the container's first process and runs
-			// Kairo's: it passes a stop of the container on to the argv and
-			// writes the argv's exit
-			"oci.entrypoint": containerRoot + "/bin/kairo " + containerInitArg + " " + containerSpecIn,
-			"raw.lxc":        rawLXC,
-			"boot.autostart": "false",
+			"oci.entrypoint":      containerRoot + "/bin/kairo " + containerInitArg + " " + containerSpecIn,
+			"raw.lxc":             rawLXC,
+			"boot.autostart":      "false",
 		},
 		"devices": devices,
 	})
@@ -220,8 +188,6 @@ func runInstance(ctx context.Context, spec containerSpec, logf func(string, ...a
 				continue
 			}
 			if !m.ReadOnly {
-				// /kairo/run is the init's (the container's root), the rest
-				// the attempt's user's
 				to := ids.toAttemptUser
 				if m.Path == containerRunDir {
 					to = ids.toContainerRoot
@@ -232,7 +198,6 @@ func runInstance(ctx context.Context, spec containerSpec, logf func(string, ...a
 			}
 		}
 	}
-	// a stop asked for before now: it is not started
 	if !starting() {
 		logf("asked to stop before %s started: not started", spec.Instance)
 		return exitStoppedBeforeStart, nil
@@ -249,8 +214,6 @@ func runInstance(ctx context.Context, spec containerSpec, logf func(string, ...a
 		if incusNotFound(err) {
 			break
 		}
-		// while it stops, its state may fail to read ("Invalid PID"): only a
-		// failure that lasts is told
 		if err != nil {
 			failures++
 		} else {
@@ -273,8 +236,6 @@ func runInstance(ctx context.Context, spec containerSpec, logf func(string, ...a
 	return code, nil
 }
 
-// idMap is where an unprivileged instance's ids are on the host: its root's
-// host uid and gid and how many ids follow each, as Incus maps them.
 type idMap struct {
 	uid, gid       uint32
 	uidLen, gidLen uint32
@@ -283,8 +244,6 @@ type idMap struct {
 func (m idMap) ownsUID(id uint32) bool { return id >= m.uid && id-m.uid < m.uidLen }
 func (m idMap) ownsGID(id uint32) bool { return id >= m.gid && id-m.gid < m.gidLen }
 
-// instanceIDMap is the map Incus gives an unprivileged instance when it
-// starts (volatile.idmap.next).
 func instanceIDMap(ctx context.Context, instance string) (idMap, error) {
 	out, err := incusCommand(ctx, nil, "query", "/1.0/instances/"+instance)
 	if err != nil {
@@ -324,11 +283,6 @@ func instanceIDMap(ctx context.Context, instance string) (idMap, error) {
 	return m, nil
 }
 
-// chownTree hands root and all under it to the owners to gives them
-// (idMap.toAttemptUser, toAttemptUserHere). It walks by descriptors and
-// follows no link, so that a tree a running container changes cannot lead
-// it outside root. root may be a file (an attempt's log), handed over
-// itself. What is not there is no error.
 func chownTree(root string, to ownerFor) error {
 	var lst unix.Stat_t
 	if err := unix.Lstat(root, &lst); err != nil {
@@ -338,7 +292,6 @@ func chownTree(root string, to ownerFor) error {
 		return &os.PathError{Op: "stat", Path: root, Err: err}
 	}
 	if lst.Mode&unix.S_IFMT != unix.S_IFDIR {
-		// a file (an attempt's log): itself, a link's own owner
 		if err := hand(lst, to, func(uid, gid int) error {
 			return unix.Fchownat(unix.AT_FDCWD, root, uid, gid, unix.AT_SYMLINK_NOFOLLOW)
 		}); err != nil {
@@ -362,7 +315,6 @@ func chownTree(root string, to ownerFor) error {
 	return chownDir(fd, root, to)
 }
 
-// chownDir is chownTree under the directory fd (which it closes).
 func chownDir(fd int, dir string, to ownerFor) error {
 	f := os.NewFile(uintptr(fd), dir)
 	defer f.Close()
@@ -379,7 +331,6 @@ func chownDir(fd int, dir string, to ownerFor) error {
 			}
 			return &os.PathError{Op: "stat", Path: p, Err: err}
 		}
-		// a link's own owner, never its target's
 		if err := hand(st, to, func(uid, gid int) error { return unix.Fchownat(fd, name, uid, gid, unix.AT_SYMLINK_NOFOLLOW) }); err != nil && !errors.Is(err, unix.ENOENT) {
 			return &os.PathError{Op: "chown", Path: p, Err: err}
 		}
@@ -388,8 +339,6 @@ func chownDir(fd int, dir string, to ownerFor) error {
 		}
 		child, err := unix.Openat(fd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 		if err != nil {
-			// gone, or no directory now (a link put in its place): nothing
-			// of root's to walk
 			if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR) {
 				continue
 			}
@@ -402,11 +351,8 @@ func chownDir(fd int, dir string, to ownerFor) error {
 	return nil
 }
 
-// ownerFor is the uid and gid what st describes goes to, each -1 where it
-// stays.
 type ownerFor func(st unix.Stat_t) (uid, gid int)
 
-// hand changes what st describes to the owner to gives it.
 func hand(st unix.Stat_t, to ownerFor, chown func(uid, gid int) error) error {
 	uid, gid := to(st)
 	if uid == -1 && gid == -1 {
@@ -415,12 +361,6 @@ func hand(st unix.Stat_t, to ownerFor, chown func(uid, gid int) error) error {
 	return chown(uid, gid)
 }
 
-// toAttemptUser gives the container's attempt user (containerUID,
-// containerGID: its ids on the host, by the map) all of it: what an id
-// outside the map owns (the host's, as what an agent wrote), and what the
-// container's root or another of its users owns (what attempts wrote while
-// they ran as root or switched to a user of their own, before issue #46:
-// handed once). Every attempt now runs as that user.
 func (m idMap) toAttemptUser(st unix.Stat_t) (int, int) {
 	uid, gid := -1, -1
 	if st.Uid != m.uid+containerUID {
@@ -432,10 +372,6 @@ func (m idMap) toAttemptUser(st unix.Stat_t) (int, int) {
 	return uid, gid
 }
 
-// toAttemptUserHere gives the attempt user all of it, in a container whose
-// runner hands it nothing (wslc, or one nested in a Proxmox container).
-// toRootHere gives the container's root what it does not own (inside the
-// container: the ids are its own).
 func toRootHere(st unix.Stat_t) (int, int) {
 	uid, gid := -1, -1
 	if st.Uid != 0 {
@@ -447,8 +383,6 @@ func toRootHere(st unix.Stat_t) (int, int) {
 	return uid, gid
 }
 
-// toContainerRoot gives the container's root (its ids on the host, by the
-// map) what it does not own.
 func (m idMap) toContainerRoot(st unix.Stat_t) (int, int) {
 	uid, gid := -1, -1
 	if st.Uid != m.uid {
@@ -471,18 +405,11 @@ func toAttemptUserHere(st unix.Stat_t) (int, int) {
 	return uid, gid
 }
 
-// cgroupController reports whether the cgroup v2 controller name is enabled
-// for the cgroups under the root, where Incus puts its instances' (on a
-// host: lxc.payload.<name>). LXC refuses to start an instance with a limit of
-// a controller it cannot use.
 func cgroupController(name string) bool {
 	b, err := os.ReadFile("/sys/fs/cgroup/cgroup.subtree_control")
 	return err == nil && slices.Contains(strings.Fields(string(b)), name)
 }
 
-// inUserNamespace reports whether this process runs in a user namespace
-// other than the host's (an unprivileged container): its uid map is not the
-// whole range mapped to itself.
 func inUserNamespace() bool {
 	b, err := os.ReadFile("/proc/self/uid_map")
 	if err != nil {
@@ -514,8 +441,6 @@ func SetImageCacheDays(ctx context.Context, days int) error {
 	return err
 }
 
-// ociRemote is the incus remote of an OCI registry, added when there is
-// none.
 func ociRemote(ctx context.Context, registry string) (string, error) {
 	want := "https://" + registry
 	find := func() (string, error) {
@@ -530,7 +455,6 @@ func ociRemote(ctx context.Context, registry string) (string, error) {
 	}
 	name := "kairo-" + strings.NewReplacer(".", "-", ":", "-").Replace(registry)
 	if _, err := incusCommand(ctx, nil, "remote", "add", name, want, "--protocol=oci"); err != nil {
-		// another runner may have added it meanwhile
 		if found, ferr := find(); ferr == nil && found != "" {
 			return found, nil
 		}
@@ -539,8 +463,6 @@ func ociRemote(ctx context.Context, registry string) (string, error) {
 	return name, nil
 }
 
-// gpuDevices are the devices of the leased GPUs (by UUID) and the NVIDIA
-// control devices, and the directory of this node's driver files.
 func gpuDevices(uuids []string, driverRoot string) (map[string]map[string]string, string, error) {
 	minors, err := nvidiaMinors()
 	if err != nil {
@@ -553,7 +475,6 @@ func gpuDevices(uuids []string, driverRoot string) (map[string]map[string]string
 			return nil, "", fmt.Errorf("GPU %s is not on this node", u)
 		}
 		dev := "/dev/nvidia" + minor
-		// the attempt user opens them (Incus makes them 0660 root's)
 		devices[fmt.Sprintf("kairo-gpu-%d", i)] = map[string]string{"type": "unix-char", "source": dev, "path": dev, "mode": "0666"}
 	}
 	for _, name := range []string{"nvidiactl", "nvidia-uvm", "nvidia-uvm-tools"} {
@@ -568,7 +489,6 @@ func gpuDevices(uuids []string, driverRoot string) (map[string]map[string]string
 	return devices, dir, nil
 }
 
-// nvidiaMinors maps each GPU's UUID to its device minor (/dev/nvidia<minor>).
 func nvidiaMinors() (map[string]string, error) {
 	infos, _ := filepath.Glob("/proc/driver/nvidia/gpus/*/information")
 	if len(infos) == 0 {
@@ -604,11 +524,6 @@ func nvidiaMinors() (map[string]string, error) {
 
 var driverVersion = regexp.MustCompile(`Kernel Module(?:\s+for\s+\S+)?\s+([0-9]+(?:\.[0-9]+)+)`)
 
-// driverDir puts together, once per driver version, the driver's libraries
-// and programs a container with a GPU is handed (mounted read-only at
-// /kairo/nvidia: lib on LD_LIBRARY_PATH, bin on PATH), as
-// nvidia-container-cli lists them: each linked (copied across
-// filesystems), with links of their sonames.
 func driverDir(root string) (string, error) {
 	body, err := os.ReadFile("/proc/driver/nvidia/version")
 	if err != nil {
@@ -673,14 +588,13 @@ func driverDir(root string) (string, error) {
 	if err := os.Rename(tmp, dir); err != nil {
 		_ = os.RemoveAll(tmp)
 		if _, serr := os.Stat(filepath.Join(dir, ".complete")); serr == nil {
-			return dir, nil // made meanwhile by another runner
+			return dir, nil
 		}
 		return "", err
 	}
 	return dir, nil
 }
 
-// elfSoname is a shared library's DT_SONAME ("" when it has none).
 func elfSoname(p string) string {
 	f, err := elf.Open(p)
 	if err != nil {
@@ -694,7 +608,6 @@ func elfSoname(p string) string {
 	return names[0]
 }
 
-// devName is libfoo.so of libfoo.so.1 ("" for a name that has no version).
 func devName(soname string) string {
 	if i := strings.Index(soname, ".so."); i >= 0 {
 		return soname[:i+3]
@@ -702,15 +615,6 @@ func devName(soname string) string {
 	return ""
 }
 
-// containerInit runs under Incus's init, the container's first process, as
-// the container's root: it names the attempt's user (containerUID) in the
-// image, confines the container, hands the user what Kairo lets the attempt
-// write (not /kairo/run: the init's, where it writes the exit), starts the
-// attempt's argv as that user in its own process group, reaps whatever ends
-// in the container and, once the argv has exited and the rest of the
-// attempt is ended, writes its exit and exits with it (which stops the
-// container). A signal that stops the attempt reaches the argv directly
-// (runInstance); the init outlives it.
 func containerInit(specPath string) int {
 	spec, err := readContainerSpec(specPath)
 	if err != nil {
@@ -718,23 +622,15 @@ func containerInit(specPath string) int {
 		return writeShimExit(containerExitIn, shimNotStarted)
 	}
 	stdout, stderr := openContainerLog(containerStdout, os.Stdout), openContainerLog(containerStderr, os.Stderr)
-	// named while the image can still be written (before the confinement)
 	user := nameAttemptUser(stderr)
-	// a wslc container cannot mount: only its user keeps the argv off the
-	// image's files (container_wslc.go)
 	if spec.Runtime != "wslc" {
 		if err := confineMounts(spec.Writable, spec.Tmp); err != nil {
 			fmt.Fprintln(stderr, "kairo container: confine:", err)
 			return writeShimExit(containerExitIn, shimNotConfined)
 		}
 	}
-	// what Kairo lets the attempt write is its user's: the runner hands it
-	// on a host (runInstance); here, where it could not (wslc, or nested in
-	// a Proxmox container)
 	for _, p := range spec.Writable {
 		if p == containerRunDir {
-			// the init's: the attempt reaches its streams below it, and
-			// writes nothing there
 			if err := chownTree(p, toRootHere); err == nil {
 				err = os.Chmod(p, 0o755)
 			} else {
@@ -753,22 +649,13 @@ func containerInit(specPath string) int {
 	if !waitForNetwork("/sys/class/net", "/proc/net/route", "/proc/net/ipv6_route", networkWait) {
 		fmt.Fprintln(stderr, "kairo container: no default route after", networkWait, "(starting without one)")
 	}
-	// the daemon's API on the fabric, at its own address, through the
-	// proxy device listening on every address of the container
 	if spec.APIProxy != "" {
 		if err := apiOnLoopback(spec.APIProxy, filepath.Join(containerRoot, "run", apiReadyFile), apiProxyWait); err != nil {
 			fmt.Fprintln(stderr, "kairo container: the daemon's API through the host:", err)
 		}
 	}
-	// caught, not ignored: the argv starts with the default dispositions.
-	// A stop of the container comes to this init (its runtime stops it: the
-	// runner asks it to), which passes it on to the argv's group; lxc's halt
-	// signal (SIGPWR: pct, Incus) is passed on as SIGTERM. One that comes
-	// before the argv starts (at a gang's barrier) ends the init.
 	sigs := make(chan os.Signal, 8)
 	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP, syscall.SIGPWR)
-	// a gang member: on its generation's segment, every other member
-	// reached, both ways (container_gang.go)
 	gangIface := ""
 	if spec.Gang != nil {
 		iface, err := gangJoin(spec.Gang, stderr, sigs)
@@ -791,25 +678,17 @@ func containerInit(specPath string) int {
 	if gangIface != "" {
 		env = replaceEnv(replaceEnv(env, "NCCL_SOCKET_IFNAME", gangIface), "GLOO_SOCKET_IFNAME", gangIface)
 	}
-	// argv[0] is looked up on the attempt's PATH
 	_ = os.Setenv("PATH", containerEnvValue(env, "PATH"))
 	argv0, err := exec.LookPath(spec.Argv[0])
 	if err != nil && !errors.Is(err, exec.ErrDot) {
 		fmt.Fprintln(stderr, "kairo container:", err)
 		return writeShimExit(containerExitIn, shimNotStarted)
 	}
-	// nothing the attempt starts gains privileges by exec (a setuid or
-	// file-capability program the image has: sudo, su), so its user cannot
-	// become the container's root and write what is the init's; inherited,
-	// and never undone
 	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
 		fmt.Fprintln(stderr, "kairo container: no new privileges:", err)
 		return writeShimExit(containerExitIn, shimNotConfined)
 	}
-	// each stream's loader, its socket ready before the argv starts
 	loaders, env, err := startLoaders(spec, env, stderr)
-	// the exit is written once nothing the attempt started is left to
-	// write over it
 	finish := func(code int) int {
 		stopLoaders(loaders)
 		endTheRest()
@@ -825,8 +704,6 @@ func containerInit(specPath string) int {
 		fmt.Fprintln(stderr, "kairo container: start:", err)
 		return finish(shimNotStarted)
 	}
-	// once the container is being stopped, a loader that ends (the stop
-	// reached it too) is not started again
 	var stopping atomic.Bool
 	go func() {
 		for sig := range sigs {
@@ -845,16 +722,10 @@ func containerInit(specPath string) int {
 	return finish(exit)
 }
 
-// attemptCredential is the attempt user's: its uid and gid, no other group.
 func attemptCredential() *syscall.Credential {
 	return &syscall.Credential{Uid: containerUID, Gid: containerGID, Groups: []uint32{}}
 }
 
-// nameAttemptUser gives the attempt's user (containerUID) a name in the
-// image (attemptAccount: /etc/passwd and /etc/group), so that what asks for
-// it (getpass, pwd, id -un, git, ssh) finds one, and returns it. Where the
-// image's files cannot be written it keeps none, told on logs: the name is
-// still the environment's (USER, LOGNAME).
 func nameAttemptUser(logs io.Writer) string {
 	passwd, _ := os.ReadFile("/etc/passwd")
 	group, _ := os.ReadFile("/etc/group")
@@ -882,15 +753,8 @@ func nameAttemptUser(logs io.Writer) string {
 	return name
 }
 
-// containerRestGrace is how long what the argv left running in the
-// container has between SIGTERM and SIGKILL once the argv has exited.
 const containerRestGrace = 10 * time.Second
 
-// endTheRest ends what the argv left running in the container (a daemon it
-// started), when this init is not the container's first process (Incus's
-// own init is): the container stops only once nothing is left, as it does
-// when its first process exits (pct), which ends the rest at once. SIGTERM
-// first, SIGKILL after containerRestGrace.
 func endTheRest() {
 	if os.Getpid() == 1 || !inOwnPIDNamespace() {
 		return
@@ -907,10 +771,6 @@ func endTheRest() {
 	_ = syscall.Kill(-1, syscall.SIGKILL)
 }
 
-// inOwnPIDNamespace: this process sees a pid namespace of its own (a
-// container's), not the host's, where the kernel's threads are seen
-// (kthreadd is pid 2): the init signals every process it sees only there.
-// With no /proc to tell, it is not.
 func inOwnPIDNamespace() bool {
 	if _, err := os.Stat("/proc/self/stat"); err != nil {
 		return false
@@ -919,7 +779,6 @@ func inOwnPIDNamespace() bool {
 	return err != nil || strings.TrimSpace(string(b)) != "kthreadd"
 }
 
-// othersLeft: a process other than the container's first and this one runs.
 func othersLeft() bool {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
@@ -932,7 +791,6 @@ func othersLeft() bool {
 			continue
 		}
 		if b, err := os.ReadFile("/proc/" + e.Name() + "/stat"); err == nil {
-			// a zombie is gone but for its parent's wait
 			if i := bytes.LastIndexByte(b, ')'); i > 0 && i+2 < len(b) && b[i+2] == 'Z' {
 				continue
 			}
@@ -942,27 +800,21 @@ func othersLeft() bool {
 	return false
 }
 
-// loaderReady bounds how long the init waits for a loader's socket.
 const loaderReady = 30 * time.Second
 
-// loaderRestarts: times a loader that ended is started again; its readers
-// come back where they stand.
 const loaderRestarts = 5
 
-// loaderProc is a stream's loader: how it is started, and its process.
 type loaderProc struct {
-	stream string
-	args   []string
-	dir    string
-	env    []string
-	logs   *os.File
-	// as is the user it runs as (the attempt's); nil: this process's
+	stream   string
+	args     []string
+	dir      string
+	env      []string
+	logs     *os.File
 	as       *syscall.Credential
 	pid      int
 	restarts int
 }
 
-// loaderProcs are an attempt's loaders.
 type loaderProcs []*loaderProc
 
 func (p *loaderProc) start() error {
@@ -974,8 +826,6 @@ func (p *loaderProc) start() error {
 	return nil
 }
 
-// ownedByAttempt hands the attempt user what the init made for it (a
-// stream's directory and files), each path itself.
 func ownedByAttempt(paths ...string) error {
 	for _, p := range paths {
 		if err := os.Lchown(p, containerUID, containerGID); err != nil {
@@ -985,16 +835,13 @@ func ownedByAttempt(paths ...string) error {
 	return nil
 }
 
-// ended takes the end of a loader's process pid (reaped): with again, it
-// starts it again, up to loaderRestarts times (its readers come back at their
-// positions); without (the container is being stopped), it does not.
 func (l loaderProcs) ended(pid int, again bool) {
 	for _, p := range l {
 		if p.pid != pid {
 			continue
 		}
 		p.pid = 0
-		_ = syscall.Kill(-pid, syscall.SIGKILL) // its stages
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
 		if !again {
 			return
 		}
@@ -1011,12 +858,6 @@ func (l loaderProcs) ended(pid int, again bool) {
 	}
 }
 
-// startLoaders starts a loader (kairo loader serve) for each stream the
-// argv reads, its spec, positions, socket and status (StreamStatusFile, read
-// by the agent from the node's side) in /kairo/run/streams/<name>,
-// its stages run from the argv's directory, what it learns reported to the
-// daemon as the attempt; the environment the argv gets has each stream's
-// socket (KAIRO_STREAM_<NAME>).
 func startLoaders(spec containerSpec, env []string, logs *os.File) (loaderProcs, []string, error) {
 	if len(spec.Streams) == 0 {
 		return nil, env, nil
@@ -1025,8 +866,6 @@ func startLoaders(spec containerSpec, env []string, logs *os.File) (loaderProcs,
 	if err != nil {
 		return nil, env, err
 	}
-	// the stages run where the checkpoint's ran when the program runs in
-	// another snapshot (containerSpec.StreamCWD)
 	stageDir, stageEnv := stagePlace(spec, env)
 	var procs loaderProcs
 	for _, s := range spec.Streams {
@@ -1049,8 +888,6 @@ func startLoaders(spec containerSpec, env []string, logs *os.File) (loaderProcs,
 		if err := os.WriteFile(specPath, body, 0o600); err != nil {
 			return procs, env, err
 		}
-		// one session for the attempt: takers come back to a restarted
-		// loader with it, never with a position of another attempt's
 		var session [16]byte
 		_, _ = rand.Read(session[:])
 		args := []string{self, "loader", "serve", "--spec", specPath, "--listen", "unix:" + sock, "--session", hex.EncodeToString(session[:]), "--state", filepath.Dir(specPath),
@@ -1066,8 +903,6 @@ func startLoaders(spec containerSpec, env []string, logs *os.File) (loaderProcs,
 				return procs, env, err
 			}
 		}
-		// the loader runs as the attempt's user: its state, socket and status
-		// are written there
 		if err := ownedByAttempt(streams, dir, specPath); err != nil {
 			return procs, env, err
 		}
@@ -1097,14 +932,12 @@ func startLoaders(spec containerSpec, env []string, logs *os.File) (loaderProcs,
 	return procs, env, nil
 }
 
-// stopLoaders ends the loaders' process groups (their stages with them):
-// asked to end, then killed.
 func stopLoaders(procs loaderProcs) {
 	var groups []int
 	for _, p := range procs {
 		if p.pid > 0 {
 			groups = append(groups, p.pid)
-			p.restarts = loaderRestarts // not started again
+			p.restarts = loaderRestarts
 		}
 	}
 	if len(groups) == 0 {
@@ -1133,13 +966,8 @@ func stopLoaders(procs loaderProcs) {
 	}
 }
 
-// networkWait bounds how long the init waits for the container's network:
-// a Proxmox container's address comes by DHCP a few seconds after it starts.
 const networkWait = 30 * time.Second
 
-// waitForNetwork waits, up to limit, until the container has a default
-// route (IPv4 or IPv6) when it has an interface other than loopback; true
-// when it has one, or no network to wait for.
 func waitForNetwork(netDir, route4, route6 string, limit time.Duration) bool {
 	ifaces, _ := os.ReadDir(netDir)
 	if !slices.ContainsFunc(ifaces, func(e os.DirEntry) bool { return e.Name() != "lo" }) {
@@ -1157,9 +985,6 @@ func waitForNetwork(netDir, route4, route6 string, limit time.Duration) bool {
 	}
 }
 
-// hasDefaultRoute reports whether /proc/net/route has a default route
-// (destination 00000000) or /proc/net/ipv6_route one (destination ::/0 on
-// an interface other than lo).
 func hasDefaultRoute(route4, route6 string) bool {
 	if body, err := os.ReadFile(route4); err == nil {
 		for _, line := range strings.Split(string(body), "\n")[1:] {
@@ -1178,9 +1003,6 @@ func hasDefaultRoute(route4, route6 string) bool {
 	return false
 }
 
-// reapUntil reaps the container's processes until pid exits, and returns
-// its exit (-1 when a signal ended it, as exec's ExitCode says, with the
-// signal).
 func reapUntil(pid int, other func(pid int)) (int, syscall.Signal) {
 	for {
 		var ws syscall.WaitStatus
@@ -1203,8 +1025,6 @@ func reapUntil(pid int, other func(pid int)) (int, syscall.Signal) {
 	}
 }
 
-// openContainerLog opens a log mounted in the container to append to it
-// (the runner writes at its end too), else falls back to the console.
 func openContainerLog(p string, fallback *os.File) *os.File {
 	f, err := os.OpenFile(p, os.O_WRONLY|os.O_APPEND, 0)
 	if err != nil {
@@ -1214,29 +1034,15 @@ func openContainerLog(p string, fallback *os.File) *os.File {
 	return f
 }
 
-// The sweep of instances left behind: a runner killed (the kill of a force
-// stop, the OOM killer) deletes no instance. Every containerSweepInterval
-// the executor deletes the stopped instances of its attempts (kairo-att-...)
-// that no longer run here, and what they were made from. One still running
-// is left alone: what an exited attempt left running is ended as on a host
-// (its processes carry its KAIRO_ATTEMPT_ID), which stops it.
 const (
 	containerSweepInterval = 10 * time.Minute
 	containerSweepTimeout  = 5 * time.Minute
 )
 
-// apiProxyWait bounds how long the runner waits for the init to put the
-// daemon's address on lo, and the init for the proxy behind it.
 const apiProxyWait = time.Minute
 
-// apiReadyFile is written by the init (in /kairo/run) once the daemon's
-// address is on the container's lo.
 const apiReadyFile = "api-address"
 
-// addAPIProxy gives the running container spec.Instance the daemon's API on
-// the fabric (README: fabric), once its init has put the daemon's address
-// on lo: a proxy device listening at that address only, in the container,
-// and connecting from the host.
 func addAPIProxy(ctx context.Context, spec containerSpec, logf func(string, ...any)) {
 	for deadline := time.Now().Add(apiProxyWait); ; time.Sleep(200 * time.Millisecond) {
 		if _, err := os.Stat(filepath.Join(spec.RunDir, apiReadyFile)); err == nil {

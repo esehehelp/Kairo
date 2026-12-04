@@ -10,8 +10,6 @@ import (
 	"kairo/internal/store"
 )
 
-// fakeTerminations serves one termination (node quarantine or gang) and
-// records when the executor reports it carried out.
 type fakeTerminations struct {
 	Coordinator
 	mu     sync.Mutex
@@ -41,9 +39,6 @@ func (f *fakeTerminations) done() bool {
 	return len(f.marked) > 0
 }
 
-// A termination whose launcher already exited still ends what the launcher
-// left behind (found through the job object, or the launcher's process
-// group), and is recorded only once nothing is left.
 func TestTerminationEndsWhatTheLauncherLeftBehindBeforeItIsRecorded(t *testing.T) {
 	cmd, handle, child := startTestTree(t, helperOrphan)
 	attemptID := "att-" + helperOrphan
@@ -58,7 +53,7 @@ func TestTerminationEndsWhatTheLauncherLeftBehindBeforeItIsRecorded(t *testing.T
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	pid := cmd.Process.Pid // the launcher's: its process group's number
+	pid := cmd.Process.Pid
 	fake := &fakeTerminations{term: store.QuarantineTermination{AttemptID: attemptID, ExecutionID: "exe", PID: &pid}}
 	e := NewLocal("e", fake, t.TempDir(), slog.Default())
 	e.running[attemptID] = cmd.Process.Pid

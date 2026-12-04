@@ -9,12 +9,6 @@ import (
 	"kairo/internal/store/data"
 )
 
-// An import is packed on the volatile store on its directory's filesystem
-// while that one has room, else on the node's store with the most room: a
-// directory on a drive with no store, or on a full one, no longer waits on
-// the first store by id for room it does not get. One waiting so on a store
-// with no room is moved to one with room once it has waited a while (event
-// import_moved), not before (issue #53).
 func TestAnImportIsPackedWhereThereIsRoom(t *testing.T) {
 	store := importFixture(t)
 	ctx := context.Background()
@@ -31,8 +25,8 @@ func TestAnImportIsPackedWhereThereIsRoom(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	report("c-full", "C:/kairo", 9<<30)      // under its 12 GiB reserve
-	report("d-scratch", "D:/kairo", 500<<30) // room
+	report("c-full", "C:/kairo", 9<<30)
+	report("d-scratch", "D:/kairo", 500<<30)
 	storeOf := func(objectID string) string {
 		t.Helper()
 		var id string
@@ -54,7 +48,6 @@ func TestAnImportIsPackedWhereThereIsRoom(t *testing.T) {
 		}
 	}
 
-	// one put on the full store before: moved, once it has waited
 	imported, err := store.ImportData(ctx, data.ImportRequest{Project: "imp", Node: "node", Paths: []string{"C:/work/stuck"}, Name: "stuck"})
 	if err != nil {
 		t.Fatal(err)

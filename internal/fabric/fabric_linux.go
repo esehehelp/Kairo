@@ -1,5 +1,3 @@
-//go:build linux
-
 package fabric
 
 import (
@@ -17,9 +15,6 @@ import (
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
-// nlLink is the interface through ip (iproute2) and WireGuard's netlink
-// (wgctrl): wireguard-tools are not needed (a wslc VM and some cloud images
-// have none).
 type nlLink struct{}
 
 const hostOnFabric = true
@@ -36,8 +31,6 @@ func run(ctx context.Context, name string, args ...string) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-// keepalive: every peer is sent a keepalive this often, so that a NAT on
-// either side keeps the mapping (a node behind one reaches out itself).
 const keepalive = 25 * time.Second
 
 func configure(name string, cfg wgtypes.Config) error {
@@ -49,8 +42,6 @@ func configure(name string, cfg wgtypes.Config) error {
 	return c.ConfigureDevice(name, cfg)
 }
 
-// readKey reads a private key (base64, as wg reads it) from keyFile ("-":
-// standard input, so that it is not on a command line).
 func readKey(keyFile string) (wgtypes.Key, error) {
 	var b []byte
 	var err error
@@ -139,8 +130,6 @@ func (nlLink) removePeer(ctx context.Context, name, publicKey string) error {
 	return configure(name, wgtypes.Config{Peers: []wgtypes.PeerConfig{{PublicKey: key, Remove: true}}})
 }
 
-// segmentDevice is what a container joins segment vni by: its bridge (an
-// Incus bridged NIC's parent).
 func segmentDevice(names string, vni int) string {
 	bridge, _ := segmentDevices(names, vni)
 	return bridge

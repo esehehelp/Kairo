@@ -1,9 +1,3 @@
-// Package sourcesnap names code snapshots (kairo source): a snapshot is
-// the files of declared paths of a project's directory at apply time,
-// packed as a data object is (a tar.zst and its file list: path, bytes,
-// sha256 and mtime of each regular file). Its id is the sha256 of its file
-// list without the mtimes, so the same files make the same snapshot
-// whenever and wherever they are packed.
 package sourcesnap
 
 import (
@@ -15,22 +9,18 @@ import (
 	"strings"
 )
 
-// ListHeader is a file list's first line.
 const ListHeader = "path\tbytes\tsha256\tmtime_ns"
 
-// File is a file a list names.
 type File struct {
-	Path   string // escaped as in the list
+	Path   string
 	Bytes  string
 	SHA256 string
 }
 
 var idPattern = regexp.MustCompile(`^src_[0-9a-f]{32}$`)
 
-// ValidID reports whether id is a snapshot id.
 func ValidID(id string) bool { return idPattern.MatchString(id) }
 
-// Parse reads a file list into its files, in its order.
 func Parse(list string) ([]File, error) {
 	lines := strings.Split(strings.TrimSuffix(list, "\n"), "\n")
 	if len(lines) == 0 || lines[0] != ListHeader {
@@ -47,7 +37,6 @@ func Parse(list string) ([]File, error) {
 	return files, nil
 }
 
-// ID is the id of the snapshot whose file list is list.
 func ID(list string) (string, error) {
 	files, err := Parse(list)
 	if err != nil {
@@ -60,13 +49,10 @@ func ID(list string) (string, error) {
 	return "src_" + hex.EncodeToString(h.Sum(nil))[:32], nil
 }
 
-// Diff is how snapshot b differs from a: paths added, removed and changed
-// (another size or sha256), each sorted as the lists are.
 type Diff struct {
 	Added, Removed, Changed []string
 }
 
-// Compare lists how the files of list b differ from those of list a.
 func Compare(a, b string) (Diff, error) {
 	fa, err := Parse(a)
 	if err != nil {
@@ -100,8 +86,6 @@ func Compare(a, b string) (Diff, error) {
 	return d, nil
 }
 
-// Unescape is a list's path as the file's: a list writes a backslash, tab,
-// CR or LF in a path as a backslash and one of '\\', 't', 'r', 'n'.
 func Unescape(p string) string {
 	if !strings.Contains(p, `\`) {
 		return p

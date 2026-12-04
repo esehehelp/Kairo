@@ -10,9 +10,6 @@ import (
 	"kairo/internal/store/data"
 )
 
-// Replicas go to the least protected objects first: those whose copies are
-// on the fewest hosts (two nodes of one host count once), then those with
-// the fewest copies, then the smallest.
 func TestReplicasGoToTheObjectsOnTheFewestHostsFirst(t *testing.T) {
 	store := openCoordinationStore(t)
 	store.SetDataPolicy(data.DataPolicy{Replicas: true})
@@ -48,9 +45,9 @@ func TestReplicasGoToTheObjectsOnTheFewestHostsFirst(t *testing.T) {
 		bytes  int64
 		stores []string
 	}{
-		{"obj_wide", 1 * gib, []string{"a-durable", "r-durable"}}, // two hosts
-		{"obj_two", 2 * gib, []string{"a-durable", "b-durable"}},  // two copies, one host
-		{"obj_one", 3 * gib, []string{"a-durable"}},               // one copy
+		{"obj_wide", 1 * gib, []string{"a-durable", "r-durable"}},
+		{"obj_two", 2 * gib, []string{"a-durable", "b-durable"}},
+		{"obj_one", 3 * gib, []string{"a-durable"}},
 	} {
 		insertPacked(t, store, o.id, "executor", "d-scratch", "D:/kairo", sha)
 		if _, err := store.testExec(`UPDATE data_objects SET pack_bytes=$1 WHERE id=$2`, o.bytes, o.id); err != nil {
@@ -63,7 +60,6 @@ func TestReplicasGoToTheObjectsOnTheFewestHostsFirst(t *testing.T) {
 			}
 		}
 	}
-	// room on z-new for the margin, the next object in order and half a GiB
 	replicate := func(free int64) []string {
 		t.Helper()
 		total := 100 * gib
@@ -83,14 +79,12 @@ func TestReplicasGoToTheObjectsOnTheFewestHostsFirst(t *testing.T) {
 		}
 		return got
 	}
-	// the only copy goes first, though it is the biggest
 	if got := replicate(data.ShedMinShort + 3*gib + gib/2); strings.Join(got, ",") != "obj_one" {
 		t.Fatalf("first replica %v", got)
 	}
 	if _, err := store.testExec(`UPDATE object_copies SET state='verified',verified_at='2026-11-06T01:02:03Z' WHERE object_id='obj_one' AND store_id='z-new'`); err != nil {
 		t.Fatal(err)
 	}
-	// then two copies on one host, before two copies on two hosts
 	if got := replicate(data.ShedMinShort + 2*gib + gib/2); strings.Join(got, ",") != "obj_two" {
 		t.Fatalf("second replica %v", got)
 	}

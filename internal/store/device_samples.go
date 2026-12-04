@@ -1,17 +1,5 @@
 package store
 
-// Device samples: what providers read of a device's power and operating point
-// (a GPU's power draw, power limit, clocks, P-state, clock event reasons and
-// PCIe link; a node's CPU package power), kept as facts with their time.
-// Nothing here compares a reading with what the device should do.
-//
-// A device is its physical identity, not its resource row: the samples every
-// provider of a shared GPU reports are one series, and the energy the GPU
-// uses is counted once. The energy an attempt's GPUs use while it runs is
-// added to attempt_energy as their samples arrive (accrueAttemptEnergyTx), so
-// reading it never scans the samples. A CPU package is shared by whatever
-// runs on its node: its power is kept for the node only.
-
 import (
 	"context"
 	"database/sql"
@@ -20,20 +8,12 @@ import (
 	"time"
 )
 
-// DeviceSample is what a provider read of a device at one time, besides the
-// observation it comes with. A field is nil when the device or its driver
-// does not report it.
 type DeviceSample struct {
-	// PowerW is the device's power draw (a GPU's board power averaged over
-	// about a second; a CPU package's average since the provider's previous
-	// reading). PowerLimitW is the power limit in force.
-	PowerW      *float64 `json:"power_w,omitempty"`
-	PowerLimitW *float64 `json:"power_limit_w,omitempty"`
-	SMClockMHz  *int64   `json:"sm_clock_mhz,omitempty"`
-	MemClockMHz *int64   `json:"mem_clock_mhz,omitempty"`
-	PState      *string  `json:"pstate,omitempty"`
-	// EventReasons is the bitmask of the reasons the clocks are held down
-	// (NVML's clocks event reasons: 0x1 idle, 0x4 software power cap, ...).
+	PowerW         *float64 `json:"power_w,omitempty"`
+	PowerLimitW    *float64 `json:"power_limit_w,omitempty"`
+	SMClockMHz     *int64   `json:"sm_clock_mhz,omitempty"`
+	MemClockMHz    *int64   `json:"mem_clock_mhz,omitempty"`
+	PState         *string  `json:"pstate,omitempty"`
 	EventReasons   *int64   `json:"event_reasons,omitempty"`
 	MemUtilization *float64 `json:"mem_util,omitempty"`
 	FanPercent     *float64 `json:"fan_pct,omitempty"`
@@ -42,8 +22,6 @@ type DeviceSample struct {
 	DeviceProperties
 }
 
-// DeviceProperties are what hardly changes of a device, kept once per device
-// as last reported (device_properties).
 type DeviceProperties struct {
 	DefaultPowerLimitW *float64 `json:"default_power_limit_w,omitempty"`
 	MinPowerLimitW     *float64 `json:"min_power_limit_w,omitempty"`
@@ -58,45 +36,27 @@ func (p DeviceProperties) empty() bool {
 	return p == DeviceProperties{}
 }
 
-// DeviceReading is a device's latest sample, by whichever provider of it
-// reported last, with its properties.
 type DeviceReading struct {
 	ObservedAt string `json:"observed_at"`
 	DeviceSample
 }
 
-// AttemptEnergy is the energy the GPUs of an attempt's lease used while it
-// ran. GPUSecondsCovered is the device-seconds it integrates (an attempt on
-// two GPUs for an hour covers 7200); Partial means part of the run is not in
-// it.
 type AttemptEnergy struct {
-	GPUJoules         float64 `json:"gpu_joules"`
-	GPUSecondsCovered float64 `json:"gpu_seconds_covered"`
-	Partial           bool    `json:"partial"`
-	// PolicySeconds are the device-seconds the operating-point policy's
-	// setting was in place on the attempt's GPUs, PolicySavedJoules the energy
-	// the device's bench profile says that saved for the same work (an
-	// estimate), PolicyUnestimatedSeconds the part of PolicySeconds without a
-	// profile to estimate from.
+	GPUJoules                float64 `json:"gpu_joules"`
+	GPUSecondsCovered        float64 `json:"gpu_seconds_covered"`
+	Partial                  bool    `json:"partial"`
 	PolicySeconds            float64 `json:"policy_seconds,omitempty"`
 	PolicySavedJoules        float64 `json:"policy_saved_joules,omitempty"`
 	PolicyUnestimatedSeconds float64 `json:"policy_unestimated_seconds,omitempty"`
 	UpdatedAt                string  `json:"updated_at"`
 }
 
-// sampleStampLayout is RFC 3339 with a fixed number of fractional digits:
-// device sample times order as text, so their index serves time ranges.
 const sampleStampLayout = "2006-01-02T15:04:05.000000000Z07:00"
 
 func sampleStamp(t time.Time) string { return t.UTC().Format(sampleStampLayout) }
 
-// deviceKey is the SQL device of resource row r: a GPU's stable identity
-// (its UUID), any other resource's own id.
 const deviceKey = `CASE WHEN r.kind='gpu' THEN r.stable_identity ELSE r.id END`
 
-// recordDeviceSampleTx records sample, which the provider of resourceID read
-// at observedAt and vouches for until validUntil, and adds the energy a GPU
-// used since its previous sample to the attempts holding it.
 func recordDeviceSampleTx(ctx context.Context, tx *sql.Tx, resourceID, observedAt, validUntil string, sample DeviceSample) error {
 	var device, kind string
 	if err := tx.QueryRowContext(ctx, `SELECT `+deviceKey+`,r.kind FROM resource_instances r WHERE r.id=$1`, resourceID).Scan(&device, &kind); err != nil {
@@ -133,37 +93,20 @@ func recordDeviceSampleTx(ctx context.Context, tx *sql.Tx, resourceID, observedA
 	return err
 }
 
-// accrueAttemptEnergyTx adds the energy GPU device used between its latest
-// sample and a new one at t1 (power p1) to the attempts whose lease held it
-// meanwhile, each for the part of the interval it ran: the trapezoid of the
-// two samples' power, cut at the attempt's start and end. An interval the
-// samples do not vouch for (the earlier one expired before the next came, or
-// either lacks power), or before the device's first sample, is not
-// integrated and makes the attempts in it partial. A sample no later than
-// one already recorded (a shared GPU's other provider reporting late) adds
-// nothing: its interval is counted already.
-//
-// An attempt ends at its exit, its lease's release, or its lease going stale
-// (Kairo no longer knows what runs; the rest of its run is partial). An exit
-// recorded only after the next sample arrives counts up to one interval too
-// much.
 func accrueAttemptEnergyTx(ctx context.Context, tx *sql.Tx, device string, t1 time.Time, p1 *float64) error {
 	stamp1 := sampleStamp(t1)
-	var t0 time.Time // zero: the device has no earlier sample
+	var t0 time.Time
 	covered := false
 	var p0 float64
 	var at0, until0 string
 	var power0 sql.NullFloat64
-	// The device's latest sample, read down its index. (`EXISTS(... WHERE
-	// observed_at>=$2)` was planned as a sequential scan that stops at the
-	// first match, and there is usually none: the whole table, every sample.)
 	err := tx.QueryRowContext(ctx, `SELECT observed_at,valid_until,power_w FROM device_samples WHERE device=$1 ORDER BY observed_at DESC LIMIT 1`, device).Scan(&at0, &until0, &power0)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 	case err != nil:
 		return err
 	case at0 >= stamp1:
-		return nil // this sample's interval is counted already
+		return nil
 	default:
 		if t0, err = time.Parse(time.RFC3339Nano, at0); err != nil {
 			return err
@@ -231,7 +174,6 @@ func accrueAttemptEnergyTx(ctx context.Context, tx *sql.Tx, device string, t1 ti
 		if !to.After(from) {
 			continue
 		}
-		// What ran after the lease went stale is not known.
 		partial := !covered || (h.staleAt != nil && h.staleAt.Before(t1) && (h.exited == nil || h.exited.After(*h.staleAt)))
 		var joules, seconds float64
 		if covered {
@@ -247,8 +189,6 @@ func accrueAttemptEnergyTx(ctx context.Context, tx *sql.Tx, device string, t1 ti
 	return nil
 }
 
-// deviceReadings is the latest device sample of every resource that has one,
-// by resource ID: every row of a shared GPU shows the device's latest.
 func (s *Store) deviceReadings(ctx context.Context) (map[string]DeviceReading, error) {
 	out := map[string]DeviceReading{}
 	err := eachRow(ctx, s.db, `SELECT r.id,d.observed_at,d.power_w,d.power_limit_w,d.sm_clock_mhz,d.mem_clock_mhz,d.pstate,d.event_reasons,d.mem_util,d.fan_pct,d.pcie_gen,d.pcie_width,
@@ -267,7 +207,6 @@ func (s *Store) deviceReadings(ctx context.Context) (map[string]DeviceReading, e
 	return out, err
 }
 
-// taskAttemptEnergy is the GPU energy of a task's attempts, by attempt.
 func (s *Store) taskAttemptEnergy(ctx context.Context, taskScopeID string) (map[string]AttemptEnergy, error) {
 	out := map[string]AttemptEnergy{}
 	err := eachRow(ctx, s.db, `SELECT ae.attempt_id,ae.gpu_joules,ae.gpu_seconds_covered,ae.partial,ae.policy_seconds,ae.policy_saved_joules,ae.policy_unestimated_seconds,ae.updated_at
@@ -284,12 +223,8 @@ func (s *Store) taskAttemptEnergy(ctx context.Context, taskScopeID string) (map[
 	return out, err
 }
 
-// HostCPUDevice is the device_samples series of a host's CPU package as its
-// controller reads it.
 func HostCPUDevice(hostID string) string { return "host/" + hostID + "/cpu" }
 
-// ControllerSample is what a controller read of a device of its host: the CPU
-// package's power averaged since its previous reading.
 type ControllerSample struct {
 	DeviceID   string   `json:"device_id"`
 	ObservedAt string   `json:"observed_at"`
@@ -297,9 +232,6 @@ type ControllerSample struct {
 	PowerW     *float64 `json:"power_w,omitempty"`
 }
 
-// RecordControllerSamples records what node's controller read of its host's
-// devices (only "cpu" is read) into the host's series. A controller that no
-// host names records nothing; the samples it sent are returned as skipped.
 func (s *Store) RecordControllerSamples(ctx context.Context, nodeID string, samples []ControllerSample) ([]string, error) {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
@@ -341,19 +273,13 @@ func (s *Store) RecordControllerSamples(ctx context.Context, nodeID string, samp
 	return skipped, tx.Commit()
 }
 
-// CPUEnergy is the energy of a host's CPU packages over a window, from its
-// samples: each sample is the average power since the one before it, so it
-// counts for the part of that span inside the window.
 type CPUEnergy struct {
-	// Device is the series it was read from (a node's cpu resource, or the
-	// controller's HostCPUDevice).
 	Device         string  `json:"device"`
 	Joules         float64 `json:"joules"`
 	SecondsCovered float64 `json:"seconds_covered"`
 	Seconds        float64 `json:"seconds"`
 }
 
-// MeanPowerW is the window's average power over the part its samples cover.
 func (e CPUEnergy) MeanPowerW() float64 {
 	if e.SecondsCovered == 0 {
 		return 0
@@ -361,10 +287,6 @@ func (e CPUEnergy) MeanPowerW() float64 {
 	return e.Joules / e.SecondsCovered
 }
 
-// HostCPUEnergy is the CPU package energy of host over [from, to]: from the
-// series that covers most of it, among the controller's and those of the
-// host's nodes (the same packages, read by different readers, are never
-// added together). ErrNotFound when no series covers any of it.
 func (s *Store) HostCPUEnergy(ctx context.Context, hostID string, from, to time.Time) (CPUEnergy, error) {
 	spec, err := declaredSpec(ctx, s.db)
 	if err != nil {
@@ -405,8 +327,6 @@ func (s *Store) HostCPUEnergy(ctx context.Context, hostID string, from, to time.
 	return best, nil
 }
 
-// seriesEnergy integrates one series over [from, to]. A sample counts from
-// the sample before it (when that one was still valid then) to its own time.
 func (s *Store) seriesEnergy(ctx context.Context, device string, from, to time.Time) (CPUEnergy, error) {
 	e := CPUEnergy{Device: device, Seconds: to.Sub(from).Seconds()}
 	type sample struct {
@@ -414,9 +334,6 @@ func (s *Store) seriesEnergy(ctx context.Context, device string, from, to time.T
 		power     sql.NullFloat64
 	}
 	var samples []sample
-	// The sample before the window starts the first span, and the first one
-	// at or after its end closes the last: nothing later is read (a window
-	// in the past would otherwise read every sample since).
 	err := eachRow(ctx, s.db, `SELECT observed_at,valid_until,power_w FROM (SELECT observed_at,valid_until,power_w FROM device_samples WHERE device=$1 AND observed_at<$2 ORDER BY observed_at DESC LIMIT 1)
 		UNION ALL SELECT observed_at,valid_until,power_w FROM (SELECT observed_at,valid_until,power_w FROM device_samples WHERE device=$3 AND observed_at>=$4 AND observed_at<$5 ORDER BY observed_at)
 		UNION ALL SELECT observed_at,valid_until,power_w FROM (SELECT observed_at,valid_until,power_w FROM device_samples WHERE device=$6 AND observed_at>=$7 ORDER BY observed_at LIMIT 1)
@@ -443,7 +360,7 @@ func (s *Store) seriesEnergy(ctx context.Context, device string, from, to time.T
 	for i := 1; i < len(samples); i++ {
 		prev, cur := samples[i-1], samples[i]
 		if !cur.power.Valid || cur.at.After(prev.until) {
-			continue // the span is not vouched for
+			continue
 		}
 		begin, end := laterOf(prev.at, from), earlierOf(cur.at, to)
 		if !end.After(begin) {

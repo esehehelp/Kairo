@@ -16,33 +16,16 @@ import (
 	"time"
 )
 
-// The node's raw cache (executor/rawcache.go): a loader in a container is
-// handed the directory a volatile store keeps raw files in, read-only, with
-// the agent's socket in it (AgentSocket). It asks the agent for each file
-// before reading it (POST /ensure, the file as the loader knows it): the
-// agent fetches it from upstream into the directory once, checking it
-// against its identity (or against what was published of it, making its
-// identity), records the identity with the daemon and answers with the file
-// as identified and its name in the directory; the loader reads it from
-// there, checking every chunk again. A file larger than the store's room is
-// not kept: the agent reads it once only to identify it, and the loader
-// reads it from upstream, checked (Fallback). No byte reaches a stream's
-// reader before it is checked against an identity.
-
-// AgentSocket is the agent's socket in a raw directory.
 const AgentSocket = ".sock"
 
-// EnsureAnswer is the agent's answer to /ensure.
 type EnsureAnswer struct {
 	File     File   `json:"file"`
 	Name     string `json:"name,omitempty"`
 	Fallback bool   `json:"fallback,omitempty"`
 	Error    string `json:"error,omitempty"`
-	// Changed: the file is not what it was identified or published as.
-	Changed bool `json:"changed,omitempty"`
+	Changed  bool   `json:"changed,omitempty"`
 }
 
-// Agent asks the agent of its node for raw files, over its socket in Dir.
 type Agent struct {
 	Dir      string
 	Upstream Origin
@@ -50,7 +33,6 @@ type Agent struct {
 	client   *http.Client
 }
 
-// NewAgent is the agent whose raw directory is dir.
 func NewAgent(dir string, upstream Origin) *Agent {
 	sock := filepath.Join(dir, AgentSocket)
 	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -60,14 +42,8 @@ func NewAgent(dir string, upstream Origin) *Agent {
 	return &Agent{Dir: dir, Upstream: upstream, client: &http.Client{Transport: transport}}
 }
 
-// ErrRefused: the node's agent will not make a file ready for this
-// attempt (no file of its streams, a request it does not understand).
 var ErrRefused = errors.New("raw file refused")
 
-// Resolve has the agent make f ready: the file as identified and where to
-// read it (the attempt's raw view, or upstream when it is not kept). The
-// agent being away is waited out; a file not what it was identified or
-// declared as is ErrChanged; one the agent refuses is ErrRefused.
 func (a *Agent) Resolve(ctx context.Context, f File) (File, Origin, error) {
 	pause := time.Second
 	for {
@@ -125,7 +101,6 @@ func (a *Agent) ensure(ctx context.Context, f File) (EnsureAnswer, error) {
 	case !answer.File.Identified() || answer.File.URL != f.URL || !answer.Fallback && answer.Name != answer.File.SHA256:
 		return EnsureAnswer{}, fmt.Errorf("%w: the node's agent answered %s with %+v", ErrRefused, f.URL, answer)
 	}
-	// the answer is the file this loader was told to read, as published
 	g := answer.File
 	pinned := g
 	pinned.PublishedSHA256, pinned.PublishedSize = f.PublishedSHA256, f.PublishedSize
@@ -145,7 +120,6 @@ func (a *Agent) ensure(ctx context.Context, f File) (EnsureAnswer, error) {
 	return answer, nil
 }
 
-// cachedOrigin reads a file kept in the raw directory.
 type cachedOrigin struct{ path string }
 
 func (c cachedOrigin) ReadFrom(_ context.Context, _ File, offset int64) (io.ReadCloser, error) {
@@ -162,21 +136,14 @@ func (c cachedOrigin) ReadFrom(_ context.Context, _ File, offset int64) (io.Read
 
 func (c cachedOrigin) String() string { return c.path }
 
-// NewFileAgent is the agent of raw directory dir asked through files in
-// requests (FileTransport): for a loader in a container that cannot reach
-// the agent's socket (one in a VM: wslc).
 func NewFileAgent(dir, requests string, upstream Origin) *Agent {
 	a := NewAgent(dir, upstream)
 	a.client = &http.Client{Transport: FileTransport{Dir: requests}}
 	return a
 }
 
-// FileTransport carries a loader's requests to the node's agent as files
-// in Dir: the request body written as <id>.req (whole: written aside, then
-// renamed), the agent's answer read from <id>.resp (a FileAnswer).
 type FileTransport struct{ Dir string }
 
-// FileAnswer is the agent's answer to a request made as a file.
 type FileAnswer struct {
 	Status int          `json:"status"`
 	Answer EnsureAnswer `json:"answer"`
@@ -219,7 +186,7 @@ func (t FileTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		select {
 		case <-r.Context().Done():
-			os.Remove(req) // not taken yet: taken back
+			os.Remove(req)
 			return nil, r.Context().Err()
 		case <-tick.C:
 		}

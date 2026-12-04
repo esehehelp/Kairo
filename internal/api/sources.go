@@ -18,18 +18,8 @@ import (
 	"kairo/internal/store"
 )
 
-// Code snapshots (store/sources.go): kairo project apply sends each one the
-// daemon lacks (POST /api/sources, multipart: a "meta" part, the
-// SourceUpload, then a "pack" part, the tar.zst), which the daemon checks
-// (the pack's size and sha256, each file in it against the file list, and
-// nothing else in it), keeps in SourceDirectory (<id>.tar.zst and
-// <id>.tar.zst.files.tsv) and records. Agents fetch them (GET
-// /api/agent/sources/{id}/pack and /list) to run attempts in them.
-
-// maxSourcePack bounds a snapshot's pack.
 const maxSourcePack = 4 << 30
 
-// SourceUpload is the "meta" part of a snapshot sent.
 type SourceUpload struct {
 	ID           string `json:"id"`
 	List         string `json:"list"`
@@ -57,8 +47,6 @@ func (s *Server) sourceDir() (string, error) {
 	return s.SourceDirectory, nil
 }
 
-// uploadSource receives a snapshot (see above). One already kept is
-// answered 200 without reading its pack.
 func (s *Server) uploadSource(w http.ResponseWriter, r *http.Request) {
 	if s.ObserveOnly {
 		writeError(w, errObserveOnly)
@@ -138,10 +126,6 @@ func (s *Server) uploadSource(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	// The same snapshot may come twice at once (the same files with other
-	// mtimes: another pack). The first to be recorded is the one kept; its
-	// files are never written over, or the recorded sha256s would no longer
-	// be theirs and every fetch of it fail.
 	s.sourceMu.Lock()
 	defer s.sourceMu.Unlock()
 	if _, err := s.Store.SourceSnapshotByID(r.Context(), meta.ID); err == nil {
@@ -167,8 +151,6 @@ func (s *Server) uploadSource(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]any{"id": meta.ID, "stored": true})
 }
 
-// writeFileAtomic writes path whole or not at all (a file beside it renamed
-// over it).
 func writeFileAtomic(path string, body []byte) error {
 	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+"-*.partial")
 	if err != nil {
@@ -190,8 +172,6 @@ func writeFileAtomic(path string, body []byte) error {
 	return err
 }
 
-// checkSourcePack checks that the pack at path holds exactly the regular
-// files list names, each of its size and sha256 (directories aside).
 func checkSourcePack(path, list string) error {
 	files, err := sourcesnap.Parse(list)
 	if err != nil {
@@ -248,7 +228,6 @@ func checkSourcePack(path, list string) error {
 	return nil
 }
 
-// listSources lists snapshots newest first: ?project=, ?limit=.
 func (s *Server) listSources(w http.ResponseWriter, r *http.Request) {
 	values, err := s.Store.ListSourceSnapshots(r.Context(), r.URL.Query().Get("project"), queryInt(r, "limit", 100))
 	if err != nil {
@@ -258,7 +237,6 @@ func (s *Server) listSources(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"sources": values})
 }
 
-// getSource is a snapshot with its file list and the tasks bound to it.
 func (s *Server) getSource(w http.ResponseWriter, r *http.Request) {
 	value, err := s.Store.SourceSnapshotByID(r.Context(), r.PathValue("id"))
 	if err != nil {
@@ -268,7 +246,6 @@ func (s *Server) getSource(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"source": value})
 }
 
-// agentSourceFile streams a snapshot's pack or file list to an agent.
 func (s *Server) agentSourceFile(w http.ResponseWriter, r *http.Request) {
 	id, file := r.PathValue("id"), r.PathValue("file")
 	if !sourcesnap.ValidID(id) || file != "pack" && file != "list" {
@@ -297,5 +274,4 @@ func (s *Server) agentSourceFile(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.Copy(w, f)
 }
 
-// tokenName is the name of the token a request was made with ("" for none).
 func tokenName(r *http.Request) string { return principalOf(r).Name }

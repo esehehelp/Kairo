@@ -1,8 +1,3 @@
--- The lease guard of 0005 refuses a second live lease of one physical GPU
--- (by UUID, through any node's row) from now on; one that already exists
--- was let in before it. Such a pair means two holders of one device:
--- migrating stops here and names them, so that they are resolved (one
--- released, or reconciled) before the daemon runs with the guard.
 DO $$
 DECLARE
  duplicates TEXT;

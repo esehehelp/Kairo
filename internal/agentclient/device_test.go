@@ -8,8 +8,6 @@ import (
 	"kairo/internal/store"
 )
 
-// An agent's observations carry their device samples to the daemon, which
-// keeps the latest for resource status.
 func TestAgentObservationsCarryDeviceSamples(t *testing.T) {
 	st, ts, token, _ := newDaemon(t)
 	ctx := context.Background()

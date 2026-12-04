@@ -24,8 +24,6 @@ import (
 	"kairo/internal/store"
 )
 
-// unpack reads a pack: its entries (a directory ending in "/") with the
-// contents of its regular files.
 func unpack(t *testing.T, packPath string) map[string]string {
 	t.Helper()
 	f, err := os.Open(packPath)
@@ -70,11 +68,6 @@ func sha256File(t *testing.T, p string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// A run's output directory is packed whole into <root>/packs/<object
-// id>.tar.zst with its file list: regular files and directories, the
-// marker left out, a symbolic link packed as one (in the pack, not its file
-// list) and never followed; packing again makes the same pack; a directory
-// whose marker does not name it is refused.
 func TestPackPacksADirectoryWithItsFileList(t *testing.T) {
 	ctx := context.Background()
 	root := filepath.Join(t.TempDir(), "store")
@@ -166,13 +159,10 @@ func TestPackPacksADirectoryWithItsFileList(t *testing.T) {
 		t.Fatal("the file a link points at was touched")
 	}
 
-	// packed again, the same files go in (the pack's bytes may differ: a
-	// directory's mtime is packed too, and Windows may still be settling it)
 	again, err := fs.Pack(ctx, root, kindOutput, "exe_1", "obj_1")
 	if err != nil || again.manifestHash != res.manifestHash || again.files != res.files || again.packSHA256 != sha256File(t, again.packPath) {
 		t.Fatalf("packed again: %+v %v", again, err)
 	}
-	// a stale partial from a round cut short is replaced
 	if err := os.WriteFile(filepath.Join(root, packsDirName, "obj_1.tar.zst"+partialSuffix), []byte("junk"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +170,6 @@ func TestPackPacksADirectoryWithItsFileList(t *testing.T) {
 		t.Fatalf("packed over a partial: %v", err)
 	}
 
-	// what is not Kairo's directory of that id is refused
 	if err := os.WriteFile(filepath.Join(dir, outputMarkerName), []byte("exe_2\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +223,6 @@ func TestPackAndUnpackReservedWindowsNames(t *testing.T) {
 			reserved = append(reserved, "pytest/aux.txt")
 		}
 	}
-	// The reader used to inspect the tar does not apply the unpacker's path checks.
 	t.Setenv("GODEBUG", "tarinsecurepath=1")
 	entries := unpack(t, res.packPath)
 	if _, ok := entries["pytest/aux/"]; !ok || res.files != int64(len(files)) || res.skipped != 0 {
@@ -285,7 +273,6 @@ func TestPackAndUnpackReservedWindowsNames(t *testing.T) {
 		t.Fatalf("unpacked %d bytes, want %d", n, wantBytes)
 	}
 	if runtime.GOOS == "windows" {
-		// A skipped file still has to match the manifest hash.
 		badList := strings.Replace(res.listBody, sha256Hex("aux contents"), sha256Hex("wrong"), 1)
 		if err := writeNew(packs, "bad.tsv", []byte(badList)); err != nil {
 			t.Fatal(err)
@@ -321,15 +308,13 @@ func TestFileListEscapesWhatWouldBreakALine(t *testing.T) {
 	}
 }
 
-// fakePacks orders packs and records what is made.
 type fakePacks struct {
 	*fakeOutputs
 	pmu       sync.Mutex
 	orders    []store.PackOrder
 	made      []store.PackMade
 	abandoned []string
-	// problems: why each object is not packed, as last said
-	problems map[string]string
+	problems  map[string]string
 }
 
 func (f *fakePacks) RecordPackProblem(_ context.Context, _, objectID, problem string) error {
@@ -362,9 +347,6 @@ func (f *fakePacks) RecordPack(_ context.Context, made store.PackMade) error {
 	return nil
 }
 
-// A round packs what is ordered on a usable store this executor serves at
-// the ordered root, and records each pack; what is not served here as
-// ordered waits.
 func TestPackRoundPacksWhatIsOrdered(t *testing.T) {
 	ctx := context.Background()
 	root := filepath.Join(t.TempDir(), "volatile")
@@ -401,8 +383,6 @@ func TestPackRoundPacksWhatIsOrdered(t *testing.T) {
 	if entries := unpack(t, scr.PackPath); len(entries) != 1 || entries["core"] != "dump" {
 		t.Fatalf("scratch packed: %v", entries)
 	}
-	// one without room for what it is to leave free: why goes to the
-	// daemon, and is cleared once it is packed (issue #53)
 	if _, err := (localStoreFS{}).CreateKind(ctx, root, kindOutput, "exe_2"); err != nil {
 		t.Fatal(err)
 	}
@@ -419,10 +399,6 @@ func TestPackRoundPacksWhatIsOrdered(t *testing.T) {
 	}
 }
 
-// Temporal data to bring to another node is packed whole when its files are
-// still those its identity lists (a pack listing others is removed, not
-// recorded), and its pack is removed once nothing waits for it, its file
-// list (the identity) staying.
 func TestTemporalDataIsPackedForAMoveAndThePackRemovedAfter(t *testing.T) {
 	ctx := context.Background()
 	root := filepath.Join(t.TempDir(), "volatile")
@@ -442,7 +418,6 @@ func TestTemporalDataIsPackedForAMoveAndThePackRemovedAfter(t *testing.T) {
 		t.Fatal(err)
 	}
 	order := store.PackOrder{ObjectID: "obj_t", Kind: store.ObjectOutput, SourceID: "exe_1", StoreID: "c-scratch", Root: root, Transfer: true, ManifestSHA256: identity.manifestHash}
-	// changed since it was identified: not kept
 	stale := order
 	stale.ManifestSHA256 = strings.Repeat("ef", 32)
 	fake.orders = []store.PackOrder{stale}
@@ -451,7 +426,7 @@ func TestTemporalDataIsPackedForAMoveAndThePackRemovedAfter(t *testing.T) {
 	if len(fake.made) != 0 || exists(pack) || !strings.Contains(logs.String(), "changed since it was identified") {
 		t.Fatalf("a pack listing other files: made %+v, pack there %v\n%s", fake.made, exists(pack), logs.String())
 	}
-	e.storeWork().packs.retryAt = nil // tried again now
+	e.storeWork().packs.retryAt = nil
 	fake.orders = []store.PackOrder{order}
 	e.storeWork().packDue(ctx)
 	if len(fake.made) != 1 || !fake.made[0].Transfer || fake.made[0].PackSHA256 != sha256File(t, pack) || fake.made[0].ManifestSHA256 != identity.manifestHash {

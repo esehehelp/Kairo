@@ -13,11 +13,6 @@ import (
 	"kairo/internal/machine"
 )
 
-// A store being moved is not used while the daemon says something still
-// uses it where it is; then its executor renames it to its declared root,
-// with the move's marker in it, and says so in its observations until the
-// move is recorded, after which the marker goes. A root already there that
-// Kairo did not move there is never taken for the store.
 func TestAStoreBeingMovedIsRenamedOnceNothingUsesIt(t *testing.T) {
 	dir := t.TempDir()
 	from, to := filepath.Join(dir, "kairo-store"), filepath.Join(dir, "_kairo-volatile")
@@ -45,7 +40,6 @@ func TestAStoreBeingMovedIsRenamedOnceNothingUsesIt(t *testing.T) {
 		return served[0]
 	}
 
-	// Waiting: not used, not moved, and the new root is not made.
 	waiting := decl
 	waiting.MoveWait = "1 execution(s) using it hold a lease"
 	s := refresh(waiting)
@@ -59,7 +53,6 @@ func TestAStoreBeingMovedIsRenamedOnceNothingUsesIt(t *testing.T) {
 		t.Fatalf("waiting observation: %+v", obs)
 	}
 
-	// Free: renamed, usable there, and the observation says it was moved.
 	s = refresh(decl)
 	if !s.usable || s.movedFrom != from {
 		t.Fatalf("moved: %+v\n%s", s, logs.String())
@@ -73,12 +66,10 @@ func TestAStoreBeingMovedIsRenamedOnceNothingUsesIt(t *testing.T) {
 	if obs := e.storeWork().observeStore(context.Background(), s); !obs.Usable || obs.MovedFrom != from || obs.Root != to {
 		t.Fatalf("moved observation: %+v", obs)
 	}
-	// Asked again before the daemon has recorded it: there, moved.
 	if s = refresh(decl); !s.usable || s.movedFrom != from {
 		t.Fatalf("moved, asked again: %+v", s)
 	}
 
-	// Recorded: the declaration no longer says moved_from; the marker goes.
 	recorded := decl
 	recorded.MovedFrom = ""
 	if s = refresh(recorded); !s.usable || s.movedFrom != "" {
@@ -88,7 +79,6 @@ func TestAStoreBeingMovedIsRenamedOnceNothingUsesIt(t *testing.T) {
 		t.Fatalf("the marker is kept once the move is recorded: %v", err)
 	}
 
-	// A root there already, not moved there by Kairo: not the store.
 	other := filepath.Join(dir, "other")
 	if err := os.Mkdir(other, 0o755); err != nil {
 		t.Fatal(err)
@@ -101,7 +91,6 @@ func TestAStoreBeingMovedIsRenamedOnceNothingUsesIt(t *testing.T) {
 		t.Fatalf("the store was moved onto a root there already: %v", err)
 	}
 
-	// Neither root there: not usable, nothing made.
 	gone := machine.Store{ID: "d", Class: machine.StoreVolatile, Node: "node", Root: filepath.Join(dir, "new"), Filesystem: testFilesystem(dir), MovedFrom: filepath.Join(dir, "absent")}
 	if s = refresh(gone); s.usable || s.problem == "" {
 		t.Fatalf("neither root there: %+v", s)

@@ -40,10 +40,6 @@ func webListing() map[string][]RawFile {
 	}}
 }
 
-// A task reads declared streams: each with its raws' files (URLs, or the
-// Hugging Face listing the apply sent) in the task, and so in its digest;
-// what is not
-// declared, not pinned to a commit or not in a container is refused.
 func TestATaskReadsDeclaredStreams(t *testing.T) {
 	if _, err := Parse([]byte(streamManifest)); err == nil || !strings.Contains(err.Error(), "sent no listing") {
 		t.Fatalf("a Hugging Face raw without its listing: %v", err)

@@ -9,7 +9,6 @@ import (
 	"kairo/internal/store"
 )
 
-// sampleDaemon also takes what the controller reads of its host.
 type sampleDaemon struct {
 	*fakeDaemon
 	samples []store.ControllerSample
@@ -49,12 +48,10 @@ func TestEveryPollReportsTheHostsCPUPackagePower(t *testing.T) {
 		daemon.samples[0].ValidUntil != at.Add(20*time.Second).Format(time.RFC3339Nano) {
 		t.Fatalf("samples: %+v", daemon.samples)
 	}
-	// Nothing to read (the first read of a meter, or none): nothing sent.
 	c.Step(ctx)
 	if len(daemon.samples) != 1 {
 		t.Fatalf("sent without a reading: %+v", daemon.samples)
 	}
-	// A Daemon that takes no samples gets none.
 	plain := newTestController(&fakeDaemon{}, &fakeActuator{}, &fakeActuator{}, nil, &clock{at})
 	plain.CPUMeter = &fakeMeter{readings: []cpupower.Reading{{At: at, Watts: 1}}}
 	plain.Step(ctx)

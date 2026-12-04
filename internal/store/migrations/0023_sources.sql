@@ -1,8 +1,3 @@
--- Code snapshots (sources.go): the files of a project's declared source
--- paths at apply time, packed (the pack and file list kept by the daemon),
--- named by the sha256 of the file list without mtimes. A task declared with
--- a source is bound to the snapshot made when it was declared, its
--- executions run in it.
 CREATE TABLE source_snapshots(
  id TEXT PRIMARY KEY,
  pack_bytes BIGINT NOT NULL, pack_sha256 TEXT NOT NULL,

@@ -9,8 +9,6 @@ import (
 	"kairo/internal/machine"
 )
 
-// addTestDisk registers a disk resource (filesystem identity) on a node, as
-// its filesystem provider would.
 func addTestDisk(t *testing.T, store *Store, nodeID, filesystem string) {
 	t.Helper()
 	ctx := context.Background()
@@ -33,7 +31,6 @@ func TestApplyMachinesDeclaresStores(t *testing.T) {
 	ctx := context.Background()
 	scratch := machine.Store{ID: "d-scratch", Class: machine.StoreVolatile, Node: "node", Root: "D:/kairo", Filesystem: "D:"}
 
-	// the filesystem must be a disk of the node, the executor one of its own
 	wrong := scratch
 	wrong.Filesystem = "E:"
 	if _, err := store.ApplyMachines(ctx, storesSpec(wrong), false); err == nil || !strings.Contains(err.Error(), "filesystem E: is not a disk of node node (its disks: D:)") {

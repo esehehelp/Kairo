@@ -33,8 +33,6 @@ func (s *Store) UpsertExecutor(ctx context.Context, e Executor) error {
 		return errors.New("executor id, node id, and kind are required")
 	}
 	t := now()
-	// An executor never moves to another node: a node agent cannot take over
-	// another node's executor (and with it, that node's attempts).
 	result, err := s.exec(ctx, `INSERT INTO executors(id,node_id,kind,attributes_json,enabled,last_seen_at,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,attributes_json=excluded.attributes_json,enabled=excluded.enabled,last_seen_at=excluded.last_seen_at,updated_at=excluded.updated_at WHERE executors.node_id=excluded.node_id`, e.ID, e.NodeID, e.Kind, validJSON(e.Attributes), e.Enabled, e.LastSeenAt, t, t)
 	return ownedUpsert(result, err, "executor", e.ID)
 }
@@ -44,15 +42,11 @@ func (s *Store) UpsertProvider(ctx context.Context, providerID, nodeID, kind str
 	return ownedUpsert(result, err, "provider", providerID)
 }
 
-// upsertResourceTx inserts or refreshes a resource; a resource never moves to
-// another node or provider.
 func upsertResourceTx(ctx context.Context, tx *sql.Tx, r ResourceInstance, t string) error {
 	result, err := tx.ExecContext(ctx, `INSERT INTO resource_instances(id,node_id,provider_id,kind,stable_identity,binding_json,attributes_json,admin_state,quarantine_reason,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,stable_identity=excluded.stable_identity,binding_json=excluded.binding_json,attributes_json=excluded.attributes_json,updated_at=excluded.updated_at WHERE resource_instances.node_id=excluded.node_id AND resource_instances.provider_id=excluded.provider_id`, r.ID, r.NodeID, r.ProviderID, r.Kind, r.StableIdentity, validJSON(r.Binding), validJSON(r.Attributes), r.AdminState, r.QuarantineReason, t, t)
 	return ownedUpsert(result, err, "resource", r.ID)
 }
 
-// ownedUpsert turns an upsert whose ownership guard matched nothing into
-// ErrOwnershipConflict.
 func ownedUpsert(result sql.Result, err error, kind, key string) error {
 	if err != nil {
 		return err
@@ -94,12 +88,6 @@ func (s *Store) RecordObservation(ctx context.Context, o Observation) error {
 	return tx.Commit()
 }
 
-// recordObservationTx keeps o in the resource's history and, unless it was
-// measured before the resource's newest observation (one delivered late),
-// makes it the current one and lets it mark a disk hot or cooled: every
-// reader takes the last observation recorded as the resource's state, and a
-// late one would put an older measure (a cool temperature, more free
-// bytes) over a newer one.
 func recordObservationTx(ctx context.Context, tx *sql.Tx, p ThermalPolicy, o Observation) error {
 	if err := recordHistoryTx(ctx, tx, o); err != nil {
 		return err
@@ -121,19 +109,6 @@ func recordObservationTx(ctx context.Context, tx *sql.Tx, p ThermalPolicy, o Obs
 	return diskThermalTx(ctx, tx, p, o)
 }
 
-// ApplyObservationBatch persists one provider poll and only clears a known
-// claim when the same fresh poll observed that resource without that claim.
-// A provider only reports resources of its own node, and observations and
-// claims only for its own resources. A GPU it reports that is not declared for
-// its node is left out, with its observations and claims, and recorded in
-// undeclared_gpus; the rest of the poll still applies. A shared GPU's row on a
-// node other than the first is an alias (registerGPUTx): the poll's
-// observations and claims of it are filed under the alias, and its claims of
-// activity without a process this node sees are dropped while another node's
-// row of the device is leased - that node's processes, which this one cannot
-// see (they are that lease's own). A process claim that is the lease holder's
-// own work (leaseHoldersProcessTx) is not recorded. An observation's device
-// sample is recorded for the device (recordDeviceSampleTx).
 func (s *Store) ApplyObservationBatch(ctx context.Context, providerID string, resources []ResourceInstance, observations []Observation, claims []ExternalClaim) error {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
@@ -165,7 +140,7 @@ func (s *Store) ApplyObservationBatch(ctx context.Context, providerID string, re
 	}
 	t := now()
 	undeclared := map[string]bool{}
-	alias := map[string]string{} // the provider's id of a shared GPU -> its row on this node
+	alias := map[string]string{}
 	var undeclaredUUIDs []string
 	for _, resource := range resources {
 		if resource.ID == "" || resource.NodeID == "" || resource.ProviderID == "" || resource.Kind == "" || resource.StableIdentity == "" {
@@ -251,16 +226,13 @@ func (s *Store) ApplyObservationBatch(ctx context.Context, providerID string, re
 			continue
 		}
 		if stored, ok := alias[claim.ResourceID]; ok {
-			claim.ID += "@" + providerNode // (the first node's provider names its claim the same)
+			claim.ID += "@" + providerNode
 			claim.ResourceID = stored
 		}
 		if err = ownedByProvider(claim.ResourceID); err != nil {
 			return err
 		}
 		if claim.ClaimKind == "unattributed_activity" {
-			// memory on a GPU another node of the machine leases is that
-			// lease's work while it may run; once the lease is being released
-			// (or stale), what still holds the memory is not explained by it
 			var elsewhere int
 			if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM resource_instances self JOIN resource_instances sib ON sib.kind='gpu' AND sib.stable_identity=self.stable_identity AND sib.id<>self.id
 				JOIN lease_items li ON li.resource_id=sib.id JOIN leases l ON l.id=li.lease_id
@@ -270,10 +242,6 @@ func (s *Store) ApplyObservationBatch(ctx context.Context, providerID string, re
 			if elsewhere > 0 {
 				continue
 			}
-			// what the wslc VM holds (Windows: none of its processes shows)
-			// is the work of the attempt running on the GPU, while one runs
-			// there; once its lease is being released, or with none, it is
-			// what was left running there, or not Kairo's
 			if vmExplains(claim.Evidence) {
 				var live bool
 				if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM lease_items li JOIN leases l ON l.id=li.lease_id
@@ -300,8 +268,6 @@ func (s *Store) ApplyObservationBatch(ctx context.Context, providerID string, re
 		if claim.LastObservedAt == "" {
 			claim.LastObservedAt = t
 		}
-		// A claim id already held by another resource's claim is not this
-		// provider's to renew (or to bring back once cleared): left as it is.
 		var result sql.Result
 		result, err = tx.ExecContext(ctx, `INSERT INTO external_claims(id,resource_id,claim_kind,process_identity,evidence_json,first_observed_at,last_observed_at) VALUES($1,$2,$3,$4,$5,$6,$7)
 			ON CONFLICT(id) DO UPDATE SET evidence_json=excluded.evidence_json,last_observed_at=excluded.last_observed_at,
@@ -343,8 +309,6 @@ func (s *Store) ApplyObservationBatch(ctx context.Context, providerID string, re
 	rows.Close()
 	now := time.Now().UTC()
 	for _, claim := range activeClaims {
-		// an owner's use holds for a while after it was last seen, and one
-		// set by hand is not a provider's to end (owneruse.go)
 		if claim.kind == ClaimOwnerUse && !ownerUseClearable(claim.id, claim.last, now) {
 			continue
 		}
@@ -414,15 +378,6 @@ func settleReportedDisksTx(ctx context.Context, tx *sql.Tx, p ThermalPolicy, pro
 	return nil
 }
 
-// leaseHoldersProcessTx reports whether the process of an external_process
-// claim is the work of the attempt holding the claimed device (any row of it):
-// a registered process of that attempt, a descendant of one (claim.Ancestors),
-// or a process carrying its KAIRO_ATTEMPT_ID (claim.AttemptID, which force
-// stop trusts as well). Only a live attempt (running or quiescing, with a
-// registered process not exited, on an active or releasing lease) has work:
-// a descendant that outlives the attempt's registered processes is a claim
-// again, and the lease is not released while it runs. Anything else, a
-// process of another attempt included, stays a claim.
 func leaseHoldersProcessTx(ctx context.Context, tx *sql.Tx, claim ExternalClaim) (bool, error) {
 	identities := append([]string{*claim.ProcessIdentity}, claim.Ancestors...)
 	var holders bool
@@ -509,8 +464,6 @@ func (s *Store) ListResourceStatus(ctx context.Context) ([]ResourceInstance, err
 		if r.AdminState != "enabled" {
 			r.DerivedState = r.AdminState
 		} else if r.Kind == "gpu" && (r.DeclaredNodeID == nil || *r.DeclaredNodeID != r.NodeID) && !leased {
-			// Not schedulable: declared for no node, or moved to another one
-			// whose provider has not reported it yet.
 			r.DerivedState = "undeclared"
 		} else if leased {
 			r.DerivedState = "leased"
@@ -558,14 +511,6 @@ func validateEpochTx(ctx context.Context, tx *sql.Tx, attemptID, leaseID string,
 	return dbtx.ValidateEpoch(ctx, tx, attemptID, leaseID, epoch)
 }
 
-// ReconcileResource releases stale coordination only after provider
-// evidence taken since the lease went stale covers every resource in the
-// lease, nothing of its attempt is seen on them, and no registered process
-// remains. Lease expiry alone is intentionally insufficient. A claim that is
-// not the attempt's (another program's process, unattributed activity) does
-// not hold the lease: the claim keeps the device from being placed on by
-// itself (issue #20). The operator confirms the attempt's processes are
-// absent, unless the attempt never started its command or its node rebooted.
 func (s *Store) ReconcileResource(ctx context.Context, resourceID string, confirmProcessAbsent ...bool) error {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
@@ -593,8 +538,6 @@ func (s *Store) ReconcileResource(ctx context.Context, resourceID string, confir
 
 const attemptNodeJoins = ` LEFT JOIN executors e ON e.id=a.executor_id LEFT JOIN nodes n ON n.id=e.node_id`
 
-// The shim waits for activation (a pid) before starting the command. A boot
-// after activation also proves absence, with a margin for timing uncertainty.
 const attemptCannotRunReason = `CASE
 	WHEN a.pid IS NULL AND NOT EXISTS(SELECT 1 FROM attempt_processes ap WHERE ap.attempt_id=a.id) THEN 'never started'
 	WHEN n.booted_at::timestamptz > a.started_at::timestamptz + interval '2 minutes' THEN 'node rebooted since it started'
@@ -604,11 +547,7 @@ const safeStaleLeases = `SELECT l.id,l.attempt_id,l.coordination_epoch FROM leas
 	WHERE l.state='stale' AND (l.attempt_id IS NULL OR (` + attemptCannotRunReason + `) IS NOT NULL)
 	ORDER BY l.id`
 
-// ReconcileSafeStaleLeases releases stale leases that cannot still have
-// processes, once each resource is observed after the lease went stale with
-// nothing of the attempt on it. It returns how many it released.
 func (s *Store) ReconcileSafeStaleLeases(ctx context.Context) (int, error) {
-	// looked for first without the decision lock: there are seldom any
 	var some bool
 	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(`+safeStaleLeases+`)`).Scan(&some); err != nil || !some {
 		return 0, err
@@ -642,7 +581,6 @@ func (s *Store) ReconcileSafeStaleLeases(ctx context.Context) (int, error) {
 	return released, tx.Commit()
 }
 
-// staleLease is a stale lease to reconcile.
 type staleLease struct {
 	lease   string
 	attempt sql.NullString
@@ -662,7 +600,6 @@ func staleLeasesTx(ctx context.Context, tx *sql.Tx, query string, args ...any) (
 	return leases, err
 }
 
-// errNotReconciled: a stale lease that may not be released yet.
 var errNotReconciled = errors.New("stale lease not reconciled")
 
 func attemptCannotRunTx(ctx context.Context, tx *sql.Tx, attemptID string) (sql.NullString, error) {
@@ -671,8 +608,6 @@ func attemptCannotRunTx(ctx context.Context, tx *sql.Tx, attemptID string) (sql.
 	return reason, err
 }
 
-// reconcileStaleLeaseTx releases stale lease x (ReconcileResource), or says
-// why not (errNotReconciled); detail goes into its event.
 func reconcileStaleLeaseTx(ctx context.Context, tx *sql.Tx, x staleLease, confirmed bool, detail map[string]any) error {
 	t := now()
 	var unobserved int
@@ -683,9 +618,6 @@ func reconcileStaleLeaseTx(ctx context.Context, tx *sql.Tx, x staleLease, confir
 		return fmt.Errorf("%w: stale lease %s still lacks fresh observations of its resources taken after it went stale", errNotReconciled, x.lease)
 	}
 	if x.attempt.Valid {
-		// a process of the attempt still on its device: by the
-		// KAIRO_ATTEMPT_ID it carries, or as one of its registered
-		// processes
 		var seen int
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM lease_items li JOIN external_claims c ON c.resource_id IN `+sameDevice("li.resource_id")+`
 			WHERE li.lease_id=$1 AND c.cleared_at IS NULL AND (c.evidence_json::jsonb->>'attempt_id'=$2
@@ -734,8 +666,6 @@ func reconcileStaleLeaseTx(ctx context.Context, tx *sql.Tx, x staleLease, confir
 	return appendCoordinationEventTx(ctx, tx, "stale_lease_reconciled", &projectID, "lease", x.lease, &x.epoch, detail)
 }
 
-// vmExplains: an unattributed_activity claim the wslc VM's memory explains
-// (its evidence's kairo_vm_explains; provider: KairoVRAM).
 func vmExplains(evidence json.RawMessage) bool {
 	var e struct {
 		Explains bool `json:"kairo_vm_explains"`

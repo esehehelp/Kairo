@@ -14,13 +14,6 @@ import (
 	"kairo/internal/store/dbtx"
 )
 
-// workerState says what a worker of an attempt may do: live, its attempt
-// running (or quiescing) on an active (or releasing) lease; or pending, its
-// executor having started the process but not yet recorded it as running
-// (the attempt authorized, its lease prepared). A worker that calls at once
-// (a server polling for commands, a rank registering) lands in that gap of
-// a few hundred milliseconds: it is answered as live, with no command (none
-// is issued to an attempt not yet running), not as fenced.
 func workerState(attemptState, leaseState string) (live, pending bool) {
 	live = (attemptState == "running" || attemptState == "quiescing") && (leaseState == "active" || leaseState == "releasing")
 	pending = attemptState == "authorized" && leaseState == "prepared"
@@ -57,8 +50,6 @@ func (s *Store) Heartbeat(ctx context.Context, attemptID, leaseID string, epoch 
 	if n, _ := res.RowsAffected(); n != 1 {
 		return ErrStaleEpoch
 	}
-	// the progress history is a record of the run, not its liveness: one
-	// not kept leaves the heartbeat taken (a savepoint undoes it alone)
 	if _, err = tx.ExecContext(ctx, `SAVEPOINT progress_history`); err != nil {
 		return err
 	}
@@ -109,15 +100,6 @@ func (s *Store) RegisterProcess(ctx context.Context, attemptID, leaseID string, 
 	return tx.Commit()
 }
 
-// RequestCheckpoint is a worker asking for a checkpoint of its own attempt
-// (POST /api/worker/checkpoints; the SDK's checkpoint_now): a checkpoint
-// command of origin worker, delivered in the answer, which the worker
-// handles at once as any checkpoint command (AckCommand: with its streams'
-// positions, published, the attempt carrying on). A run that ran to its end
-// publishes its last state so, to be continued from it (task rerun
-// --from-checkpoint, issue #49). An attempt with a checkpoint command in
-// flight gets that one again. Only a running attempt of a checkpointable
-// execution asks: a quiescing one is stopping, a suspend checkpointed.
 func (s *Store) RequestCheckpoint(ctx context.Context, attemptID, leaseID string, epoch int64, reason string) (Command, error) {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
@@ -170,7 +152,6 @@ func (s *Store) RequestCheckpoint(ctx context.Context, attemptID, leaseID string
 	default:
 		return Command{}, err
 	}
-	// delivered in the answer, as by a poll
 	c.DeliveryCount++
 	if _, err = tx.ExecContext(ctx, `UPDATE commands SET delivery_count=delivery_count+1,updated_at=$1 WHERE id=$2`, t, c.ID); err != nil {
 		return Command{}, err
@@ -183,19 +164,12 @@ func (s *Store) RequestCheckpoint(ctx context.Context, attemptID, leaseID string
 	return c, tx.Commit()
 }
 
-// deliveryHistory is how many deliveries of a command are each recorded in
-// command_deliveries; after that one in deliveryHistoryEvery is. A worker polls
-// about once a second, so a command it never acknowledges (an SDK that skips
-// its kind) would otherwise add a row a second for the attempt's lifetime.
-// delivery_count keeps the exact number.
 const (
 	deliveryHistory      = 10
 	deliveryHistoryEvery = 100
 )
 
 func (s *Store) PollCommands(ctx context.Context, attemptID, leaseID string, epoch int64) ([]Command, error) {
-	// Nearly every poll finds nothing: answer it from a read, which neither
-	// takes the decision lock nor waits for it.
 	pending, err := s.hasPollableCommands(ctx, attemptID, leaseID, epoch)
 	if err != nil || !pending {
 		return nil, err
@@ -253,8 +227,6 @@ func (s *Store) PollCommands(ctx context.Context, attemptID, leaseID string, epo
 	return commands, tx.Commit()
 }
 
-// hasPollableCommands is PollCommands' check, in a read: whether the attempt
-// (current at this epoch, running or quiescing) has a command to deliver.
 func (s *Store) hasPollableCommands(ctx context.Context, attemptID, leaseID string, epoch int64) (bool, error) {
 	tx, err := s.beginRead(ctx)
 	if err != nil {
@@ -305,8 +277,6 @@ func (s *Store) AckCommand(ctx context.Context, attemptID, leaseID string, epoch
 		return err
 	}
 	if phase == "checkpointed" {
-		// a checkpoint of an execution reading streams says where each of
-		// their ranks stood, or it is no checkpoint to go on from
 		if err := data.CheckStreamPositionsTx(ctx, tx, executionID, payload); err != nil {
 			return err
 		}
@@ -329,8 +299,6 @@ func (s *Store) AckCommand(ctx context.Context, attemptID, leaseID string, epoch
 		}
 	}
 	if kind == "checkpoint" {
-		// The attempt carries on: neither it nor its lease moves, and the
-		// checkpoint is not its continuation.
 		if phase == "checkpointed" && advance {
 			var body struct {
 				ContinuationRef string `json:"continuation_ref"`
@@ -444,11 +412,7 @@ func executionProjectIDTx(ctx context.Context, tx *sql.Tx, executionID string) (
 	return dbtx.ExecutionProject(ctx, tx, executionID)
 }
 
-// RecordTerminal stores raw process termination and deliberately does not
-// classify success, failure, or retryability. Process absence is finalized
-// separately by FinalizeQuiescence.
 func (s *Store) RecordTerminal(ctx context.Context, attemptID, leaseID string, epoch int64, exitCode int, exitSignal string) error {
-	// A run that ended changes the run history estimates are made from.
 	defer s.runs.invalidate()
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
@@ -478,8 +442,6 @@ func (s *Store) RecordTerminal(ctx context.Context, attemptID, leaseID string, e
 	if _, err = tx.ExecContext(ctx, `UPDATE leases SET state='releasing',releasing_at=COALESCE(releasing_at,$1) WHERE id=$2 AND state IN('prepared','active')`, t, leaseID); err != nil {
 		return err
 	}
-	// An exit recorded after a force stop was requested is that force stop's
-	// doing (or at least superseded by it): the execution ends force_stopped.
 	cause := "process_exit"
 	var forced int
 	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM force_stops WHERE execution_id=$1 AND state IN('pending','signalled','terminated')`, executionID).Scan(&forced); err != nil {
@@ -520,8 +482,6 @@ type QuiescenceCandidate struct {
 }
 
 func (s *Store) ListQuiescenceCandidates(ctx context.Context, executorID string) ([]QuiescenceCandidate, error) {
-	// Every executor (in-process or a node agent of any version) asks this on
-	// each tick, which makes it the liveness signal force stop reports use.
 	if err := s.touchExecutor(ctx, executorID); err != nil {
 		return nil, err
 	}
@@ -639,10 +599,6 @@ func (s *Store) FinalizeQuiescence(ctx context.Context, attemptID, leaseID strin
 	if live != 0 {
 		return fmt.Errorf("attempt still has %d live registered processes", live)
 	}
-	// Exclusive GPU ownership is not released back to scheduling while reality
-	// is stale or a claim forbidden by the execution's admission policy remains.
-	// In particular, an unattributed claim that was explicitly allowed at
-	// admission must not make lease release impossible on a desktop GPU.
 	var unsafe int
 	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM lease_items li
 	 LEFT JOIN resource_observations o ON o.id=(SELECT id FROM resource_observations WHERE resource_id=li.resource_id ORDER BY id DESC LIMIT 1)
@@ -688,16 +644,11 @@ func (s *Store) FinalizeQuiescence(ctx context.Context, attemptID, leaseID strin
 	return tx.Commit()
 }
 
-// MarkExecutorUnknown is ReregisterExecutor of an executor that adopts
-// nothing: every lease it held goes stale.
 func (s *Store) MarkExecutorUnknown(ctx context.Context, executorID string) (int, error) {
 	n, _, err := s.ReregisterExecutor(ctx, executorID, nil)
 	return n, err
 }
 
-// AdoptedAttempt is an attempt a restarted agent still runs: its launcher
-// (the attempt's shim) alive with the pid and creation identity the attempt
-// was activated with, or gone having written the attempt's exit.
 type AdoptedAttempt struct {
 	AttemptID       string `json:"attempt_id"`
 	ExecutorID      string `json:"executor_id"`
@@ -705,11 +656,6 @@ type AdoptedAttempt struct {
 	ProcessIdentity string `json:"process_identity"`
 }
 
-// ReregisterExecutor settles what a (re)starting agent's executor held: an
-// attempt in adopt, running or quiescing there with that pid and identity,
-// stays as it is (event attempt_adopted) and is returned; every other
-// attempt is lost and its lease stale, as are leases with no attempt yet
-// (the agent cannot vouch for them).
 func (s *Store) ReregisterExecutor(ctx context.Context, executorID string, adopt []AdoptedAttempt) (int, []string, error) {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
@@ -726,15 +672,6 @@ func (s *Store) ReregisterExecutor(ctx context.Context, executorID string, adopt
 	return n, adopted, nil
 }
 
-// UndeclareExecutors disables the enabled executors of a node that its
-// agent, registering, no longer declares (declared: those it does): its agent
-// no longer runs them, so nothing is placed on them and they serve no store
-// (executorInfo.serves) until an agent declares them again. Their live
-// leases go stale as at a restart that adopts nothing (reregisterExecutorTx).
-// Each is recorded (event executor_undeclared); the ids disabled are
-// returned. The data work of the node's disabled executors (these, and any
-// disabled before) goes to whoever serves their stores now
-// (data.HandOverRetiredDataTx).
 func (s *Store) UndeclareExecutors(ctx context.Context, nodeID string, declared []string) ([]string, error) {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
@@ -778,8 +715,6 @@ func (s *Store) UndeclareExecutors(ctx context.Context, nodeID string, declared 
 	return gone, tx.Commit()
 }
 
-// reregisterExecutorTx is ReregisterExecutor in tx: the leases made stale,
-// the attempts adopted.
 func reregisterExecutorTx(ctx context.Context, tx *sql.Tx, executorID string, adopt []AdoptedAttempt) (int, []string, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT a.id,a.execution_id,a.coordination_epoch,l.id,a.state,a.pid,a.process_identity FROM attempts a JOIN leases l ON l.attempt_id=a.id WHERE a.executor_id=$1 AND a.state IN('authorized','running','quiescing') AND l.state IN('prepared','active','releasing','revocation_requested')`, executorID)
 	if err != nil {
@@ -814,9 +749,6 @@ func reregisterExecutorTx(ctx context.Context, tx *sql.Tx, executorID string, ad
 	if err = rows.Close(); err != nil {
 		return 0, nil, err
 	}
-	// A daemon can die after reserving or physically preparing resources but
-	// before it creates an attempt. Those leases are equally in-doubt and must
-	// block allocation until provider/OS reconciliation proves them free.
 	orphanRows, err := tx.QueryContext(ctx, `SELECT l.id,l.execution_id,l.coordination_epoch
 		FROM leases l WHERE l.executor_id=$1 AND l.attempt_id IS NULL
 		AND l.state IN('reserved','prepared','revocation_requested')`, executorID)
@@ -887,18 +819,8 @@ func reregisterExecutorTx(ctx context.Context, tx *sql.Tx, executorID string, ad
 	return len(values) + len(orphans), adopted, nil
 }
 
-// ErrExecutorLive: a node is not fenced while an executor of it polls.
 var ErrExecutorLive = errors.New("an executor of the node is still polling")
 
-// FenceNode settles what the executors of a node whose agent is gone and
-// will not come back as it was (the machine lost, its disk replaced) held,
-// as if each registered again adopting nothing: their attempts lost, the
-// executions terminal, every lease of theirs stale (event node_fenced). A
-// stale lease still holds its resources; `kairo resource reconcile
-// --confirm-process-absent` frees them once the operator has seen that
-// nothing of those attempts runs. Refused while an executor of the node has
-// polled within executorLiveWindow (its agent settles its own leases when it
-// registers). Returns the leases made stale per executor.
 func (s *Store) FenceNode(ctx context.Context, nodeID, actor, reason string) (map[string]int, error) {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {

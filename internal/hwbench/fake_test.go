@@ -13,26 +13,21 @@ import (
 	"kairo/internal/store"
 )
 
-// fakeDaemon is a daemon and controller in one: a setting it is asked for is
-// reported applied after applyAfter status polls (never when negative).
 type fakeDaemon struct {
-	mu         sync.Mutex
-	status     store.BenchStatus
-	applyAfter int
-	pending    int
-	desired    store.DeviceSettings
-	polls      int
-	// onPoll may change the status at each poll.
-	onPoll    func(polls int, status *store.BenchStatus)
-	sets      []store.DeviceSettings
-	points    map[int]store.BenchPoint
-	uploads   int
-	starts    []store.BenchStart
-	finish    *store.BenchFinish
-	cpuPowerW float64
-	energies  int
-	// commands are the attempt's pending ones; onCommands may add some at
-	// each poll of them (commandPolls counts the polls).
+	mu           sync.Mutex
+	status       store.BenchStatus
+	applyAfter   int
+	pending      int
+	desired      store.DeviceSettings
+	polls        int
+	onPoll       func(polls int, status *store.BenchStatus)
+	sets         []store.DeviceSettings
+	points       map[int]store.BenchPoint
+	uploads      int
+	starts       []store.BenchStart
+	finish       *store.BenchFinish
+	cpuPowerW    float64
+	energies     int
 	commands     []store.Command
 	onCommands   func(polls int, d *fakeDaemon)
 	commandPolls int
@@ -69,8 +64,6 @@ func (d *fakeDaemon) Commands(context.Context) ([]store.Command, error) {
 	return slices.Clone(d.commands), nil
 }
 
-// Ack takes an acknowledgement as the store does: a command it does not have
-// is 404, and one acknowledged checkpointed or rejected is no longer pending.
 func (d *fakeDaemon) Ack(_ context.Context, commandID, phase string, payload map[string]any) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -85,8 +78,6 @@ func (d *fakeDaemon) Ack(_ context.Context, commandID, phase string, payload map
 	return nil
 }
 
-// suspendAt makes the attempt's command poll number n (and later) deliver a
-// suspend.
 func (d *fakeDaemon) suspendAt(n int) {
 	d.onCommands = func(polls int, d *fakeDaemon) {
 		if polls == n {
@@ -109,7 +100,6 @@ func (d *fakeDaemon) apply() {
 	d.status.AppliedGeneration, d.status.Applied = &generation, &applied
 }
 
-// applied is what the device holds now (for the fake primitives).
 func (d *fakeDaemon) applied() store.DeviceSettings {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -191,7 +181,6 @@ func (d *fakeDaemon) Finish(_ context.Context, finish store.BenchFinish) error {
 	return nil
 }
 
-// sortedPoints are the points as last uploaded, by seq.
 func (d *fakeDaemon) sortedPoints() []store.BenchPoint {
 	var out []store.BenchPoint
 	for seq := 0; seq < len(d.points); seq++ {
@@ -200,16 +189,11 @@ func (d *fakeDaemon) sortedPoints() []store.BenchPoint {
 	return out
 }
 
-// fakeRunner starts fake primitives whose throughput and power follow what
-// the fake daemon reports applied.
 type fakeRunner struct {
-	d     *fakeDaemon
-	mu    sync.Mutex
-	argvs [][]string
-	// limit ends a primitive after that many intervals (0: until stopped),
-	// with end reason "limit".
-	limit int
-	// thermal makes GPU intervals report thermal slowdown below their cap.
+	d       *fakeDaemon
+	mu      sync.Mutex
+	argvs   [][]string
+	limit   int
 	thermal bool
 }
 
@@ -302,7 +286,6 @@ func (p *fakeProcess) Next() (Record, error) {
 			rate *= (float64(*s.PowerLimitW) / power) * 1.1
 			power = float64(*s.PowerLimitW)
 		}
-		// warms up over the first 30 s, then holds
 		temperature := 60 + min(float64(i), 30)/3
 		sm := clock
 		reasons := 0
@@ -333,7 +316,6 @@ func (p *fakeProcess) Stop() error {
 
 func (p *fakeProcess) Wait() error { return nil }
 
-// testDriver drives d with r, with no wall-clock waits.
 func testDriver(d *fakeDaemon, r Runner) *Driver {
 	return &Driver{Daemon: d, Runner: r, Logger: discardLogger(), Timing: DefaultTiming(),
 		Sleep: func(ctx context.Context, _ time.Duration) error { return ctx.Err() },

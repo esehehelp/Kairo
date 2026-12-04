@@ -1,11 +1,5 @@
 package store
 
-// API credentials. Operators and dashboards authenticate with 'admin' or
-// 'read' tokens, node agents with a 'node' token bound to their node, and the
-// processes of an attempt with the attempt token issued at launch
-// authorization. Only SHA-256 hashes are stored: a token is 32 random bytes,
-// so a slow hash would add nothing.
-
 import (
 	"context"
 	"database/sql"
@@ -18,16 +12,10 @@ import (
 )
 
 var (
-	// ErrUnauthorized: the token is missing, unknown, revoked, or (for an
-	// attempt token) its attempt is over or was fenced.
-	ErrUnauthorized = errors.New("valid token required")
-	// ErrOwnershipConflict: a node tried to claim an executor, provider or
-	// resource registered by another node.
+	ErrUnauthorized      = errors.New("valid token required")
 	ErrOwnershipConflict = errors.New("object belongs to another node")
 )
 
-// Token roles. RoleWorker is never stored in api_tokens: it is the role of an
-// attempt token.
 const (
 	RoleAdmin  = "admin"
 	RoleRead   = "read"
@@ -45,16 +33,12 @@ type APIToken struct {
 	RevokedAt  *string `json:"revoked_at,omitempty"`
 }
 
-// WorkerIdentity is what an attempt token stands for: the attempt and the
-// lease and epoch it was issued under.
 type WorkerIdentity struct {
 	AttemptID string
 	LeaseID   string
 	Epoch     int64
 }
 
-// CreateAPIToken stores a new token and returns it with its plaintext, which
-// is not kept anywhere.
 func (s *Store) CreateAPIToken(ctx context.Context, name, role, nodeID string) (APIToken, string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
@@ -107,7 +91,6 @@ func (s *Store) ListAPITokens(ctx context.Context) ([]APIToken, error) {
 	return values, rows.Err()
 }
 
-// RevokeAPIToken revokes the active token with this id or name.
 func (s *Store) RevokeAPIToken(ctx context.Context, idOrName string) error {
 	result, err := s.exec(ctx, `UPDATE api_tokens SET revoked_at=$1 WHERE (id=$2 OR name=$3) AND revoked_at IS NULL`, now(), idOrName, idOrName)
 	if err != nil {
@@ -119,8 +102,6 @@ func (s *Store) RevokeAPIToken(ctx context.Context, idOrName string) error {
 	return nil
 }
 
-// AuthenticateAPIToken resolves an operator or node token. Revocation takes
-// effect immediately: nothing is cached.
 func (s *Store) AuthenticateAPIToken(ctx context.Context, token string) (APIToken, error) {
 	if token == "" {
 		return APIToken{}, ErrUnauthorized
@@ -133,7 +114,6 @@ func (s *Store) AuthenticateAPIToken(ctx context.Context, token string) (APIToke
 	if err != nil {
 		return APIToken{}, err
 	}
-	// last_used_at is informational; write it at most once a minute.
 	t := time.Now().UTC()
 	if value.LastUsedAt != nil {
 		if used, err := time.Parse(time.RFC3339Nano, *value.LastUsedAt); err == nil && t.Sub(used) < time.Minute {
@@ -154,9 +134,6 @@ func (s *Store) AuthenticateAPIToken(ctx context.Context, token string) (APIToke
 	return value, nil
 }
 
-// AuthenticateWorkerToken resolves an attempt token. It is valid while its
-// attempt has not quiesced or been lost and still carries the epoch the token
-// was issued under.
 func (s *Store) AuthenticateWorkerToken(ctx context.Context, token string) (WorkerIdentity, error) {
 	if token == "" {
 		return WorkerIdentity{}, ErrUnauthorized
@@ -176,9 +153,6 @@ func (s *Store) AuthenticateWorkerToken(ctx context.Context, token string) (Work
 	}
 	return value, nil
 }
-
-// Node ownership of coordination objects, for checking node agent requests.
-// Each returns ErrNotFound for an unknown object.
 
 func (s *Store) ExecutorNode(ctx context.Context, executorID string) (string, error) {
 	return s.nodeOf(ctx, `SELECT node_id FROM executors WHERE id=$1`, executorID)

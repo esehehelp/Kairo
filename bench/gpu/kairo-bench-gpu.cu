@@ -1,12 +1,3 @@
-// kairo-bench-gpu: fixed, deterministic GPU workloads for Kairo's benchmark
-// harness. One workload runs for a given duration and streams JSON lines
-// (schema "kairo.bench/v1") to stdout. See --help for the contract.
-//
-// Structure (safety-relevant): main() only parses and validates arguments
-// (pure C++). --help, --version and --validate-only return from main()
-// before run_benchmark() is called; run_benchmark() is the only path that
-// touches NVML, the CUDA runtime or cuBLAS.
-
 #define NVML_NO_UNVERSIONED_FUNC_DEFS
 
 #ifdef _WIN32
@@ -31,7 +22,7 @@
 #include <cublas_v2.h>
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>
-#include <nvml.h>  // types and constants only; NVML is loaded at run time
+#include <nvml.h>
 
 #include <algorithm>
 #include <atomic>
@@ -68,22 +59,18 @@ const uint64_t MiB = 1024ull * KiB;
 const uint64_t GiB = 1024ull * MiB;
 const uint64_t TiB = 1024ull * GiB;
 
-const uint64_t kWorkspaceBytes = 32 * MiB;   // cublasSetWorkspace buffer (ours)
-const uint64_t kCublasAllowance = 64 * MiB;  // cuBLAS handle internals
-const uint64_t kCtxOverhead = 400 * MiB;     // context estimate (NVML pre-check)
+const uint64_t kWorkspaceBytes = 32 * MiB;
+const uint64_t kCublasAllowance = 64 * MiB;
+const uint64_t kCtxOverhead = 400 * MiB;
 const uint64_t kPcieBandwidthBytes = 64 * MiB;
 const uint64_t kPcieLatencyBytes = 4 * KiB;
 const double kBatchTargetMs = 20.0;
 const double kCalibMinMs = 10.0;
 const uint64_t kMaxBatchOps = 65536;
 const uint64_t kLatencyWarmupOps = 100;
-const int64_t kPollNs = 1000000;  // 1 ms event poll in batched mode
+const int64_t kPollNs = 1000000;
 
 using Clock = std::chrono::steady_clock;
-
-// ===========================================================================
-// Parameters and argument parsing (pure C++, no CUDA/NVML/cuBLAS)
-// ===========================================================================
 
 enum class Workload { Gemm, Copy, Gemv, Pcie };
 
@@ -97,8 +84,6 @@ const char* workload_name(Workload w) {
   return "?";
 }
 
-// Workload definition versions. Bump when what one unit of work means, the
-// kernel, the data or the measurement method of a workload changes.
 int workload_version(Workload w) {
   switch (w) {
     case Workload::Gemm: return 1;
@@ -111,18 +96,17 @@ int workload_version(Workload w) {
 
 struct Params {
   Workload wl = Workload::Gemm;
-  std::string device;          // normalized "GPU-xxxxxxxx-..." (lowercase hex)
-  int64_t seconds_ms = 60000;  // 0 = until signalled
+  std::string device;
+  int64_t seconds_ms = 60000;
   int64_t interval_ms = 1000;
   int64_t sample_ms = 100;
   uint64_t reserve_mib = 512;
-  uint64_t n = 8192;           // gemm, gemv
-  uint64_t bytes = 2 * GiB;    // copy (src+dst footprint)
-  uint64_t batch = 1;          // gemv
-  bool d2h = false;            // pcie
-  bool latency = false;        // pcie
-  // derived
-  uint64_t transfer_bytes = 0;  // pcie
+  uint64_t n = 8192;
+  uint64_t bytes = 2 * GiB;
+  uint64_t batch = 1;
+  bool d2h = false;
+  bool latency = false;
+  uint64_t transfer_bytes = 0;
   uint64_t bytes_per_op = 0;
   uint64_t flop_per_op = 0;
   bool has_bytes = false;
@@ -139,7 +123,7 @@ void derive(Params& p) {
       break;
     case Workload::Copy:
       p.has_bytes = true;
-      p.bytes_per_op = 2ull * (p.bytes / 2);  // read + write (STREAM "copy")
+      p.bytes_per_op = 2ull * (p.bytes / 2);
       break;
     case Workload::Gemv:
       p.has_bytes = p.has_flop = true;
@@ -154,7 +138,6 @@ void derive(Params& p) {
   }
 }
 
-// Device memory our buffers need (without cuBLAS allowance / reserve).
 uint64_t buffer_bytes(const Params& p) {
   switch (p.wl) {
     case Workload::Gemm: return 3ull * p.n * p.n * 2ull + kWorkspaceBytes;
@@ -184,8 +167,6 @@ bool parse_uint(const std::string& s, uint64_t& out) {
   return true;
 }
 
-// Plain decimal: digits with at most one '.', at least one digit. No sign,
-// exponent, hex, inf or nan.
 bool parse_dec(const std::string& s, double& out) {
   int digits = 0, dots = 0;
   for (char c : s) {
@@ -198,9 +179,6 @@ bool parse_dec(const std::string& s, double& out) {
   return std::isfinite(out);
 }
 
-// Integer with an optional binary suffix: Ki, Mi, Gi, Ti (optionally followed
-// by B), or a bare B. Decimal suffixes (K, M, G, KB, ...) are rejected as
-// ambiguous.
 bool parse_bytes(const std::string& s, uint64_t& out) {
   size_t i = 0;
   while (i < s.size() && s[i] >= '0' && s[i] <= '9') ++i;
@@ -223,8 +201,6 @@ bool is_hex(char c) {
   return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
 }
 
-// GPU-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx (prefix case-insensitive); the
-// normalized form uses "GPU-" and lowercase hex, as nvidia-smi prints it.
 bool normalize_uuid(const std::string& s, std::string& norm) {
   static const int groups[5] = {8, 4, 4, 4, 12};
   if (s.size() != 4 + 36) return false;
@@ -273,7 +249,6 @@ bool flag_applies(const std::string& f, Workload w) {
   return true;
 }
 
-// Returns true on success; on usage error fills err.
 bool parse_args(int argc, char** argv, Cli& cli, std::string& err) {
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
@@ -461,10 +436,6 @@ bool parse_args(int argc, char** argv, Cli& cli, std::string& err) {
   return true;
 }
 
-// ===========================================================================
-// JSON writer
-// ===========================================================================
-
 std::string fmt3(double v) {
   char b[64];
   std::snprintf(b, sizeof b, "%.3f", v);
@@ -606,10 +577,6 @@ void write_work(JW& j, const Params& p, uint64_t ops) {
   j.oe();
 }
 
-// ===========================================================================
-// Help / version / validate-only output (no CUDA)
-// ===========================================================================
-
 void print_help() {
   std::fputs(
       "kairo-bench-gpu - fixed, deterministic GPU workloads for Kairo benchmarks\n"
@@ -735,10 +702,6 @@ void print_validated(const Params& p) {
   emit_line(j.s());
 }
 
-// ===========================================================================
-// Stop signal handling
-// ===========================================================================
-
 static_assert(std::atomic<int>::is_always_lock_free, "lock-free atomic needed in handler");
 std::atomic<int> g_stop{0};
 
@@ -752,8 +715,6 @@ BOOL WINAPI ctrl_handler(DWORD type) {
       g_stop.store(1);
       return TRUE;
     case CTRL_CLOSE_EVENT:
-      // The process is terminated when this handler returns: give the main
-      // thread time to drain, emit 'end' and free resources.
       g_stop.store(1);
       if (g_done_event) WaitForSingleObject(g_done_event, 4500);
       return TRUE;
@@ -764,8 +725,6 @@ BOOL WINAPI ctrl_handler(DWORD type) {
 
 void install_stop_handlers() {
   g_done_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-  // A child started with CREATE_NEW_PROCESS_GROUP inherits "ignore CTRL_C";
-  // undo that so CTRL_C reaches the handler too (CTRL_BREAK always does).
   SetConsoleCtrlHandler(nullptr, FALSE);
   SetConsoleCtrlHandler(ctrl_handler, TRUE);
 }
@@ -783,15 +742,11 @@ void install_stop_handlers() {
   sigemptyset(&sa.sa_mask);
   sigaction(SIGINT, &sa, nullptr);
   sigaction(SIGTERM, &sa, nullptr);
-  signal(SIGPIPE, SIG_IGN);  // a closed stdout becomes a write error, not a kill
+  signal(SIGPIPE, SIG_IGN);
 }
 
 void signal_done() {}
 #endif
-
-// ===========================================================================
-// Time helpers
-// ===========================================================================
 
 std::string wall_now() {
   struct timespec ts;
@@ -828,8 +783,6 @@ struct WinTimer {
 };
 #endif
 
-// Sleeps until tp with ~sub-millisecond precision (high-resolution waitable
-// timer on Windows, where the default sleep granularity is ~15.6 ms).
 void sleep_until(Clock::time_point tp) {
   Clock::time_point now = Clock::now();
   if (tp <= now) return;
@@ -838,7 +791,7 @@ void sleep_until(Clock::time_point tp) {
   int64_t ns = std::chrono::duration_cast<std::chrono::nanoseconds>(tp - now).count();
   if (timer.h) {
     LARGE_INTEGER due;
-    due.QuadPart = -std::max<int64_t>(1, ns / 100);  // relative, 100 ns units
+    due.QuadPart = -std::max<int64_t>(1, ns / 100);
     if (SetWaitableTimer(timer.h, &due, 0, nullptr, nullptr, FALSE)) {
       WaitForSingleObject(timer.h, INFINITE);
       return;
@@ -850,11 +803,7 @@ void sleep_until(Clock::time_point tp) {
 #endif
 }
 
-// ===========================================================================
-// Latency histogram (log-linear; must match the Go implementation)
-// ===========================================================================
-
-int msb64(uint64_t v) {  // v != 0
+int msb64(uint64_t v) {
 #ifdef _WIN32
   unsigned long idx;
   _BitScanReverse64(&idx, v);
@@ -865,7 +814,7 @@ int msb64(uint64_t v) {  // v != 0
 }
 
 struct Hist {
-  static const int kBuckets = 128 + 57 * 128;  // msb 7..63
+  static const int kBuckets = 128 + 57 * 128;
   std::vector<uint64_t> b;
   uint64_t count = 0, sum = 0, mn = UINT64_MAX, mx = 0;
   Hist() : b(kBuckets, 0) {}
@@ -932,10 +881,6 @@ void write_latency(JW& j, const Hist& h) {
   j.k("max_ns").u(h.mx);
   j.oe();
 }
-
-// ===========================================================================
-// Host information
-// ===========================================================================
 
 struct HostInfo {
   std::string hostname;
@@ -1034,7 +979,6 @@ std::string random_run_id() {
     v = ((uint64_t)rd() << 32) ^ (uint64_t)rd();
   } catch (...) {
   }
-  // Mix in time so a degenerate random_device still yields distinct ids.
   uint64_t z = v ^ (uint64_t)Clock::now().time_since_epoch().count() ^
                ((uint64_t)std::time(nullptr) << 20);
   z += 0x9E3779B97F4A7C15ull;
@@ -1045,10 +989,6 @@ std::string random_run_id() {
   std::snprintf(b, sizeof b, "%016llx", (unsigned long long)z);
   return b;
 }
-
-// ===========================================================================
-// NVML (dynamically loaded)
-// ===========================================================================
 
 typedef nvmlReturn_t (*PFN_nvmlInit_v2)(void);
 typedef nvmlReturn_t (*PFN_nvmlShutdown)(void);
@@ -1108,8 +1048,6 @@ struct Nvml {
     f = reinterpret_cast<F>(raw(name));
   }
 
-  // Loads the library and initializes NVML. On failure returns false with a
-  // reason; NVML is then simply unavailable.
   bool load(std::string& why) {
 #ifdef _WIN32
     lib = LoadLibraryExW(L"nvml.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -1272,7 +1210,7 @@ class Sampler {
       sample();
       Clock::time_point now = Clock::now();
       next += period_;
-      while (next <= now) next += period_;  // skip missed ticks, stay on grid
+      while (next <= now) next += period_;
       while (!stop_.load()) {
         now = Clock::now();
         if (now >= next) break;
@@ -1291,12 +1229,7 @@ class Sampler {
   bool running_ = false;
 };
 
-}  // namespace
-
-// ===========================================================================
-// Device code (named namespace: kernels in an anonymous namespace make the
-// nvcc-generated host stubs trip MSVC C4211)
-// ===========================================================================
+}
 
 namespace kbdev {
 
@@ -1308,7 +1241,6 @@ __host__ __device__ inline uint32_t kb_hash(uint64_t seed, uint64_t i) {
   return (uint32_t)(z >> 32);
 }
 
-// Values in [-1, 1): 24 high bits of the hash scaled.
 __global__ void fill_bf16_kernel(__nv_bfloat16* p, uint64_t count, uint64_t seed) {
   uint64_t stride = (uint64_t)gridDim.x * blockDim.x;
   for (uint64_t i = (uint64_t)blockIdx.x * blockDim.x + threadIdx.x; i < count; i += stride) {
@@ -1323,7 +1255,7 @@ __global__ void fill_u32_kernel(uint32_t* p, uint64_t count, uint64_t seed) {
     p[i] = kb_hash(seed, i);
 }
 
-}  // namespace kbdev
+}
 
 namespace {
 
@@ -1335,10 +1267,6 @@ unsigned grid_for(uint64_t count) {
   uint64_t blocks = (count + 255) / 256;
   return (unsigned)std::max<uint64_t>(1, std::min<uint64_t>(blocks, 8192));
 }
-
-// ===========================================================================
-// The benchmark run (all NVML / CUDA / cuBLAS use is below this line)
-// ===========================================================================
 
 struct DeviceInfo {
   bool known = false;
@@ -1397,14 +1325,12 @@ class Bench {
  private:
   enum class Reason { Duration, Signal, Error, Refused };
 
-  // setup
   bool setup();
   bool select_device();
   bool nvml_setup();
   bool create_context();
   bool allocate_and_fill();
   bool calibrate();
-  // timed
   bool loop_batched();
   bool loop_latency();
   bool issue_op();
@@ -1453,7 +1379,6 @@ class Bench {
       return (uint64_t)e;
     return std::nullopt;
   }
-  // mono_ns is taken from `now` (the start record passes the origin itself).
   void header(JW& j, const char* type, Clock::time_point now = Clock::now()) {
     j.k("schema").str(kSchema);
     j.k("type").str(type);
@@ -1493,7 +1418,6 @@ class Bench {
   uint64_t batch_ops_ = 1;
   uint64_t warmup_ops_ = 0;
 
-  // timed run state
   bool started_ = false;
   Clock::time_point origin_{};
   int64_t interval_ns_ = 0;
@@ -1517,11 +1441,10 @@ int Bench::run() {
     emit_start();
     ok = p_.wl == Workload::Pcie && p_.latency ? loop_latency() : loop_batched();
   } else if (ok) {
-    reason_ = Reason::Signal;  // stopped during setup
+    reason_ = Reason::Signal;
   }
   if (ok && g_output_failed.load()) ok = fail(Reason::Error, "writing to stdout failed");
   sampler_.finish();
-  // Drain whatever is still in flight (bounded: at most two short batches).
   if (stream_) {
     cudaError_t e = cudaStreamSynchronize(stream_);
     if (e != cudaSuccess && reason_ != Reason::Error && reason_ != Reason::Refused)
@@ -1553,8 +1476,6 @@ bool Bench::setup() {
   return calibrate();
 }
 
-// Enumerates CUDA devices and matches --device by UUID. This initializes the
-// driver but creates no context. FIRST CUDA RUNTIME CALL OF THE PROGRAM.
 bool Bench::select_device() {
   int rt = 0;
   if (cudaRuntimeGetVersion(&rt) == cudaSuccess) dev_.cuda_runtime = rt;
@@ -1591,11 +1512,9 @@ bool Bench::select_device() {
   return true;
 }
 
-// Loads NVML, reads static device facts and checks free memory before any
-// context exists.
 bool Bench::nvml_setup() {
   std::string why;
-  if (!nvml_.load(why)) return true;  // NVML optional
+  if (!nvml_.load(why)) return true;
   nvmlDevice_t d = nullptr;
   if (nvml_.handle_by_uuid(p_.device.c_str(), &d) != NVML_SUCCESS) {
     nvml_.unload();
@@ -1632,9 +1551,6 @@ bool Bench::nvml_setup() {
 bool Bench::create_context() {
   spin_ = p_.wl == Workload::Pcie && p_.latency;
   unsigned flags = spin_ ? cudaDeviceScheduleSpin : cudaDeviceScheduleBlockingSync;
-  // cudaInitDevice sets the flags of the target device's primary context
-  // without touching any other device (cudaSetDeviceFlags would act on the
-  // current device, which defaults to device 0).
   cudaError_t e = cudaInitDevice(cuda_dev_, flags, 0);
   if (e != cudaSuccess) return cuda_fail(e, "cudaInitDevice");
   ctx_ = true;
@@ -1684,8 +1600,6 @@ bool Bench::allocate_and_fill() {
 
   if (uses_cublas(p_)) {
 #ifdef _WIN32
-    // cuBLAS is delay-loaded: load it explicitly so a missing DLL is a clean
-    // error instead of a delay-load exception.
     const char* dll = "cublas64_" KB_STR(CUBLAS_VER_MAJOR) ".dll";
     if (!LoadLibraryA(dll))
       return fail(Reason::Error, std::string("cannot load ") + dll +
@@ -1747,7 +1661,6 @@ bool Bench::allocate_and_fill() {
   if ((e = cudaStreamSynchronize(stream_)) != cudaSuccess)
     return cuda_fail(e, "cudaStreamSynchronize (fill)");
 
-  // Final guard: the reserve must still be free after our allocations.
   size_t free_b = 0, total_b = 0;
   if ((e = cudaMemGetInfo(&free_b, &total_b)) != cudaSuccess)
     return cuda_fail(e, "cudaMemGetInfo");
@@ -1792,8 +1705,6 @@ bool Bench::issue_op() {
   return false;
 }
 
-// One untimed warmup op, then timed calibration runs (also untimed for the
-// benchmark) until one measurement spans >= 10 ms; batch_ops targets 20 ms.
 bool Bench::calibrate() {
   cudaError_t e;
   if (p_.wl == Workload::Pcie && p_.latency) {
@@ -1936,8 +1847,6 @@ void Bench::emit_interval(int64_t begin, int64_t end) {
   window_end_ = end;
 }
 
-// Emits every regular interval whose boundary is <= t (and before the
-// deadline, which is handled by final_interval).
 void Bench::close_to(int64_t t) {
   while (next_boundary_ <= t && (deadline_ns_ < 0 || next_boundary_ < deadline_ns_)) {
     emit_interval(prev_boundary_, next_boundary_);
@@ -1965,7 +1874,7 @@ bool Bench::issue_batch(int s) {
     return cuda_fail(e, "cudaEventRecord");
   slot_ops_[s] = batch_ops_;
   inflight_[s] = true;
-  (void)cudaStreamQuery(stream_);  // submit now (WDDM batches submissions)
+  (void)cudaStreamQuery(stream_);
   return true;
 }
 
@@ -2026,7 +1935,7 @@ bool Bench::loop_latency() {
     Clock::time_point t1 = Clock::now();
     if (e != cudaSuccess) return cuda_fail(e, "cudaStreamSynchronize");
     int64_t tm = mono(t1);
-    if (deadline_ns_ >= 0 && tm >= deadline_ns_) continue;  // after the window
+    if (deadline_ns_ >= 0 && tm >= deadline_ns_) continue;
     close_to(tm);
     uint64_t lat = (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count();
     cur_hist_.add(lat);
@@ -2061,8 +1970,6 @@ void Bench::emit_end() {
   if (started_ && p_.wl == Workload::Pcie && p_.latency) write_latency(j, run_hist_);
   else j.null();
   j.k("energy_mj");
-  // energy_last_ is the reading taken when the last interval was closed, i.e.
-  // at the end of the measured window.
   if (started_ && energy_start_ && energy_last_ && *energy_last_ >= *energy_start_)
     j.u(*energy_last_ - *energy_start_);
   else j.null();
@@ -2103,7 +2010,6 @@ void Bench::release() {
   nvml_.unload();
 }
 
-// The only entry point into NVML / CUDA / cuBLAS.
 int run_benchmark(const Params& p) {
   int rc;
   {
@@ -2114,14 +2020,12 @@ int run_benchmark(const Params& p) {
   return rc;
 }
 
-}  // namespace
+}
 
 int main(int argc, char** argv) {
 #ifdef _WIN32
-  _setmode(_fileno(stdout), _O_BINARY);  // JSON lines end in "\n", not "\r\n"
+  _setmode(_fileno(stdout), _O_BINARY);
 #endif
-  // ---- Pure C++: parse and validate. No NVML/CUDA/cuBLAS before this block
-  // ---- has returned or fallen through to run_benchmark().
   Cli cli;
   std::string err;
   if (!parse_args(argc, argv, cli, err)) {
@@ -2134,7 +2038,6 @@ int main(int argc, char** argv) {
     case Action::Validate: print_validated(cli.p); return 0;
     case Action::Run: break;
   }
-  // ---- Run time: everything that touches the GPU starts here.
   install_stop_handlers();
   return run_benchmark(cli.p);
 }

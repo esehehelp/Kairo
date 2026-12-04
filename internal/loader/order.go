@@ -1,11 +1,3 @@
-// Package loader makes a stream (issue #43): the records of raw data in one
-// fixed order, mixed, shuffled, split between ranks and put through the
-// project's stages, handed to the processes of an attempt over a local
-// socket, from any position as exactly as from the start.
-//
-// Everything random here is fixed by this package's own generator
-// (splitMix64, below, permutation), not math/rand: an order made today is the
-// same order made from the same declaration years on.
 package loader
 
 import (
@@ -15,7 +7,6 @@ import (
 	"math/bits"
 )
 
-// splitMix64 is the generator of every permutation (Steele, Lea, Flood 2014).
 type splitMix64 struct{ state uint64 }
 
 func (r *splitMix64) next() uint64 {
@@ -26,7 +17,6 @@ func (r *splitMix64) next() uint64 {
 	return z ^ (z >> 31)
 }
 
-// below is uniform in [0, n), n > 0 (Lemire's multiply and reject).
 func (r *splitMix64) below(n uint64) uint64 {
 	hi, lo := bits.Mul64(r.next(), n)
 	if lo < n {
@@ -38,8 +28,6 @@ func (r *splitMix64) below(n uint64) uint64 {
 	return hi
 }
 
-// seedOf is the seed of one permutation: the stream's seed, what it orders
-// and which one (an epoch, a block), hashed.
 func seedOf(seed uint64, purpose string, numbers ...uint64) uint64 {
 	h := sha256.New()
 	var b [8]byte
@@ -53,7 +41,6 @@ func seedOf(seed uint64, purpose string, numbers ...uint64) uint64 {
 	return binary.LittleEndian.Uint64(h.Sum(nil))
 }
 
-// permutation is a permutation of 0..n-1 (Fisher-Yates, from the last).
 func permutation(n int, seed uint64) []int {
 	p := make([]int, n)
 	for i := range p {
@@ -67,25 +54,15 @@ func permutation(n int, seed uint64) []int {
 	return p
 }
 
-// OrderVersion is the version of the order this package makes (every step
-// of it: files, records, mix, blocks, ranks): a checkpoint's positions say
-// which they are of, and a stream goes on only from positions of its own.
 const OrderVersion = 1
 
-// maxMixPeriod bounds the sum of a mix's weights: one period of its pattern
-// is kept.
 const maxMixPeriod = 1 << 16
 
-// maxMixTable bounds the counts a mixer keeps (8 bytes each): 8 MiB.
 const maxMixTable = 1 << 20
 
-// mixer interleaves sources by weight: a smooth weighted round robin (the
-// source whose credit is greatest goes next, the lowest index on a tie),
-// whose picks repeat every sum-of-weights inputs, so the source of any input
-// and the records each source gave before it are known without replaying.
 type mixer struct {
-	pattern []int     // the source of each input of a period
-	counts  [][]int64 // counts[i][s]: inputs of source s among pattern[:i]
+	pattern []int
+	counts  [][]int64
 	weights []int64
 }
 
@@ -128,10 +105,8 @@ func newMixer(weights []int) (*mixer, error) {
 	return m, nil
 }
 
-// source is the source of input n.
 func (m *mixer) source(n int64) int { return m.pattern[n%int64(len(m.pattern))] }
 
-// before is how many of the first n inputs each source gave.
 func (m *mixer) before(n int64) []int64 {
 	period := int64(len(m.pattern))
 	cycles, rest := n/period, n%period

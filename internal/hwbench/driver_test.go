@@ -48,7 +48,6 @@ func TestGPUSweepMeasuresTheGridBetweenReferences(t *testing.T) {
 		t.Fatalf("reference: %+v", ref)
 	}
 	points := d.sortedPoints()
-	// 11 graphics caps, 2 memory clocks, 4 power limits and 3 references
 	if len(points) != 20 {
 		t.Fatalf("%d points: %+v", len(points), points)
 	}
@@ -59,15 +58,13 @@ func TestGPUSweepMeasuresTheGridBetweenReferences(t *testing.T) {
 			t.Fatalf("point: %+v", p)
 		}
 	}
-	// the references open the sweep, split it in half and close it
 	if phases != "r"+strings.Repeat("s", 8)+"r"+strings.Repeat("s", 9)+"r" {
 		t.Fatalf("phases %s", phases)
 	}
-	half := points[6] // graphics clock cap 1500 MHz: 75% of the work
+	half := points[6]
 	if *half.Settings.GraphicsClockMaxMHz != 1500 || math.Abs(*half.Metrics.RelPerf-0.75) > 1e-9 || math.Abs(*half.Metrics.PowerW-300*0.75*0.75) > 1e-6 {
 		t.Fatalf("1500 MHz point: %+v", half)
 	}
-	// the setting is cleared at the end, and the device's facts recorded
 	if last := d.sets[len(d.sets)-1]; !last.IsDefault() {
 		t.Fatalf("last setting %s", last)
 	}
@@ -75,7 +72,6 @@ func TestGPUSweepMeasuresTheGridBetweenReferences(t *testing.T) {
 		d.starts[1].Versions["gemm"].Program != "kairo-bench-gpu" || d.starts[1].DriverBuild == "" {
 		t.Fatalf("starts: %+v", d.starts)
 	}
-	// points are uploaded as measured, then again with the final reference
 	if d.uploads != 40 {
 		t.Fatalf("%d uploads", d.uploads)
 	}
@@ -107,8 +103,6 @@ func TestThermalSlowdownAndOtherWorkInvalidatePoints(t *testing.T) {
 	if err := testDriver(d, r).Run(context.Background(), "bnc-1"); err != nil {
 		t.Fatal(err)
 	}
-	// A capped point held below its cap by heat says nothing about the cap; a
-	// reference (uncapped) measures what the defaults do with the heat.
 	for _, p := range d.sortedPoints() {
 		capped := p.Settings.GraphicsClockMaxMHz != nil
 		if capped && (p.Valid || !strings.HasPrefix(p.Flags[0], FlagThermal)) || !capped && slices.ContainsFunc(p.Flags, func(f string) bool { return strings.HasPrefix(f, FlagThermal) }) {
@@ -116,7 +110,6 @@ func TestThermalSlowdownAndOtherWorkInvalidatePoints(t *testing.T) {
 		}
 	}
 	d = newFakeDaemon(gpuRun("copy"), gpuCaps())
-	// a process appears on the GPU after the first reference
 	d.onPoll = func(polls int, status *store.BenchStatus) {
 		if polls == 4 {
 			status.OtherWork = []string{"external_process on a (pid 77)"}
@@ -153,7 +146,6 @@ func TestCPUBenchTakesItsEnergyFromTheHostsPackage(t *testing.T) {
 			t.Fatalf("point: %+v", p.Metrics)
 		}
 	}
-	// the 50% cap halves the work at the same power: twice the energy per op
 	low := points[len(points)-2]
 	if *low.Settings.MaxFreqMHz != 2500 || math.Abs(*low.Metrics.RelPerf-0.5) > 1e-9 || math.Abs(*low.Metrics.JoulesPerWork / *points[0].Metrics.JoulesPerWork - 2) > 1e-9 {
 		t.Fatalf("2500 MHz point: %+v", low)
@@ -177,7 +169,6 @@ func TestStorageKindIsMeasuredOnceAtTheDefaults(t *testing.T) {
 	if len(points) != 2 || points[0].Phase != store.PhaseMeasure || !points[0].Valid || points[0].Metrics.WorkPerSecond != 2e9 || *points[0].Metrics.LatencyP99NS != 5000 {
 		t.Fatalf("points: %+v", points)
 	}
-	// disk-sustained measures up to its end (its write limit), after the settle
 	if !points[1].Valid || points[1].Metrics.Seconds != 40 || !d.finish.Valid || !d.finish.References["disk-sustained"].Valid {
 		t.Fatalf("sustained: %+v finish %+v", points[1], d.finish)
 	}
@@ -209,9 +200,6 @@ func TestOtherWorkThatStaysEndsTheRunInvalid(t *testing.T) {
 	}
 }
 
-// A network bench's agent measures the transfer endpoint of the other node
-// (the status's peer), with the run and the CA its certificate chains to,
-// once the endpoint takes connections.
 func TestNetworkBenchMeasuresTheTransferEndpoint(t *testing.T) {
 	run := store.BenchRun{ID: "bnc-4", HostID: "h", DeviceID: "net:b", Class: store.BenchNetwork, Kinds: []string{"net-bandwidth-send"}, NodeID: "a", Target: "b", State: "waiting"}
 	d := newFakeDaemon(run, nil)
@@ -264,9 +252,6 @@ func TestReferenceSpreadDecidesValidity(t *testing.T) {
 	}
 }
 
-// A device whose settings cannot be set (no clock control, a CPU without
-// frequency ranges) has no grid: a kind with a sweep is measured at its own
-// settings, one point, valid (a sweep of none lacked its middle reference).
 func TestAKindWithoutAGridIsMeasuredAtItsOwnSettings(t *testing.T) {
 	d := newFakeDaemon(gpuRun("gemm"), &store.DeviceCapabilities{})
 	r := &fakeRunner{d: d}

@@ -9,8 +9,6 @@ import (
 	"testing"
 )
 
-// The commands a driver polls and acknowledges go over the wire as an SDK's
-// do (sdk/conformance/worker_scenarios.json, "suspend checkpointed").
 func TestClientPollsAndAcknowledgesCommandsAsTheSDKsDo(t *testing.T) {
 	type exchange struct{ method, path, phase, ref string }
 	var seen []exchange

@@ -8,7 +8,6 @@ import (
 	"kairo/internal/store"
 )
 
-// kindPoints counts the points of kind d holds.
 func kindPoints(d *fakeDaemon, kind string) int {
 	n := 0
 	for _, p := range d.points {
@@ -19,7 +18,6 @@ func kindPoints(d *fakeDaemon, kind string) int {
 	return n
 }
 
-// startedKinds are the kinds r started a primitive of.
 func startedKinds(r *fakeRunner) []string {
 	var kinds []string
 	for _, argv := range r.argvs {
@@ -32,8 +30,6 @@ func startedKinds(r *fakeRunner) []string {
 func TestASuspendIsAcknowledgedAtTheNextPointAndAContinuationFinishesTheRun(t *testing.T) {
 	ctx := context.Background()
 	d := newFakeDaemon(gpuRun("pcie-h2d", "gemm", "copy"), gpuCaps())
-	// Preempted while gemm is measured: the suspend is there once two of its
-	// points are in.
 	d.onCommands = func(_ int, d *fakeDaemon) {
 		if kindPoints(d, "gemm") == 2 && len(d.commands) == 0 && len(d.acks) == 0 {
 			d.commands = append(d.commands, store.Command{ID: "cmd-1", Kind: "suspend", Origin: "yield", State: "pending"})
@@ -43,8 +39,6 @@ func TestASuspendIsAcknowledgedAtTheNextPointAndAContinuationFinishesTheRun(t *t
 	if err := testDriver(d, r).Run(ctx, "bnc-1"); err != nil {
 		t.Fatal(err)
 	}
-	// Acknowledged as an SDK's safe point does, at the next point: nothing
-	// more of gemm is measured, copy is not started, the run not finished.
 	var phases []string
 	for _, a := range d.acks {
 		if a.command != "cmd-1" {
@@ -67,8 +61,6 @@ func TestASuspendIsAcknowledgedAtTheNextPointAndAContinuationFinishesTheRun(t *t
 		t.Fatalf("the bench setting was left: %s", last)
 	}
 
-	// The continuation: the store kept pcie-h2d's reference and point, and
-	// dropped gemm's points (benchTaskExecutionTx).
 	next := newFakeDaemon(gpuRun("pcie-h2d", "gemm", "copy"), gpuCaps())
 	next.status.Run.References = map[string]store.BenchReference{"pcie-h2d": d.status.Run.References["pcie-h2d"]}
 	for seq, p := range d.points {
@@ -83,14 +75,12 @@ func TestASuspendIsAcknowledgedAtTheNextPointAndAContinuationFinishesTheRun(t *t
 	if err = driver.Run(ctx, "bnc-1"); err != nil {
 		t.Fatal(err)
 	}
-	// The kinds done are not measured again; gemm is, from the start.
 	if !slices.Equal(startedKinds(nr), []string{"gemm", "copy"}) || len(next.acks) != 0 {
 		t.Fatalf("resumed: kinds %v, acks %+v", startedKinds(nr), next.acks)
 	}
 	if next.finish == nil || !next.finish.Valid || next.finish.Reason != "" || len(next.finish.References) != 3 {
 		t.Fatalf("finish: %+v", next.finish)
 	}
-	// 20 gemm points (3 references), 16 copy points, after pcie-h2d's one.
 	if kindPoints(next, "gemm") != 20 || kindPoints(next, "copy") != 16 || kindPoints(next, "pcie-h2d") != 1 || next.points[next.status.NextSeq].Kind != "gemm" {
 		t.Fatalf("points: gemm %d, copy %d, pcie-h2d %d", kindPoints(next, "gemm"), kindPoints(next, "copy"), kindPoints(next, "pcie-h2d"))
 	}
@@ -103,7 +93,6 @@ func TestASuspendIsAcknowledgedAtTheNextPointAndAContinuationFinishesTheRun(t *t
 
 func TestASuspendDuringTheWarmUpNeedNotWaitForIt(t *testing.T) {
 	d := newFakeDaemon(gpuRun("gemm"), gpuCaps())
-	// Poll 1 is before the kind, 2 is 15 s into its warm-up.
 	d.suspendAt(2)
 	r := &fakeRunner{d: d}
 	if err := testDriver(d, r).Run(context.Background(), "bnc-1"); err != nil {
@@ -125,7 +114,6 @@ func TestOtherCommandsAndWithdrawnSuspendsAreSkipped(t *testing.T) {
 			d.commands = append(d.commands, store.Command{ID: "cmd-x", Kind: "inspect"})
 		}
 	}
-	// A suspend the daemon no longer has (withdrawn) is 404 at its ack.
 	daemon := &withdrawing{fakeDaemon: d}
 	if err := testDriver(d, &fakeRunner{d: d}).withDaemon(daemon).Run(context.Background(), "bnc-1"); err != nil {
 		t.Fatal(err)
@@ -135,8 +123,6 @@ func TestOtherCommandsAndWithdrawnSuspendsAreSkipped(t *testing.T) {
 	}
 }
 
-// withdrawing delivers a suspend at every poll that is withdrawn before its
-// acknowledgement.
 type withdrawing struct{ *fakeDaemon }
 
 func (w *withdrawing) Commands(ctx context.Context) ([]store.Command, error) {
@@ -157,15 +143,12 @@ func TestAStopSignalLeavesTheRunWithoutACheckpoint(t *testing.T) {
 	driver.Stopping = func() bool {
 		d.mu.Lock()
 		defer d.mu.Unlock()
-		// The signal comes once three gemm points are in.
 		stopped = stopped || kindPoints(d, "gemm") >= 3
 		return stopped
 	}
 	if err := driver.Run(context.Background(), "bnc-1"); err != nil {
 		t.Fatal(err)
 	}
-	// Left at once (the point being measured dropped), nothing published: a
-	// force stop plans no continuation.
 	if kindPoints(d, "gemm") != 3 || len(d.acks) != 0 || d.finish != nil || len(d.recorded) != 0 || !slices.Equal(startedKinds(r), []string{"gemm"}) {
 		t.Fatalf("%d gemm points, acks %+v, finish %+v, kinds %v", kindPoints(d, "gemm"), d.acks, d.finish, startedKinds(r))
 	}

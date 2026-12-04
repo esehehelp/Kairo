@@ -61,7 +61,6 @@ func TestRenderProfileMarksThePointForMaxSlowdownAndDrift(t *testing.T) {
 			t.Fatalf("profile lacks %q:\n%s", want, text)
 		}
 	}
-	// 1500 MHz loses 10%: not within 0.05; 1700 is invalid.
 	for _, line := range strings.Split(text, "\n") {
 		if strings.HasPrefix(strings.TrimSpace(line), "*") && !strings.Contains(line, "1800MHz") {
 			t.Fatalf("marked the wrong point: %q", line)

@@ -12,22 +12,10 @@ import (
 	"time"
 )
 
-// DefaultPowercapRoot is where Linux exposes the RAPL energy counters.
 const DefaultPowercapRoot = "/sys/class/powercap"
 
-// packageZone is a top-level RAPL zone (intel-rapl:0; AMD processors use the
-// same control type). Subzones (intel-rapl:0:0, the cores) are part of their
-// package, and the MMIO interface (intel-rapl-mmio:0) duplicates a package's
-// counter, so neither is read.
 var packageZone = regexp.MustCompile(`^[a-z]+-rapl:[0-9]+$`)
 
-// RAPL reads the package energy counters of powercap (energy_uj, in
-// microjoules, wrapping at max_energy_range_uj). FS is the powercap tree
-// (default: DefaultPowercapRoot); Now the clock (default time.Now).
-//
-// The zones are found at the first read. When there are none, or a counter
-// is not readable (permission denied: an unprivileged container, or a kernel
-// that keeps energy_uj to root), the meter reports nothing from then on.
 type RAPL struct {
 	FS  fs.FS
 	Now func() time.Time
@@ -41,7 +29,7 @@ type RAPL struct {
 
 type raplZone struct {
 	dir   string
-	max   uint64 // max_energy_range_uj; 0 when unknown
+	max   uint64
 	last  uint64
 	valid bool
 }
@@ -54,8 +42,6 @@ func (r *RAPL) readUint(name string) (uint64, error) {
 	return strconv.ParseUint(strings.TrimSpace(string(body)), 10, 64)
 }
 
-// discover lists the package zones: the top-level zones whose name starts
-// with "package".
 func (r *RAPL) discover() {
 	if r.FS == nil {
 		r.FS = os.DirFS(DefaultPowercapRoot)
@@ -121,9 +107,6 @@ func (r *RAPL) Read() (Reading, bool) {
 	return Reading{At: at, Watts: joules / elapsed, Packages: len(r.zones)}, true
 }
 
-// counterDelta is how far a counter that wraps after max went from last to
-// current: at most one wrap is assumed. A counter that went back without a
-// known range has no delta.
 func counterDelta(last, current, max uint64) (uint64, bool) {
 	if current >= last {
 		return current - last, true

@@ -12,7 +12,6 @@ import (
 	"kairo/internal/store"
 )
 
-// machineApply: kairo machine apply FILE [--dry-run] [--json].
 func machineApply(args []string) error {
 	fs := newFlags("machine apply")
 	api := apiFlag(fs)
@@ -60,8 +59,6 @@ func machineApply(args []string) error {
 	return nil
 }
 
-// formatApply is the changes of an apply: GPUs (+ declared, ~ moved, -
-// dropped), then hosts, then the device settings it clears.
 func formatApply(verb string, result store.MachineApplyResult) string {
 	var b strings.Builder
 	changes := len(result.Changes) + len(result.HostChanges) + len(result.StoreChanges)
@@ -111,7 +108,7 @@ func formatApply(verb string, result store.MachineApplyResult) string {
 		case c.From == nil:
 			fields := storeFields(*c.To)
 			if !c.To.Drain {
-				fields = fields[:len(fields)-1] // drain false goes unsaid
+				fields = fields[:len(fields)-1]
 			}
 			fmt.Fprintf(&b, "  + store %s  %s\n", c.Store, strings.Join(fields, "; "))
 		case c.To == nil:
@@ -135,8 +132,6 @@ func formatApply(verb string, result store.MachineApplyResult) string {
 	return b.String()
 }
 
-// storeFields are a store's declaration as "name value" texts, always the
-// same fields in the same order (drain last).
 func storeFields(s machine.Store) []string {
 	s = s.Normalized()
 	return []string{
@@ -151,8 +146,6 @@ func storeFields(s machine.Store) []string {
 	}
 }
 
-// hostFields are a host's declaration as "name value" texts, always the same
-// fields in the same order.
 func hostFields(h machine.Host) []string {
 	devices := []string{}
 	for _, d := range h.Devices {
@@ -173,7 +166,6 @@ func hostFields(h machine.Host) []string {
 	}
 }
 
-// machineShow: kairo machine show [--json].
 func machineShow(args []string) error {
 	fs := newFlags("machine show")
 	api := apiFlag(fs)
@@ -205,9 +197,6 @@ func machineShow(args []string) error {
 	return nil
 }
 
-// formatMachines is the declared GPUs as a table, then the GPUs that
-// providers report but may not register, then the hosts and the effective
-// policy of each of their devices.
 func formatMachines(m store.Machines) string {
 	var b strings.Builder
 	w := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)

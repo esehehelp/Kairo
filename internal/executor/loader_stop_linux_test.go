@@ -1,5 +1,3 @@
-//go:build linux
-
 package executor
 
 import (
@@ -7,8 +5,6 @@ import (
 	"testing"
 )
 
-// A loader that ends while its container is being stopped (the stop reached
-// it too) is not started again; otherwise it is, up to loaderRestarts.
 func TestALoaderIsNotStartedAgainWhileItsContainerStops(t *testing.T) {
 	logs, err := os.CreateTemp(t.TempDir(), "logs")
 	if err != nil {

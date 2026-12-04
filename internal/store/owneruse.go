@@ -11,53 +11,16 @@ import (
 	"time"
 )
 
-// Owner use (README: Owner use; issue #21). A resource its owner uses is
-// Kairo's to give way on, as a workstation gives way to its owner at the
-// keyboard: a GPU, or a node's CPU or RAM, taken by something that is not
-// Kairo's work. It is a claim of kind owner_use on the resource:
-//
-//   - observed: the node's providers report it while they see the owner's
-//     use of a GPU or the CPU (provider/owneruse.go; the RAM's they do not
-//     report: less of it available says nothing of who took it, and is
-//     memory pressure, memorypressure.go); it is held ownerUseHold after it was last
-//     seen, so that Kairo comes back only once the resource has been free
-//     for a while (a game in its menu, a build between steps);
-//   - manual: kairo node owner-use sets it on every resource of a node, or
-//     those named (id owner-manual-<resource>), until kairo node
-//     owner-done or the time it was given.
-//
-// While it holds, nothing is placed on the resource (wait reason
-// owner_use; on a node's CPU or RAM, on the node), and while it is in use
-// now (manual, or observed within ownerUseNow) the work holding it that may
-// give way is stopped: a persistent execution killed (persistent.go), work
-// that can checkpoint (checkpointable and preemptible) suspended (origin
-// owner_use): on a GPU every attempt holding it; on a node's CPU or RAM one
-// at a time while the owner's use goes on (all of them, for a manual one),
-// persistent ones first, then the one holding the most. The continuation goes
-// elsewhere, or waits for the resource (outputhome.go). Other work runs on to
-// its end (issue #44).
-
-// ClaimOwnerUse is the kind of an owner's use claim.
 const ClaimOwnerUse = "owner_use"
 
-// ownerUseHold: an observed owner's use holds this long after it was last
-// seen.
 const ownerUseHold = 10 * time.Minute
 
-// ownerUseNow: an observed owner's use seen this recently is going on now
-// (the providers report every few seconds).
 const ownerUseNow = 90 * time.Second
 
-// manualOwnerPrefix begins the id of a claim set by hand.
 const manualOwnerPrefix = "owner-manual-"
 
-// ErrOwnerUseRefused: an owner's use naming what the node does not have, or
-// a time that is no time to come.
 var ErrOwnerUseRefused = errors.New("owner use refused")
 
-// OwnerUseRequest is kairo node owner-use: the node's GPUs (by UUID), CPU
-// and RAM its owner uses (none named: all of them), until a time ("" until
-// owner-done).
 type OwnerUseRequest struct {
 	GPUs  []string `json:"gpus,omitempty"`
 	CPU   bool     `json:"cpu,omitempty"`
@@ -66,7 +29,6 @@ type OwnerUseRequest struct {
 	Actor string   `json:"actor,omitempty"`
 }
 
-// OwnerUse is a resource its owner uses, as set by hand.
 type OwnerUse struct {
 	ResourceID string `json:"resource_id"`
 	Kind       string `json:"kind"`
@@ -74,8 +36,6 @@ type OwnerUse struct {
 	Until      string `json:"until,omitempty"`
 }
 
-// UseNodeAsOwner records that the owner of node uses the resources the
-// request names (owner-manual-* claims; see above).
 func (s *Store) UseNodeAsOwner(ctx context.Context, node string, req OwnerUseRequest) ([]OwnerUse, error) {
 	if req.Until != "" {
 		until, err := time.Parse(time.RFC3339Nano, req.Until)
@@ -145,8 +105,6 @@ func (s *Store) UseNodeAsOwner(ctx context.Context, node string, req OwnerUseReq
 	return uses, tx.Commit()
 }
 
-// OwnerDone ends what kairo node owner-use set on node; an owner's use its
-// providers see goes on holding as observed. It returns how many ended.
 func (s *Store) OwnerDone(ctx context.Context, node, actor string) (int, error) {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
@@ -165,16 +123,10 @@ func (s *Store) OwnerDone(ctx context.Context, node, actor string) (int, error) 
 	return int(n), tx.Commit()
 }
 
-// yieldableAttempt: running work that may give way, a persistent execution
-// (killed) or one that can checkpoint (checkpointable and preemptible:
-// suspended), with no suspend nor kill asked of it yet (a, l, e: its attempt,
-// lease and execution request).
 const yieldableAttempt = `l.state='active' AND a.state='running' AND (e.persistent OR e.checkpointable AND e.preemptible)
 	AND NOT EXISTS(SELECT 1 FROM commands c WHERE c.attempt_id=a.id AND c.kind='suspend' AND c.state<>'rejected')
 	AND NOT EXISTS(SELECT 1 FROM yield_terminations y WHERE y.attempt_id=a.id)`
 
-// giveWay stops attemptID for reason: kills it when its execution is
-// persistent (persistent.go), else asks it to suspend (origin).
 func (s *Store) giveWay(ctx context.Context, attemptID, origin, reason string) error {
 	var persistent bool
 	var executionID string
@@ -191,18 +143,12 @@ func (s *Store) giveWay(ctx context.Context, attemptID, origin, reason string) e
 	return err
 }
 
-// givingWayOn: a suspend of origin ($1) on node $2 asked after $3 whose
-// attempt still runs or ended at or after $4, or a kill of a persistent
-// attempt there asked after $3 whose attempt does (a, x: attempt, executor).
 const givingWayOn = `(EXISTS(SELECT 1 FROM commands c JOIN attempts a ON a.id=c.attempt_id JOIN executors x ON x.id=a.executor_id
 	WHERE c.kind='suspend' AND c.origin=$1 AND c.state<>'rejected' AND x.node_id=$2 AND c.created_at::timestamptz>$3::timestamptz
 	AND (a.state IN('authorized','running','quiescing') OR a.exited_at IS NOT NULL AND a.exited_at::timestamptz>=$4::timestamptz))
 	OR EXISTS(SELECT 1 FROM yield_terminations y JOIN attempts a ON a.id=y.attempt_id WHERE y.node_id=$2 AND y.requested_at::timestamptz>$3::timestamptz
 	AND (a.state IN('authorized','running','quiescing') OR a.exited_at IS NOT NULL AND a.exited_at::timestamptz>=$4::timestamptz)))`
 
-// ownerUseClearable reports whether an owner_use claim a provider did not
-// report now ends: never one set by hand, an observed one once the hold
-// since it was last seen is over.
 func ownerUseClearable(id, lastObserved string, now time.Time) bool {
 	if strings.HasPrefix(id, manualOwnerPrefix) {
 		return false
@@ -211,10 +157,6 @@ func ownerUseClearable(id, lastObserved string, now time.Time) bool {
 	return err != nil || now.Sub(last) >= ownerUseHold
 }
 
-// ReconcileOwnerUse ends the owner's uses that are over (an observed one
-// not seen for ownerUseHold, its provider gone quiet; one set by hand past
-// its until) and suspends the work that can checkpoint holding a resource
-// its owner uses now (see above). It returns the suspends it asked for.
 func (s *Store) ReconcileOwnerUse(ctx context.Context) (int, error) {
 	t := time.Now().UTC()
 	if _, err := s.exec(ctx, `UPDATE external_claims SET cleared_at=$1 WHERE claim_kind=$2 AND cleared_at IS NULL AND (
@@ -259,7 +201,6 @@ func (s *Store) ReconcileOwnerUse(ctx context.Context) (int, error) {
 			})
 		case "cpu", "ram":
 			if !u.manual {
-				// one at a time while the owner's use goes on
 				var inFlight bool
 				if err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM commands c JOIN attempts a ON a.id=c.attempt_id JOIN executors x ON x.id=a.executor_id
 					WHERE c.kind='suspend' AND c.origin=$1 AND c.state IN('pending','accepted','checkpointing') AND x.node_id=$2)

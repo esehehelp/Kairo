@@ -8,8 +8,6 @@ import (
 	"kairo/internal/buildinfo"
 )
 
-// versionCommand: kairo version prints the CLI's build and, when the daemon
-// answers /health (no token needed), the daemon's.
 func versionCommand(args []string) error {
 	fs := newFlags("version")
 	api := apiFlag(fs)
@@ -31,8 +29,6 @@ func versionCommand(args []string) error {
 	return nil
 }
 
-// printVersions prints the CLI's and the daemon's versions and warns on
-// stderr when they differ.
 func printVersions(daemon string, daemonErr error) {
 	cli := buildinfo.Version()
 	fmt.Printf("kairo cli %s\n", cli)

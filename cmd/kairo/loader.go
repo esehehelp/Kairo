@@ -14,9 +14,6 @@ import (
 	"kairo/internal/loader"
 )
 
-// loaderServe: kairo loader serve --spec SPEC.json --listen
-// unix:PATH|tcp:HOST:PORT [--world N] [--positions POSITIONS.json] [--session S] [--origin
-// http|dir:DIR] [--status FILE].
 func loaderServe(args []string) error {
 	fs := newFlags("loader serve")
 	specPath := fs.String("spec", "", "the stream: sources with their files identified, seed, block, epochs, stages (JSON)")
@@ -45,7 +42,6 @@ func loaderServe(args []string) error {
 		if err := readJSONFile(*positionsPath, &positions); err != nil {
 			return err
 		}
-		// a run goes on with the ranks its positions are of
 		if *world == 0 {
 			*world = len(positions)
 		}
@@ -97,14 +93,10 @@ func loaderServe(args []string) error {
 }
 
 const (
-	// loaderStatusEvery spaces the status file's writes; loaderStatusWindow
-	// is what its rates are over.
 	loaderStatusEvery  = 5 * time.Second
 	loaderStatusWindow = 30 * time.Second
 )
 
-// loaderIdentify prints the identity of files (local paths or URLs): what
-// a stream's spec lists of each.
 func loaderIdentify(args []string) error {
 	fs := newFlags("loader identify")
 	chunk := fs.Int64("chunk-bytes", loader.DefaultChunkBytes, "the chunk each file is checked by")

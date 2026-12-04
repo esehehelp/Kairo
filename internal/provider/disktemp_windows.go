@@ -1,5 +1,3 @@
-//go:build windows
-
 package provider
 
 import (
@@ -9,12 +7,6 @@ import (
 
 	"golang.org/x/sys/windows"
 )
-
-// Disk temperatures on Windows: a volume's physical disks
-// (IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS on \\.\D:), and of each NVMe one its
-// health log (IOCTL_STORAGE_QUERY_PROPERTY, protocol specific: log page 2),
-// both read with no access rights, so without being an administrator. A disk
-// that answers neither (behind a USB bridge, say) gives no temperature.
 
 const (
 	ioctlVolumeGetDiskExtents             = 0x00560000
@@ -28,8 +20,6 @@ const (
 	protocolSpecificDataSize              = 40
 )
 
-// volumeDisks are the numbers of the physical disks volume (a drive such as
-// "D:") is on.
 func volumeDisks(volume string) ([]uint32, error) {
 	h, err := openNoAccess(`\\.\` + volume)
 	if err != nil {
@@ -57,8 +47,6 @@ func openNoAccess(path string) (windows.Handle, error) {
 	return windows.CreateFile(p, 0, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, 0, 0)
 }
 
-// nvmeQuery reads protocol specific data (a log page or identify data of
-// length bytes) of an NVMe disk.
 func nvmeQuery(h windows.Handle, dataType, value uint32, length int) ([]byte, error) {
 	in := make([]byte, 8+protocolSpecificDataSize+length)
 	binary.LittleEndian.PutUint32(in[0:], storageDeviceProtocolSpecificProperty)
@@ -72,9 +60,6 @@ func nvmeQuery(h windows.Handle, dataType, value uint32, length int) ([]byte, er
 	if err := windows.DeviceIoControl(h, ioctlStorageQueryProperty, &in[0], uint32(len(in)), &out[0], uint32(len(out)), &got, nil); err != nil {
 		return nil, err
 	}
-	// the descriptor as returned: its data after the protocol specific
-	// header, as long as asked for, within what was returned (a payload
-	// read short, or placed in the header, is no health log)
 	if int64(got) < 8+protocolSpecificDataSize || int64(got) > int64(len(out)) {
 		return nil, windows.ERROR_INVALID_DATA
 	}
@@ -87,12 +72,8 @@ func nvmeQuery(h windows.Handle, dataType, value uint32, length int) ([]byte, er
 	return out[offset : offset+int64(length)], nil
 }
 
-// identified are the disks whose model and thresholds were read (identify:
-// they do not change while the agent runs), by disk.
 var identified sync.Map
 
-// diskHealth is the health of the physical disks volume is on (its NVMe
-// ones): see nvmeHealth.
 func diskHealth(volume string) []DiskHealth {
 	disks, err := volumeDisks(volume)
 	if err != nil {

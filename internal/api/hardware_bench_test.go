@@ -11,9 +11,6 @@ import (
 	"kairo/internal/store"
 )
 
-// benchAttempt declares host "h" over node "work" (with its CPU and an
-// executor that runs containers), creates a CPU bench and launches it; it returns
-// the bench attempt's token, the controller's token and the run.
 func benchAttempt(t *testing.T, d *testDaemon) (string, string, store.BenchRun) {
 	t.Helper()
 	ctx := context.Background()
@@ -78,7 +75,6 @@ func TestBenchAttemptReachesOnlyItsOwnRun(t *testing.T) {
 	if status, body = d.call(t, "GET", "/api/worker/bench?run=bnc_other", token, nil); status != http.StatusForbidden {
 		t.Fatalf("another run: %d %s", status, body)
 	}
-	// An attempt that carries out no bench reaches none.
 	other := d.workerToken(t)
 	if status, body = d.call(t, "GET", "/api/worker/bench", other, nil); status != http.StatusNotFound {
 		t.Fatalf("a non-bench attempt: %d %s", status, body)
@@ -86,7 +82,6 @@ func TestBenchAttemptReachesOnlyItsOwnRun(t *testing.T) {
 	if status, body = d.call(t, "POST", "/api/worker/bench/settings", other, map[string]any{"settings": map[string]int{"max_freq_mhz": 4000}}); status != http.StatusNotFound {
 		t.Fatalf("a non-bench attempt's setting: %d %s", status, body)
 	}
-	// The bench sets its device under its own lease.
 	status, body = d.call(t, "POST", "/api/worker/bench/settings?run="+run.ID, token, map[string]any{"settings": map[string]int{"max_freq_mhz": 4000}})
 	var result store.DeviceSettingResult
 	if status != http.StatusOK || json.Unmarshal(body, &result) != nil || result.Effective == nil || result.Effective.Owner.Kind != store.OwnerBench || result.Effective.Owner.Ref != bench.LeaseID {
@@ -95,7 +90,6 @@ func TestBenchAttemptReachesOnlyItsOwnRun(t *testing.T) {
 	if status, body = d.call(t, "POST", "/api/worker/bench/settings", token, map[string]any{"settings": map[string]int{"max_freq_mhz": 9000}}); status != http.StatusBadRequest {
 		t.Fatalf("out of range: %d %s", status, body)
 	}
-	// No CPU package power yet; then the controller's.
 	from, to := time.Now().UTC().Add(-time.Minute), time.Now().UTC()
 	energyPath := "/api/worker/bench/cpu-energy?from=" + from.Format(time.RFC3339Nano) + "&to=" + to.Format(time.RFC3339Nano)
 	if status, body = d.call(t, "GET", energyPath, token, nil); status != http.StatusNotFound {
@@ -116,7 +110,6 @@ func TestBenchAttemptReachesOnlyItsOwnRun(t *testing.T) {
 	if status, body = d.call(t, "GET", "/api/worker/bench/cpu-energy?from=x&to=y", token, nil); status != http.StatusBadRequest {
 		t.Fatalf("bad window: %d %s", status, body)
 	}
-	// Start, points, finish.
 	if status, body = d.call(t, "POST", "/api/worker/bench/points", token, map[string]any{"points": []store.BenchPoint{{Seq: 1, Kind: "cpu-compute", Phase: store.PhaseReference}}}); status != http.StatusConflict {
 		t.Fatalf("points before start: %d %s", status, body)
 	}
@@ -126,7 +119,6 @@ func TestBenchAttemptReachesOnlyItsOwnRun(t *testing.T) {
 	if status, body = d.call(t, "POST", "/api/worker/bench/points", token, map[string]any{"points": []store.BenchPoint{{Seq: 1, Kind: "cpu-compute", Phase: store.PhaseReference, Valid: true}}}); status != http.StatusOK {
 		t.Fatalf("points: %d %s", status, body)
 	}
-	// A kind done is recorded at once (a resumed run skips it).
 	if status, body = d.call(t, "POST", "/api/worker/bench/kinds", token, map[string]any{"kind": "gemm", "reference": store.BenchReference{Valid: true}}); status != http.StatusBadRequest {
 		t.Fatalf("a kind the run does not measure: %d %s", status, body)
 	}
@@ -144,7 +136,6 @@ func TestBenchAttemptReachesOnlyItsOwnRun(t *testing.T) {
 		profile.Runs[0].References["cpu-compute"].Mean != 2e9 {
 		t.Fatalf("profile: %d %s", status, body)
 	}
-	// The finish cleared the bench setting.
 	if _, body = d.call(t, "GET", "/api/hardware?host=h", d.admin, nil); strings.Contains(string(body), `"kind":"bench"`) {
 		t.Fatalf("bench setting left: %s", body)
 	}

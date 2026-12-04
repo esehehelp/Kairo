@@ -17,13 +17,6 @@ import (
 	"kairo/internal/store"
 )
 
-// The inventory of a durable store (store/inventory_durable.go): every
-// inventoryEvery each durable store this executor serves on its own
-// filesystems is listed (<root>/objects/<YYYYMM>/<object id>.tar.zst with
-// its file list beside it; partial files left out) and the listing reported;
-// what the daemon does not know there is adopted from each copy's
-// description (.object.json), adoptBatch at a time. A store whose root is not
-// there is not listed (a disk not mounted is not an empty store).
 const (
 	inventoryEvery        = time.Hour
 	inventoryRoundTimeout = 30 * time.Minute
@@ -47,9 +40,6 @@ func (e *storeWorker) inventoryDue(ctx context.Context) {
 	}
 }
 
-// inventoryOne lists durable store s, reports the listing and adopts the
-// copies it found that have no record; a shed of the store waits until it
-// is done (storeLock).
 func (e *storeWorker) inventoryOne(ctx context.Context, s servedStore) {
 	lock := storeLock(s.decl.ID)
 	lock.Lock()
@@ -75,26 +65,13 @@ func (e *storeWorker) inventoryOne(ctx context.Context, s servedStore) {
 	e.roundProblem(&e.inventories, s.decl.ID, "", nil)
 }
 
-// storeLocks are this process's locks of its durable stores, by store id
-// (storeLock).
 var storeLocks sync.Map
 
-// storeLock is the lock of durable store id in this process (whichever of
-// its executors serves it): a shed of a copy (its claim, which removes its
-// record, and the removal of its files) and an inventory (its listing and
-// the adoptions of what it found without a record) hold it, so the copy of
-// a shed is not listed before its files go and adopted after its record
-// went: a record of files no longer there, counted as a copy.
 func storeLock(id string) *sync.Mutex {
 	lock, _ := storeLocks.LoadOrStore(id, &sync.Mutex{})
 	return lock.(*sync.Mutex)
 }
 
-// checkInPlaceSources reports each path of this node inputs are read in place
-// at that is gone (its volume there): store.InputGone, so inputs are brought
-// from a durable copy instead (README: Data stores); and each that is a
-// regular file, an import of one file (an input is a directory):
-// store.InputIsFile, so it is brought as a directory holding it.
 func (e *storeWorker) checkInPlaceSources(ctx context.Context) {
 	sources, err := e.Store.InPlaceSources(ctx, e.ID)
 	if err != nil {
@@ -129,9 +106,6 @@ func (e *storeWorker) checkInPlaceSources(ctx context.Context) {
 	}
 }
 
-// adoptCopies adopts the copies ids of store s from their descriptions,
-// batched; a batch refused is tried a copy at a time, so one bad description
-// keeps out only its own copy.
 func (e *storeWorker) adoptCopies(ctx context.Context, s servedStore, months map[string]string, ids []string) (adopted, refused int) {
 	var batch []store.AdoptedCopy
 	send := func(copies []store.AdoptedCopy) error {
@@ -175,9 +149,6 @@ func (e *storeWorker) adoptCopies(ctx context.Context, s servedStore, months map
 	return adopted, refused
 }
 
-// listDurableCopies lists the copies under <root>/objects: object id to
-// month, each a <id>.tar.zst with its <id>.tar.zst.files.tsv beside it. The
-// root not there is an error; no objects directory, no copies.
 func listDurableCopies(ctx context.Context, root string) (map[string]string, error) {
 	r, err := openDirPath(root, false)
 	if err != nil {
@@ -211,10 +182,6 @@ func listDurableCopies(ctx context.Context, root string) (map[string]string, err
 	return out, nil
 }
 
-// checkFound reads back the copy of id made in month on the store at root,
-// found without a record: adopted, it is counted as one of the object's
-// copies, so its pack and file list must be what its description says (a
-// copy cut short, or damaged since, is not).
 func checkFound(root, month, id string, desc store.ObjectDescription) error {
 	if !machine.ValidMonth(month) || !machine.ScratchIDValid(id) {
 		return fmt.Errorf("%w: object %q, month %q", errOutsideRoot, id, month)
@@ -240,8 +207,6 @@ func checkFound(root, month, id string, desc store.ObjectDescription) error {
 	return nil
 }
 
-// readDescription reads the description beside the copy of id made in month
-// on the store at root.
 func readDescription(root, month, id string) (store.ObjectDescription, error) {
 	var d store.ObjectDescription
 	if !machine.ValidMonth(month) || !machine.ScratchIDValid(id) {

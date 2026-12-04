@@ -1,10 +1,3 @@
-"""Kairo's project-facing runtime mechanics.
-
-The SDK deliberately knows checkpoint and project-selected controller
-mechanics, but not how a model, optimizer, dataloader, metric, or workflow
-state is represented.
-"""
-
 from . import provenance
 from .atomic import atomic_publish
 from .client import KairoClient, OperatorSettings, resolve_operator_settings

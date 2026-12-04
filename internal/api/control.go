@@ -19,21 +19,6 @@ import (
 	"kairo/internal/store"
 )
 
-// The control plane snapshot (store/control_snapshot.go): a tar of
-//   SNAPSHOT.txt   when, which daemon, what part
-//   kairo.dump     the database (DumpDatabase: pg_dump -Fc)
-//   sources/...    the code snapshots (SourceDirectory)
-//   sources/INDEX  the code snapshots it holds, one id a line (a sources part)
-//   config/...     ControlFiles (the daemon's configuration and TLS
-//                  certificates; never its key or the database password), by base name
-// handed to an attempt of project kairo, queue control-snapshot (`kairo
-// control snapshot`, GET /api/worker/control-snapshot) or an admin (GET
-// /api/control/snapshot). An attempt of an hourly task (snapshot-<slot>)
-// is handed the dump and configuration, one of a sources task (sources-<slot>)
-// the code snapshots no run keeps yet (store/control_sources.go); an admin
-// all of it. Its part is said in the header X-Kairo-Snapshot.
-
-// workerControlSnapshot: an attempt's, only one of a control-snapshot task.
 func (s *Server) workerControlSnapshot(w http.ResponseWriter, r *http.Request) {
 	p := principalOf(r)
 	if p.Worker == nil {
@@ -46,7 +31,6 @@ func (s *Server) workerControlSnapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if project != store.ControlProject || queue != store.ControlQueue {
-		// the token is a worker's; what it asks for is not there for it
 		writeError(w, fmt.Errorf("%w: only an attempt of %s/%s takes the control snapshot", store.ErrNotFound, store.ControlProject, store.ControlQueue))
 		return
 	}
@@ -67,11 +51,8 @@ func (s *Server) workerControlSnapshot(w http.ResponseWriter, r *http.Request) {
 	s.controlSnapshot(w, r, false, executionID)
 }
 
-// controlPartHeader says what part of the control plane a snapshot is.
 const controlPartHeader = "X-Kairo-Snapshot"
 
-// sourcesSnapshot writes the code snapshots ids (and their file lists) with
-// their index.
 func (s *Server) sourcesSnapshot(w http.ResponseWriter, ids []string) {
 	if s.SourceDirectory == "" {
 		writeError(w, errors.New("this daemon keeps no code snapshots (no source_directory)"))
@@ -97,7 +78,6 @@ func (s *Server) sourcesSnapshot(w http.ResponseWriter, ids []string) {
 			}
 		}
 	}
-	// the index last: a snapshot that has it was written whole
 	if err == nil {
 		if err = tw.WriteHeader(&tar.Header{Name: "sources/INDEX", Mode: 0o644, Size: int64(len(index)), ModTime: now, Format: tar.FormatPAX}); err == nil {
 			_, err = io.WriteString(tw, index)
@@ -118,18 +98,10 @@ func (s *Server) logger() *slog.Logger {
 	return slog.Default()
 }
 
-// fullControlSnapshot is an admin's: the dump, every code snapshot and the
-// configuration.
 func (s *Server) fullControlSnapshot(w http.ResponseWriter, r *http.Request) {
 	s.controlSnapshot(w, r, true, "")
 }
 
-// controlSnapshot writes the database's dump and the configuration, and with
-// sources every code snapshot. For the hourly snapshot run executionID the
-// dump is whole, a base, or the difference from the current base
-// (store/control_dumps.go, dumpdelta): its recipe (kairo.dump.recipe), the
-// chunks its base does not have (kairo.dump.new) and which base
-// (kairo.dump.base); what it was is recorded.
 func (s *Server) controlSnapshot(w http.ResponseWriter, r *http.Request, sources bool, executionID string) {
 	if s.DumpDatabase == nil {
 		writeError(w, errors.New("this daemon cannot dump its database (no pg_dump configured)"))
@@ -158,7 +130,6 @@ func (s *Server) controlSnapshot(w http.ResponseWriter, r *http.Request, sources
 		}
 		return f, err
 	}
-	// the dump streamed through dumpdelta as pg_dump writes it
 	dumpOut, dumpIn := io.Pipe()
 	go func() { dumpIn.CloseWithError(s.DumpDatabase(ctx, dumpIn)) }()
 	type entry struct{ name, path string }
@@ -280,12 +251,10 @@ func (s *Server) controlSnapshot(w http.ResponseWriter, r *http.Request, sources
 		err = tw.Close()
 	}
 	if err != nil {
-		// the status is sent: the client finds the tar cut short
 		s.logger().Warn("control snapshot not sent whole", "error", err)
 	}
 }
 
-// addTarFile writes the regular file p into tw as name.
 func addTarFile(tw *tar.Writer, p, name string) error {
 	f, err := os.Open(p)
 	if err != nil {

@@ -19,9 +19,6 @@ import (
 	"kairo/internal/store"
 )
 
-// An object that keeps failing is tried again at the next round, then after
-// twice as long each time (from the round's interval), at most an hour; one
-// done clears it.
 func TestFailuresWaitLongerEachTime(t *testing.T) {
 	e := &Local{ID: "e", Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	r := &round{interval: time.Minute}
@@ -49,8 +46,6 @@ func TestFailuresWaitLongerEachTime(t *testing.T) {
 	}
 }
 
-// A partial as long as its source is whole already and not fetched again;
-// one longer starts over; a source yielding more than its size fails.
 func TestWriteFromTakesAWholePartialAndBoundsTheSource(t *testing.T) {
 	dir := t.TempDir()
 	r, err := os.OpenRoot(dir)
@@ -83,8 +78,6 @@ func TestWriteFromTakesAWholePartialAndBoundsTheSource(t *testing.T) {
 	}
 }
 
-// A fetch whose body stops coming is given up once nothing arrives for
-// stallTimeout.
 func TestAStalledFetchIsGivenUp(t *testing.T) {
 	saved := stallTimeout
 	stallTimeout = 300 * time.Millisecond
@@ -111,8 +104,6 @@ func TestAStalledFetchIsGivenUp(t *testing.T) {
 	}
 }
 
-// A copy renamed but not recorded (an order is only for a copy not recorded)
-// that no longer matches is removed, and copied again at the next round.
 func TestAnUnrecordedCopyThatDoesNotMatchIsMadeAgain(t *testing.T) {
 	base := t.TempDir()
 	volatile, durable := filepath.Join(base, "volatile"), filepath.Join(base, "durable")
@@ -152,8 +143,6 @@ func TestAnUnrecordedCopyThatDoesNotMatchIsMadeAgain(t *testing.T) {
 	}
 }
 
-// An output directory the daemon refuses for good (the run's directory is
-// packed already) is removed again when it holds only its marker.
 func TestARefusedOutputDirectoryIsRemovedAgain(t *testing.T) {
 	root := t.TempDir()
 	fake := &fakeOutputs{fakeScratch: &fakeScratch{fakeStores: &fakeStores{}}, outputErr: fmt.Errorf("%w: packed already", store.ErrStaleEpoch)}
@@ -170,7 +159,6 @@ func TestARefusedOutputDirectoryIsRemovedAgain(t *testing.T) {
 	if _, ok := envValue(e.launchEnv(launch), "KAIRO_OUTPUT_DIR"); ok {
 		t.Fatal("named to the attempt")
 	}
-	// one that holds what a run wrote stays
 	dir, err := (localStoreFS{}).CreateKind(context.Background(), volatile, kindOutput, "exe_1")
 	if err != nil {
 		t.Fatal(err)

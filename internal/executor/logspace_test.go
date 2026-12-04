@@ -16,8 +16,6 @@ import (
 	"kairo/internal/store"
 )
 
-// logSpaceStore is a store with an executor "e" on node "n" and one
-// execution of task p/q/t that runs the test binary in mode.
 func logSpaceStore(t *testing.T, mode string) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -43,9 +41,6 @@ func logSpaceExecutor(st Coordinator, logDir string, free func(string) (int64, e
 	return e
 }
 
-// An executor whose log filesystem has less than the minimum free does not
-// launch: the execution ends as a launch failure that names the shortage, and
-// no process (nor log file) is started.
 func TestLaunchIsRefusedWhileTheLogFilesystemIsShortOfSpace(t *testing.T) {
 	ctx := context.Background()
 	st := logSpaceStore(t, helperPrint)
@@ -73,7 +68,6 @@ func TestLaunchIsRefusedWhileTheLogFilesystemIsShortOfSpace(t *testing.T) {
 		t.Fatalf("log files of a refused launch: %v", files)
 	}
 
-	// A measurement that fails refuses the launch as well.
 	st = logSpaceStore(t, helperPrint)
 	e = logSpaceExecutor(st, t.TempDir(), func(string) (int64, error) { return 0, errors.New("statfs: input/output error") })
 	if err := e.tick(ctx); err != nil {
@@ -85,8 +79,6 @@ func TestLaunchIsRefusedWhileTheLogFilesystemIsShortOfSpace(t *testing.T) {
 	}
 }
 
-// An attempt that exits with its log filesystem full gets the problem
-// recorded on it, and the executor ships its logs before recording the exit.
 func TestAttemptExitRecordsAFullLogFilesystemAndFlushesLogsFirst(t *testing.T) {
 	ctx := context.Background()
 	st := logSpaceStore(t, helperPrint)
@@ -94,9 +86,9 @@ func TestAttemptExitRecordsAFullLogFilesystemAndFlushesLogsFirst(t *testing.T) {
 	var checks atomic.Int32
 	e := logSpaceExecutor(st, logDir, func(string) (int64, error) {
 		if checks.Add(1) == 1 {
-			return 2 << 30, nil // at launch
+			return 2 << 30, nil
 		}
-		return 0, nil // filled up while it ran
+		return 0, nil
 	})
 	type flush struct {
 		attempt string
@@ -155,8 +147,6 @@ func TestDiskFreeMeasuresTheLogDirectory(t *testing.T) {
 	}
 }
 
-// fakeLogProblems records the log problems an executor reports, refusing the
-// first one (an unreachable daemon).
 type fakeLogProblems struct {
 	Coordinator
 	mu       sync.Mutex
@@ -175,8 +165,6 @@ func (f *fakeLogProblems) RecordAttemptLogProblem(_ context.Context, attemptID s
 	return nil
 }
 
-// While attempts run, a shortage of log space is recorded on each of them
-// once per problem; a report the store did not take is made again.
 func TestRunningAttemptsGetLogSpaceShortagesRecordedOnce(t *testing.T) {
 	ctx := context.Background()
 	fake := &fakeLogProblems{refuse: 1}
@@ -189,13 +177,13 @@ func TestRunningAttemptsGetLogSpaceShortagesRecordedOnce(t *testing.T) {
 		e.lastLogCheck = e.lastLogCheck.Add(-1)
 		e.watchLogSpace(ctx)
 	}
-	check() // refused
+	check()
 	check()
 	check()
 	free.Store(0)
 	check()
 	check()
-	free.Store(4 << 30) // plenty again: nothing new
+	free.Store(4 << 30)
 	check()
 	want := []string{
 		"att_1 log_space_low: /srv/kairo/attempts has 100.0 MiB free, below the minimum of 1.0 GiB",
@@ -204,7 +192,6 @@ func TestRunningAttemptsGetLogSpaceShortagesRecordedOnce(t *testing.T) {
 	if strings.Join(fake.recorded, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("recorded:\n%s", strings.Join(fake.recorded, "\n"))
 	}
-	// Nothing runs: nothing is checked.
 	delete(e.running, "att_1")
 	calls := 0
 	e.FreeSpace = func(string) (int64, error) { calls++; return 0, nil }

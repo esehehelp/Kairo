@@ -8,18 +8,14 @@ import (
 	"strings"
 )
 
-// AttemptView is an attempt as read-only clients (dashboards, monitors) see
-// it: the attempt row plus where its logs live on the daemon host.
 type AttemptView struct {
 	Attempt
 	StdoutPath *string `json:"stdout_path,omitempty"`
 	StderrPath *string `json:"stderr_path,omitempty"`
 }
 
-// attemptColumns reads an AttemptView (scanAttempt) from attempts a.
 const attemptColumns = `a.id,a.execution_id,a.state,a.executor_id,a.coordination_epoch,a.pid,a.process_identity,a.exit_code,a.exit_signal,a.continuation_ref,a.progress_json,a.started_at,a.last_heartbeat_at,a.checkpointed_at,a.exited_at,a.quiesced_at,a.stdout_path,a.stderr_path`
 
-// scanAttempt reads the extra destinations, then attemptColumns.
 func scanAttempt(rows *sql.Rows, extra ...any) (AttemptView, error) {
 	var v AttemptView
 	var progress sql.NullString
@@ -38,22 +34,14 @@ type AttemptFilter struct {
 	ExecutionID    string
 	State          string
 	Limit          int
-	// After is the cursor a page ended at (ListAttemptsPage): the page is
-	// the attempts after it.
-	After string
+	After          string
 }
 
-// ListAttempts returns attempts newest first (by authorization time), with
-// their last reported progress.
 func (s *Store) ListAttempts(ctx context.Context, filter AttemptFilter) ([]AttemptView, error) {
 	out, _, err := s.ListAttemptsPage(ctx, filter)
 	return out, err
 }
 
-// ListAttemptsPage lists attempts newest first (by authorization time, else
-// start; those with neither last), up to the filter's limit (100 by default,
-// at most 1000) after its cursor; next is the cursor to read the rest from,
-// "" when there is no more.
 func (s *Store) ListAttemptsPage(ctx context.Context, filter AttemptFilter) (out []AttemptView, next string, err error) {
 	const key = `COALESCE(a.authorized_at,a.started_at)`
 	query := `SELECT ` + key + `,` + attemptColumns + ` FROM attempts a JOIN execution_requests e ON e.id=a.execution_id`
@@ -117,16 +105,11 @@ func (s *Store) ListAttemptsPage(ctx context.Context, filter AttemptFilter) (out
 	return out, next, nil
 }
 
-// AttemptLogPaths returns where an attempt's logs live on the daemon host, as
-// recorded by its executor ("" for a stream with no recorded path), or
-// ErrNotFound for an unknown attempt.
 func (s *Store) AttemptLogPaths(ctx context.Context, attemptID string) (stdout, stderr string, err error) {
 	logs, err := s.AttemptLogs(ctx, attemptID)
 	return logs.StdoutPath, logs.StderrPath, err
 }
 
-// AttemptLogs includes the execution outcome and scratch location to explain
-// a missing log path.
 type AttemptLogs struct {
 	StdoutPath, StderrPath string
 	Terminal               bool
@@ -135,8 +118,6 @@ type AttemptLogs struct {
 	ScratchKept            bool
 }
 
-// AttemptLogs reads the log paths and outcome together so a launch finishing
-// during the read cannot be mistaken for one that never recorded a log.
 func (s *Store) AttemptLogs(ctx context.Context, attemptID string) (AttemptLogs, error) {
 	var v AttemptLogs
 	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(a.stdout_path,''),COALESCE(a.stderr_path,''),e.state='terminal',COALESCE(e.terminal_cause,''),COALESCE(k.path,''),COALESCE(k.state='kept',false)

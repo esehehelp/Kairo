@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// scratch_tmpdir is a task execution field like any other: [defaults]
-// gives it, a task's own value wins.
 func TestParseScratchTmpdir(t *testing.T) {
 	source := `schema_version = 1
 [project]

@@ -9,26 +9,12 @@ import (
 	"kairo/internal/id"
 )
 
-// EnsureRoom runs a planning pass (planner.go) that may stop what is in a
-// waiting finite execution's way where it is going, and only that: the
-// leases of persistent executions (Persistent@v1), killed (persistent.go),
-// and of the hardware bench, suspended at its next point (origin yield).
-// Running finite work is never stopped for waiting work. The fewest such
-// leases are chosen; executors receive the kills and the suspend commands
-// through normal polling.
-//
-// It returns the IDs of the suspend commands and the attempts asked to be
-// killed that the pass relies on. A repeated call returns the same live
-// ones; it never asks twice of an attempt. This method only coordinates
-// transfer of execution rights: what runs again after a kill is the
-// persistent task's own (it starts again whenever its execution ended).
 func (s *Store) EnsureRoom(ctx context.Context, executorID string) ([]string, error) {
-	// Nothing waiting: nothing to make room for.
 	if work, err := s.planWork(ctx); err != nil || !work {
 		return nil, err
 	}
 	history := s.runHistory(ctx)
-	perf := s.nodePerf(ctx) // before the transaction (ReserveNext)
+	perf := s.nodePerf(ctx)
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
 		return nil, err
@@ -95,9 +81,6 @@ type roomVictim struct {
 	epoch                                                          int64
 }
 
-// enqueueYieldSuspendsTx asks each of victims (the hardware bench) to
-// suspend for waiting, once: the IDs of their live yield suspend commands,
-// and whether any was created now.
 func enqueueYieldSuspendsTx(ctx context.Context, tx *sql.Tx, waiting ExecutionRequest, victims map[string]roomVictim) ([]string, bool, error) {
 	attemptIDs := make([]string, 0, len(victims))
 	for attemptID := range victims {

@@ -10,30 +10,15 @@ import (
 	"kairo/internal/machine"
 )
 
-// Moving a store (store/stores_moved.go): a store declared with moved_from
-// is renamed by the executor serving it from that root to its declared one,
-// once the daemon says nothing uses it there any more (MoveWait empty); to
-// another filesystem, which no rename crosses, it is copied instead
-// (storemove_copy.go). A marker written into the old root before the rename
-// and found in the new one after says it is this store moved there (and not
-// a directory made there otherwise); the observation then says so
-// (MovedFrom) and the daemon records the store there. Until then the store
-// is not usable.
-
 const (
-	// storeMoveMarker is the marker a store being moved carries at its root.
 	storeMoveMarker = ".kairo-store-move"
 	storeMoveHeader = "kairo store move 1"
 )
 
-// storeMoveMarkerBody is the marker of decl's move.
 func storeMoveMarkerBody(decl machine.Store) string {
 	return fmt.Sprintf("%s\nstore\t%s\nfrom\t%s\nto\t%s\n", storeMoveHeader, decl.ID, machine.StoreRootKey(decl.MovedFrom), machine.StoreRootKey(decl.Root))
 }
 
-// moveStore brings decl, a store being moved, to its declared root: moved
-// when it is there (moved now, or before), else why not (it is not usable
-// meanwhile).
 func (e *storeWorker) moveStore(sfs storeFS, decl machine.Store) (moved bool, problem string) {
 	from, to := filepath.Clean(decl.MovedFrom), filepath.Clean(decl.Root)
 	switch r, err := openDirPath(to, false); {
@@ -71,9 +56,6 @@ func (e *storeWorker) moveStore(sfs storeFS, decl machine.Store) (moved bool, pr
 		return false, fmt.Sprintf("being moved to %s: %v", to, err)
 	}
 	parent.Close()
-	// One rename, on Windows not while anything there is open (tried again
-	// at the next refresh); across filesystems (Windows refuses another
-	// volume, Linux another device) a copy, in the background.
 	if err = renameStore(from, to); crossDevice(err) {
 		copied, problem := copyStoreAcross(decl.ID, from, to)
 		if !copied {
@@ -95,8 +77,6 @@ func (e *storeWorker) moveStore(sfs storeFS, decl machine.Store) (moved bool, pr
 	return true, ""
 }
 
-// hasMoveMarker reports whether root (opened) carries the marker of decl's
-// move.
 func hasMoveMarker(root *os.Root, decl machine.Store) bool {
 	fi, err := root.Lstat(storeMoveMarker)
 	if err != nil || isLink(fi) || !fi.Mode().IsRegular() || fi.Size() > 4096 {
@@ -106,8 +86,6 @@ func hasMoveMarker(root *os.Root, decl machine.Store) bool {
 	return err == nil && string(body) == storeMoveMarkerBody(decl)
 }
 
-// dropMoveMarker removes the marker a store moved here keeps once its move
-// is over (the declaration no longer says moved_from).
 func dropMoveMarker(root string) {
 	r, err := openDirPath(filepath.Clean(root), false)
 	if err != nil {

@@ -1,12 +1,3 @@
-"""The one HTTP path every SDK client uses to reach the Kairo API.
-
-Control traffic carries a bearer token, so it never goes through an
-environment-configured proxy and never follows a redirect: either would hand
-the token to a host the operator did not name. For the same reason a token
-travels only over TLS, or over plain ``http://`` to a loopback host (the rule
-the ``kairo`` CLI applies).
-"""
-
 from __future__ import annotations
 
 import ipaddress
@@ -23,39 +14,32 @@ from . import errors
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """Surface a 3xx as an ``HTTPError`` instead of following it."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
 
 
 def is_loopback(host: str | None) -> bool:
-    """``localhost`` or a loopback IP literal; never a name that merely resolves to one.
-
-    ``loopback.json``: 127.0.0.0/8, ::1 and ::ffff:127.x match; zoned IPv6
-    literals, trailing dots and other names do not. Brackets are optional.
-    """
     if not host:
         return False
     if host.startswith("[") and host.endswith("]"):
         host = host[1:-1]
     if host.lower() == "localhost":
         return True
-    if "%" in host:  # a zoned IPv6 literal, which Go's net.ParseIP rejects
+    if "%" in host:
         return False
     try:
         address = ipaddress.ip_address(host)
     except ValueError:
         return False
     if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
-        address = address.ipv4_mapped  # Go treats ::ffff:a.b.c.d as IPv4
+        address = address.ipv4_mapped
     return address.is_loopback
 
 
 def check_api_url(url: str) -> urllib.parse.SplitResult:
-    """Parse a Kairo API URL: ``http(s)://HOST[:PORT]``, never with user:password."""
     parts = urllib.parse.urlsplit(url)
-    host = parts.netloc.rpartition("@")[2]  # never echo userinfo
+    host = parts.netloc.rpartition("@")[2]
     shown = f"{parts.scheme}://{host}{parts.path}" if "@" in parts.netloc else url
     try:
         hostname, _port = parts.hostname, parts.port
@@ -71,11 +55,6 @@ def check_api_url(url: str) -> urllib.parse.SplitResult:
 
 
 def require_token_transport(url: str) -> None:
-    """Refuse a URL a bearer token must not travel to (``token_transport.json``).
-
-    https always; plain http only to a loopback host; any other scheme, a
-    missing host, or user:password in the URL is refused.
-    """
     parts = check_api_url(url)
     if parts.scheme.lower() == "https":
         return
@@ -88,11 +67,6 @@ def require_token_transport(url: str) -> None:
 def ssl_context(
     *, ca_der: bytes | None = None, ca_file: str | Path | None = None
 ) -> ssl.SSLContext:
-    """TLS 1.3 context trusting the given CA, or the system roots if none.
-
-    ``ca_der`` may hold several certificates as the concatenation of their DER
-    encodings (an old and a new CA during rotation); every one is trusted.
-    """
     if ca_der is not None and ca_file is not None:
         raise ValueError("pass ca_der or ca_file, not both")
     if ca_der is not None:
@@ -127,13 +101,6 @@ def request_json(
     *,
     role: str = errors.OPERATOR,
 ) -> dict[str, Any]:
-    """Send one JSON request.
-
-    An HTTP error status raises :class:`~kairo_sdk.errors.KairoAPIError` (or
-    ``AttemptRetired``/``AttemptFenced``, classified for ``role``); transport
-    errors (``URLError``, ``OSError``) propagate unchanged, and
-    :func:`~kairo_sdk.errors.classify` maps them.
-    """
     data = None
     headers = {"Accept": "application/json"}
     if body is not None:
@@ -157,11 +124,6 @@ def request_bytes(
     *,
     role: str = errors.OPERATOR,
 ) -> tuple[bytes, Message]:
-    """Send one bodiless request and return the raw response body and headers.
-
-    For non-JSON responses (attempt logs); errors are raised as by
-    :func:`request_json`, whose error bodies stay JSON.
-    """
     return _send(opener, method, url, token, None, {}, timeout, role)
 
 

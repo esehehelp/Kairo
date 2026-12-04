@@ -16,7 +16,6 @@ import (
 	"kairo/internal/store"
 )
 
-// fakeFetches orders objects brought here and records what is.
 type fakeFetches struct {
 	Coordinator
 	fmu    sync.Mutex
@@ -37,11 +36,6 @@ func (f *fakeFetches) RecordFetch(_ context.Context, made store.FetchMade) error
 	return nil
 }
 
-// A durable copy of an object (its pack and file list under
-// <root>/objects/<month>) is brought to a volatile store: unpacked under
-// <root>/inputs/<object id> with each file as packed (content and mtime),
-// the pack itself not left behind; a copy that does not match its order is
-// refused and nothing is left.
 func TestAnObjectIsBroughtFromItsDurableCopy(t *testing.T) {
 	ctx := context.Background()
 	base := t.TempDir()
@@ -118,7 +112,6 @@ func TestAnObjectIsBroughtFromItsDurableCopy(t *testing.T) {
 	if !strings.Contains(logs.String(), "obj_bad") {
 		t.Fatalf("the bad copy was not warned of:\n%s", logs.String())
 	}
-	// Asked again (not recorded, say): no room is needed for an unpacked tree.
 	e.storeWork().stores[0].decl.ReserveFreeBytes = math.MaxInt64
 	fake.orders, fake.made = []store.FetchOrder{order}, nil
 	e.storeWork().fetches = round{}
@@ -162,9 +155,6 @@ func TestFetchNeedsRoomOnlyForTheRestOfItsPackAndTheTree(t *testing.T) {
 	}
 }
 
-// The agent holding a durable copy hands it over to a fetch whose token the
-// daemon authorizes for it (store.PackRead with its month), and another
-// node's executor brings it from there (obj_1: the one the fake authorizes).
 func TestAnObjectIsBroughtFromAnotherNodesDurableCopy(t *testing.T) {
 	ctx := context.Background()
 	base := t.TempDir()

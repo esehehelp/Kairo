@@ -7,9 +7,6 @@ import (
 	"testing"
 )
 
-// A wslc container runs Kairo's init as root (it names the attempt's user
-// and starts the argv as it), with the mounts Kairo hands it and the GPU
-// when the attempt leased one.
 func TestWSLCRunsTheInitAsRoot(t *testing.T) {
 	spec := containerSpec{Instance: "kairo-att-0123", AttemptID: "att_0123", Image: "docker.io/library/python@sha256:abc",
 		GPUs: []string{"GPU-1"}, Mounts: []containerMount{{Source: `C:\k\run`, Path: "/kairo/run"}, {Source: `C:\k\src`, Path: "/kairo/src", ReadOnly: true}}}
@@ -30,10 +27,6 @@ func TestWSLCRunsTheInitAsRoot(t *testing.T) {
 	}
 }
 
-// A wslc container is given the host's GPUs all or none: an attempt that
-// leases fewer than the host has is not started (it could use another's),
-// nor one where they cannot be counted. A container is taken for having
-// processes in any state but those of one stopped or never started.
 func TestAWSLCContainerLeasesAllOfTheHostsGPUs(t *testing.T) {
 	saved := wslcGPUs
 	defer func() { wslcGPUs = saved }()
@@ -59,8 +52,6 @@ func TestAWSLCContainerLeasesAllOfTheHostsGPUs(t *testing.T) {
 	}
 }
 
-// Another installation's containers on the host (another prefix) are none of
-// this agent's: never taken for its attempts' leftovers, nor adopted.
 func TestAContainerOfAnotherInstallationIsNoneOfThisAgents(t *testing.T) {
 	defer func(p string) { ContainerPrefix = p }(ContainerPrefix)
 	production := containerInstance("att_0123abcd")

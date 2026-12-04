@@ -23,21 +23,16 @@ import (
 	"kairo/internal/store"
 )
 
-// fakeRaws is the daemon's side of the raw cache: identities (the first of
-// a URL stands), placements and counts.
 type fakeRaws struct {
 	Coordinator
-	mu         sync.Mutex
-	identities map[string]loader.File
-	placed     []string // store id (empty: identity only) and sha256
-	counts     map[string]int64
-	refuse     error
-	// refusePlacement refuses placements on a store (identities pass)
+	mu              sync.Mutex
+	identities      map[string]loader.File
+	placed          []string
+	counts          map[string]int64
+	refuse          error
 	refusePlacement error
-	// sources are the other nodes keeping a file (rawpeers_test.go); reads
-	// the reads this node's agent serves, by sha256/token
-	sources []store.RawSource
-	reads   map[string]store.PackRead
+	sources         []store.RawSource
+	reads           map[string]store.PackRead
 }
 
 func (f *fakeRaws) RawIdentity(_ context.Context, _, url string) (loader.File, bool, error) {
@@ -75,14 +70,6 @@ func rawLaunch(id string, files ...loader.File) *store.Launch {
 	return &store.Launch{Attempt: store.Attempt{ID: id}, Streams: []store.LaunchStream{{Name: "s", Spec: loader.Spec{Sources: []loader.SourceSpec{{Name: "raw", Format: "text", Files: files}}}}}}
 }
 
-// A raw file an attempt asks for is fetched once into the store's raw
-// cache, identified from the bytes written, recorded and only then linked
-// into the attempt's own view and handed over; its records counted here;
-// another attempt is handed it from the cache; a file of no stream of the
-// attempt is refused; one not what was published, or not what the daemon
-// has, is a change and nothing of it stays; one larger than the store's room
-// is identified only and read from upstream; a file handed over stays
-// readable once evicted; an agent restarted serves the views again.
 func TestTheRawCacheHandsAttemptsOnlyCheckedFilesOfTheirOwn(t *testing.T) {
 	content := bytes.Repeat([]byte("line of raw text\n"), 20000)
 	sum := sha256.Sum256(content)
@@ -110,7 +97,7 @@ func TestTheRawCacheHandsAttemptsOnlyCheckedFilesOfTheirOwn(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cache.close()
-	cache.floor = func() int64 { return 0 } // the test's disk may be below a tenth free
+	cache.floor = func() int64 { return 0 }
 	ctx := context.Background()
 	file := loader.File{Name: "raw.txt", URL: srv.URL + "/raw.txt"}
 	other := loader.File{Name: "raw2.txt", URL: srv.URL + "/raw2.txt", SHA256: strings.Repeat("0", 64)}
@@ -131,7 +118,7 @@ func TestTheRawCacheHandsAttemptsOnlyCheckedFilesOfTheirOwn(t *testing.T) {
 	if linked, err := os.ReadFile(filepath.Join(view1, sha)); err != nil || !bytes.Equal(linked, content) {
 		t.Fatalf("in the attempt's view: %v", err)
 	}
-	if strings.Join(fake.placed, ",") != "/"+sha+",v/"+sha || gets.Load() != 1 { // its identity, then the file
+	if strings.Join(fake.placed, ",") != "/"+sha+",v/"+sha || gets.Load() != 1 {
 		t.Fatalf("placed %v after %d fetches", fake.placed, gets.Load())
 	}
 	deadline := time.Now().Add(10 * time.Second)
@@ -147,7 +134,6 @@ func TestTheRawCacheHandsAttemptsOnlyCheckedFilesOfTheirOwn(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	// read through the view, every chunk checked
 	r, err := (&loader.Fetcher{Resolve: agent.Resolve}).Open(ctx, file, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -158,7 +144,6 @@ func TestTheRawCacheHandsAttemptsOnlyCheckedFilesOfTheirOwn(t *testing.T) {
 		t.Fatalf("read through the view: %v", err)
 	}
 
-	// another attempt: from the cache
 	view2, _, err := cache.attach(rawLaunch(a2, got), false)
 	if err != nil {
 		t.Fatal(err)
@@ -166,11 +151,9 @@ func TestTheRawCacheHandsAttemptsOnlyCheckedFilesOfTheirOwn(t *testing.T) {
 	if _, _, err := loader.NewAgent(view2, loader.HTTPOrigin{}).Resolve(ctx, got); err != nil || gets.Load() != 1 {
 		t.Fatalf("another attempt: %v, %d fetches", err, gets.Load())
 	}
-	// a file of no stream of the attempt
 	if _, _, err := loader.NewAgent(view2, loader.HTTPOrigin{}).Resolve(ctx, other); !errors.Is(err, loader.ErrRefused) {
 		t.Fatalf("a file not the attempt's: %v", err)
 	}
-	// not what was published: a change, nothing kept
 	if _, _, err := agent.Resolve(ctx, other); !errors.Is(err, loader.ErrChanged) {
 		t.Fatalf("published otherwise: %v", err)
 	}
@@ -178,7 +161,6 @@ func TestTheRawCacheHandsAttemptsOnlyCheckedFilesOfTheirOwn(t *testing.T) {
 	if len(entries) != 0 {
 		t.Fatalf("left behind %v", entries)
 	}
-	// refused by the daemon: a change
 	third := loader.File{Name: "raw3.txt", URL: srv.URL + "/raw3.txt"}
 	const a3 = "att_00000000000000000000000000000003"
 	view3, _, err := cache.attach(rawLaunch(a3, third), false)
@@ -195,16 +177,13 @@ func TestTheRawCacheHandsAttemptsOnlyCheckedFilesOfTheirOwn(t *testing.T) {
 	fake.refuse = nil
 	fake.mu.Unlock()
 
-	// no room above the floor: identified, read from upstream
 	cache.floor = func() int64 { return 1 << 62 }
 	if got3, origin, err := loader.NewAgent(view3, loader.HTTPOrigin{}).Resolve(ctx, third); err != nil || got3.SHA256 != sha || origin != (loader.HTTPOrigin{}) {
 		t.Fatalf("not kept %+v via %v: %v", got3, origin, err)
 	}
 
-	// a file views hold is not evicted (its name gone would free nothing);
-	// one no view holds is
 	held := filepath.Join(root, rawDirName, sha)
-	pinRaw(held) // about to be handed
+	pinRaw(held)
 	if err := removeRaw(root, sha); !errors.Is(err, errEvictInUse) {
 		t.Fatalf("evicting a file about to be handed: %v", err)
 	}
@@ -225,8 +204,6 @@ func TestTheRawCacheHandsAttemptsOnlyCheckedFilesOfTheirOwn(t *testing.T) {
 		t.Fatalf("an unheld file not evicted: %v", err)
 	}
 
-	// upstream gone: another URL published as the same bytes is handed the
-	// file kept here
 	srv.Close()
 	fourth := loader.File{Name: "raw4.txt", URL: srv.URL + "/raw4.txt", PublishedSHA256: sha}
 	const a4 = "att_00000000000000000000000000000004"
@@ -234,15 +211,12 @@ func TestTheRawCacheHandsAttemptsOnlyCheckedFilesOfTheirOwn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx4, cancel4 := context.WithTimeout(ctx, 10*time.Second) // upstream gone: never there
+	ctx4, cancel4 := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel4()
 	if got4, origin, err := loader.NewAgent(view4, loader.HTTPOrigin{}).Resolve(ctx4, fourth); err != nil || got4.SHA256 != sha || origin == (loader.HTTPOrigin{}) {
 		t.Fatalf("kept under another URL, upstream gone: %+v via %v: %v", got4, origin, err)
 	}
 
-	// its name gone anyway (an eviction that came first): what attempts
-	// were handed stays readable in their views, and is handed again from
-	// there, upstream gone
 	if err := os.Remove(held); err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +227,6 @@ func TestTheRawCacheHandsAttemptsOnlyCheckedFilesOfTheirOwn(t *testing.T) {
 		t.Fatalf("held, upstream gone: %+v via %v: %v", again, origin, err)
 	}
 
-	// an agent restarted serves the views again
 	cache.close()
 	e.storeWork().raws = nil
 	again, err := e.storeWork().rawCacheFor(served)
@@ -270,15 +243,13 @@ func TestTheRawCacheHandsAttemptsOnlyCheckedFilesOfTheirOwn(t *testing.T) {
 	}
 }
 
-// A file whose size upstream does not say is not kept: it is identified
-// once and read from upstream.
 func TestARawFileOfUnknownSizeIsNotKept(t *testing.T) {
 	content := bytes.Repeat([]byte("x\n"), 1000)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodHead {
 			return
 		}
-		w.(http.Flusher).Flush() // chunked: no length
+		w.(http.Flusher).Flush()
 		w.Write(content)
 	}))
 	defer srv.Close()
@@ -311,8 +282,6 @@ func TestARawFileOfUnknownSizeIsNotKept(t *testing.T) {
 	}
 }
 
-// A file installed whose placement was not recorded (the agent went in
-// between) is found again by its URL, upstream gone.
 func TestAnInstalledRawFileIsFoundAgainByItsURL(t *testing.T) {
 	content := bytes.Repeat([]byte("a line\n"), 1000)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -343,7 +312,6 @@ func TestAnInstalledRawFileIsFoundAgainByItsURL(t *testing.T) {
 	if _, _, err := loader.NewAgent(view, loader.HTTPOrigin{}).Resolve(context.Background(), file); err == nil {
 		t.Fatal("handed though not placed")
 	}
-	// the agent went; upstream gone
 	cache.close()
 	e.storeWork().raws = nil
 	srv.Close()
@@ -364,8 +332,6 @@ func TestAnInstalledRawFileIsFoundAgainByItsURL(t *testing.T) {
 	}
 }
 
-// A loader that cannot reach the view's socket (a container in a VM) asks
-// through files and is handed the same file.
 func TestARawFileIsAskedForThroughFiles(t *testing.T) {
 	content := bytes.Repeat([]byte("asked as a file\n"), 100)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -398,7 +364,6 @@ func TestARawFileIsAskedForThroughFiles(t *testing.T) {
 	if err != nil || origin == (loader.HTTPOrigin{}) || got.Size != int64(len(content)) {
 		t.Fatalf("through files: %+v via %v: %v", got, origin, err)
 	}
-	// a file of no stream of the attempt: refused, through files too
 	other := loader.File{Name: "o.txt", URL: srv.URL + "/o.txt"}
 	if _, _, err := loader.NewFileAgent(view, requests, loader.HTTPOrigin{}).Resolve(ctx, other); !errors.Is(err, loader.ErrRefused) {
 		t.Fatalf("not the attempt's, through files: %v", err)

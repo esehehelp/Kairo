@@ -7,9 +7,6 @@ import (
 	"kairo/internal/store"
 )
 
-// A published port is the host's loopback port forwarded into the
-// container: wslc's --publish 127.0.0.1:HOST:CONTAINER, an Incus proxy
-// device listening there (issue #56).
 func TestPortsArePublishedOnTheLoopback(t *testing.T) {
 	ports := []store.Port{{Container: 8080, Host: 8180}, {Container: 9000, Host: 9000}}
 	args := wslcRunArgs(containerSpec{Instance: "kairo-att-1", Image: "img", Ports: ports})

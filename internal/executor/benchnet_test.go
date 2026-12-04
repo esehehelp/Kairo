@@ -18,7 +18,6 @@ import (
 	"kairo/internal/store"
 )
 
-// benchNetCoordinator authorizes one network bench's token.
 type benchNetCoordinator struct {
 	*fakeCopies
 	run, token string
@@ -31,9 +30,6 @@ func (f *benchNetCoordinator) AuthorizeBenchNet(_ context.Context, nodeID, runID
 	return nil
 }
 
-// A network bench reaches the transfer endpoint as transfers do (TLS, the
-// run's token) and the endpoint hands its connection to the bench's server:
-// the workload measures through it. A wrong token is refused.
 func TestANetworkBenchMeasuresThroughTheTransferEndpoint(t *testing.T) {
 	fake := &benchNetCoordinator{fakeCopies: newFakeCopies(), run: "bnc_1", token: "kairo_bench_secret"}
 	server := httptest.NewUnstartedServer(&PackServer{Store: fake, NodeID: "node", Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
@@ -75,7 +71,6 @@ func TestANetworkBenchMeasuresThroughTheTransferEndpoint(t *testing.T) {
 	if _, err := measure("kairo_bench_wrong"); err == nil || !strings.Contains(err.Error(), "403") {
 		t.Fatalf("a wrong token: %v", err)
 	}
-	// the endpoint's packs are still its packs
 	resp, err := server.Client().Get(server.URL + "/packs/obj_1.tar.zst")
 	if err != nil {
 		t.Fatal(err)
@@ -86,7 +81,6 @@ func TestANetworkBenchMeasuresThroughTheTransferEndpoint(t *testing.T) {
 	}
 }
 
-// An observe-only agent's transfer endpoint serves no network bench.
 func TestAnObserveOnlyEndpointServesNoNetworkBench(t *testing.T) {
 	fake := &benchNetCoordinator{fakeCopies: newFakeCopies(), run: "bnc_1", token: "kairo_bench_secret"}
 	server := httptest.NewTLSServer(&PackServer{Store: fake, NodeID: "node", NoBench: true, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})

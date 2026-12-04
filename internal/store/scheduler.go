@@ -15,9 +15,6 @@ import (
 	"kairo/internal/store/selectors"
 )
 
-// Reservation is a tentative, pre-launch allocation for exactly one immutable
-// execution request. GateGenerations are captured when the lease is created
-// and fenced at every later launch boundary.
 type Reservation struct {
 	Lease           Lease              `json:"lease"`
 	Execution       ExecutionRequest   `json:"execution"`
@@ -25,73 +22,37 @@ type Reservation struct {
 	CWD             string             `json:"cwd"`
 	Resources       []ResourceInstance `json:"resources"`
 	GateGenerations map[string]int64   `json:"gate_generations"`
-	// Gang is set for one rank of a placed gang (informational: AuthorizeLaunch
-	// reads the placement from the store).
-	Gang *GangLaunch `json:"gang,omitempty"`
+	Gang            *GangLaunch        `json:"gang,omitempty"`
 }
 
-// Launch is a single-use authorization. It contains coordination facts only;
-// it does not describe success, retry, or any project workflow transition.
 type Launch struct {
-	Execution          ExecutionRequest `json:"execution"`
-	Attempt            Attempt          `json:"attempt"`
-	Lease              Lease            `json:"lease"`
-	AuthorizationID    string           `json:"authorization_id"`
-	AuthorizationToken string           `json:"authorization_token"`
-	// WorkerToken is the credential handed to the attempt's processes
-	// (KAIRO_ATTEMPT_TOKEN); only its hash is stored.
-	WorkerToken          string             `json:"worker_token"`
-	Argv                 []string           `json:"argv"`
-	CWD                  string             `json:"cwd"`
-	Resources            []ResourceInstance `json:"resources"`
-	InputContinuationRef *string            `json:"input_continuation_ref,omitempty"`
-	Gang                 *GangLaunch        `json:"gang,omitempty"`
-	Service              *ServiceLaunch     `json:"service,omitempty"`
-	// Env is the execution's declared environment (a gang rank's already
-	// merged with the gang's), read from the store, never from the caller.
-	Env map[string]string `json:"env,omitempty"`
-	// ScratchTmpdir: the execution points TMPDIR, TMP and TEMP at its scratch.
-	ScratchTmpdir bool `json:"scratch_tmpdir,omitempty"`
-	// Ports are what its container publishes on the node's loopback.
-	Ports []Port `json:"ports,omitempty"`
-	// RunID is the run the execution belongs to (data/outputs.go): its output
-	// directory is <root>/outputs/<run id>. Empty from a daemon older than
-	// output directories.
-	RunID string `json:"run_id,omitempty"`
-	// Inputs are the execution's inputs as this attempt reads them
-	// (data/inputs.go): a path each, or why it cannot be had here.
-	Inputs []data.LaunchInput `json:"inputs,omitempty"`
-	// Confine: the attempt may write only to its scratch, its run's output
-	// directory and its project's cache directory: the execution asked for
-	// it, or the data policy confines every launch now (DataPolicy).
-	Confine bool `json:"confine,omitempty"`
-	// Store: the volatile store this attempt's scratch, output and cache
-	// directories are to go on: the one its execution names, else the one
-	// of this node holding its run's output directory (data.LaunchStoreTx), else
-	// "" (the executor's first).
-	Store string `json:"store,omitempty"`
-	// Source: the code snapshot the attempt runs in (sources.go), CWD
-	// relative to it.
-	Source *LaunchSource `json:"source,omitempty"`
-	// StreamSource: the code snapshot its streams' stages run in, CWD
-	// relative to it, when not Source (ExecutionSpec.StreamSnapshot).
-	StreamSource *LaunchSource `json:"stream_source,omitempty"`
-	// Image: the container image the attempt runs in, pinned by digest
-	// (images.go).
-	Image string `json:"image,omitempty"`
-	// Streams: the streams the attempt reads, each made by a loader in its
-	// container (data/streams.go).
-	Streams []data.LaunchStream `json:"streams,omitempty"`
-	// BenchDisk: of a storage bench's attempt, the filesystem it measures
-	// (a node path, as its filesystem provider names it): the executor
-	// hands the container a directory there (hardware_bench.go).
-	BenchDisk string `json:"bench_disk,omitempty"`
-	// CPUMillis is the CPU its lease reserved: its container's share of the
-	// node's CPU when more is wanted than there is (executor: cpuWeight).
-	CPUMillis int64 `json:"cpu_millis,omitempty"`
+	Execution            ExecutionRequest    `json:"execution"`
+	Attempt              Attempt             `json:"attempt"`
+	Lease                Lease               `json:"lease"`
+	AuthorizationID      string              `json:"authorization_id"`
+	AuthorizationToken   string              `json:"authorization_token"`
+	WorkerToken          string              `json:"worker_token"`
+	Argv                 []string            `json:"argv"`
+	CWD                  string              `json:"cwd"`
+	Resources            []ResourceInstance  `json:"resources"`
+	InputContinuationRef *string             `json:"input_continuation_ref,omitempty"`
+	Gang                 *GangLaunch         `json:"gang,omitempty"`
+	Service              *ServiceLaunch      `json:"service,omitempty"`
+	Env                  map[string]string   `json:"env,omitempty"`
+	ScratchTmpdir        bool                `json:"scratch_tmpdir,omitempty"`
+	Ports                []Port              `json:"ports,omitempty"`
+	RunID                string              `json:"run_id,omitempty"`
+	Inputs               []data.LaunchInput  `json:"inputs,omitempty"`
+	Confine              bool                `json:"confine,omitempty"`
+	Store                string              `json:"store,omitempty"`
+	Source               *LaunchSource       `json:"source,omitempty"`
+	StreamSource         *LaunchSource       `json:"stream_source,omitempty"`
+	Image                string              `json:"image,omitempty"`
+	Streams              []data.LaunchStream `json:"streams,omitempty"`
+	BenchDisk            string              `json:"bench_disk,omitempty"`
+	CPUMillis            int64               `json:"cpu_millis,omitempty"`
 }
 
-// launchCPUTx is the CPU a lease reserved, in millicores.
 func launchCPUTx(ctx context.Context, tx *sql.Tx, leaseID string) (int64, error) {
 	var millis int64
 	err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(quantity),0) FROM lease_items WHERE lease_id=$1 AND kind='cpu'`, leaseID).Scan(&millis)
@@ -99,11 +60,10 @@ func launchCPUTx(ctx context.Context, tx *sql.Tx, leaseID string) (int64, error)
 }
 
 type gpuConstraints struct {
-	SameNode bool  `json:"same_node"`
-	MinTotal int64 `json:"min_total_memory_bytes"`
-	MinFree  int64 `json:"min_observed_free_memory_bytes"`
-	// Device: only this GPU (by UUID) will do.
-	Device string `json:"device,omitempty"`
+	SameNode bool   `json:"same_node"`
+	MinTotal int64  `json:"min_total_memory_bytes"`
+	MinFree  int64  `json:"min_observed_free_memory_bytes"`
+	Device   string `json:"device,omitempty"`
 }
 
 type conflictPolicy struct {
@@ -124,13 +84,7 @@ type executionCandidate struct {
 	selectorJSON string
 }
 
-// ReserveNext runs a planning pass (planner.go) and reserves for executorID
-// what the pass places on it: one execution, or, when the pass places a gang
-// anywhere, every rank of it (this executor's rank, if any, is handed over).
-// The pass orders admission; it does not imply retry or workflow semantics.
-// A pass that reserves nothing records every waiting execution's reason.
 func (s *Store) ReserveNext(ctx context.Context, executorID string) (*Reservation, error) {
-	// A gang rank already placed on this executor is handed over first.
 	if reservation, err := s.deliverGangLease(ctx, executorID); reservation != nil || err != nil {
 		return reservation, err
 	}
@@ -140,8 +94,6 @@ func (s *Store) ReserveNext(ctx context.Context, executorID string) (*Reservatio
 		}
 	}
 	history := s.runHistory(ctx)
-	// read before the transaction, as the history: a pass must not wait for
-	// a connection while it holds one (passes run concurrently)
 	perf := s.nodePerf(ctx)
 	started := time.Now()
 	tx, err := s.beginWrite(ctx)
@@ -179,8 +131,6 @@ func (s *Store) ReserveNext(ctx context.Context, executorID string) (*Reservatio
 		case placement.terminal != "":
 			return false, terminalizeAdmissionTx(ctx, tx, c.execution, placement.terminal)
 		case placement.move != nil:
-			// its run's output directory goes to where it is to run first
-			// (outputhome.go)
 			mv := placement.move
 			ordered, err := data.OrderOutputMoveTx(ctx, tx, c.execution.ID, c.execution.ProjectScopeID, mv.home, mv.to, mv.estimate)
 			if err != nil {
@@ -219,12 +169,9 @@ func (s *Store) ReserveNext(ctx context.Context, executorID string) (*Reservatio
 	if err != nil {
 		return nil, err
 	}
-	// links a gang waits for a measurement of are asked for a sample
 	if err = saveMeasureRequestsTx(ctx, tx, p.measure); err != nil {
 		return nil, err
 	}
-	// A pass cut short by a reservation has seen only the executions ahead of
-	// it: their reasons are kept, the others' left as they were.
 	complete := reservation == nil && !gangPlaced
 	if err = saveWaitsTx(ctx, tx, waits, complete); err == nil && complete {
 		err = saveNodeAlertsTx(ctx, tx, m)
@@ -247,15 +194,8 @@ func (s *Store) ReserveNext(ctx context.Context, executorID string) (*Reservatio
 	return reservation, nil
 }
 
-// idlePassInterval: with nothing to plan, ReserveNext still runs a whole pass
-// this often, which keeps the node alerts (the disk watermark) current.
 const idlePassInterval = 10 * time.Second
 
-// planWork reports whether a planning pass has anything to do: an execution
-// waiting to be placed (what loadPlanCandidates reads) or a wait reason left
-// to clear. Executors poll several times a second each, and a pass takes the
-// decision lock and reads the whole model; this read takes neither. A request
-// submitted just after it is planned at the next poll.
 func (s *Store) planWork(ctx context.Context) (bool, error) {
 	var work bool
 	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM execution_requests e WHERE e.state='waiting'
@@ -267,9 +207,6 @@ func (s *Store) planWork(ctx context.Context) (bool, error) {
 	return work, err
 }
 
-// callerMayPlanTx reports whether executorID may take work: it exists, is
-// enabled, and its node is not quarantined (ReconcileNodeQuarantines stops
-// what runs there).
 func callerMayPlanTx(ctx context.Context, tx *sql.Tx, executorID string) (bool, error) {
 	var nodeID string
 	var enabled bool
@@ -284,8 +221,6 @@ func callerMayPlanTx(ctx context.Context, tx *sql.Tx, executorID string) (bool, 
 	return !quarantined, err
 }
 
-// writeReservationTx creates the reserved lease of a planned fit, capturing
-// the scope gates' generations. It returns nil when a gate has closed.
 func writeReservationTx(ctx context.Context, tx *sql.Tx, executorID string, candidate executionCandidate, fit planFit) (*Reservation, error) {
 	gates, err := executionGatesTx(ctx, tx, candidate.execution.ID)
 	if err != nil {
@@ -346,8 +281,6 @@ func writeReservationTx(ctx context.Context, tx *sql.Tx, executorID string, cand
 	return &Reservation{Lease: lease, Execution: candidate.execution, Argv: candidate.execution.Argv, CWD: candidate.execution.CWD, Resources: resources, GateGenerations: gateGenerations}, nil
 }
 
-// ContainerRuntimeAttribute is the executor attribute naming the container
-// runtime it runs attempts in (store/selectors).
 const ContainerRuntimeAttribute = selectors.ContainerRuntimeAttribute
 
 func loadResourceRequestsTx(ctx context.Context, tx *sql.Tx, executionID string) ([]requestRow, error) {
@@ -428,8 +361,6 @@ func validateLeaseGatesTx(ctx context.Context, tx *sql.Tx, leaseID string) error
 	return nil
 }
 
-// ValidateReservation re-observes the lease's exclusive resources and fences
-// any pause/resume generation change since reservation.
 func (s *Store) ValidateReservation(ctx context.Context, leaseID string, epoch int64) error {
 	tx, err := s.beginRead(ctx)
 	if err != nil {
@@ -448,9 +379,6 @@ func (s *Store) ValidateReservation(ctx context.Context, leaseID string, epoch i
 	if err = validateLeaseGatesTx(ctx, tx, leaseID); err != nil {
 		return err
 	}
-	// Each leased GPU was chosen for one of the execution's GPU requests: the
-	// GPUs are checked against the requests as an assignment (every request
-	// gets its count of GPUs that meet it), not each against every request.
 	type gpuRequest struct {
 		constraints gpuConstraints
 		policy      conflictPolicy
@@ -478,7 +406,7 @@ func (s *Store) ValidateReservation(ctx context.Context, leaseID string, epoch i
 		return err
 	}
 	if len(slots) == 0 {
-		return nil // no GPU request: nothing a GPU must meet
+		return nil
 	}
 	type leasedGPU struct {
 		resourceID, identity string
@@ -535,8 +463,6 @@ func (s *Store) ValidateReservation(ctx context.Context, leaseID string, epoch i
 			return fmt.Errorf("resource %s no longer meets memory constraints", g.resourceID)
 		}
 	}
-	// Each GPU to a distinct request slot (a small bipartite matching:
-	// augmenting paths, one per GPU).
 	owner := make([]int, len(slots))
 	for i := range owner {
 		owner[i] = -1
@@ -592,9 +518,6 @@ func (s *Store) MarkLeasePrepared(ctx context.Context, leaseID string, epoch int
 	return tx.Commit()
 }
 
-// ReleaseReservation releases a lease before activation. If authorization has
-// already been issued, the one-shot execution becomes terminal; before that,
-// it remains waiting and may receive a new reservation epoch.
 func (s *Store) ReleaseReservation(ctx context.Context, leaseID string, epoch int64, reason string) error {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
@@ -614,9 +537,6 @@ func (s *Store) ReleaseReservation(ctx context.Context, leaseID string, epoch in
 		return fmt.Errorf("%w: lease cannot be released from %s", ErrStaleEpoch, state)
 	}
 	stamp := now()
-	// Provider cleanup must be followed by fresh, unclaimed evidence before a
-	// pre-activation GPU lease can become allocatable again. This also covers a
-	// process spawned just before activation was fenced.
 	var unsafeExclusive int
 	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM lease_items li
 		LEFT JOIN resource_observations o ON o.id=(SELECT id FROM resource_observations WHERE resource_id=li.resource_id ORDER BY id DESC LIMIT 1)
@@ -700,8 +620,6 @@ func (s *Store) AuthorizeLaunch(ctx context.Context, reservation *Reservation) (
 		return nil, err
 	}
 	if leaseState == "prepared" && executionState == "authorized" {
-		// Asked again: the executor never received the answer (a lost
-		// response). The authorization nobody consumed is issued anew.
 		launch, err := reissueLaunchTx(ctx, tx, reservation, projectID, executionID, executorID, leaseEpoch)
 		if err != nil {
 			return nil, err
@@ -745,9 +663,6 @@ func (s *Store) AuthorizeLaunch(ctx context.Context, reservation *Reservation) (
 	if err = validateLeaseGatesTx(ctx, tx, reservation.Lease.ID); err != nil {
 		return nil, err
 	}
-	// Its store is being moved (admitted just before the move was declared):
-	// not launched now; the executor releases the reservation and the
-	// execution waits again (store_moving).
 	if moving, err := data.StoreBeingMovedTx(ctx, tx, storeID.String); err != nil {
 		return nil, err
 	} else if moving != "" {
@@ -758,7 +673,6 @@ func (s *Store) AuthorizeLaunch(ctx context.Context, reservation *Reservation) (
 	} else if unended != "" {
 		return nil, fmt.Errorf("%w: %s", ErrGateClosed, unended)
 	}
-	// Launch barrier: a gang rank launches only once every rank is prepared.
 	gang, err := gangLaunchGateTx(ctx, tx, reservation.Lease.ID)
 	if err != nil {
 		return nil, err
@@ -879,11 +793,6 @@ func (s *Store) AuthorizeLaunch(ctx context.Context, reservation *Reservation) (
 	return launch, nil
 }
 
-// reissueLaunchTx answers an AuthorizeLaunch repeated for a lease whose
-// attempt is authorized but whose authorization nobody consumed: the launch
-// and worker tokens are replaced (only their hashes are stored, so the first
-// answer's cannot be sent again) and the same attempt is handed over. Once
-// the authorization is consumed or revoked the repeat is refused.
 func reissueLaunchTx(ctx context.Context, tx *sql.Tx, reservation *Reservation, projectID, executionID, executorID string, epoch int64) (*Launch, error) {
 	leaseID := reservation.Lease.ID
 	var attemptID, attemptState, authorizationID, authorizationState string
@@ -972,9 +881,6 @@ func (s *Store) ActivateLaunch(ctx context.Context, attemptID, leaseID string, e
 	if err = validateEpochTx(ctx, tx, attemptID, leaseID, epoch); err != nil {
 		return err
 	}
-	// A repeat of an activation that went through (the executor never got
-	// the answer) is answered the same, even after a gate has closed since:
-	// the process it names is the attempt's.
 	var activated bool
 	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM launch_authorizations la JOIN attempts a ON a.id=la.attempt_id
 		WHERE la.attempt_id=$1 AND la.lease_id=$2 AND la.coordination_epoch=$3 AND la.token_hash=$4 AND la.state='consumed'
@@ -1035,8 +941,6 @@ func (s *Store) ActivateLaunch(ctx context.Context, attemptID, leaseID string, e
 	return tx.Commit()
 }
 
-// newSecret returns prefix followed by 32 random bytes (base64url), and the
-// hash under which it is stored.
 func newSecret(prefix string) (string, string, error) { return dbtx.NewSecret(prefix) }
 
 func hashToken(token string) string { return dbtx.HashToken(token) }

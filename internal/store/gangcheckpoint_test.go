@@ -10,8 +10,6 @@ import (
 	"kairo/internal/store/selectors"
 )
 
-// publishGangPart has member r publish its part of round for command:
-// accepted, checkpointing, then checkpointed with its reference.
 func publishGangPart(t *testing.T, store *Store, r gangRankLaunch, rank int, commandID, round string) {
 	t.Helper()
 	ctx := context.Background()
@@ -27,7 +25,6 @@ func publishGangPart(t *testing.T, store *Store, r gangRankLaunch, rank int, com
 	}
 }
 
-// liveCommand is the live command of kind a member's attempt was given.
 func liveCommand(t *testing.T, store *Store, r gangRankLaunch, kind string) string {
 	t.Helper()
 	commands, err := store.PollCommands(context.Background(), r.launch.Attempt.ID, r.launch.Lease.ID, r.launch.Lease.CoordinationEpoch)
@@ -43,8 +40,6 @@ func liveCommand(t *testing.T, store *Store, r gangRankLaunch, kind string) stri
 	return ""
 }
 
-// gangContinuationMembers are the members of the task's latest execution:
-// by rank, the reference each goes on from and the node it is pinned to.
 func gangContinuationMembers(t *testing.T, store *Store, task TaskStatus) map[int][2]string {
 	t.Helper()
 	leader := task.Executions[len(task.Executions)-1].ExecutionID
@@ -66,9 +61,6 @@ func gangContinuationMembers(t *testing.T, store *Store, task TaskStatus) map[in
 	return out
 }
 
-// A suspend one member got reaches every member; once every member
-// published its part of the round, the gang goes on from it: each member
-// from its own part, on its node, in its run.
 func TestASuspendedGangGoesOnFromTheRoundEveryMemberPublished(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupGangInventory(t, store)
@@ -105,9 +97,6 @@ func TestASuspendedGangGoesOnFromTheRoundEveryMemberPublished(t *testing.T) {
 	}
 }
 
-// A checkpoint command one member got (data protection asks each attempt)
-// reaches every member; a suspend not every member published its part of
-// is not gone on from: the gang goes on from the latest round they all did.
 func TestAGangGoesOnOnlyFromARoundEveryMemberPublished(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupGangInventory(t, store)
@@ -129,7 +118,6 @@ func TestAGangGoesOnOnlyFromARoundEveryMemberPublished(t *testing.T) {
 	}
 	publishGangPart(t, store, rank0, 0, "cmd_dp", "c1")
 	publishGangPart(t, store, rank1, 1, other, "c1")
-	// a suspend only member 1 publishes its part of (member 0 is killed)
 	if _, err := store.EnqueueSuspend(ctx, rank1.launch.Attempt.ID, "scope_pause", "paused"); err != nil {
 		t.Fatal(err)
 	}
@@ -148,9 +136,6 @@ func TestAGangGoesOnOnlyFromARoundEveryMemberPublished(t *testing.T) {
 	}
 }
 
-// A gang declared continue_after_loss that loses a member goes on, once
-// every lease is released, from its latest round every member published;
-// with none, it is blocked.
 func TestAGangThatLostAMemberGoesOnFromItsLatestCompleteRound(t *testing.T) {
 	for _, published := range []bool{true, false} {
 		t.Run(fmt.Sprint("published=", published), func(t *testing.T) {
@@ -167,7 +152,6 @@ func TestAGangThatLostAMemberGoesOnFromItsLatestCompleteRound(t *testing.T) {
 				publishGangPart(t, store, rank0, 0, liveCommand(t, store, rank0, "checkpoint"), "c1")
 				publishGangPart(t, store, rank1, 1, liveCommand(t, store, rank1, "checkpoint"), "c1")
 			}
-			// node-b loses power: its agent comes back without the attempt
 			if n, err := store.MarkExecutorUnknown(ctx, "exec-b"); err != nil || n != 1 {
 				t.Fatalf("mark unknown: %d %v", n, err)
 			}

@@ -12,11 +12,6 @@ import (
 	"time"
 )
 
-// kairo task wait and kairo project watch poll the project status and print
-// one line per change ("HH:MM:SS TASK OLD -> NEW note"), so an agent or a
-// Monitor tool can follow a run without parsing JSON.
-
-// Exit codes of task wait.
 const (
 	waitOK       = 0
 	waitFailed   = 1
@@ -24,25 +19,20 @@ const (
 	waitNotFound = 3
 )
 
-// observed is what a poller last saw of a task.
 type observed struct {
 	state      string
-	ordinal    int // of the latest execution, -1 without one
+	ordinal    int
 	progress   string
 	progressAt time.Time
 }
 
-// tracker prints the changes between polls.
 type tracker struct {
-	seen map[string]*observed
-	// progressEvery, when set, also prints the progress of a running task
-	// when it changed, at most this often.
+	seen          map[string]*observed
 	progressEvery time.Duration
 }
 
 func newTracker() *tracker { return &tracker{seen: map[string]*observed{}} }
 
-// updateAll sorts the tasks by name and updates each.
 func (tr *tracker) updateAll(tasks []taskStatus, now time.Time) {
 	sort.SliceStable(tasks, func(i, j int) bool { return tasks[i].Name < tasks[j].Name })
 	for _, t := range tasks {
@@ -50,10 +40,8 @@ func (tr *tracker) updateAll(tasks []taskStatus, now time.Time) {
 	}
 }
 
-// update prints the first sight of t, every change of state (or of
-// execution) and, with progressEvery, its progress.
 func (tr *tracker) update(t taskStatus, now time.Time) {
-	ordinal := -1 // no execution yet
+	ordinal := -1
 	if e := t.latest(); e != nil {
 		ordinal = e.Ordinal
 	}
@@ -67,7 +55,6 @@ func (tr *tracker) update(t taskStatus, now time.Time) {
 	}
 	if previous.state != t.State || previous.ordinal != ordinal {
 		if previous.ordinal != ordinal && previous.ordinal >= 0 {
-			// A new execution (a rerun or retry), not the first one.
 			note = strings.TrimSpace("exec #" + strconv.Itoa(ordinal) + " " + note)
 		}
 		stdoutLine("%s %s %s -> %s", clock(now), t.Name, previous.state, withNote(t.State, note))
@@ -86,7 +73,6 @@ func withNote(state, note string) string {
 	return state + " " + note
 }
 
-// progressOf is the progress text of a running task ("" otherwise).
 func progressOf(t taskStatus) string {
 	if t.State != "running" {
 		return ""
@@ -97,8 +83,6 @@ func progressOf(t taskStatus) string {
 	return ""
 }
 
-// transient reports whether a poll error is worth retrying (the daemon is
-// down, restarting or busy) rather than a mistake of the command.
 func transient(err error) bool {
 	var ae *apiError
 	if errors.As(err, &ae) {
@@ -107,7 +91,6 @@ func transient(err error) bool {
 	return !errors.Is(err, errNoToken)
 }
 
-// outage prints DOWN once when polls start failing and UP when they work again.
 type outage struct{ down bool }
 
 func (o *outage) failed(err error, now time.Time) {
@@ -124,16 +107,10 @@ func (o *outage) ok(now time.Time) {
 	}
 }
 
-// poll is the loop of task wait and project watch: every interval it reads
-// the project and hands the response to handle, until handle or after ends
-// it. A read that fails for a transient reason is retried, with DOWN and UP
-// lines around the outage; another failure ends the loop with fatal(err).
-// Ctrl+C ends it with interrupted.
 type poll struct {
-	interval time.Duration
-	fetch    func() (*projectResponse, error)
-	handle   func(resp *projectResponse, now time.Time) (done bool, err error)
-	// after, if set, runs after every poll, failed or not.
+	interval    time.Duration
+	fetch       func() (*projectResponse, error)
+	handle      func(resp *projectResponse, now time.Time) (done bool, err error)
 	after       func(now time.Time) (done bool, err error)
 	fatal       func(err error) error
 	interrupted error
@@ -168,7 +145,6 @@ func (p poll) run(ctx context.Context) error {
 	}
 }
 
-// taskWait: kairo task wait PROJECT [QUEUE] TASK [TASK...] | PROJECT --match PREFIX.
 func taskWait(args []string) error {
 	fs := newFlags("task wait")
 	api := apiFlag(fs)
@@ -227,7 +203,6 @@ type waiter struct {
 	stalls map[string]*stallState
 }
 
-// stallState follows the log growth of a running task.
 type stallState struct {
 	attemptID string
 	bytes     int64
@@ -291,8 +266,6 @@ func exitWith(code int) error {
 	return &cliError{code: code}
 }
 
-// checkNames: every named task must exist; a name that is the queue of the
-// named tasks (PROJECT QUEUE TASK) is dropped. With --match, something must match.
 func (w *waiter) checkNames(resp *projectResponse) error {
 	if w.match != "" {
 		if len(resp.Project.Tasks) == 0 {
@@ -312,7 +285,6 @@ func (w *waiter) checkNames(resp *projectResponse) error {
 		case found[name]:
 			names = append(names, name)
 		case i == 0 && len(w.names) > 1 && queues[name]:
-			// PROJECT QUEUE TASK: the queue is not a task.
 		default:
 			missing = append(missing, name)
 		}
@@ -324,8 +296,6 @@ func (w *waiter) checkNames(resp *projectResponse) error {
 	return nil
 }
 
-// reached: the task ended, or (--until started) its latest execution has an
-// attempt (a running task's execution may still wait for resources).
 func (w *waiter) reached(t taskStatus) bool {
 	if terminalState(t.State) {
 		return true
@@ -337,7 +307,6 @@ func (w *waiter) reached(t taskStatus) bool {
 	return false
 }
 
-// done reports whether every task reached the target, and the exit code.
 func (w *waiter) done(tasks []taskStatus, now time.Time) (int, bool) {
 	var bad []string
 	for _, t := range tasks {
@@ -346,7 +315,6 @@ func (w *waiter) done(tasks []taskStatus, now time.Time) (int, bool) {
 		}
 		ok := t.State == "succeeded" || (w.started && t.State == "running")
 		if w.started && !ok {
-			// Ended after it started (failed or stopped) still counts as started.
 			if e := t.latest(); e != nil && e.AttemptID != nil && (t.State == "failed" || t.State == "stopped") {
 				ok = true
 			}
@@ -367,8 +335,6 @@ func (w *waiter) done(tasks []taskStatus, now time.Time) (int, bool) {
 	return waitOK, true
 }
 
-// checkStalls reports running tasks whose latest attempt's logs did not
-// grow for --stall (once per stall).
 func (w *waiter) checkStalls(tasks []taskStatus, now time.Time) {
 	for _, t := range tasks {
 		if t.State != "running" {
@@ -396,8 +362,6 @@ func (w *waiter) checkStalls(tasks []taskStatus, now time.Time) {
 	}
 }
 
-// logSize is the size of an attempt's stdout plus stderr, and whether the
-// daemon has either log; it reads no log bytes.
 func logSize(client *apiClient, attemptID string) (int64, bool) {
 	var size int64
 	found := false
@@ -410,7 +374,6 @@ func logSize(client *apiClient, attemptID string) (int64, bool) {
 	return size, found
 }
 
-// projectWatch: kairo project watch PROJECT [--match PREFIX] [--interval D] [--exit-when-idle].
 func projectWatch(args []string) error {
 	fs := newFlags("project watch")
 	api := apiFlag(fs)
@@ -438,9 +401,7 @@ func projectWatch(args []string) error {
 const (
 	progressEvery = time.Minute
 	summaryEvery  = 10 * time.Minute
-	// sinceMargin: each poll of watch asks for the tasks updated since the
-	// latest update it saw (the daemon's clock) less this margin.
-	sinceMargin = time.Minute
+	sinceMargin   = time.Minute
 )
 
 func watchProject(ctx context.Context, client *apiClient, project, match string, interval time.Duration, exitWhenIdle bool) error {

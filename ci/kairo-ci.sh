@@ -1,10 +1,4 @@
 #!/usr/bin/env bash
-# Run Kairo's CI for one commit as Kairo tasks (project kairo-ci, ci/tasks.toml.in) on this installation's own nodes:
-#   bash ci/kairo-ci.sh [REV] [--wait]
-# The commit's tree goes to the checks as a code snapshot (made from the commit, not the working copy); the tasks are
-# declared with kairo project apply, and with --wait the script waits for them and prints their states (exit 0 only
-# when every check succeeded). A commit already declared is not declared again (the tasks are immutable); kairo task
-# rerun kairo-ci ci <sha>-<check> runs one again.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 rev=HEAD
@@ -16,30 +10,22 @@ for arg in "$@"; do
   *) rev=$arg ;;
   esac
 done
-# The site's settings (site.env) and the script's files are this operator machine's, outside the checkout (ops/site.sh).
 . ops/site.sh
 sha=$(git rev-parse --short=12 "$rev^{commit}")
 work=$kairo_state/ci
 mkdir -p "$work/src"
 tar=$work/src/$sha.tar
-# The tree as committed: no CRLF conversion (core.autocrlf), which would break the scripts and gofmt on Linux.
 git -c core.autocrlf=false -c core.eol=lf archive --format=tar -o "$tar" "$sha"
 echo "kairo-ci $sha: $(git log -1 --format=%s "$sha")"
 
-# the Linux checks' code snapshot: the commit's tree, unpacked here for kairo project apply to pack
 tree=$work/tree/$sha
 rm -rf "$tree"
 mkdir -p "$tree"
 tar -xf "$tar" -C "$tree"
 paths=$(git ls-tree --name-only "$sha" | sed 's/.*/"&"/' | paste -sd, -)
 
-# The project is declared from one place (README: the files a project is declared from): $work/spec's
-# kairo_project.toml (what comes before the first [[tasks]] of the template: this commit's tree as its source) and
-# kairo_task.toml (this commit's checks; earlier commits' stay declared in the daemon).
 spec=$work/spec
 mkdir -p "$spec"
-# one run at a time writes and applies the pair (two at once could apply one commit's checks with the other's tree);
-# a lock left by a run killed meanwhile is taken over after 30 minutes
 lock=$work/spec.lock
 waited=0
 until mkdir "$lock" 2>/dev/null; do

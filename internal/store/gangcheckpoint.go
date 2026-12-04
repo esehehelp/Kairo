@@ -13,23 +13,6 @@ import (
 	"kairo/internal/store/data"
 )
 
-// Gang-wide checkpoints (issue #47, phase 4). A gang's members are separate
-// attempts, but one model: a checkpoint is the gang's only when every member
-// made its part at the same step. The SDK (DistributedAdapter) makes that
-// so: each member's first process polls its own attempt, and the gang acts
-// on a suspend, or a checkpoint, only once every member holds one; each
-// member then publishes its own part, saying in the payload which round it
-// belongs to ({"gang": {"round": R, "rank": r, "size": n}}).
-//
-// The daemon gives every member the command one of them got (a suspend:
-// ReconcileGangs; a checkpoint: propagateGangCheckpoints), and goes on from
-// a round only when every member of the generation published its part of
-// it: after a suspend, from the suspend's round; after a loss (with
-// continue_after_loss), from the latest complete round, which the
-// generation may have started from. Each member of the continuation goes
-// on from its own part, on the node holding its run's output directory.
-
-// gangPart is a member's published part of a round.
 type gangPart struct {
 	rank      int
 	ref       string
@@ -38,16 +21,13 @@ type gangPart struct {
 	at        time.Time
 }
 
-// gangRound is a round of a generation: its members' parts.
 type gangRound struct {
 	id      string
 	parts   map[int]gangPart
-	at      time.Time // the latest part's
-	suspend bool      // every part is a suspend's
+	at      time.Time
+	suspend bool
 }
 
-// gangGeneration is the generation led by an execution: its members (by
-// rank) and the rounds they published.
 type gangGeneration struct {
 	size    int
 	members []gangGenerationMember
@@ -60,10 +40,9 @@ type gangGenerationMember struct {
 	attemptState, node, runID   string
 	terminalCause               string
 	inputRef, inputCommand      string
-	suspendState, suspendOrigin string // its latest suspend command's, if any
+	suspendState, suspendOrigin string
 }
 
-// gangGenerationTx reads the generation led by leaderID.
 func gangGenerationTx(ctx context.Context, tx *sql.Tx, leaderID string) (*gangGeneration, error) {
 	g := &gangGeneration{rounds: map[string]*gangRound{}}
 	err := eachRow(ctx, tx, `SELECT m.rank,m.execution_id,COALESCE(a.id,''),COALESCE(a.state,''),COALESCE(x.node_id,''),COALESCE(e.terminal_cause,''),
@@ -108,7 +87,7 @@ func gangGenerationTx(ctx context.Context, tx *sql.Tx, leaderID string) (*gangGe
 				} `json:"gang"`
 			}
 			if json.Unmarshal([]byte(payload), &body) != nil || body.ContinuationRef == "" || body.Gang.Round == "" || (body.Gang.Rank != nil && *body.Gang.Rank != m.rank) {
-				return nil // not a part of a gang's round
+				return nil
 			}
 			p.rank, p.ref = m.rank, body.ContinuationRef
 			r := g.rounds[body.Gang.Round]
@@ -132,8 +111,6 @@ func gangGenerationTx(ctx context.Context, tx *sql.Tx, leaderID string) (*gangGe
 	return g, nil
 }
 
-// latestComplete is the latest round every member published its part of
-// (nil: none).
 func (g *gangGeneration) latestComplete() *gangRound {
 	var rounds []*gangRound
 	for _, r := range g.rounds {
@@ -148,8 +125,6 @@ func (g *gangGeneration) latestComplete() *gangRound {
 	return rounds[0]
 }
 
-// inherited is the round the generation went on from, as each member's
-// execution has its part (nil: it went on from none).
 func (g *gangGeneration) inherited() *gangRound {
 	r := &gangRound{id: "inherited", parts: map[int]gangPart{}}
 	for _, m := range g.members {
@@ -161,12 +136,6 @@ func (g *gangGeneration) inherited() *gangRound {
 	return r
 }
 
-// gangContinuationTx decides a terminal gang that lost a member, or (a
-// checkpointable one) whose members published, or should have published,
-// checkpoints: it plans the continuation from a complete round, or blocks
-// or fails the task, and reports whether it did; false leaves the task to
-// the ordinary rules (no member suspended, nor was lost). A gang never goes
-// on from its leader's checkpoint alone.
 func gangContinuationTx(ctx context.Context, tx *sql.Tx, task orchestrationTaskRow, current currentTaskExecution, template orchestration.Execution) (bool, error) {
 	g, err := gangGenerationTx(ctx, tx, current.ExecutionID)
 	if err != nil || g.size == 0 {
@@ -174,8 +143,6 @@ func gangContinuationTx(ctx context.Context, tx *sql.Tx, task orchestrationTaskR
 	}
 	lost, suspended := false, false
 	for _, m := range g.members {
-		// lost: its attempt was (and stays so in its execution once its
-		// lease is reconciled)
 		lost = lost || m.attemptState == "lost" || m.terminalCause == "executor_identity_lost"
 		suspended = suspended || m.suspendState == "checkpointed"
 	}
@@ -185,8 +152,6 @@ func gangContinuationTx(ctx context.Context, tx *sql.Tx, task orchestrationTaskR
 	released := current.LeaseState != nil && *current.LeaseState == "released"
 	if lost {
 		if !template.Checkpointable || !template.ContinueAfterLoss {
-			// read from every member (a lost one's attempt may be
-			// reconciled already: its execution still says so)
 			return true, updateTaskState(ctx, tx, task.taskScopeID, "blocked", map[string]any{"reason": "attempt identity lost (a gang member)", "execution_id": current.ExecutionID})
 		}
 		if !released {
@@ -204,7 +169,6 @@ func gangContinuationTx(ctx context.Context, tx *sql.Tx, task orchestrationTaskR
 	if !template.Checkpointable {
 		return false, nil
 	}
-	// a suspend: once every member is quiesced and released
 	if current.AttemptState == nil || *current.AttemptState != "quiesced" || !released {
 		return true, nil
 	}
@@ -218,8 +182,6 @@ func gangContinuationTx(ctx context.Context, tx *sql.Tx, task orchestrationTaskR
 	if round := g.latestComplete(); round != nil && round.suspend {
 		return true, planGangContinuation(ctx, tx, task, current, g, round, "continuation", origin)
 	}
-	// not every member published its part of the suspend: from the latest
-	// round they all did, if any (what came after is lost)
 	if round := g.latestComplete(); round != nil {
 		return true, planGangContinuation(ctx, tx, task, current, g, round, "continuation", origin)
 	}
@@ -229,8 +191,6 @@ func gangContinuationTx(ctx context.Context, tx *sql.Tx, task orchestrationTaskR
 	return true, updateTaskState(ctx, tx, task.taskScopeID, "failed", map[string]any{"reason": "the gang's suspend did not publish a checkpoint of every member", "execution_id": current.ExecutionID})
 }
 
-// planGangContinuation plans the gang's next generation from round: each
-// member from its own part, on the node of its run's output directory.
 func planGangContinuation(ctx context.Context, tx *sql.Tx, task orchestrationTaskRow, current currentTaskExecution, g *gangGeneration, round *gangRound, reason, origin string) error {
 	declared, err := data.DeclaredStores(ctx, tx)
 	if err != nil {
@@ -257,8 +217,6 @@ func planGangContinuation(ctx context.Context, tx *sql.Tx, task orchestrationTas
 	return planTaskExecution(ctx, tx, task, current.Ordinal+1, reason, trigger, &ref)
 }
 
-// applyGangContinuation puts on spec's members what a gang continuation's
-// trigger says of each: its part of the round, its node.
 func applyGangContinuation(spec *ExecutionSpec, trigger map[string]any) error {
 	raw, ok := trigger["gang_members"]
 	if !ok || spec.Gang == nil {
@@ -309,10 +267,6 @@ func applyGangContinuation(spec *ExecutionSpec, trigger map[string]any) error {
 	return nil
 }
 
-// propagateGangCheckpoints gives every running member of a launched gang
-// without one a checkpoint command when another member has one in flight
-// (an operator's, or a data protection one): the gang checkpoints only once
-// every member holds one.
 func (s *Store) propagateGangCheckpoints(ctx context.Context) error {
 	const live = `SELECT gpl.placement_id,c.origin,c.reason,gpl.rank,c.created_at FROM gang_placements gp JOIN gang_placement_leases gpl ON gpl.placement_id=gp.id
 		JOIN leases l ON l.id=gpl.lease_id JOIN commands c ON c.attempt_id=l.attempt_id
@@ -357,9 +311,6 @@ func (s *Store) propagateGangCheckpoints(ctx context.Context) error {
 			WHERE gpl.placement_id=$1 AND NOT EXISTS(SELECT 1 FROM commands c WHERE c.attempt_id=a.id AND
 				((c.kind='checkpoint' AND (c.state IN('pending','accepted','checkpointing') OR c.created_at::timestamptz>=$2::timestamptz-interval '1 minute'))
 				OR (c.kind='suspend' AND c.state!='rejected')))`,
-			// (one given a checkpoint about when the source was, published or
-			// not, has had its part of that round: the commands of a round are
-			// made in one pass, a second apart at most; it is given no other)
 			[]any{placement, src.created}, func(rows *sql.Rows) error {
 				var t target
 				if err := rows.Scan(&t.executionID, &t.attemptID, &t.leaseID, &t.epoch, &t.rank); err != nil {

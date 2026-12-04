@@ -10,7 +10,6 @@ import (
 	"kairo/internal/machine"
 )
 
-// declareTestGPU declares one GPU for a node, keeping the other declarations.
 func declareTestGPU(t testing.TB, store *Store, uuid, nodeID string) {
 	t.Helper()
 	if _, err := store.testExec(`DELETE FROM machine_gpus WHERE uuid=$1`, uuid); err != nil {
@@ -21,7 +20,6 @@ func declareTestGPU(t testing.TB, store *Store, uuid, nodeID string) {
 	}
 }
 
-// gpuPoll is a provider poll that reports one GPU, fresh, with a claim.
 func gpuPoll(t *testing.T, store *Store, providerID, nodeID, uuid string, claim bool) error {
 	t.Helper()
 	stamp := time.Now().UTC()
@@ -36,7 +34,6 @@ func gpuPoll(t *testing.T, store *Store, providerID, nodeID, uuid string, claim 
 	return store.ApplyObservationBatch(context.Background(), providerID, resources, observations, claims)
 }
 
-// setupTwoGPUNodes registers nodes "a" and "b", each with an nvidia provider.
 func setupTwoGPUNodes(t *testing.T, store *Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -77,7 +74,6 @@ func TestUndeclaredGPUIsReportedNotRegisteredAndTheRestOfThePollApplies(t *testi
 	observe := func(id string) Observation {
 		return Observation{ResourceID: id, ObservedAt: stamp.Format(time.RFC3339Nano), ValidUntil: stamp.Add(time.Minute).Format(time.RFC3339Nano), TotalBytes: &total, FreeBytes: &free}
 	}
-	// One poll reports a declared GPU and an undeclared one.
 	resources := []ResourceInstance{
 		{ID: "gpu-GPU-1", NodeID: "a", ProviderID: "a-gpu", Kind: "gpu", StableIdentity: "GPU-1", Binding: json.RawMessage(`{}`)},
 		{ID: "gpu-GPU-2", NodeID: "a", ProviderID: "a-gpu", Kind: "gpu", StableIdentity: "GPU-2", Binding: json.RawMessage(`{}`)},
@@ -103,7 +99,6 @@ func TestUndeclaredGPUIsReportedNotRegisteredAndTheRestOfThePollApplies(t *testi
 	if len(machines.GPUs) != 1 || machines.GPUs[0].State != "observed" {
 		t.Fatalf("declared GPUs: %+v", machines.GPUs)
 	}
-	// Once the GPU is gone from the poll it is no longer reported.
 	if err := gpuPoll(t, store, "a-gpu", "a", "GPU-1", false); err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +117,6 @@ func TestMovedGPUIsTakenOverOnlyOnceDeclaredForItsNewNode(t *testing.T) {
 	if err := gpuPoll(t, store, "a-gpu", "a", "GPU-X", true); err != nil {
 		t.Fatal(err)
 	}
-	// The card is moved to node b: b reports it before the declaration says so.
 	if err := gpuPoll(t, store, "b-gpu", "b", "GPU-X", false); err != nil {
 		t.Fatalf("a moved GPU failed the poll of its new node: %v", err)
 	}
@@ -144,7 +138,6 @@ func TestMovedGPUIsTakenOverOnlyOnceDeclaredForItsNewNode(t *testing.T) {
 	if _, err = store.ApplyMachines(ctx, machine.Spec{Nodes: []machine.Node{{ID: "a"}, {ID: "b", GPUs: []string{"GPU-X"}}}}, false); err != nil {
 		t.Fatal(err)
 	}
-	// Until b reports it, the GPU stays on a, unschedulable, without a's claims.
 	if r := resourceByID(t, store, "gpu-GPU-X"); r.NodeID != "a" || r.DerivedState != "undeclared" {
 		t.Fatalf("moved GPU before b reports it: %+v", r)
 	}
@@ -163,7 +156,6 @@ func TestMovedGPUIsTakenOverOnlyOnceDeclaredForItsNewNode(t *testing.T) {
 	if machines, _ = store.ListMachines(ctx); len(machines.Undeclared) != 0 || machines.GPUs[0].State != "observed" {
 		t.Fatalf("machines after the move: %+v", machines)
 	}
-	// The old node can no longer report it.
 	if err = gpuPoll(t, store, "a-gpu", "a", "GPU-X", false); err != nil {
 		t.Fatal(err)
 	}

@@ -14,8 +14,6 @@ import (
 	"kairo/internal/store"
 )
 
-// fakeReleases answers ReleaseReservation with failures first, then success,
-// and serves unlaunched leases.
 type fakeReleases struct {
 	Coordinator
 	mu         sync.Mutex
@@ -23,7 +21,7 @@ type fakeReleases struct {
 	releases   []string
 	unlaunched []store.UnlaunchedLease
 	terminals  []string
-	stale      bool // ReleaseReservation answers ErrStaleEpoch (the lease went past prepared)
+	stale      bool
 }
 
 func (f *fakeReleases) ReleaseReservation(_ context.Context, leaseID string, _ int64, _ string) error {
@@ -63,8 +61,6 @@ func quietExecutor(st Coordinator) *Local {
 	return NewLocal("e", st, os.TempDir(), slog.New(slog.DiscardHandler))
 }
 
-// A reservation whose lease cannot be released yet is kept and released at a
-// later tick, not forgotten with its resources held.
 func TestFailedReservationCleanupIsRetriedUntilTheLeaseIsReleased(t *testing.T) {
 	fake := &fakeReleases{failures: 2}
 	e := quietExecutor(fake)
@@ -75,7 +71,7 @@ func TestFailedReservationCleanupIsRetriedUntilTheLeaseIsReleased(t *testing.T) 
 	}
 	for i := 0; i < 2; i++ {
 		for id, c := range e.pendingCleanups {
-			c.retryAt = time.Time{} // due now
+			c.retryAt = time.Time{}
 			e.pendingCleanups[id] = c
 		}
 		e.retryCleanups(context.Background())
@@ -85,8 +81,6 @@ func TestFailedReservationCleanupIsRetriedUntilTheLeaseIsReleased(t *testing.T) 
 	}
 }
 
-// A launch given up whose lease is past release (its activation went through
-// although no answer arrived) is ended through RecordTerminal.
 func TestAbandonedLaunchPastReleaseIsEndedThroughItsAttempt(t *testing.T) {
 	fake := &fakeReleases{stale: true}
 	e := quietExecutor(fake)
@@ -96,9 +90,6 @@ func TestAbandonedLaunchPastReleaseIsEndedThroughItsAttempt(t *testing.T) {
 	}
 }
 
-// A lease the store holds for this executor that it does not know (a
-// reservation whose answer was lost) is released; one held at the gang
-// barrier is not.
 func TestUnlaunchedLeasesNobodyHoldsAreReleased(t *testing.T) {
 	fake := &fakeReleases{unlaunched: []store.UnlaunchedLease{
 		{Lease: store.Lease{ID: "lea_orphan", CoordinationEpoch: 1, State: "reserved"}},
@@ -110,7 +101,6 @@ func TestUnlaunchedLeasesNobodyHoldsAreReleased(t *testing.T) {
 	if got := fake.released(); len(got) != 1 || got[0] != "lea_orphan" {
 		t.Fatalf("released %v", got)
 	}
-	// not asked again before the interval
 	fake.mu.Lock()
 	fake.unlaunched = append(fake.unlaunched, store.UnlaunchedLease{Lease: store.Lease{ID: "lea_later"}})
 	fake.mu.Unlock()
@@ -125,7 +115,6 @@ type statusError int
 func (s statusError) Error() string   { return "agent API " + strconv.Itoa(int(s)) }
 func (s statusError) HTTPStatus() int { return int(s) }
 
-// A call is made again only while it gets no answer from the store.
 func TestRetryUnansweredAsksAgainOnlyWithoutAnAnswer(t *testing.T) {
 	e := quietExecutor(nil)
 	e.RetryDelay = time.Millisecond
@@ -157,8 +146,6 @@ func TestRetryUnansweredAsksAgainOnlyWithoutAnAnswer(t *testing.T) {
 	}
 }
 
-// refusedActivation refuses every activation (a fenced launch) after the
-// launcher has had time to start what it would.
 type refusedActivation struct {
 	Coordinator
 }
@@ -168,8 +155,6 @@ func (refusedActivation) ActivateLaunch(context.Context, string, string, int64, 
 	return store.ErrStaleEpoch
 }
 
-// A launch whose activation is refused runs nothing: its shim never gets
-// the go-ahead, and is gone with no record of the attempt left.
 func TestARefusedActivationRunsNothing(t *testing.T) {
 	logDir := t.TempDir()
 	e := NewLocal("e", refusedActivation{}, logDir, slog.New(slog.DiscardHandler))
@@ -191,9 +176,6 @@ func TestARefusedActivationRunsNothing(t *testing.T) {
 	}
 }
 
-// The cleanup of a launch whose activation failed releases nothing while a
-// process of its tree runs: it kills the tree again and waits until it is
-// seen empty.
 func TestCleanupOfAnUnactivatedLaunchWaitsForItsTreeToBeEmpty(t *testing.T) {
 	cmd, handle, child := startTestTree(t, helperTree)
 	fake := &fakeReleases{}

@@ -10,10 +10,6 @@ import (
 	"kairo/internal/store"
 )
 
-// projectMerge moves everything of a project into another (POST
-// /api/projects/FROM/merge; README: Merging projects): its tasks and their
-// history, its data objects, ids unchanged. A task name both have needs
-// --rename OLD=NEW; --dry-run tells what would move.
 func projectMerge(args []string) error {
 	fs := newFlags("project merge")
 	api := apiFlag(fs)

@@ -83,7 +83,6 @@ func TestAPITokenLifecycle(t *testing.T) {
 	if err = store.RevokeAPIToken(ctx, "operator"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("second revoke: %v", err)
 	}
-	// The name is free again once its token is revoked.
 	if _, _, err = store.CreateAPIToken(ctx, "operator", RoleAdmin, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +105,6 @@ func TestWorkerTokenFollowsTheAttempt(t *testing.T) {
 	if identity.AttemptID != launch.Attempt.ID || identity.LeaseID != launch.Lease.ID || identity.Epoch != launch.Lease.CoordinationEpoch {
 		t.Fatalf("identity %+v for launch %+v", identity, launch)
 	}
-	// An operator token is not a worker token and vice versa.
 	if _, err = store.AuthenticateAPIToken(ctx, launch.WorkerToken); !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("worker token accepted as API token: %v", err)
 	}
@@ -116,7 +114,6 @@ func TestWorkerTokenFollowsTheAttempt(t *testing.T) {
 	if err = store.Heartbeat(ctx, identity.AttemptID, identity.LeaseID, identity.Epoch, json.RawMessage(`{"step":1}`)); err != nil {
 		t.Fatal(err)
 	}
-	// Exited but not yet quiesced: the attempt's other processes may still report.
 	if err = store.RecordTerminal(ctx, launch.Attempt.ID, launch.Lease.ID, identity.Epoch, 0, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -135,8 +132,6 @@ func TestWorkerTokenFollowsTheAttempt(t *testing.T) {
 func TestWorkerTokenIsFencedWithItsAttempt(t *testing.T) {
 	store, _, launch := startCooperativeExecution(t, "worker-token-fenced")
 	ctx := context.Background()
-	// A daemon restart treats the executor's attempts as lost and bumps their
-	// epoch: the token issued under the old epoch no longer authenticates.
 	if _, err := store.MarkExecutorUnknown(ctx, "executor"); err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +153,6 @@ func TestNodesCannotTakeOverEachOthersObjects(t *testing.T) {
 	if err := store.UpsertProvider(ctx, "gpu-provider", "other", "nvidia", nil); !errors.Is(err, ErrOwnershipConflict) {
 		t.Fatalf("provider moved to another node: %v", err)
 	}
-	// Re-registering on the owning node still refreshes the row.
 	if err := store.UpsertExecutor(ctx, Executor{ID: "executor", NodeID: "node", Kind: "local", Attributes: json.RawMessage(`{"x":"1"}`), Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -176,8 +170,6 @@ func TestNodesCannotTakeOverEachOthersObjects(t *testing.T) {
 	if err := store.ApplyObservationBatch(ctx, "other-provider", nil, nil, []ExternalClaim{{ResourceID: "gpu-0", ClaimKind: "external_process"}}); !errors.Is(err, ErrOwnershipConflict) {
 		t.Fatalf("claim on another provider's resource: %v", err)
 	}
-	// A GPU declared for another node is not taken over: it is left out of
-	// the poll and reported as undeclared.
 	stolen := ResourceInstance{ID: "gpu-0", NodeID: "other", ProviderID: "other-provider", Kind: "gpu", StableIdentity: "GPU-0"}
 	if err := store.ApplyObservationBatch(ctx, "other-provider", []ResourceInstance{stolen}, nil, nil); err != nil {
 		t.Fatalf("GPU declared for another node: %v", err)

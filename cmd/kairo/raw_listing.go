@@ -16,11 +16,8 @@ import (
 	"kairo/internal/store"
 )
 
-// hfAPI is where Hugging Face repositories are listed (a test's server
-// instead).
 var hfAPI = "https://huggingface.co/api/"
 
-// hfEntry is a file of a Hugging Face repository's tree listing.
 type hfEntry struct {
 	Type string `json:"type"`
 	Path string `json:"path"`
@@ -33,9 +30,6 @@ type hfEntry struct {
 
 var nextLink = regexp.MustCompile(`<([^>]+)>;\s*rel="next"`)
 
-// resolveRawListings lists the files of each Hugging Face raw of m at its
-// commit (those matching its patterns, by path, with each LFS file's size
-// and sha256), as the apply sends them (Manifest.RawFiles).
 func resolveRawListings(m *orchestration.Manifest) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -181,7 +175,6 @@ func resolveObjectListings(m *orchestration.Manifest, client *apiClient) error {
 
 var hfCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-// sameOrigin reports whether a and b have one scheme and host.
 func sameOrigin(a, b string) bool {
 	x, err1 := url.Parse(a)
 	y, err2 := url.Parse(b)

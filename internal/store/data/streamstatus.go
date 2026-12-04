@@ -12,20 +12,14 @@ import (
 	"kairo/internal/store/dbtx"
 )
 
-// AttemptStream is what the loader of one stream an attempt reads said last
-// (issue #43; executor/streamstatus.go): its status, and when Kairo heard it.
 type AttemptStream struct {
 	Stream     string        `json:"stream"`
 	Status     loader.Status `json:"status"`
 	ObservedAt string        `json:"observed_at,omitempty"`
 }
 
-// maxStreamRanks bounds the ranks of a reported status.
 const maxStreamRanks = 4096
 
-// RecordAttemptStreams keeps what the loaders of an attempt's streams said
-// last, one row per stream (a later report replaces it). A stream the
-// attempt does not read is refused.
 func (s *Store) RecordAttemptStreams(ctx context.Context, attemptID string, streams []AttemptStream) error {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
@@ -97,8 +91,6 @@ func SourceEpochs(st loader.Status) map[string]int64 {
 	return out
 }
 
-// TaskAttemptStreams are what the loaders of a task's attempts said last, by
-// attempt, streams by name.
 func (s *Store) TaskAttemptStreams(ctx context.Context, taskScopeID string) (map[string][]AttemptStream, error) {
 	out := map[string][]AttemptStream{}
 	err := dbtx.EachRow(ctx, s.db, `SELECT s.attempt_id,s.stream,s.status_json,s.observed_at FROM attempt_streams s JOIN attempts a ON a.id=s.attempt_id

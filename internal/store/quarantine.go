@@ -8,23 +8,17 @@ import (
 	"strings"
 )
 
-// AllNodes quarantines every node at once.
 const AllNodes = "*"
 
-// NodeQuarantine is one quarantine together with what it is still waiting on.
 type NodeQuarantine struct {
-	NodeID    string `json:"node_id"`
-	Actor     string `json:"actor"`
-	Reason    string `json:"reason"`
-	CreatedAt string `json:"created_at"`
-	// Attempts still alive on the covered nodes: the quarantine has taken
-	// full effect once this is zero.
-	LiveAttempts        int `json:"live_attempts"`
-	PendingTerminations int `json:"pending_terminations"`
+	NodeID              string `json:"node_id"`
+	Actor               string `json:"actor"`
+	Reason              string `json:"reason"`
+	CreatedAt           string `json:"created_at"`
+	LiveAttempts        int    `json:"live_attempts"`
+	PendingTerminations int    `json:"pending_terminations"`
 }
 
-// QuarantineTermination is a termination an executor must carry out: the
-// attempt's launcher process (and its descendants) on that executor's host.
 type QuarantineTermination struct {
 	AttemptID       string  `json:"attempt_id"`
 	ExecutionID     string  `json:"execution_id"`
@@ -32,8 +26,6 @@ type QuarantineTermination struct {
 	ProcessIdentity *string `json:"process_identity"`
 }
 
-// QuarantineNode stops all work on nodeID (AllNodes for every node) until
-// ReleaseNodeQuarantine. Idempotent: a second call keeps the first record.
 func (s *Store) QuarantineNode(ctx context.Context, nodeID, actor, reason string) (NodeQuarantine, error) {
 	nodeID = strings.TrimSpace(nodeID)
 	if nodeID == "" {
@@ -75,7 +67,6 @@ func (s *Store) QuarantineNode(ctx context.Context, nodeID, actor, reason string
 	return s.getNodeQuarantine(ctx, nodeID)
 }
 
-// ReleaseNodeQuarantine lets nodeID (AllNodes: the all-node quarantine) run work again.
 func (s *Store) ReleaseNodeQuarantine(ctx context.Context, nodeID, actor string) error {
 	if strings.TrimSpace(actor) == "" {
 		actor = "operator"
@@ -111,8 +102,6 @@ func (s *Store) getNodeQuarantine(ctx context.Context, nodeID string) (NodeQuara
 	return NodeQuarantine{}, ErrNotFound
 }
 
-// ListNodeQuarantines returns the active quarantines and, for each, the
-// attempts that are still alive on the nodes it covers.
 func (s *Store) ListNodeQuarantines(ctx context.Context) ([]NodeQuarantine, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT node_id,actor,reason,created_at FROM node_quarantines ORDER BY created_at,node_id`)
 	if err != nil {
@@ -148,14 +137,6 @@ func nodeQuarantinedTx(ctx context.Context, tx *sql.Tx, nodeID string) (bool, er
 	return n > 0, err
 }
 
-// ReconcileNodeQuarantines acts on the attempts running on quarantined nodes:
-// a checkpointable attempt gets a suspend command (origin node_quarantine) and
-// continues later from its checkpoint; any other attempt gets a termination
-// that its executor carries out, after which the task runs again from the
-// start (orchestration reason quarantine_restart). An attempt that exited but
-// whose lease is still held (processes it left run on) gets a termination
-// too, which ends what is left. New work is kept off the node by ReserveNext
-// / EnsureRoom.
 func (s *Store) ReconcileNodeQuarantines(ctx context.Context) error {
 	rows, err := s.db.QueryContext(ctx, `SELECT a.id,a.execution_id,a.executor_id,x.node_id,e.checkpointable AND a.state='running'
 		FROM attempts a
@@ -169,7 +150,7 @@ func (s *Store) ReconcileNodeQuarantines(ctx context.Context) error {
 	}
 	type target struct {
 		attemptID, executionID, executorID, nodeID string
-		checkpointable                             bool // and running: suspended rather than terminated
+		checkpointable                             bool
 	}
 	var targets []target
 	for rows.Next() {
@@ -219,10 +200,6 @@ func (s *Store) requestQuarantineTermination(ctx context.Context, attemptID, exe
 	return tx.Commit()
 }
 
-// ListQuarantineTerminations returns the terminations executorID still has to
-// carry out, with the attempt's launcher process: those of a node quarantine,
-// those of a gang one of whose ranks stopped (gang.go), and the kills of
-// persistent executions (persistent.go).
 func (s *Store) ListQuarantineTerminations(ctx context.Context, executorID string) ([]QuarantineTermination, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT t.attempt_id,t.execution_id,a.pid,a.process_identity,t.requested_at FROM quarantine_terminations t JOIN attempts a ON a.id=t.attempt_id WHERE t.executor_id=$1 AND t.state='pending'
 		UNION ALL SELECT t.attempt_id,t.execution_id,a.pid,a.process_identity,t.requested_at FROM gang_terminations t JOIN attempts a ON a.id=t.attempt_id WHERE t.executor_id=$1 AND t.state='pending'
@@ -253,9 +230,6 @@ func (s *Store) ListQuarantineTerminations(ctx context.Context, executorID strin
 	return out, rows.Err()
 }
 
-// MarkQuarantineTerminated records that the executor terminated the attempt's
-// processes (or found them already gone). Quiescence itself is still proven by
-// the executor's process-absence check before the lease is released.
 func (s *Store) MarkQuarantineTerminated(ctx context.Context, attemptID string) error {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
@@ -282,7 +256,6 @@ func (s *Store) MarkQuarantineTerminated(ctx context.Context, attemptID string) 
 	return tx.Commit()
 }
 
-// markTerminatedTx records a termination of table carried out, once.
 func markTerminatedTx(ctx context.Context, tx *sql.Tx, table, event, attemptID, executionID string) error {
 	res, err := tx.ExecContext(ctx, `UPDATE `+table+` SET state='terminated',terminated_at=$1 WHERE attempt_id=$2 AND state='pending'`, now(), attemptID)
 	if err != nil {
@@ -300,12 +273,6 @@ func markTerminatedTx(ctx context.Context, tx *sql.Tx, table, event, attemptID, 
 	return nil
 }
 
-// terminationBeforeExit is the condition, on a quarantine termination t of
-// attempt a, that the attempt ended because of it: the termination was
-// requested before the attempt exited (or it has not exited). Whether the
-// executor has recorded it carried out yet does not matter: the attempt's
-// exit and quiescence can be recorded first, and the restart must not be
-// lost to that order.
 const terminationBeforeExit = `(a.exited_at IS NULL OR (t.requested_at)::timestamptz<=(a.exited_at)::timestamptz)`
 
 func quarantineTerminatedTx(ctx context.Context, tx *sql.Tx, attemptID string) (bool, error) {

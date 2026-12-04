@@ -14,8 +14,6 @@ import (
 	"testing"
 )
 
-// The mount points at or under a scratch directory are read from mountinfo
-// (bind mounts included, escaped names undone), and nothing else is.
 func TestMountsUnderAScratchAreFound(t *testing.T) {
 	info := `22 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw
 40 22 8:1 /data /srv/kairo/scratch/att_1/bound rw,relatime - ext4 /dev/sda1 rw
@@ -36,9 +34,6 @@ func TestMountsUnderAScratchAreFound(t *testing.T) {
 	}
 }
 
-// A path's place is the device and the path within its filesystem of the
-// mount covering it, bind mounts undone; places overlap when one holds the
-// other on one device.
 func TestPlaceUndoesBindMounts(t *testing.T) {
 	info := `22 1 8:1 / / rw - ext4 /dev/sda1 rw
 30 22 8:2 / /data rw - ext4 /dev/sdb1 rw
@@ -78,8 +73,6 @@ func TestPlaceUndoesBindMounts(t *testing.T) {
 	}
 }
 
-// chmodDir changes only a directory: a file in its place (a hard link to
-// one outside, say) is refused and keeps its mode.
 func TestChmodDirChangesOnlyADirectory(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("Linux only")
@@ -109,9 +102,6 @@ func TestChmodDirChangesOnlyADirectory(t *testing.T) {
 	}
 }
 
-// A scratch with a mount point under it is not deleted (os.Root would cross
-// it, a bind mount of the same filesystem included), nor one whose scratch
-// parent is a mount point; nothing is made under such a parent.
 func TestRemoveScratchRefusesAMountUnderIt(t *testing.T) {
 	root := t.TempDir()
 	dir := makeTestScratch(t, root, "att_1", 10)

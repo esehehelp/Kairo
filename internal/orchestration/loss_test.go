@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// continue_after_loss is for a checkpointable single execution, and is in
-// the normalized spec only when set (existing digests do not change).
 func TestParseContinueAfterLoss(t *testing.T) {
 	spec := func(execution string) string {
 		return `schema_version = 1
@@ -40,7 +38,6 @@ cwd = "/work"
 	if _, err := Parse([]byte(spec("continue_after_loss = true\n"))); err == nil || !strings.Contains(err.Error(), "continue_after_loss") {
 		t.Errorf("not checkpointable: %v", err)
 	}
-	// a gang goes on from its latest gang-wide checkpoint
 	if _, err := Parse([]byte(spec("checkpointable = true\ncontinue_after_loss = true\n[tasks.execution.gang]\nsize = 2\n"))); err != nil {
 		t.Errorf("a gang: %v", err)
 	}

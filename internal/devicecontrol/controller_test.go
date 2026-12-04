@@ -15,7 +15,6 @@ import (
 	"kairo/internal/store"
 )
 
-// fakeDaemon answers a controller's polls with devices and keeps its reports.
 type fakeDaemon struct {
 	mu       sync.Mutex
 	devices  []store.ControlledDevice
@@ -55,7 +54,6 @@ func (f *fakeDaemon) ReportDevices(_ context.Context, _ string, reports []store.
 	return nil, nil
 }
 
-// last is the latest report of a device.
 func (f *fakeDaemon) last(t *testing.T, device string) store.DeviceReport {
 	t.Helper()
 	f.mu.Lock()
@@ -69,13 +67,10 @@ func (f *fakeDaemon) last(t *testing.T, device string) store.DeviceReport {
 	return store.DeviceReport{}
 }
 
-// fakeActuator records what it was asked to do; fail makes Apply fail.
 type fakeActuator struct {
-	calls []string // "device settings"
-	fail  error
-	// current is what each device holds.
-	current map[string]store.DeviceSettings
-	// capabilities are reported (nil: power_limit_w).
+	calls        []string
+	fail         error
+	current      map[string]store.DeviceSettings
 	capabilities *store.DeviceCapabilities
 }
 
@@ -136,7 +131,6 @@ func TestStartReconcilesEveryDeviceAndThenOnlyChanges(t *testing.T) {
 	c := newTestController(daemon, gpus, cpus, nil, &clock{time.Now()})
 	ctx := context.Background()
 	c.Step(ctx)
-	// a desired setting is applied, a device without one is reset (a crash may have left settings)
 	if got := gpus.take(); !slices.Equal(got, []string{"GPU-1 power_limit_w=250W"}) {
 		t.Fatalf("GPU: %v", got)
 	}
@@ -151,7 +145,6 @@ func TestStartReconcilesEveryDeviceAndThenOnlyChanges(t *testing.T) {
 	if len(gpus.calls)+len(cpus.calls) != 0 {
 		t.Fatalf("nothing changed, yet: %v %v", gpus.calls, cpus.calls)
 	}
-	// a new generation with the same settings is reported, not carried out again
 	daemon.devices[0] = gpu(4, power(250))
 	c.Step(ctx)
 	if len(gpus.take()) != 0 || *daemon.last(t, "GPU-1").AppliedGeneration != 4 {
@@ -185,13 +178,11 @@ func TestAFailedChangeIsReportedAndRetriedWithBackoff(t *testing.T) {
 	if len(gpus.take()) != 1 {
 		t.Fatal("not retried after its delay")
 	}
-	// the second failure waits twice as long
 	clk.advance(5 * time.Second)
 	c.Step(ctx)
 	if len(gpus.take()) != 0 {
 		t.Fatal("the delay did not grow")
 	}
-	// a new request is tried at once
 	daemon.devices[0] = gpu(2, power(200))
 	gpus.fail = nil
 	c.Step(ctx)
@@ -274,7 +265,6 @@ func TestAnUnreachableDaemonGetsDevicesResetAfterTheBound(t *testing.T) {
 	if len(gpus.calls)+len(cpus.calls) != 0 {
 		t.Fatal("reset again")
 	}
-	// the daemon is back: its settings are applied again, and the reset is reported
 	daemon.down = false
 	c.Step(ctx)
 	if got := gpus.take(); !slices.Equal(got, []string{"GPU-1 power_limit_w=250W"}) {
@@ -324,7 +314,6 @@ func TestAfterARestartWithoutTheDaemonTheKnownDevicesAreReset(t *testing.T) {
 	if err = state.SetDevices([]StateDevice{{HostID: "h", DeviceID: "GPU-1", Kind: "gpu"}}); err != nil {
 		t.Fatal(err)
 	}
-	// a crashed controller's successor finds the daemon down
 	if state, err = OpenState(path); err != nil {
 		t.Fatal(err)
 	}
@@ -370,7 +359,6 @@ func TestAnUnreadableStateFileIsNeverReplaced(t *testing.T) {
 	}
 }
 
-// trimDaemon orders trims and records how they went.
 type trimDaemon struct {
 	*fakeDaemon
 	tmu    sync.Mutex
@@ -394,8 +382,6 @@ func (d *trimDaemon) RecordTrim(_ context.Context, _ string, done store.TrimDone
 	return nil
 }
 
-// A controller trims the containers the daemon says, at most every
-// trimPoll, and reports how each went.
 func TestTheControllerTrimsContainersAfterDeletions(t *testing.T) {
 	daemon := &trimDaemon{fakeDaemon: &fakeDaemon{}, orders: []store.TrimOrder{{NodeID: "host-a-gpu", VMID: 101, RequestedBytes: 1 << 30}, {NodeID: "host-a-infer", VMID: 105}}}
 	c := &clock{t: time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)}

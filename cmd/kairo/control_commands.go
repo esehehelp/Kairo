@@ -18,15 +18,6 @@ import (
 	"kairo/internal/tlsutil"
 )
 
-// controlSnapshot: kairo control snapshot [--out DIR]. Inside an attempt of
-// project kairo, queue control-snapshot (the daemon declares one every
-// control_snapshot_minutes), it takes the snapshot with the attempt's token
-// and writes it to the run's output directory, which Kairo packs and copies
-// to every durable store; an operator takes one with an admin token. The tar
-// written (kairo-control-<time>.tar) must hold the database's dump, or the
-// command fails; one of the code snapshots a sources task is handed
-// (kairo-sources-<time>.tar, said by the header X-Kairo-Snapshot) must hold
-// every one its index names.
 func controlSnapshot(args []string) error {
 	fs := newFlags("control snapshot")
 	api := apiFlag(fs)
@@ -46,7 +37,6 @@ func controlSnapshot(args []string) error {
 	}
 	if dir == "" {
 		if inAttempt {
-			// written anywhere else, nothing would keep it
 			return errors.New("this attempt has no output directory (KAIRO_OUTPUT_DIR): its executor serves no volatile store")
 		}
 		dir = "."
@@ -132,11 +122,6 @@ func controlSnapshot(args []string) error {
 	return nil
 }
 
-// checkControlSnapshot reads the tar at p through: it must be whole and hold
-// the database's dump; a delta of it (part delta) its recipe, the new bytes
-// the recipe says and which base; a snapshot of the code (part sources) its
-// index (written last) and every code snapshot the index names, with its
-// file list.
 func checkControlSnapshot(p, part string) error {
 	f, err := os.Open(p)
 	if err != nil {
@@ -207,10 +192,6 @@ func checkControlSnapshot(p, part string) error {
 	return nil
 }
 
-// pgDumpTo writes the dump of the database at dsn (pg_dump -Fc -Z0, the
-// binary pgDump: not compressed, so that a later dump differs from it where
-// the database did, dumpdelta; a pack compresses it) to w; the password goes
-// in the environment, not the arguments.
 func pgDumpTo(ctx context.Context, pgDump, dsn string, w io.Writer) error {
 	env := os.Environ()
 	if u, err := url.Parse(dsn); err == nil && (u.Scheme == "postgres" || u.Scheme == "postgresql") && u.User != nil {
@@ -230,11 +211,6 @@ func pgDumpTo(ctx context.Context, pgDump, dsn string, w io.Writer) error {
 	return nil
 }
 
-// controlRebuildDump: kairo control rebuild-dump --base FILE --delta DIR
-// [--out FILE]. A snapshot's dump may be the difference from a base (the
-// kairo.dump of the snapshot its kairo.dump.base names): it is made whole
-// again from the base and the recipe and new bytes in DIR, checked against
-// the sha256 of both.
 func controlRebuildDump(args []string) error {
 	fs := newFlags("control rebuild-dump")
 	basePath := fs.String("base", "", "the base dump (the kairo.dump of the snapshot kairo.dump.base names)")

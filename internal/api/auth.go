@@ -9,8 +9,6 @@ import (
 	"kairo/internal/store"
 )
 
-// Route roles. roleNone is only for /health; roleAny accepts any valid token.
-// An admin token may do everything a read token may.
 const (
 	roleNone   = ""
 	roleAny    = "any"
@@ -20,12 +18,10 @@ const (
 	roleWorker = store.RoleWorker
 )
 
-// Principal is who a request authenticated as.
 type Principal struct {
-	Role   string `json:"role"`
-	Name   string `json:"name,omitempty"`
-	NodeID string `json:"node_id,omitempty"`
-	// Worker is set for an attempt token.
+	Role   string                `json:"role"`
+	Name   string                `json:"name,omitempty"`
+	NodeID string                `json:"node_id,omitempty"`
 	Worker *store.WorkerIdentity `json:"-"`
 }
 
@@ -36,8 +32,6 @@ func principalOf(r *http.Request) Principal {
 	return p
 }
 
-// attemptTokenPrefix tells an attempt token from an operator or node token
-// without a second lookup.
 const attemptTokenPrefix = "kairo_worker_"
 
 func (s *Server) authenticate(r *http.Request) (Principal, error) {
@@ -75,8 +69,6 @@ func allows(role string, p Principal) bool {
 	}
 }
 
-// authorize wraps a handler with authentication (401) and the route's role
-// (403).
 func (s *Server) authorize(role string, next http.HandlerFunc) http.HandlerFunc {
 	if role == roleNone {
 		return next
@@ -95,7 +87,6 @@ func (s *Server) authorize(role string, next http.HandlerFunc) http.HandlerFunc 
 	}
 }
 
-// actorOr returns the actor named in a request, or the token's name.
 func actorOr(r *http.Request, actor string) string {
 	if strings.TrimSpace(actor) != "" {
 		return actor

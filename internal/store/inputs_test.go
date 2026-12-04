@@ -12,10 +12,6 @@ import (
 	"kairo/internal/store/data"
 )
 
-// A task input is the output directory of the latest run of the task it
-// names: the reading task is planned onto that node, handed the directory
-// as it launches, and while it is pending or running the directory is not
-// deleted once copied; afterwards it is.
 func TestATaskInputIsReadInPlaceAndKeptUntilRead(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -87,7 +83,6 @@ task = "train"
 	}
 	finish(train)
 
-	// planned once train succeeded, submitted at the next reconcile
 	if err := store.ReconcileProjectTasks(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -99,8 +94,6 @@ task = "train"
 	if err := json.Unmarshal(decay.Execution.ExecutorSelector, &selector); err != nil || selector["node"] != "node" {
 		t.Fatalf("decay is planned onto the node its input is on: %s %v", decay.Execution.ExecutorSelector, err)
 	}
-	// train's output is packed and copied meanwhile, but not deleted while
-	// decay reads it
 	orders, err := store.PacksToMake(ctx, "executor")
 	if err != nil || len(orders) != 1 || orders[0].SourceID != train.RunID {
 		t.Fatalf("pack orders %+v %v", orders, err)
@@ -250,9 +243,6 @@ task = "train"
 	}
 }
 
-// A data input names the newest object of the project with that name: an
-// execution reading an imported directory is planned onto its node and
-// handed it in place; one naming data the project lacks waits saying so.
 func TestAnInputNotHereIsAProblem(t *testing.T) {
 	store := importFixture(t)
 	ctx := context.Background()

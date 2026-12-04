@@ -6,23 +6,12 @@ import (
 	"time"
 )
 
-// UnlaunchedLease is a lease of an executor that never got as far as a
-// running attempt: reserved, prepared or revoked, without an attempt or with
-// one whose launch was authorized but never activated.
 type UnlaunchedLease struct {
-	Lease Lease `json:"lease"`
-	// AttemptID is the authorized attempt, if any.
+	Lease     Lease              `json:"lease"`
 	AttemptID string             `json:"attempt_id,omitempty"`
 	Resources []ResourceInstance `json:"resources"`
 }
 
-// ListUnlaunchedLeases returns executorID's unlaunched leases created more
-// than olderThan ago, except gang rank leases not delivered to it yet. An
-// executor works through its reservations one at a time within a tick, so
-// between ticks any such lease it does not hold in memory is one whose
-// answer it never received (a ReserveNext or AuthorizeLaunch response lost
-// on the way) or whose cleanup it gave up on: it releases them, and nothing
-// else ever would short of an executor restart.
 func (s *Store) ListUnlaunchedLeases(ctx context.Context, executorID string, olderThan time.Duration) ([]UnlaunchedLease, error) {
 	cutoff := time.Now().UTC().Add(-olderThan).Format(time.RFC3339Nano)
 	rows, err := s.db.QueryContext(ctx, `SELECT l.id,l.execution_id,l.executor_id,l.coordination_epoch,l.state,l.created_at,l.expires_at,COALESCE(l.attempt_id,'')

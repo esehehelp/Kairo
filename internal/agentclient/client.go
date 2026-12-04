@@ -1,7 +1,3 @@
-// Package agentclient is the node-agent side of the daemon's /api/agent
-// operations: an executor.Coordinator over HTTP, node registration, and
-// attempt log shipping into the daemon's log directory. It authenticates with
-// the node's token and trusts the daemon's CA.
 package agentclient
 
 import (
@@ -33,19 +29,14 @@ type Client struct {
 	HTTP    *http.Client
 }
 
-// New returns a client for the daemon at baseURL. tlsConfig carries the CA the
-// daemon's certificate is checked against (nil: system roots). Control traffic
-// never goes through an HTTP(S)_PROXY.
 func New(baseURL, token string, tlsConfig *tls.Config) *Client {
 	transport := &http.Transport{Proxy: nil, TLSClientConfig: tlsConfig, ForceAttemptHTTP2: true, IdleConnTimeout: 90 * time.Second}
 	return &Client{BaseURL: strings.TrimRight(baseURL, "/"), Token: token, HTTP: &http.Client{
 		Timeout: 60 * time.Second, Transport: transport,
-		// A redirect would carry the node token elsewhere: never follow one.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
 }
 
-// Error is a non-sentinel failure reported by the daemon.
 type Error struct {
 	Status  int
 	Message string
@@ -53,8 +44,6 @@ type Error struct {
 
 func (e *Error) Error() string { return fmt.Sprintf("agent API %d: %s", e.Status, e.Message) }
 
-// HTTPStatus is the status of the daemon's answer: an executor asks again
-// after a 5xx (no answer from the store), never after a 4xx.
 func (e *Error) HTTPStatus() int { return e.Status }
 
 func (c *Client) call(ctx context.Context, op string, body, out any) error {
@@ -94,34 +83,24 @@ func (c *Client) call(ctx context.Context, op string, body, out any) error {
 	return json.Unmarshal(raw, out)
 }
 
-// do calls the agent operation op (internal/agentops) with req and returns
-// its answer.
 func do[Req, Resp any](ctx context.Context, c *Client, op agentops.Op[Req, Resp], req Req) (Resp, error) {
 	var out Resp
 	err := c.call(ctx, op.Name, req, &out)
 	return out, err
 }
 
-// done is do for an operation that only records.
 func done[Req any](ctx context.Context, c *Client, op agentops.Op[Req, agentops.OK], req Req) error {
 	_, err := do(ctx, c, op, req)
 	return err
 }
 
-// Provider is a provider this node registers.
 type Provider = agentops.Provider
 
-// Register upserts this node, its providers and executors, and marks the
-// executors' previous leases stale until quiescence is proven again.
 func (c *Client) Register(ctx context.Context, node store.Node, executors []store.Executor, providers []Provider) (map[string]int, error) {
 	stale, _, err := c.RegisterAdopting(ctx, node, executors, providers, nil)
 	return stale, err
 }
 
-// RegisterAdopting is Register keeping the attempts in adopt the daemon
-// finds as they were launched (store.ReregisterExecutor); adopted are those
-// it kept. An empty adopt is not sent (a daemon before adoption refuses the
-// field).
 func (c *Client) RegisterAdopting(ctx context.Context, node store.Node, executors []store.Executor, providers []Provider, adopt []store.AdoptedAttempt) (stale map[string]int, adopted []string, err error) {
 	req := agentops.RegisterRequest{Node: node, Executors: executors, Providers: providers, Adopt: adopt}
 	if seconds, ok := uptimeSeconds(); ok {
@@ -145,111 +124,80 @@ func (c *Client) EnsureRoom(ctx context.Context, executorID string) ([]string, e
 	return out.Commands, err
 }
 
-// NodeStores asks for the stores declared on this node. A daemon older than
-// stores answers 404 (an unknown route).
 func (c *Client) NodeStores(ctx context.Context, nodeID string) ([]machine.Store, error) {
 	out, err := do(ctx, c, agentops.Stores, agentops.NodeRequest{NodeID: nodeID})
 	return out.Stores, err
 }
 
-// RecordStoreObservation reports what this node sees of one of its stores.
 func (c *Client) RecordStoreObservation(ctx context.Context, obs store.StoreObservation) error {
 	return done(ctx, c, agentops.StoreObservation, agentops.StoreObservationRequest{Observation: obs})
 }
 
-// RecordAttemptScratch records the scratch made for an attempt about to
-// launch.
 func (c *Client) RecordAttemptScratch(ctx context.Context, scratch store.AttemptScratch) error {
 	return done(ctx, c, agentops.AttemptScratch, agentops.AttemptScratchRequest{Scratch: scratch})
 }
 
-// RecordRunOutput records the output directory made (or found) for an
-// attempt about to launch.
 func (c *Client) RecordRunOutput(ctx context.Context, out store.RunOutput) error {
 	return done(ctx, c, agentops.RunOutput, agentops.RunOutputRequest{Output: out})
 }
 
-// PacksToMake asks for what this executor is to pack now.
 func (c *Client) PacksToMake(ctx context.Context, executorID string) ([]store.PackOrder, error) {
 	out, err := do(ctx, c, agentops.PacksToMake, agentops.ExecutorRequest{ExecutorID: executorID})
 	return out.Packs, err
 }
 
-// RecordPack records a pack this executor made.
 func (c *Client) RecordPack(ctx context.Context, made store.PackMade) error {
 	return done(ctx, c, agentops.RecordPack, agentops.RecordPackRequest{Made: made})
 }
 
-// CopiesToMake asks for what this executor is to copy to a durable store
-// now.
 func (c *Client) CopiesToMake(ctx context.Context, executorID string) ([]store.CopyOrder, error) {
 	out, err := do(ctx, c, agentops.CopiesToMake, agentops.ExecutorRequest{ExecutorID: executorID})
 	return out.Copies, err
 }
 
-// RecordCoverage records what checking a run snapshot's copy against its
-// run's output found (covered: every file of it is in the output).
 func (c *Client) RecordCoverage(ctx context.Context, executorID, objectID, storeID, outputID string, covered bool) error {
 	return done(ctx, c, agentops.RecordCoverage, agentops.CoverageRequest{ExecutorID: executorID, ObjectID: objectID, StoreID: storeID, OutputID: outputID, Covered: covered})
 }
 
-// RecordDescribed records that the description of a verified copy is written
-// beside it.
 func (c *Client) RecordDescribed(ctx context.Context, executorID, objectID, storeID string) error {
 	return done(ctx, c, agentops.RecordDescribed, agentops.ObjectStoreRequest{ExecutorID: executorID, ObjectID: objectID, StoreID: storeID})
 }
 
-// AbandonPack records that the source of an import this executor was to
-// pack is gone.
 func (c *Client) AbandonPack(ctx context.Context, executorID, objectID, reason string) error {
 	return done(ctx, c, agentops.AbandonPack, agentops.AbandonPackRequest{ExecutorID: executorID, ObjectID: objectID, Reason: reason})
 }
 
-// RecordPackProblem records why an object this executor is to pack is not
-// packed yet ("" clears it).
 func (c *Client) RecordPackProblem(ctx context.Context, executorID, objectID, problem string) error {
 	return done(ctx, c, agentops.PackProblem, agentops.PackProblemRequest{ExecutorID: executorID, ObjectID: objectID, Problem: problem})
 }
 
-// InventoryDurable reports what a durable store's directory holds.
 func (c *Client) InventoryDurable(ctx context.Context, l store.DurableListing) (store.DurableInventory, error) {
 	return do(ctx, c, agentops.InventoryDurable, agentops.InventoryRequest{Listing: l})
 }
 
-// AdoptCopies records copies found on a durable store that the daemon lacks.
 func (c *Client) AdoptCopies(ctx context.Context, executorID, storeID, root string, copies []store.AdoptedCopy) (int, error) {
 	out, err := do(ctx, c, agentops.AdoptCopies, agentops.AdoptCopiesRequest{ExecutorID: executorID, StoreID: storeID, Root: root, Copies: copies})
 	return out.Adopted, err
 }
 
-// ClaimShed claims the removal of a copy of a durable store below its
-// reserve; the files are removed only once it is claimed.
 func (c *Client) ClaimShed(ctx context.Context, executorID, objectID, storeID string) error {
 	return done(ctx, c, agentops.ClaimShed, agentops.ObjectStoreRequest{ExecutorID: executorID, ObjectID: objectID, StoreID: storeID})
 }
 
-// RawPlaced records a raw file the executor fetched, checked and keeps on a
-// volatile store, and its identity.
 func (c *Client) RawPlaced(ctx context.Context, executorID, storeID, root string, f loader.File) error {
 	return done(ctx, c, agentops.RawPlaced, agentops.RawPlacedRequest{ExecutorID: executorID, StoreID: storeID, Root: root, File: f})
 }
 
-// RawIdentity is what a raw file was found to be the first time it was
-// read (found false: never read yet).
 func (c *Client) RawIdentity(ctx context.Context, executorID, url string) (loader.File, bool, error) {
 	out, err := do(ctx, c, agentops.RawIdentity, agentops.RawIdentityRequest{ExecutorID: executorID, URL: url})
 	return out.File, out.Found, err
 }
 
-// RawSources are the other nodes keeping the raw file url was identified
-// as, each with a token for reading it there.
 func (c *Client) RawSources(ctx context.Context, executorID, url string) ([]store.RawSource, error) {
 	out, err := do(ctx, c, agentops.RawSources, agentops.RawIdentityRequest{ExecutorID: executorID, URL: url})
 	return out.Sources, err
 }
 
-// AuthorizeRawRead is where this node keeps the raw file a token was
-// issued to read here.
 func (c *Client) AuthorizeRawRead(ctx context.Context, nodeID, sha256, token string) (store.PackRead, error) {
 	out, err := do(ctx, c, agentops.RawRead, agentops.RawReadRequest{NodeID: nodeID, SHA256: sha256, Token: token})
 	return out.Read, err
@@ -270,51 +218,40 @@ func (c *Client) RecordDatabaseCheck(ctx context.Context, check store.DatabaseCh
 	return out.Result, err
 }
 
-// RawRecords records how many records a kept raw file holds.
 func (c *Client) RawRecords(ctx context.Context, executorID string, count store.RecordsCount) error {
 	return done(ctx, c, agentops.RawRecords, agentops.RawRecordsRequest{ExecutorID: executorID, Count: count})
 }
 
-// KeepIdentity sends the file list beside a copy of a dropped object, for
-// the daemon to keep as its identity before the copy is removed.
 func (c *Client) KeepIdentity(ctx context.Context, executorID, objectID, storeID, list string) error {
 	return done(ctx, c, agentops.KeepIdentity, agentops.KeepIdentityRequest{ExecutorID: executorID, ObjectID: objectID, StoreID: storeID, List: list})
 }
 
-// InputGone reports an input whose path is not there at launch.
 func (c *Client) InputGone(ctx context.Context, executorID, objectID, path string) error {
 	return done(ctx, c, agentops.InputGone, agentops.InputPathRequest{ExecutorID: executorID, ObjectID: objectID, Path: path})
 }
 
-// InputIsFile reports an import read in place whose source is a file.
 func (c *Client) InputIsFile(ctx context.Context, executorID, objectID, path string) error {
 	return done(ctx, c, agentops.InputIsFile, agentops.InputPathRequest{ExecutorID: executorID, ObjectID: objectID, Path: path})
 }
 
-// InPlaceSources are the paths of this node inputs are read in place at.
 func (c *Client) InPlaceSources(ctx context.Context, executorID string) ([]store.InPlaceSource, error) {
 	out, err := do(ctx, c, agentops.InPlaceSources, agentops.ExecutorRequest{ExecutorID: executorID})
 	return out.Sources, err
 }
 
-// RecordCopy records a copy this executor wrote and read back.
 func (c *Client) RecordCopy(ctx context.Context, made store.CopyMade) error {
 	return done(ctx, c, agentops.RecordCopy, agentops.RecordCopyRequest{Made: made})
 }
 
-// FetchesToMake asks for what this executor is to bring to its node now.
 func (c *Client) FetchesToMake(ctx context.Context, executorID string) ([]store.FetchOrder, error) {
 	out, err := do(ctx, c, agentops.FetchesToMake, agentops.ExecutorRequest{ExecutorID: executorID})
 	return out.Fetches, err
 }
 
-// RecordFetch records an object this executor brought and unpacked.
 func (c *Client) RecordFetch(ctx context.Context, made store.FetchMade) error {
 	return done(ctx, c, agentops.RecordFetch, agentops.RecordFetchRequest{Made: made})
 }
 
-// AuthorizePackRead asks whether token lets this node hand over an
-// object's pack, and where it is.
 func (c *Client) AuthorizePackRead(ctx context.Context, nodeID, objectID, token string) (store.PackRead, error) {
 	out, err := do(ctx, c, agentops.PackRead, agentops.PackReadRequest{NodeID: nodeID, ObjectID: objectID, Token: token})
 	return out.Read, err
@@ -325,20 +262,16 @@ func (c *Client) AuthorizeService(ctx context.Context, nodeID, attemptID string,
 	return out.Target, err
 }
 
-// NetBenches are the network benches this node's agent measures.
 func (c *Client) NetBenches(ctx context.Context, nodeID string) ([]store.NetBench, error) {
 	out, err := do(ctx, c, agentops.NetBenches, agentops.NetBenchesRequest{NodeID: nodeID})
 	return out.Benches, err
 }
 
-// NetBenchStatus is a network bench's status, for the agent measuring it.
 func (c *Client) NetBenchStatus(ctx context.Context, nodeID, runID string) (store.BenchStatus, error) {
 	out, err := do(ctx, c, agentops.NetBenchStatus, agentops.NetBenchRequest{NodeID: nodeID, RunID: runID})
 	return out.Status, err
 }
 
-// NetBenchStart, NetBenchPoints, NetBenchKind and NetBenchFinish report a
-// network bench the agent measures.
 func (c *Client) NetBenchStart(ctx context.Context, nodeID, runID string, start store.BenchStart) error {
 	return done(ctx, c, agentops.NetBenchStart, agentops.NetBenchStartRequest{NodeID: nodeID, RunID: runID, Start: start})
 }
@@ -355,77 +288,60 @@ func (c *Client) NetBenchFinish(ctx context.Context, nodeID, runID string, finis
 	return done(ctx, c, agentops.NetBenchFinish, agentops.NetBenchFinishRequest{NodeID: nodeID, RunID: runID, Finish: finish})
 }
 
-// AuthorizeBenchNet asks whether token lets a network bench measure this
-// node's transfer endpoint.
 func (c *Client) AuthorizeBenchNet(ctx context.Context, nodeID, runID, token string) error {
 	return done(ctx, c, agentops.NetBenchAuthorize, agentops.NetBenchAuthorizeRequest{NodeID: nodeID, RunID: runID, Token: token})
 }
 
-// DeletionsToMake asks for the sources this executor is to delete now.
 func (c *Client) DeletionsToMake(ctx context.Context, executorID string) ([]store.DeletionOrder, error) {
 	out, err := do(ctx, c, agentops.DeletionsToMake, agentops.ExecutorRequest{ExecutorID: executorID})
 	return out.Deletions, err
 }
 
-// SettleDeletion records what this executor did with a source.
 func (c *Client) SettleDeletion(ctx context.Context, settled store.ObjectDeletion) error {
 	return done(ctx, c, agentops.SettleDeletion, agentops.SettleDeletionRequest{Settled: settled})
 }
 
-// EvictionsToMake asks for what this executor is to evict now.
 func (c *Client) EvictionsToMake(ctx context.Context, executorID string) ([]store.EvictionOrder, error) {
 	out, err := do(ctx, c, agentops.EvictionsToMake, agentops.ExecutorRequest{ExecutorID: executorID})
 	return out.Evictions, err
 }
 
-// SettleEviction records what this executor did with an eviction.
 func (c *Client) SettleEviction(ctx context.Context, settled store.EvictionSettled) error {
 	return done(ctx, c, agentops.SettleEviction, agentops.SettleEvictionRequest{Settled: settled})
 }
 
-// ScrubsToMake asks for the copies this executor is to read back now.
 func (c *Client) ScrubsToMake(ctx context.Context, executorID string) ([]store.ScrubOrder, error) {
 	out, err := do(ctx, c, agentops.ScrubsToMake, agentops.ExecutorRequest{ExecutorID: executorID})
 	return out.Scrubs, err
 }
 
-// RecordScrub records what reading a copy back found.
 func (c *Client) RecordScrub(ctx context.Context, result store.ScrubResult) error {
 	return done(ctx, c, agentops.RecordScrub, agentops.RecordScrubRequest{Result: result})
 }
 
-// TrimsToMake asks for the containers this controller is to trim now.
 func (c *Client) TrimsToMake(ctx context.Context, nodeID string) ([]store.TrimOrder, error) {
 	out, err := do(ctx, c, agentops.TrimsToMake, agentops.NodeRequest{NodeID: nodeID})
 	return out.Trims, err
 }
 
-// RecordTrim records how a trim this controller made went.
 func (c *Client) RecordTrim(ctx context.Context, nodeID string, trimmed store.TrimDone) error {
 	return done(ctx, c, agentops.RecordTrim, agentops.RecordTrimRequest{NodeID: nodeID, Done: trimmed})
 }
 
-// ScratchToSettle asks for this executor's scratch to delete or keep now.
 func (c *Client) ScratchToSettle(ctx context.Context, executorID string) ([]store.ScratchSettlement, error) {
 	out, err := do(ctx, c, agentops.ScratchToSettle, agentops.ExecutorRequest{ExecutorID: executorID})
 	return out.Scratch, err
 }
 
-// SettleScratch records what this executor did with a scratch.
 func (c *Client) SettleScratch(ctx context.Context, settled store.ScratchSettled) error {
 	return done(ctx, c, agentops.SettleScratch, agentops.SettleScratchRequest{Settled: settled})
 }
 
-// SourcesInUse are the code snapshots of executions not yet terminal
-// (executor.SourceKeeper), for this executor to keep unpacked.
 func (c *Client) SourcesInUse(ctx context.Context, executorID string) ([]string, error) {
 	out, err := do(ctx, c, agentops.SourcesInUse, agentops.ExecutorRequest{ExecutorID: executorID})
 	return out.Sources, err
 }
 
-// ListUnlaunchedLeases asks for this executor's leases that never reached a
-// running attempt (store.ListUnlaunchedLeases). A daemon older than this
-// operation answers 404, as an unknown route.
 func (c *Client) ListUnlaunchedLeases(ctx context.Context, executorID string, olderThan time.Duration) ([]store.UnlaunchedLease, error) {
 	out, err := do(ctx, c, agentops.UnlaunchedLeases, agentops.UnlaunchedRequest{ExecutorID: executorID, OlderThanSeconds: olderThan.Seconds()})
 	return out.Leases, err
@@ -509,38 +425,26 @@ func (c *Client) RecordAttemptStreams(ctx context.Context, attemptID string, str
 	return done(ctx, c, agentops.AttemptStreamsSaid, agentops.AttemptStreams{AttemptID: attemptID, Streams: streams})
 }
 
-// RegisterController records that node's device controller started (kairo
-// controller); a node not known yet is created, a known one left as it is.
 func (c *Client) RegisterController(ctx context.Context, node store.Node, version string) error {
 	_, err := do(ctx, c, agentops.ControllerRegister, agentops.ControllerRegisterRequest{Node: node, Version: version})
 	return err
 }
 
-// DeviceSettings is a controller's poll: the devices its node controls and
-// the settings each is to have.
 func (c *Client) DeviceSettings(ctx context.Context, nodeID string) ([]store.ControlledDevice, error) {
 	out, err := do(ctx, c, agentops.DeviceSettings, agentops.NodeRequest{NodeID: nodeID})
 	return out.Devices, err
 }
 
-// ReportDevices sends what is in place on the node's devices; it returns the
-// reports of devices the node does not control, which the daemon skipped.
 func (c *Client) ReportDevices(ctx context.Context, nodeID string, reports []store.DeviceReport) ([]string, error) {
 	out, err := do(ctx, c, agentops.DeviceReport, agentops.DeviceReportRequest{NodeID: nodeID, Reports: reports})
 	return out.Skipped, err
 }
 
-// ReportSamples sends what the controller of node read of its host (the CPU
-// package power); it returns the samples the daemon skipped (no host names
-// node as its controller).
 func (c *Client) ReportSamples(ctx context.Context, nodeID string, samples []store.ControllerSample) ([]string, error) {
 	out, err := do(ctx, c, agentops.DeviceSamples, agentops.DeviceSamplesRequest{NodeID: nodeID, Samples: samples})
 	return out.Skipped, err
 }
 
-// appendLog sends data found at offset of the node-side file and returns the
-// daemon-side size afterwards. A gap (the daemon has less than offset) is
-// reported as *GapError carrying the daemon's size to resume from.
 func (c *Client) appendLog(ctx context.Context, name string, offset int64, data []byte) (int64, error) {
 	payload, err := json.Marshal(api.AgentLogAppend{Name: name, Offset: offset, Data: data})
 	if err != nil {
@@ -581,40 +485,24 @@ type GapError struct{ Size int64 }
 
 func (e *GapError) Error() string { return fmt.Sprintf("log gap; daemon has %d bytes", e.Size) }
 
-// LogShipper copies every attempt log in Dir to the daemon, appending new
-// bytes as the files grow; an empty log is shipped too, so the daemon holds
-// every log an attempt has, even one it could not write to. Offsets live in
-// memory: after an agent restart the first append starts at 0 and the daemon
-// skips what it already has. A log that cannot be shipped (the daemon is
-// unreachable, or its disk is full) is retried at every sweep from where the
-// daemon's copy ends, so nothing is lost while the node-side file exists; one
-// that has not reached the daemon for ReportAfter is recorded on its attempt
-// (log_forward_failed), and so is its catching up.
 type LogShipper struct {
-	Client   *Client
-	Dir      string
-	Interval time.Duration
-	Chunk    int
-	// ReportAfter is how long shipping a log may fail before the failure is
-	// recorded on its attempt (zero: 30 s); a shorter outage leaves no trace.
+	Client      *Client
+	Dir         string
+	Interval    time.Duration
+	Chunk       int
 	ReportAfter time.Duration
-	// Clock is the time source (nil: time.Now).
-	Clock func() time.Time
+	Clock       func() time.Time
 
 	mu      sync.Mutex
 	shipped map[string]int64
-	// refused holds logs the daemon will never take (no such attempt, or
-	// another node's), so they are not read and re-sent every sweep.
 	refused map[string]bool
-	// failing holds the logs whose last shipping failed, by name.
 	failing map[string]*shipFailure
 }
 
-// shipFailure is a log that has not reached the daemon since a time.
 type shipFailure struct {
 	since    time.Time
 	err      string
-	reported bool // recorded on the attempt
+	reported bool
 }
 
 func (s *LogShipper) Run(ctx context.Context) error {
@@ -645,7 +533,6 @@ func (s *LogShipper) init() {
 	}
 }
 
-// Sweep ships whatever each log file has gained since the last sweep.
 func (s *LogShipper) Sweep(ctx context.Context) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -660,10 +547,7 @@ func (s *LogShipper) Sweep(ctx context.Context) {
 	}
 }
 
-// ShipAttempt ships both logs of one attempt now (an executor calls it as the
-// attempt exits, through executor.Local.FlushLogs).
 func (s *LogShipper) ShipAttempt(ctx context.Context, attemptID string) error {
-	// A sweep in progress holds the lock; wait for it no longer than ctx.
 	for !s.mu.TryLock() {
 		select {
 		case <-ctx.Done():
@@ -687,7 +571,6 @@ func (s *LogShipper) ShipAttempt(ctx context.Context, attemptID string) error {
 	return first
 }
 
-// ship ships one log and keeps track of its failures.
 func (s *LogShipper) ship(ctx context.Context, path, name string) error {
 	err := s.shipFile(ctx, path, name)
 	if errors.Is(err, store.ErrNotFound) || errors.Is(err, api.ErrForbidden) {
@@ -697,16 +580,12 @@ func (s *LogShipper) ship(ctx context.Context, path, name string) error {
 		return err
 	}
 	if ctx.Err() != nil {
-		// Shutting down (or a flush that ran out of time): not the log's fault.
 		return err
 	}
 	s.track(ctx, name, err)
 	return err
 }
 
-// track follows a log's shipping failures: the first is logged, one that
-// lasts ReportAfter is recorded on the attempt, and so is the catching up
-// that ends it.
 func (s *LogShipper) track(ctx context.Context, name string, err error) {
 	now := time.Now()
 	if s.Clock != nil {
@@ -739,7 +618,7 @@ func (s *LogShipper) track(ctx context.Context, name string, err error) {
 		problem := store.LogProblem{Problem: store.LogForwardFailed, Stream: stream, Resolved: true,
 			Detail: fmt.Sprintf("%s; caught up after %s", f.err, now.Sub(f.since).Round(time.Second))}
 		if s.Client.RecordAttemptLogProblem(ctx, attemptID, problem) != nil {
-			return // recorded at the next sweep
+			return
 		}
 	}
 	delete(s.failing, name)
@@ -758,8 +637,6 @@ func (s *LogShipper) shipFile(ctx context.Context, path, name string) error {
 	}
 	offset, known := s.shipped[name]
 	if !known {
-		// The first append of a log (also an empty one) creates the daemon's
-		// copy and tells where it ends.
 		size, err := s.Client.appendLog(ctx, name, 0, nil)
 		if err != nil {
 			return err
@@ -792,8 +669,6 @@ func (s *LogShipper) shipFile(ctx context.Context, path, name string) error {
 	return nil
 }
 
-// FetchSource writes file ("pack" or "list") of code snapshot id, as the
-// daemon keeps it, to w (executor.SourceFetcher).
 func (c *Client) FetchSource(ctx context.Context, id, file string, w io.Writer) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+"/api/agent/sources/"+url.PathEscape(id)+"/"+url.PathEscape(file), nil)
 	if err != nil {
@@ -821,13 +696,10 @@ func (c *Client) FetchSource(ctx context.Context, id, file string, w io.Writer) 
 	return err
 }
 
-// SyncFabric says what node is on the fabric and returns its address and
-// peers (agentops.FabricSync).
 func (c *Client) SyncFabric(ctx context.Context, nodeID string, self store.FabricSelf) (store.FabricView, error) {
 	return do(ctx, c, agentops.FabricSync, agentops.FabricSyncRequest{NodeID: nodeID, FabricSelf: self})
 }
 
-// ReportFabricLinks says how node sees its links (agentops.FabricLinksSaid).
 func (c *Client) ReportFabricLinks(ctx context.Context, nodeID string, report store.FabricLinksReport) error {
 	return done(ctx, c, agentops.FabricLinksSaid, agentops.FabricLinksRequest{NodeID: nodeID, FabricLinksReport: report})
 }

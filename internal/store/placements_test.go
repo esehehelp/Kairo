@@ -14,11 +14,6 @@ import (
 	"kairo/internal/store/selectors"
 )
 
-// An input not on the node an execution is planned onto is brought there:
-// the execution waits (inputs_not_ready) while a fetch is ordered for the
-// node's volatile store, read from the object's durable copy through the
-// agent serving it (with a token only that fetch's node may use), and once
-// recorded ready the execution is handed the unpacked directory.
 func TestAnInputIsBroughtToTheNodeItIsReadOn(t *testing.T) {
 	store := importFixture(t)
 	ctx := context.Background()
@@ -61,7 +56,6 @@ func TestAnInputIsBroughtToTheNodeItIsReadOn(t *testing.T) {
 		Bytes: c.PackBytes, SHA256: c.PackSHA256, ManifestSHA256: c.ManifestSHA256}); err != nil {
 		t.Fatal(err)
 	}
-	// an execution on node2 that reads it
 	reader := schedulerExecutionSpec("reader")
 	reader.Scope.Project = "imp"
 	reader.ExecutorSelector = json.RawMessage(`{"labels":{"environment":"linux"},"node":"node2"}`)
@@ -159,11 +153,6 @@ func TestAnInputIsBroughtToTheNodeItIsReadOn(t *testing.T) {
 	_ = sql.ErrNoRows
 }
 
-// An execution whose executor selector names no node is planned onto a node
-// that holds its inputs only when an executor there matches its labels; else
-// onto a node with such an executor (the inputs are brought there); with
-// none anywhere it stays on the inputs' node (issue #17: it was pinned to the
-// inputs' node and waited no_executor for good while another node had one).
 func TestAnInputPinsOnlyANodeTheLabelsMatch(t *testing.T) {
 	store := importFixture(t)
 	ctx := context.Background()

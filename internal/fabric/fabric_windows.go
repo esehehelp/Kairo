@@ -1,5 +1,3 @@
-//go:build windows
-
 package fabric
 
 import (
@@ -29,16 +27,6 @@ import (
 	"kairo/internal/store"
 )
 
-// On Windows, attempts run in wslc containers (container_wslc.go), so the
-// fabric's interface is made where they are: in the wslc session's VM, as
-// root there (`wslc system session run`), by the Linux build of this binary
-// (kairo-linux beside it, copied into the VM: LinkArg). The
-// agent's own sockets are not on the fabric (HostOnFabric).
-//
-// The VM takes no connection from outside (the Hyper-V firewall) and its
-// datagrams leave with another source port: a node behind a NAT. It is
-// given no endpoints and reaches out to its peers itself (keepalive).
-
 const hostOnFabric = false
 
 const (
@@ -60,11 +48,8 @@ func wslcExe() string {
 	return filepath.Join(os.Getenv("ProgramFiles"), "WSL", "wslc.exe")
 }
 
-// errNotThere: the command is not in the VM (a VM made anew).
 var errNotThere = errors.New("not in the VM")
 
-// sessionRun runs argv in the wslc session's VM. Its standard input is
-// always a pipe: wslc fails on none.
 func sessionRun(ctx context.Context, stdin io.Reader, argv ...string) ([]byte, error) {
 	if stdin == nil {
 		stdin = strings.NewReader("")
@@ -84,7 +69,6 @@ func sessionRun(ctx context.Context, stdin io.Reader, argv ...string) ([]byte, e
 	return out.Bytes(), nil
 }
 
-// linuxBinary is kairo-linux beside this binary.
 func linuxBinary() (string, error) {
 	self, err := os.Executable()
 	if err != nil {
@@ -93,7 +77,6 @@ func linuxBinary() (string, error) {
 	return filepath.Join(filepath.Dir(self), "kairo-linux"), nil
 }
 
-// install copies kairo-linux into the VM unless it is there already.
 func (v *vmLink) install(ctx context.Context) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -131,8 +114,6 @@ func (v *vmLink) install(ctx context.Context) error {
 	return nil
 }
 
-// do runs `kairo __kairo-fabric-link ARGS…` in the VM (copying the binary there
-// first, and again when the VM was made anew).
 func (v *vmLink) do(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
 	for attempt := 0; ; attempt++ {
 		if err := v.install(ctx); err != nil {
@@ -149,9 +130,6 @@ func (v *vmLink) do(ctx context.Context, stdin []byte, args ...string) ([]byte, 
 	}
 }
 
-// matchUnderlay sets the VM's interface to the MTU of the Windows adapter
-// that has the same address: the VM's is less (1280, as a 1280 adapter
-// elsewhere on the machine), and a peer's frames over it never arrive.
 func (v *vmLink) matchUnderlay(ctx context.Context) error {
 	out, err := v.do(ctx, nil, "underlay")
 	if err != nil {
@@ -235,8 +213,6 @@ func (v *vmLink) probeFrom(ctx context.Context, addr string) *float64 {
 	return p.RTTMillis
 }
 
-// sampleFrom fetches a peer's sample (or sends it one) from the VM, where
-// the fabric is.
 func (v *vmLink) sampleFrom(ctx context.Context, url string, send bool) (int64, time.Duration, error) {
 	op := "sample"
 	if send {
@@ -253,14 +229,10 @@ func (v *vmLink) sampleFrom(ctx context.Context, url string, send bool) (int64, 
 	return s.Bytes, time.Duration(s.Seconds * float64(time.Second)), nil
 }
 
-// LinkCommand: the fabric-link command is Linux's (linkcmd_linux.go), run
-// in the VM.
 func LinkCommand(context.Context, []string, io.Writer) error {
 	return errors.New("fabric-link runs on Linux (in the wslc VM, kairo-linux)")
 }
 
-// wslcCommand runs wslc.exe args (a pipe for its standard input, as wslc
-// needs one).
 func wslcCommand(ctx context.Context, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, wslcExe(), args...)
 	cmd.Stdin = strings.NewReader("")
@@ -273,7 +245,6 @@ func wslcCommand(ctx context.Context, args ...string) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-// wslcNetworks are the names of the session's networks.
 func wslcNetworks(ctx context.Context) ([]string, error) {
 	out, err := wslcCommand(ctx, "network", "list")
 	if err != nil {
@@ -283,18 +254,12 @@ func wslcNetworks(ctx context.Context) ([]string, error) {
 	for i, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 		f := strings.Fields(line)
 		if i == 0 || len(f) < 2 {
-			continue // the header
+			continue
 		}
 		names = append(names, f[1])
 	}
 	return names, nil
 }
-
-// On a wslc node a segment's bridge is a wslc network's (a container joins
-// the network to be on the segment): made with that bridge's name, no
-// address on it (inhibit_ipv4: the VM is not on the segment), internal
-// (nothing routed out of it). The VXLAN device is made in the VM and put
-// on that bridge.
 
 func (v *vmLink) segments(ctx context.Context, names string) ([]int, error) {
 	out, err := v.do(ctx, nil, "segments", names)
@@ -309,8 +274,6 @@ func (v *vmLink) segments(ctx context.Context, names string) ([]int, error) {
 	for _, vni := range vnis {
 		have[vni] = true
 	}
-	// networks whose VXLAN device is gone (a VM made anew, a removal half
-	// done) are segments here too
 	nets, err := wslcNetworks(ctx)
 	if err != nil {
 		return nil, err
@@ -334,9 +297,6 @@ func (v *vmLink) ensureSegment(ctx context.Context, names string, seg store.Fabr
 		return err
 	}
 	if !slices.Contains(nets, network) {
-		// docker keeps a gateway address out of what it hands containers
-		// (the first host unless told): the subnet's last, so that gang
-		// members have theirs from the first on (store/gang.go)
 		subnet, err := netip.ParsePrefix(seg.Subnet)
 		if err != nil || !subnet.Addr().Is4() || subnet.Bits() > 30 {
 			return fmt.Errorf("segment %d subnet %q", seg.VNI, seg.Subnet)
@@ -375,7 +335,6 @@ func (v *vmLink) removeSegment(ctx context.Context, names string, vni int) error
 	return err
 }
 
-// vmRouter is FRR in the VM (docker, on the VM's network: dockerRouter).
 type vmRouter struct {
 	v              *vmLink
 	name, hostname string
@@ -403,6 +362,4 @@ func (r vmRouter) show(ctx context.Context, command string) ([]byte, error) {
 	return r.v.do(ctx, nil, "router-show", r.name, command)
 }
 
-// segmentDevice is what a container joins segment vni by: its wslc
-// network.
 func segmentDevice(names string, vni int) string { return SegmentNetwork(names, vni) }

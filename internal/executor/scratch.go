@@ -10,35 +10,12 @@ import (
 	"kairo/internal/store"
 )
 
-// An attempt launched by an executor that serves a usable volatile store
-// gets a scratch directory there, <root>/scratch/<attempt id> holding the
-// marker .kairo-scratch, recorded at the daemon and named to the attempt by
-// KAIRO_SCRATCH (and, for an execution with scratch_tmpdir, by TMPDIR, TMP
-// and TEMP). Without such a store, or when making or recording it fails,
-// the attempt starts without one. Once the attempt has quiesced or was lost
-// the executor settles its scratch as the daemon says
-// (store.ScratchToSettle): it deletes it (claimed first, then
-// removeScratch's rules), keeps it
-// (measured once), or leaves it untouched (kept, not even measured: the
-// declaration no longer makes its path a volatile store's scratch). A
-// deletion refused for safety (not the recorded directory, a link, a marker
-// naming another attempt) keeps the scratch, saying why; one that failed
-// otherwise is tried again.
-
 const (
-	// scratchSettleInterval: how often the scratch to settle is asked for.
 	scratchSettleInterval = 10 * time.Second
-	// scratchCallTimeout bounds making and recording a scratch at launch.
-	scratchCallTimeout = 2 * time.Minute
-	// scratchSettleTimeout bounds one settling round (deleting trees).
-	scratchSettleTimeout = time.Hour
+	scratchCallTimeout    = 2 * time.Minute
+	scratchSettleTimeout  = time.Hour
 )
 
-// scratchStore is the store an attempt's scratch is made on: the first
-// usable volatile store this executor serves (by id).
-// storeFor is the volatile store an attempt's scratch, output and cache
-// directories go on: the one its execution names, if this executor serves
-// it usable now, else the first (scratchStore).
 func (e *storeWorker) storeFor(launch *store.Launch) (servedStore, bool) {
 	if launch.Store == "" {
 		return e.scratchStore()
@@ -51,9 +28,6 @@ func (e *storeWorker) storeFor(launch *store.Launch) (servedStore, bool) {
 	return servedStore{}, false
 }
 
-// checkStore refuses a launch whose execution names a store this executor
-// does not serve, usable, as a volatile one (it would have none of its
-// directories where it asked for them).
 func (e *storeWorker) checkStore(launch *store.Launch) error {
 	if launch.Store == "" {
 		return nil
@@ -73,10 +47,6 @@ func (e *storeWorker) scratchStore() (servedStore, bool) {
 	return servedStore{}, false
 }
 
-// makeScratch makes and records the scratch of an attempt about to start
-// and keeps its path for the attempt's environment (scratchDir). Without
-// one (no volatile store, or making or recording it failed, which is
-// logged) the attempt starts all the same.
 func (e *Local) makeScratch(launch *store.Launch) {
 	s, ok := e.storeWork().storeFor(launch)
 	if !ok {
@@ -94,8 +64,6 @@ func (e *Local) makeScratch(launch *store.Launch) {
 		StoreID: s.decl.ID, ExecutorID: e.ID, Root: s.decl.Root, Path: dir}
 	if err = e.retryUnanswered(ctx, func() error { return e.Store.RecordAttemptScratch(ctx, record) }); err != nil {
 		e.Logger.Warn("attempt starts without scratch: not recorded", "attempt_id", attemptID, "store_id", s.decl.ID, "error", err)
-		// Nothing has run in it: it goes now if it holds only its marker
-		// (and, were it recorded after all, its settlement finds it gone).
 		if removeErr := s.fs.Remove(ctx, s.decl.Root, dir, attemptID, true); removeErr != nil {
 			e.Logger.Warn("unrecorded scratch not removed", "attempt_id", attemptID, "path", dir, "error", removeErr)
 		}
@@ -109,24 +77,18 @@ func (e *Local) makeScratch(launch *store.Launch) {
 	e.mu.Unlock()
 }
 
-// scratchDir is the scratch made for an attempt this instance is launching
-// ("" for none).
 func (e *Local) scratchDir(attemptID string) string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.scratch[attemptID]
 }
 
-// forgetScratch drops an attempt's scratch path once its environment is
-// built.
 func (e *Local) forgetScratch(attemptID string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	delete(e.scratch, attemptID)
 }
 
-// scratchEnv is what an attempt is told of its scratch: KAIRO_SCRATCH, and
-// with scratch_tmpdir its temporary directory too (TMPDIR, TMP and TEMP).
 func (e *Local) scratchEnv(launch *store.Launch) []string {
 	dir := e.scratchDir(launch.Attempt.ID)
 	if dir == "" {
@@ -141,9 +103,6 @@ func (e *Local) scratchEnv(launch *store.Launch) []string {
 	return env
 }
 
-// settleScratch settles, in the background, this executor's scratch that
-// is due (at most every scratchSettleInterval), once the daemon has
-// answered for stores: one older than stores knows no scratch.
 func (e *storeWorker) settleScratch() {
 	e.mu.Lock()
 	due := e.storesKnown && !e.scratchSettling && time.Since(e.scratchSettleAt) >= scratchSettleInterval
@@ -167,9 +126,6 @@ func (e *storeWorker) settleScratch() {
 	}()
 }
 
-// settleDueScratch settles every scratch the daemon says is due. A failure
-// is warned once per scratch (and again when it changes) and tried again
-// at the next round.
 func (e *storeWorker) settleDueScratch(ctx context.Context) {
 	due, err := e.Store.ScratchToSettle(ctx, e.ID)
 	if err != nil {
@@ -181,8 +137,6 @@ func (e *storeWorker) settleDueScratch(ctx context.Context) {
 	for _, k := range due {
 		var err error
 		if k.Action == store.ScratchDelete {
-			// Claimed first: from then on the daemon refuses a declaration
-			// under which it would not be deleted, until it is settled.
 			err = e.Store.SettleScratch(ctx, store.ScratchSettled{AttemptID: k.AttemptID, State: store.ScratchDeleting})
 		}
 		var settled store.ScratchSettled
@@ -198,7 +152,6 @@ func (e *storeWorker) settleDueScratch(ctx context.Context) {
 		}
 		e.scratchProblem(k.AttemptID, "", nil)
 		if settled.State == "kept" && settled.Bytes != nil {
-			// measured as it was kept: the reports need not measure it again
 			e.mu.Lock()
 			if e.scratchSized == nil {
 				e.scratchSized = map[string]int64{}
@@ -210,8 +163,6 @@ func (e *storeWorker) settleDueScratch(ctx context.Context) {
 	}
 }
 
-// settleOnDisk carries out a settlement and says what became of the
-// scratch; an error leaves it to be tried again.
 func settleOnDisk(ctx context.Context, fs storeFS, k store.ScratchSettlement) (store.ScratchSettled, error) {
 	settled := store.ScratchSettled{AttemptID: k.AttemptID}
 	keep := func(reason string) (store.ScratchSettled, error) {
@@ -242,8 +193,6 @@ func settleOnDisk(ctx context.Context, fs storeFS, k store.ScratchSettlement) (s
 	return settled, err
 }
 
-// scratchProblem warns of a scratch problem once (again when it changes);
-// an empty message clears it. attemptID "" is the round itself.
 func (e *storeWorker) scratchProblem(attemptID, message string, err error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()

@@ -13,9 +13,6 @@ import (
 	"kairo/internal/store/data"
 )
 
-// A regenerable task's run output is temporal data: its executor is told to
-// make only its identity (the file list), which is kept; it is never copied
-// to a durable store. An import names it as made by a regenerable task.
 func TestARegenerableTasksOutputIsTemporal(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -126,7 +123,6 @@ labels = { environment = "windows" }
 	if err := store.db.QueryRowContext(ctx, `SELECT manifest FROM data_objects WHERE id=$1`, objectID).Scan(&manifest); err != nil || manifest != list {
 		t.Fatalf("identity kept: %q %v", manifest, err)
 	}
-	// imports named as made by a task: a regenerable one only, never deleted
 	if _, err := store.ImportData(ctx, data.ImportRequest{Project: "sumire", Node: "node", Paths: []string{"D:/datasets/v8"}, RegenerableBy: "notes"}); !errors.Is(err, data.ErrImportRefused) {
 		t.Fatalf("made by a task not regenerable: %v", err)
 	}

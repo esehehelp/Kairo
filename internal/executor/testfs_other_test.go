@@ -9,9 +9,6 @@ import (
 	"strings"
 )
 
-// mountOf is the mount point that covers dir (the longest holding it, the
-// last listed of those), as a store would declare its filesystem; "" where
-// there is no /proc.
 func mountOf(dir string) string {
 	f, err := os.Open("/proc/self/mountinfo")
 	if err != nil {

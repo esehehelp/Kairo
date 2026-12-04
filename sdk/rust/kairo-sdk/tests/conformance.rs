@@ -1,5 +1,3 @@
-//! Replays the cross-language contract in sdk/conformance.
-
 use std::collections::HashMap;
 
 use kairo_sdk::{

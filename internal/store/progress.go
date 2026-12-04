@@ -9,26 +9,11 @@ import (
 	"time"
 )
 
-// Progress history (README: Progress history): each heartbeat's progress
-// replaces the attempt's latest (attempts.progress_json), and is kept in
-// attempt_progress too, for good, so that how fast a run went over time, on
-// the device it ran on (slow while it compiled, while its owner used the
-// machine, while it waited for data, around a preemption), can be read back
-// after it ends. A report is kept when ProgressInterval has passed since the
-// attempt's last row and its count moved, or ProgressIdleInterval has passed
-// whatever it is, or its unit or total changed (a new phase), or it is the
-// attempt's first; an empty report is not.
-
 const (
-	// ProgressInterval: at most one progress row per attempt this often,
-	// unless its unit or total changes.
-	ProgressInterval = 30 * time.Second
-	// ProgressIdleInterval: a report whose count did not move is kept this
-	// often (a run stuck is a fact too).
+	ProgressInterval     = 30 * time.Second
 	ProgressIdleInterval = 5 * time.Minute
 )
 
-// ProgressSample is one kept progress report of an attempt.
 type ProgressSample struct {
 	ObservedAt string          `json:"observed_at"`
 	Unit       *string         `json:"unit,omitempty"`
@@ -38,8 +23,6 @@ type ProgressSample struct {
 	Progress   json.RawMessage `json:"progress"`
 }
 
-// progressFields are what a report says in the SDK's envelope ({unit,
-// current, total, message, detail, ...}); a field of another type is none.
 type progressFields struct {
 	Unit    *string  `json:"unit"`
 	Current *float64 `json:"current"`
@@ -52,8 +35,6 @@ func readProgress(progress json.RawMessage) (progressFields, bool) {
 	if json.Unmarshal(progress, &raw) != nil || len(raw) == 0 {
 		return progressFields{}, false
 	}
-	// a value of another type (or null) is left out; a NUL is not text to
-	// PostgreSQL (the history column refuses it, and the heartbeat with it)
 	text := func(name string) *string {
 		var s string
 		if v, ok := raw[name]; ok && json.Unmarshal(v, &s) == nil && string(v) != "null" {
@@ -75,7 +56,6 @@ func readProgress(progress json.RawMessage) (progressFields, bool) {
 func sameString(a, b *string) bool { return a == nil && b == nil || a != nil && b != nil && *a == *b }
 func sameFloat(a, b *float64) bool { return a == nil && b == nil || a != nil && b != nil && *a == *b }
 
-// recordProgressTx keeps the progress attemptID reported at t, if it is due.
 func recordProgressTx(ctx context.Context, tx *sql.Tx, attemptID, t string, progress json.RawMessage) error {
 	fields, ok := readProgress(progress)
 	if !ok {
@@ -106,8 +86,6 @@ func recordProgressTx(ctx context.Context, tx *sql.Tx, attemptID, t string, prog
 	return err
 }
 
-// AttemptProgress is the progress kept of an attempt, oldest first, from
-// since (zero: all).
 func (s *Store) AttemptProgress(ctx context.Context, attemptID string, since time.Time) ([]ProgressSample, error) {
 	var exists bool
 	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM attempts WHERE id=$1)`, attemptID).Scan(&exists); err != nil {

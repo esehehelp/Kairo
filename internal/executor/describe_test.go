@@ -10,8 +10,6 @@ import (
 	"kairo/internal/store"
 )
 
-// A copy's description is written beside it, readable without the daemon;
-// nothing is described where the copy is not.
 func TestACopyIsDescribedBesideItself(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, objectsDirName, "202611")

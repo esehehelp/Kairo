@@ -289,8 +289,6 @@ def test_complete_preemption_submits_same_spec_with_acknowledged_continuation(
     assert request["client_request_id"] == decision.successor_client_request_id
     assert request["client_request_id"] != template()["client_request_id"]
 
-    # Full event replay and loss of the optional cursor cannot create another
-    # successor after the durable decision advanced the logical activity.
     with sqlite3.connect(journal.path) as connection:
         connection.execute("DELETE FROM event_scan_hints")
     assert controller.run_once() == []
@@ -351,8 +349,6 @@ def test_initial_controller_submission_journals_enrollment_before_post(tmp_path:
             submission=template(),
         )
 
-    # Recovery does not need the caller to reconstruct the enrollment. The
-    # same project-provided client request ID reaches Kairo again.
     controller.run_once()
     assert len(api.calls) == 2
     assert api.calls[0]["client_request_id"] == "original-request"
@@ -381,7 +377,7 @@ def test_two_controllers_share_one_durable_decision(tmp_path: Path):
 
     assert len({call["client_request_id"] for call in api.calls}) == 1
     assert all(call == api.calls[0] for call in api.calls)
-    assert len(api.accepted) == 2  # initial execution plus one successor
+    assert len(api.accepted) == 2
     assert api.accepted[api.calls[0]["client_request_id"]] == "exe_successor"
     decision = first.policy.decision_key("exe_old", "cmd_suspend")
     assert first.journal.get_decision(decision).state == "submitted"
@@ -522,8 +518,6 @@ def test_templates_with_another_schema_version_are_rejected(tmp_path: Path):
 
 
 def test_journal_keeps_schema_version_while_the_wire_drops_it(tmp_path: Path):
-    # Existing journals hold schema_version in their canonical submissions;
-    # replay must see them byte-identical, so only the HTTP body loses it.
     api = FakeAPI(complete_preemption_events())
     controller, journal = delegated_controller(tmp_path, api)
     controller.run_once()
@@ -546,12 +540,12 @@ class _APIHandler(BaseHTTPRequestHandler):
     def log_message(self, *_args) -> None:
         pass
 
-    def do_GET(self) -> None:  # noqa: N802
+    def do_GET(self) -> None:
         type(self).requests.append((self.command, self.path, dict(self.headers), None))
         page = type(self).pages.pop(0) if type(self).pages else []
         self._send({"events": page})
 
-    def do_POST(self) -> None:  # noqa: N802
+    def do_POST(self) -> None:
         length = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(length))
         type(self).requests.append((self.command, self.path, dict(self.headers), body))
@@ -598,7 +592,7 @@ def test_client_submits_to_api_executions_without_schema_version(api_server):
     response = client.submit_execution(request)
 
     assert response["execution"]["id"] == "exe_wire"
-    assert request["schema_version"] == 2  # the caller's mapping is untouched
+    assert request["schema_version"] == 2
     method, path, headers, body = _APIHandler.requests[0]
     assert (method, path) == ("POST", "/api/executions")
     assert headers["Authorization"] == "Bearer tok_wire"
@@ -628,7 +622,6 @@ def test_client_transport_failure_is_transient():
 
 @pytest.fixture
 def config_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """An empty user config dir, located the way Go's os.UserConfigDir does."""
     for name in ("KAIRO_API", "KAIRO_TOKEN", "KAIRO_TOKEN_FILE", "KAIRO_CA_FILE"):
         monkeypatch.delenv(name, raising=False)
     root = tmp_path / "config"
@@ -655,8 +648,6 @@ def test_client_defaults_to_local_https_and_cli_token(config_dir: Path):
 
 
 def test_client_without_any_token_fails_on_the_first_request(config_dir: Path):
-    # Resolution never fails for a missing token (operator_resolution.json);
-    # the request that needs one does, before any network traffic.
     client = KairoControllerClient("http://127.0.0.1:1")
     assert client._token is None
     with pytest.raises(ControllerConfigurationError, match="no Kairo API token"):

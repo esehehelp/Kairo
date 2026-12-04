@@ -8,8 +8,6 @@ import (
 	"time"
 )
 
-// roomVictimKind is what runs in the way of a waiting execution: a finite
-// execution, a persistent one, or the hardware bench.
 type roomVictimKind int
 
 const (
@@ -18,7 +16,6 @@ const (
 	benchVictim
 )
 
-// startRoomVictim runs, on executorID, an execution of kind holding gpu-0.
 func startRoomVictim(t *testing.T, store *Store, executorID string, kind roomVictimKind, unattributedPolicy string) (*ExecutionRequest, *Launch) {
 	t.Helper()
 	ctx := context.Background()
@@ -51,8 +48,6 @@ func startRoomVictim(t *testing.T, store *Store, executorID string, kind roomVic
 	return &execution, launch
 }
 
-// submitRoomWaiter submits a finite execution (persistent: a persistent one)
-// that needs gpu-0.
 func submitRoomWaiter(t *testing.T, store *Store, persistent bool) ExecutionRequest {
 	t.Helper()
 	spec := schedulerExecutionSpec("room-waiter")
@@ -66,7 +61,6 @@ func submitRoomWaiter(t *testing.T, store *Store, persistent bool) ExecutionRequ
 	return execution
 }
 
-// stopsAsked counts the suspend commands and kills asked of attemptID.
 func stopsAsked(t *testing.T, store *Store, attemptID string) (suspends, kills int) {
 	t.Helper()
 	if err := store.db.QueryRow(`SELECT (SELECT COUNT(*) FROM commands WHERE attempt_id=$1),(SELECT COUNT(*) FROM yield_terminations WHERE attempt_id=$1)`, attemptID).Scan(&suspends, &kills); err != nil {
@@ -75,9 +69,6 @@ func stopsAsked(t *testing.T, store *Store, attemptID string) (suspends, kills i
 	return suspends, kills
 }
 
-// A finite execution waiting for the GPU a persistent one holds has it
-// killed, once: the executor gets the kill as a termination, and nothing
-// else about either execution changes.
 func TestRoomKillsAPersistentExecutionOnce(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -128,8 +119,6 @@ func TestRoomKillsAPersistentExecutionOnce(t *testing.T) {
 	}
 }
 
-// The hardware bench is suspended (origin yield) for finite work that needs
-// its device; one that rejected is not asked again.
 func TestRoomSuspendsTheBench(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -160,8 +149,6 @@ func TestRoomSuspendsTheBench(t *testing.T) {
 	}
 }
 
-// Running finite work is never stopped for waiting work, cooperative or
-// not; a persistent waiter stops nothing; the bench stops no bench.
 func TestRoomNeverStopsFiniteWork(t *testing.T) {
 	for _, test := range []struct {
 		name             string
@@ -214,8 +201,6 @@ func TestRoomNeverStopsFiniteWork(t *testing.T) {
 	}
 }
 
-// A persistent execution's GPU is taken from it only when it is safe to hand
-// over once it is gone.
 func TestRoomRefusesUnsafeGPUEvidence(t *testing.T) {
 	for _, test := range []struct {
 		name   string
@@ -260,8 +245,6 @@ func TestRoomRefusesUnsafeGPUEvidence(t *testing.T) {
 	}
 }
 
-// Executors of one node share its GPUs: a waiter for one executor has the
-// persistent execution of another killed, on that executor.
 func TestRoomCrossesExecutorsOnTheSamePhysicalNode(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -290,8 +273,6 @@ func TestRoomCrossesExecutorsOnTheSamePhysicalNode(t *testing.T) {
 	}
 }
 
-// The victim's own unattributed-activity policy says whether its GPU is safe
-// to hand over with activity on it.
 func TestRoomHonorsTheVictimsUnattributedPolicy(t *testing.T) {
 	for _, test := range []struct {
 		policy string
@@ -315,8 +296,6 @@ func TestRoomHonorsTheVictimsUnattributedPolicy(t *testing.T) {
 	}
 }
 
-// roomRAMNode gives the scheduler inventory's node 16 GiB of RAM, free as
-// observed.
 func roomRAMNode(t *testing.T, store *Store, free int64) {
 	t.Helper()
 	ctx := context.Background()
@@ -338,8 +317,6 @@ func roomObserveRAM(t *testing.T, store *Store, free int64) {
 	}
 }
 
-// A persistent execution's RAM is room a finite one can have: it is killed
-// for it, though what it uses now leaves less free than the waiter needs.
 func TestRoomCountsAPersistentExecutionsRAMAsReclaimable(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -373,8 +350,6 @@ func TestRoomCountsAPersistentExecutionsRAMAsReclaimable(t *testing.T) {
 	}
 }
 
-// Nothing is killed for a request no room could hold (more RAM than the
-// node has), nor for a waiter behind a closed gate.
 func TestRoomIsNotMadeInVain(t *testing.T) {
 	t.Run("more RAM than the node has", func(t *testing.T) {
 		store := openCoordinationStore(t)
@@ -411,8 +386,6 @@ func TestRoomIsNotMadeInVain(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// the waiter's task scope is the victim's too: a pause would kill the
-		// victim (persistent.go), so the gate is closed by hand
 		if _, err = store.testExec(`UPDATE admission_gates SET state='closed' WHERE scope_id=$1`, scopes.Task.ID); err != nil {
 			t.Fatal(err)
 		}

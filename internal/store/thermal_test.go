@@ -9,10 +9,6 @@ import (
 	"kairo/internal/machine"
 )
 
-// A disk whose temperature reaches the hot threshold is hot (disk_hot) until
-// it falls under the cool one (disk_cooled), not in between; its temperature
-// is in the resource's usage, the history and the status of the store on it.
-// A GPU's temperature makes nothing hot.
 func TestADiskIsHotFromItsThresholdUntilItCools(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -72,8 +68,6 @@ func TestADiskIsHotFromItsThresholdUntilItCools(t *testing.T) {
 	if err != nil || usage[diskID].TemperatureC == nil || *usage[diskID].TemperatureC != 71 {
 		t.Fatalf("usage %+v %v", usage[diskID], err)
 	}
-	// a cool sample measured before it was found hot again, arriving late,
-	// does not cool it
 	late := at.Add(-30 * time.Second)
 	cool, total, free := 50.0, int64(1<<40), int64(1<<39)
 	if err := store.RecordObservation(ctx, Observation{ResourceID: diskID, ObservedAt: late.Format(time.RFC3339Nano), ValidUntil: late.Add(time.Minute).Format(time.RFC3339Nano),
@@ -96,7 +90,6 @@ func TestADiskIsHotFromItsThresholdUntilItCools(t *testing.T) {
 			t.Fatalf("store on the disk: %v %v", s.TemperatureC, s.HotSince)
 		}
 	}
-	// a GPU as hot is no hot disk
 	observe("gpu-0", 95)
 	usage, _ = store.ListResourceUsage(ctx)
 	if usage["gpu-0"].HotSince != nil || usage["gpu-0"].TemperatureC == nil {
@@ -104,10 +97,6 @@ func TestADiskIsHotFromItsThresholdUntilItCools(t *testing.T) {
 	}
 }
 
-// While a disk of a host is hot, each GPU of the host Kairo controls is held
-// to its setting otherwise in effect with a power limit at most
-// gpu_power_pct of its default, over every other owner, kept in step with
-// them, and let go once no disk of the host is hot.
 func TestAHotDiskHoldsItsHostsGPUsPower(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupHost(t, store)
@@ -133,7 +122,6 @@ func TestAHotDiskHoldsItsHostsGPUsPower(t *testing.T) {
 	if got.Owner == nil || got.Owner.Kind != OwnerThermal || got.Settings.PowerLimitW == nil || *got.Settings.PowerLimitW != 224 || got.Settings.GraphicsClockMaxMHz != nil {
 		t.Fatalf("hot: %+v", got)
 	}
-	// a manual setting under it: kept, the power limit the lower of the two
 	if _, err := store.SetDeviceSetting(ctx, "h", "GPU-S", DeviceOwner{Kind: OwnerManual}, DeviceSettings{GraphicsClockMaxMHz: intp(1800), PowerLimitW: intp(250)}, "alice"); err != nil {
 		t.Fatal(err)
 	}

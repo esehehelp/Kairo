@@ -21,56 +21,37 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// APIVersion is the version of the API contract, reported by GET /health. It
-// changes only when a change would break an existing client.
 const APIVersion = 1
 
-// Server is the daemon's HTTP API: one /api surface for operators, node
-// agents and the processes of attempts, each authenticated by a bearer token
-// (see auth.go and routes.go).
 type Server struct {
-	Store       *store.Store
-	ObserveOnly bool
-	// FabricPrefix is the fabric's network (the daemon's [fabric] prefix;
-	// "": no fabric), FabricASN and FabricVXLANPort how its routing runs
-	// (0: the defaults), FabricSegmentPrefix where segments' subnets are
-	// taken from ("": no segments).
+	Store               *store.Store
+	ObserveOnly         bool
 	FabricPrefix        string
 	FabricASN           uint32
 	FabricVXLANPort     int
 	FabricSegmentPrefix string
-	// LogDirectory receives attempt logs shipped by node agents.
-	LogDirectory string
-	// SourceDirectory keeps code snapshots (sources.go; "": none kept).
-	SourceDirectory string
-	// DumpDatabase writes the database's dump (pg_dump -Fc) for the control
-	// snapshot (control.go; nil: none); ControlFiles go into it too (the
-	// daemon's configuration and TLS).
-	DumpDatabase func(ctx context.Context, w io.Writer) error
-	ControlFiles []string
-	// SlowRequest: a request that takes this long or longer is logged at
-	// WARN (timed; 0 is 2 s). Logger receives it (nil: slog's default).
-	SlowRequest      time.Duration
-	Logger           *slog.Logger
-	ServiceCA        []byte
-	ServiceTransport http.RoundTripper
+	LogDirectory        string
+	SourceDirectory     string
+	DumpDatabase        func(ctx context.Context, w io.Writer) error
+	ControlFiles        []string
+	SlowRequest         time.Duration
+	Logger              *slog.Logger
+	ServiceCA           []byte
+	ServiceTransport    http.RoundTripper
 
 	serviceOnce sync.Once
 	serviceRT   http.RoundTripper
 	serviceErr  error
 
-	logMu sync.Mutex
-	// sourceMu: one snapshot sent is kept at a time (sources.go).
+	logMu    sync.Mutex
 	sourceMu sync.Mutex
-	// logDirMu guards logDir, the log directory resolved once it exists.
 	logDirMu sync.Mutex
 	logDir   string
 }
 
 var (
 	errObserveOnly = errors.New("operation is disabled in observe-only mode")
-	// ErrForbidden: the token is valid but its role or node does not allow this.
-	ErrForbidden = errors.New("token is not allowed to do this")
+	ErrForbidden   = errors.New("token is not allowed to do this")
 )
 
 func (s *Server) Handler() http.Handler {
@@ -86,9 +67,6 @@ func (s *Server) Handler() http.Handler {
 	return mux
 }
 
-// Errors travel as {"error": message, "code": code}; a code maps back to the
-// store sentinel on the client side (ErrorForCode), so the node agent sees the
-// same error values the store returns in-process.
 var errorCodes = []struct {
 	code   string
 	status int
@@ -121,7 +99,6 @@ var errorCodes = []struct {
 	{"observe_only", http.StatusLocked, errObserveOnly},
 }
 
-// ErrorForCode maps a wire code back to the store sentinel (nil if none).
 func ErrorForCode(code string) error {
 	for _, c := range errorCodes {
 		if c.code == code {
@@ -137,9 +114,6 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 	_ = json.NewEncoder(w).Encode(value)
 }
 
-// codeInternal marks a failure of the daemon rather than of the request:
-// 503 when it is likely to pass (a busy database, a deadline), else 500.
-// Clients treat both as transient.
 const codeInternal = "internal"
 
 func writeError(w http.ResponseWriter, err error) {
@@ -147,9 +121,6 @@ func writeError(w http.ResponseWriter, err error) {
 	writeJSON(w, status, map[string]string{"error": err.Error(), "code": code})
 }
 
-// errorStatus maps an error to its HTTP status and wire code: a store
-// sentinel to its code, a database or context failure to "internal", and
-// anything else (validation) to 400 bad_request.
 func errorStatus(err error) (int, string) {
 	for _, c := range errorCodes {
 		if errors.Is(err, c.err) {
@@ -166,7 +137,6 @@ func errorStatus(err error) (int, string) {
 		}
 		return http.StatusInternalServerError, codeInternal
 	case errors.As(err, &connectErr), errors.As(err, &netErr), errors.Is(err, driver.ErrBadConn), pgconn.Timeout(err):
-		// The database cannot be reached (now): the request may be retried.
 		return http.StatusServiceUnavailable, codeInternal
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		return http.StatusServiceUnavailable, codeInternal
@@ -176,10 +146,6 @@ func errorStatus(err error) (int, string) {
 	return http.StatusBadRequest, "bad_request"
 }
 
-// transientDatabaseError reports whether a PostgreSQL error code says the
-// request may succeed when retried: the connection failed, the server is
-// short of resources or shutting down, or a lock or serialization conflict
-// gave up.
 func transientDatabaseError(code string) bool {
 	switch {
 	case strings.HasPrefix(code, "08"), strings.HasPrefix(code, "53"), strings.HasPrefix(code, "57P"):
@@ -194,7 +160,6 @@ func decode(r *http.Request, target any) error {
 	return decodeUpTo(r, target, 1<<20)
 }
 
-// decodeUpTo is decode of a request of up to limit bytes.
 func decodeUpTo(r *http.Request, target any, limit int64) error {
 	dec := json.NewDecoder(io.LimitReader(r.Body, limit))
 	dec.DisallowUnknownFields()

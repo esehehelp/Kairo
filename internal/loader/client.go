@@ -10,32 +10,24 @@ import (
 	"net"
 )
 
-// Client takes one rank's records from a loader (the protocol in
-// server.go), keeping where it stands: Position is the next record and
-// output it takes.
 type Client struct {
-	conn     net.Conn
-	r        *bufio.Reader
-	w        *bufio.Writer
-	Position Position
-	World    int
-	Session  string
-	// Window is how many items it asks for ahead (default 256).
+	conn        net.Conn
+	r           *bufio.Reader
+	w           *bufio.Writer
+	Position    Position
+	World       int
+	Session     string
 	Window      int
 	outstanding int
 }
 
-// Resume is where a taker coming back stands, and the session it was given.
 type Resume struct {
 	Session  string
 	Position Position
 }
 
-// Resume is where c stands, to come back with.
 func (c *Client) Resume() *Resume { return &Resume{Session: c.Session, Position: c.Position} }
 
-// Dial joins the loader at addr (network "unix" or "tcp") as rank of
-// world; at, when not nil, is where the taker is (coming back).
 func Dial(ctx context.Context, network, addr string, rank, world int, at *Resume) (*Client, error) {
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, network, addr)
@@ -70,7 +62,6 @@ func Dial(ctx context.Context, network, addr string, rank, world int, at *Resume
 	return c, nil
 }
 
-// Next is the rank's next item; io.EOF once the stream ended.
 func (c *Client) Next() ([]byte, error) {
 	for {
 		if c.outstanding < c.Window/2 {
@@ -120,8 +111,6 @@ func (c *Client) Next() ([]byte, error) {
 
 func (c *Client) Close() error { return c.conn.Close() }
 
-// readFrameAny reads a frame of any size the loader sends (an item may be
-// up to maxRecordBytes).
 func readFrameAny(r *bufio.Reader) (byte, []byte, error) {
 	var size [4]byte
 	if _, err := io.ReadFull(r, size[:]); err != nil {

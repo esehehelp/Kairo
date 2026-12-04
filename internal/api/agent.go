@@ -18,14 +18,6 @@ import (
 	"kairo/internal/store"
 )
 
-// The agent API lets a node agent on another host drive the coordination
-// operations the daemon's in-process executors call on the store. A node token
-// is bound to one node: every operation is checked against the node that owns
-// the executor, lease, attempt, provider or log it names. The operations are
-// declared once, in internal/agentops, which the agents' client calls too.
-
-// AgentLogAppend ships a slice of an attempt log. Offset is the byte offset of
-// Data in the node-side file, which makes a retried append idempotent.
 type AgentLogAppend struct {
 	Name   string `json:"name"`
 	Offset int64  `json:"offset"`
@@ -39,9 +31,6 @@ type agentOp struct {
 	handler http.HandlerFunc
 }
 
-// handle serves op: it decodes the request once, checks that the caller's
-// node owns the object it names (owner returns that node), applies op's
-// observe-only rule, and runs the operation.
 func handle[Req, Resp any](s *Server, op agentops.Op[Req, Resp], owner func(context.Context, Req) (string, error), run func(context.Context, Req) (Resp, error)) agentOp {
 	return agentOp{name: op.Name, handler: func(w http.ResponseWriter, r *http.Request) {
 		var body Req
@@ -81,7 +70,6 @@ func handle[Req, Resp any](s *Server, op agentops.Op[Req, Resp], owner func(cont
 
 var okBody = map[string]bool{"ok": true}
 
-// recorded is the answer of an operation that only records, once it has.
 func recorded(err error) (agentops.OK, error) { return agentops.OK{OK: true}, err }
 
 func (s *Server) agentOps() []agentOp {
@@ -543,7 +531,6 @@ func (s *Server) agentRegister(ctx context.Context, b agentops.RegisterRequest) 
 		if !(nanos > 0 && nanos < float64(math.MaxInt64)) {
 			return none, errors.New("uptime_seconds must be positive and fit in a duration")
 		}
-		// Use the daemon's clock, which also stamps attempt activation.
 		bootedAt := time.Now().UTC().Add(-time.Duration(nanos)).Format(time.RFC3339Nano)
 		b.Node.BootedAt = &bootedAt
 	}
@@ -571,11 +558,7 @@ func (s *Server) agentRegister(ctx context.Context, b agentops.RegisterRequest) 
 			return none, err
 		}
 		declared = append(declared, e.ID)
-		// observing only, the daemon records the node and changes no lease
 		if e.Enabled && !s.ObserveOnly {
-			// A (re)starting agent vouches only for the attempts it adopts;
-			// every other lease its previous incarnation held goes stale
-			// until quiescence is proven.
 			n, kept, err := s.Store.ReregisterExecutor(ctx, e.ID, b.Adopt)
 			if err != nil {
 				return none, err
@@ -584,9 +567,7 @@ func (s *Server) agentRegister(ctx context.Context, b agentops.RegisterRequest) 
 			adopted = append(adopted, kept...)
 		}
 	}
-	// An executor of the node the agent no longer declares is no longer run.
 	if s.ObserveOnly {
-		// the agent goes on watching what it runs (nothing is placed now)
 		for _, a := range b.Adopt {
 			adopted = append(adopted, a.AttemptID)
 		}
@@ -598,13 +579,9 @@ func (s *Server) agentRegister(ctx context.Context, b agentops.RegisterRequest) 
 	return agentops.RegisterAnswer{StaleLeases: stale, Adopted: adopted}, nil
 }
 
-// agentSetLogPaths records the daemon-side copies of an attempt's logs:
-// logs are shipped into the daemon's log directory under their own names,
-// which must be the attempt's.
 func (s *Server) agentSetLogPaths(ctx context.Context, b agentops.LogPathsRequest) (agentops.OK, error) {
 	paths := make([]string, 0, 2)
 	for _, path := range []string{b.StdoutPath, b.StderrPath} {
-		// The agent may be on another OS: a Windows path uses backslashes.
 		name := path[strings.LastIndexAny(path, `/\`)+1:]
 		if attempt, _ := logAttempt(name); attempt != b.AttemptID {
 			return agentops.OK{}, fmt.Errorf("log %q is not named after attempt %s", name, b.AttemptID)
@@ -621,7 +598,6 @@ func (s *Server) agentSetLogPaths(ctx context.Context, b agentops.LogPathsReques
 	return recorded(s.Store.SetAttemptLogPaths(ctx, b.AttemptID, b.Epoch, paths[0], paths[1]))
 }
 
-// logAttempt returns the attempt an attempt log file is named after.
 func logAttempt(name string) (string, bool) {
 	match := attemptLogName.FindStringSubmatch(name)
 	if match == nil {
@@ -642,7 +618,6 @@ func (s *Server) agentLogPath(name string) (string, error) {
 
 func (s *Server) agentLogAppend(w http.ResponseWriter, r *http.Request) {
 	var b AgentLogAppend
-	// Log slices exceed decode()'s 1 MiB request cap once base64-encoded.
 	dec := json.NewDecoder(io.LimitReader(r.Body, 8<<20))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&b); err != nil {
@@ -687,13 +662,11 @@ func (s *Server) agentLogAppend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if b.Offset > size {
-		// A gap: the agent must resend from the daemon's current size.
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "log gap", "code": "log_gap", "size": size})
 		return
 	}
 	if skip := size - b.Offset; skip < int64(len(b.Data)) {
 		if _, err = f.WriteAt(b.Data[skip:], size); err != nil {
-			// A partial write is kept: the retry appends after it.
 			writeLogDirError(w, err)
 			return
 		}
@@ -702,9 +675,6 @@ func (s *Server) agentLogAppend(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"size": size})
 }
 
-// writeLogDirError reports a failure of the daemon's own log directory (a
-// full disk, say) as a daemon-side failure, which the agent retries from the
-// daemon's size, rather than as a bad request.
 func writeLogDirError(w http.ResponseWriter, err error) {
 	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "daemon log directory: " + err.Error(), "code": codeInternal})
 }

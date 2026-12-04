@@ -24,6 +24,5 @@ func parseUptime(text string) (float64, bool) {
 	if err != nil || math.Signbit(seconds) || math.IsNaN(seconds) || math.IsInf(seconds, 0) {
 		return 0, false
 	}
-	// /proc/uptime counts suspend but truncates to centiseconds.
 	return seconds + 0.01, true
 }

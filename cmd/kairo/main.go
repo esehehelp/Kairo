@@ -29,9 +29,7 @@ import (
 )
 
 func main() {
-	// A Windows force stop runs this binary as a short-lived CTRL_BREAK helper.
 	executor.RunHelper(os.Args)
-	// The Windows agent's fabric work in its wslc VM (fabric_windows.go).
 	if len(os.Args) > 1 && os.Args[1] == fabric.LinkArg {
 		if err := fabric.LinkCommand(context.Background(), os.Args[2:], os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, "kairo:", err)
@@ -45,7 +43,6 @@ func main() {
 	}
 }
 
-// run runs one command; a command that printed its help returns nil.
 func run(args []string) error {
 	err := runCommand(args)
 	if errors.Is(err, errHelpShown) {
@@ -67,12 +64,10 @@ func runCommand(args []string) error {
 	return unknownCommand(nil, args[0])
 }
 
-// usage is the error for kairo without a command.
 func usage() error {
 	return &cliError{code: exitUsage, msg: topUsage(), raw: true}
 }
 
-// leafArgs handles "kairo CMD help" for a command without subcommands.
 func leafArgs(args []string) []string {
 	if len(args) > 0 && args[0] == "help" {
 		return []string{"--help"}
@@ -94,8 +89,6 @@ func serve(args []string) error {
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
-	// Anyone who can write the database can mint tokens: keep its password
-	// to this user.
 	if err := secfile.RestrictExisting(daemonConfig.DatabasePasswordFile); err != nil {
 		return fmt.Errorf("restrict the database password file to its owner: %w", err)
 	}
@@ -112,8 +105,6 @@ func serve(args []string) error {
 	if daemonConfig.Scheduler.DiskMinFreeBytes != nil {
 		policy.DiskMinFreeBytes = *daemonConfig.Scheduler.DiskMinFreeBytes
 	}
-	// gangs' generations take their segments' subnets there (none: no gang
-	// is placed)
 	policy.GangSegmentPrefix = daemonConfig.Fabric.SegmentPrefix
 	st.SetSchedulingPolicy(policy)
 	scrubEvery, err := daemonConfig.Data.ScrubEvery()
@@ -131,15 +122,12 @@ func serve(args []string) error {
 	st.SetDataPolicy(store.DataPolicy{ScrubInterval: scrubEvery, ScrubBytesPerDay: daemonConfig.Data.ScrubBytesPerDay, ConfineFrom: confineFrom, RunSnapshotInterval: runSnapshotEvery, Replicas: daemonConfig.Data.Replicas})
 	st.SetThermalPolicy(store.ThermalPolicy{DiskHotC: daemonConfig.Thermal.DiskHotC, DiskCoolC: daemonConfig.Thermal.DiskCoolC, GPUPowerPct: daemonConfig.Thermal.GPUPowerPct})
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	// The external-command helper (internal/extcmd) and the gang reconciler log through the default.
 	slog.SetDefault(logger)
 	attributes, _ := json.Marshal(config.NodeAttributes(daemonConfig.Node.Labels))
 	if err := st.UpsertNode(context.Background(), store.Node{ID: daemonConfig.Node.ID, Name: daemonConfig.Node.Name, OS: daemonConfig.Node.OS, Architecture: daemonConfig.Node.Architecture, Attributes: attributes, Enabled: true}); err != nil {
 		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	// the daemon's own node on the fabric (issue #47), synced with the
-	// store itself
 	if f := daemonConfig.Fabric; f.Prefix != "" && f.Join {
 		keyFile, iface, port := f.KeyFile, f.Interface, f.ListenPort
 		if keyFile == "" {
@@ -171,10 +159,6 @@ func serve(args []string) error {
 	if pgDump == "" {
 		pgDump = "pg_dump"
 	}
-	// what a control snapshot carries beside the dump (README: Kairo keeps
-	// itself): never a secret. The TLS key and database_password_file are
-	// left out, and so is the configuration when its database_url holds a
-	// password (issue #11: the snapshot is copied to every durable store).
 	controlFiles := []string{daemonConfig.TLSCertFile, daemonConfig.TLSCAFile}
 	if config.HasPassword(daemonConfig.DatabaseURL) {
 		logger.Warn("database_url holds a password: the configuration is left out of control snapshots (keep the password in database_password_file)")
@@ -202,8 +186,6 @@ func serve(args []string) error {
 		ReadHeaderTimeout: 5 * time.Second,
 		ErrorLog:          tlsutil.ServerErrorLog(),
 	}
-	// With TLS the CA must be one attempts can be given (KAIRO_API_CA, by
-	// their agents) to verify the daemon they report to.
 	if daemonConfig.TLS() {
 		cert, err := tls.LoadX509KeyPair(daemonConfig.TLSCertFile, daemonConfig.TLSKeyFile)
 		if err != nil {
@@ -218,9 +200,6 @@ func serve(args []string) error {
 		if _, err = tlsutil.CAEnv(caPEM); err != nil {
 			return fmt.Errorf("TLS CA %s: %w", daemonConfig.TLSCAFile, err)
 		}
-		// Attempts reach the daemon at advertise_url and trust only the CA:
-		// a certificate that does not chain to it or cover that host would
-		// leave the daemon healthy while every attempt fails.
 		advertised, err := url.Parse(daemonConfig.AdvertiseURL)
 		if err != nil {
 			return err
@@ -240,9 +219,6 @@ func serve(args []string) error {
 			errCh <- err
 		}
 	}()
-	// Scope control is reconciled independently from process execution. This
-	// keeps a durable pause progressing even when no executor is currently able
-	// to reserve work; observe-only mode records explicit actuation blockers.
 	go func() {
 		ticker := time.NewTicker(250 * time.Millisecond)
 		defer ticker.Stop()
@@ -257,9 +233,6 @@ func serve(args []string) error {
 			}
 		}
 	}()
-	// Resource observations describe the present; only each resource's
-	// latest one is ever read. Device samples are kept for a few days. Prune
-	// the rest periodically (observe-only daemons record both too).
 	go func() {
 		ticker := time.NewTicker(10 * time.Minute)
 		defer ticker.Stop()
@@ -294,9 +267,6 @@ func serve(args []string) error {
 		return err
 	}
 	if checkpointEvery > 0 && !daemonConfig.ObserveOnly {
-		// Checkpoints of running work: a running checkpointable attempt is
-		// asked for one now and then; what it publishes is kept
-		// (api.protectCheckpoint).
 		go func() {
 			ticker := time.NewTicker(time.Minute)
 			defer ticker.Stop()
@@ -316,10 +286,6 @@ func serve(args []string) error {
 		}()
 	}
 	if every := daemonConfig.ControlSnapshotEvery(); every > 0 && !daemonConfig.ObserveOnly {
-		// Kairo keeps itself: a control-snapshot task every interval, its
-		// output copied to every durable store like any other; its code
-		// snapshots once each, by a sources task; the hourly ones thinned
-		// (store/control_sources.go).
 		go func() {
 			ticker := time.NewTicker(time.Minute)
 			defer ticker.Stop()
@@ -362,7 +328,6 @@ func serve(args []string) error {
 		}()
 	}
 	if !daemonConfig.ObserveOnly {
-		// Node quarantine: suspend or terminate what runs on quarantined nodes.
 		go func() {
 			ticker := time.NewTicker(time.Second)
 			defer ticker.Stop()
@@ -370,23 +335,16 @@ func serve(args []string) error {
 				if err := st.ReconcileNodeQuarantines(ctx); err != nil && ctx.Err() == nil {
 					logger.Error("node quarantine reconciliation failed", "error", err)
 				}
-				// its owner's use of a resource: the work there that can
-				// checkpoint gives way (README: Owner use)
 				if n, err := st.ReconcileOwnerUse(ctx); err != nil && ctx.Err() == nil {
 					logger.Error("owner use reconciliation failed", "error", err)
 				} else if n > 0 {
 					logger.Info("work suspended for its owner's use of a resource", "suspends", n)
 				}
-				// a node short of RAM for a while: its work that can
-				// checkpoint gives it back, one attempt at a time
 				if n, err := st.ReconcileMemoryPressure(ctx); err != nil && ctx.Err() == nil {
 					logger.Error("memory pressure reconciliation failed", "error", err)
 				} else if n > 0 {
 					logger.Info("work suspended for its node's memory pressure", "suspends", n)
 				}
-				// gangs: a placement not prepared in time is given up, the
-				// members of a launched one share one fate, and the segment
-				// of a generation that ended is taken away
 				if err := st.ReconcileGangs(ctx); err != nil && ctx.Err() == nil {
 					logger.Error("gang reconciliation failed", "error", err)
 				}
@@ -399,8 +357,6 @@ func serve(args []string) error {
 		}()
 	}
 	if !daemonConfig.ObserveOnly {
-		// Release stale leases that cannot still have processes once their
-		// resources are observed again.
 		go func() {
 			ticker := time.NewTicker(10 * time.Second)
 			defer ticker.Stop()
@@ -419,14 +375,9 @@ func serve(args []string) error {
 		}()
 	}
 	if !daemonConfig.ObserveOnly {
-		// The operating-point policy asks for device settings within each
-		// device's max_slowdown, and ends bench runs whose execution ended.
 		go (&hwpolicy.Policy{Store: st, Logger: logger}).Run(ctx)
 	}
 	if !daemonConfig.ObserveOnly {
-		// Project declarations are reconciled above the V3 execution layer. The
-		// reconciler only emits immutable requests; executors and leases remain
-		// owned by the existing coordination machinery below it.
 		go func() {
 			ticker := time.NewTicker(250 * time.Millisecond)
 			defer ticker.Stop()

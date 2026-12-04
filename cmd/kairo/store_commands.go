@@ -12,7 +12,6 @@ import (
 	"kairo/internal/store"
 )
 
-// storeStatus: kairo store status [--json].
 func storeStatus(args []string) error {
 	fs := newFlags("store status")
 	api := apiFlag(fs)
@@ -49,9 +48,6 @@ func storeStatus(args []string) error {
 	return nil
 }
 
-// formatStores is one line a store (its filesystem's total and free, Kairo's
-// bytes by class and what else the filesystem holds), then each store's kept
-// scratch and its missing scratch.
 func formatStores(stores []store.StoreStatus) string {
 	if len(stores) == 0 {
 		return "no stores declared ([[stores]] in kairo machine apply)\n"
@@ -126,7 +122,6 @@ func formatStores(stores []store.StoreStatus) string {
 	return b.String()
 }
 
-// storeNodeLabel is a store's node, with its executor when it has one.
 func storeNodeLabel(s store.StoreStatus) string {
 	if s.Executor != "" {
 		return s.Node + "/" + s.Executor
@@ -141,10 +136,6 @@ func optionalSize(bytes *int64) string {
 	return formatSize(*bytes)
 }
 
-// storeCatalogue: kairo store catalogue ROOT [--json]. It reads a durable
-// store's directory alone, no daemon: the description beside each copy
-// (<root>/objects/<month>/<object id>.tar.zst.object.json), one line each,
-// then how many copies there have none.
 func storeCatalogue(args []string) error {
 	fs := newFlags("store catalogue")
 	asJSON := fs.Bool("json", false, "print the descriptions as a JSON array")

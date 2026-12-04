@@ -75,7 +75,6 @@ func executionList(args []string) error {
 	return client.print(http.MethodGet, withQuery("/api/executions", query), nil)
 }
 
-// executionByID: execution show|withdraw EXECUTION_ID.
 func executionByID(action string, args []string) error {
 	fs := newFlags("execution " + action)
 	api := apiFlag(fs)
@@ -97,8 +96,6 @@ func executionByID(action string, args []string) error {
 	return client.print(http.MethodGet, path, nil)
 }
 
-// submitBody is the execution file as the API takes it: schema_version
-// checks the file format and is not part of the request.
 func submitBody(m manifest.Manifest) (map[string]any, error) {
 	encoded, err := json.Marshal(m)
 	if err != nil {
@@ -112,8 +109,6 @@ func submitBody(m manifest.Manifest) (map[string]any, error) {
 	return body, nil
 }
 
-// scopeAction pauses or resumes a project, a queue or a task. A task may be
-// named without its queue: it is looked up.
 func scopeAction(kind, action string, args []string) error {
 	fs := newFlags(kind + " " + action)
 	api := apiFlag(fs)
@@ -125,7 +120,6 @@ func scopeAction(kind, action string, args []string) error {
 		noWait = fs.Bool("no-wait", false, "return after the pause operation is persisted")
 		waitTimeout = fs.Duration("timeout", 30*time.Minute, "maximum time to wait for pause convergence")
 		requestID = fs.String("request-id", id.New("cli"), "idempotency request ID")
-		// --force / -f: end the captured executions instead of suspending them.
 		force = fs.Bool("force", false, "force stop: terminate running process trees (graceful stop, then kill after --grace) and withdraw unstarted executions; the task ends stopped")
 		fs.BoolVar(force, "f", false, "shorthand for --force")
 		grace = fs.Duration("grace", 30*time.Second, "with --force: time between the graceful stop and the kill")
@@ -197,7 +191,6 @@ func scopeAction(kind, action string, args []string) error {
 	var body any
 	switch {
 	case action == "pause" && *force:
-		// Only a forced pause sends these fields.
 		body = map[string]any{"actor": *actor, "request_id": *requestID, "force": true,
 			"grace_seconds": int((*grace + time.Second - 1) / time.Second), "reason": *reason}
 	case action == "pause":
@@ -271,7 +264,6 @@ type pauseOperationResponse struct {
 	} `json:"force_stops"`
 }
 
-// blockerHints explain the blocker reasons an operator can act on.
 var blockerHints = map[string]string{
 	"execution_not_checkpointable": "it cannot checkpoint; end it with pause --force",
 	"checkpoint_rejected":          "it rejected the checkpoint; end it with pause --force",
@@ -279,7 +271,6 @@ var blockerHints = map[string]string{
 	"executor_unreachable":         "its executor has not been seen recently: check that node's agent",
 }
 
-// blockers lists the blocked targets of an operation for an error message.
 func (r pauseOperationResponse) blockers() string {
 	var parts []string
 	for _, t := range r.Targets {
@@ -298,7 +289,6 @@ func (r pauseOperationResponse) blockers() string {
 	return ": " + strings.Join(parts, "; ")
 }
 
-// forceSummary says how each execution of a forced pause ended.
 func (r pauseOperationResponse) forceSummary() []string {
 	var lines []string
 	for _, f := range r.ForceStops {

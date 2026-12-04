@@ -1,8 +1,3 @@
-//! The worker client over TLS against an in-process rustls server.
-//!
-//! A throwaway test PKI (EC P-256, valid until 2126): two CAs and a server
-//! certificate for 127.0.0.1 / localhost signed by the first.
-
 use std::io::{Read, Write};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -17,8 +12,6 @@ const SERVER_KEY: &[u8] = include_bytes!("data/server.key.der");
 
 type Seen = Option<(String, Option<rustls::ProtocolVersion>)>;
 
-/// A one-request HTTPS server on 127.0.0.1; the thread yields the request
-/// and the protocol version, or `None` when the handshake fails.
 fn serve_once(versions: &[&'static rustls::SupportedProtocolVersion]) -> (String, JoinHandle<Seen>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("https://127.0.0.1:{}/", listener.local_addr().unwrap().port());

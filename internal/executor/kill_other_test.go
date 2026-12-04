@@ -11,8 +11,6 @@ import (
 	"kairo/internal/processidentity"
 )
 
-// The members of a process group are listed with their creation identities,
-// which the delayed SIGKILL checks before it signals anything.
 func TestGroupMembersListsTheGroupWithIdentities(t *testing.T) {
 	cmd := exec.Command("sh", "-c", "sleep 60 & wait")
 	prepareProcessTree(cmd)

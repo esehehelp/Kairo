@@ -23,8 +23,6 @@ func observeAt(t *testing.T, s *Store, resourceID string, at time.Time, total, f
 	}
 }
 
-// An observation is kept in the history at most every HistoryInterval per
-// resource, with what the resource's live leases reserved of it then.
 func TestHistoryKeepsAnObservationEveryThirtySecondsWithWhatWasReserved(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 0, 16000, 64, 500)
@@ -39,14 +37,13 @@ func TestHistoryKeepsAnObservationEveryThirtySecondsWithWhatWasReserved(t *testi
 	if n, _ := historyRows(t, c.store, "a-ram"); n != before+2 {
 		t.Fatalf("%d rows after a third 31 s after the first, want %d", n, before+2)
 	}
-	c.observe("a-ram", 64*gib, 64*gib) // fresh again: the ones above expired an hour ago
+	c.observe("a-ram", 64*gib, 64*gib)
 	c.submit(planSpec("job", "p", 0, 2000, 8))
 	c.start("exec-a")
 	observeAt(t, c.store, "a-ram", time.Now().Add(time.Minute), 64*gib, 50*gib)
 	if _, reserved := historyRows(t, c.store, "a-ram"); reserved != 8*gib {
 		t.Fatalf("reserved %d, want %d", reserved, 8*gib)
 	}
-	// Pruning removes what is older than the retention, nothing newer.
 	if removed, err := c.store.PruneHistory(context.Background(), 30*time.Minute); err != nil || removed < 2 {
 		t.Fatalf("pruned %d (%v), want the two rows of an hour ago at least", removed, err)
 	}
@@ -55,9 +52,6 @@ func TestHistoryKeepsAnObservationEveryThirtySecondsWithWhatWasReserved(t *testi
 	}
 }
 
-// Samples are averaged into buckets that hold a sample; a metric without a
-// sample in a bucket is null, and device samples (power) join the series of
-// their device.
 func TestHardwareSamplesBucketsAndJoinsDeviceSamples(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 0, 16000, 64, 500)
@@ -66,8 +60,6 @@ func TestHardwareSamplesBucketsAndJoinsDeviceSamples(t *testing.T) {
 	observeAt(t, c.store, "a-ram", since.Add(5*time.Second), 64*gib, 60*gib)
 	observeAt(t, c.store, "a-ram", since.Add(40*time.Second), 64*gib, 56*gib)
 	observeAt(t, c.store, "a-ram", since.Add(3*time.Minute), 64*gib, 48*gib)
-	// a CPU package power sample of a-cpu, and two of host h (over a) as its
-	// controller (a) reads them, 20 s apart: the history keeps the first
 	if _, err := c.store.ApplyMachines(ctx, machine.Spec{Hosts: []machine.Host{{ID: "h", Nodes: []string{"a"}, Controller: "a", MaxSlowdown: 0.05}}}, false); err != nil {
 		t.Fatal(err)
 	}
@@ -109,14 +101,12 @@ func TestHardwareSamplesBucketsAndJoinsDeviceSamples(t *testing.T) {
 	if host := series["host/h/cpu"]; host.Kind != "host_cpu" || len(host.T) != 1 || *host.Metrics["power_w"][0] != 120 || len(host.Nodes) != 1 || host.Nodes[0] != "a" {
 		t.Fatalf("host series %+v", host)
 	}
-	// key limits the answer
 	only, err := c.store.HardwareSamples(ctx, since, since.Add(5*time.Minute), time.Minute, []string{"a-ram"})
 	if err != nil || len(only.Series) != 1 || only.Series[0].Key != "a-ram" {
 		t.Fatalf("key=a-ram: %+v %v", only.Series, err)
 	}
 }
 
-// A GPU declared on two nodes is one series, by its UUID, of both nodes.
 func TestHardwareSamplesListAGPUOnceForEveryNode(t *testing.T) {
 	s := openCoordinationStore(t)
 	setupSharedGPU(t, s)
@@ -130,8 +120,6 @@ func TestHardwareSamplesListAGPUOnceForEveryNode(t *testing.T) {
 	}
 }
 
-// Lease intervals: a live lease has no end, a released one ends when it was
-// released; key limits them.
 func TestLeaseIntervalsCoverLiveAndReleasedLeases(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 0, 16000, 64, 500)
@@ -162,7 +150,6 @@ func TestLeaseIntervalsCoverLiveAndReleasedLeases(t *testing.T) {
 	if live.End != nil || live.Quantity != 2000 || live.Start == "" {
 		t.Fatalf("live lease %+v", live)
 	}
-	// A window after the released one ended holds only the live one.
 	end, _ := time.Parse(time.RFC3339Nano, *done.End)
 	later, err := c.store.LeaseIntervals(ctx, end.Add(time.Second), time.Now().Add(time.Minute), []string{"a-cpu"})
 	if err != nil || len(later) != 1 || later[0].Task != "live" {

@@ -9,32 +9,12 @@ import (
 	"kairo/internal/store/dbtx"
 )
 
-// Bringing temporal data to another node: temporal data is not copied to a
-// durable store (temporal.go), so an execution waiting on a node for
-// temporal data present on another node (its directory still there) has it
-// brought from there. The executor holding it packs it for the move
-// (transfer_state packing, PackOrder.Transfer): the pack must hold exactly
-// what the object's identity lists, or it is not recorded (the directory
-// changed since). Once packed (packed), it is brought as a durable object
-// is (placements.go: unpacked under <root>/inputs/<object id> of the node,
-// read in place there, evicted first when room runs short), fetched from
-// the agent of the node that packed it. Once no execution waits for it on
-// a node lacking it and none is being brought, the pack is removed
-// (dropping, PackOrder.Drop; its identity's file list stays). Meanwhile the
-// directory is not evicted. Temporal data present nowhere is made again
-// instead (regenerate.go).
-
-// The transfer states (data_objects.transfer_state).
 const (
 	transferPacking  = "packing"
 	transferPacked   = "packed"
 	transferDropping = "dropping"
 )
 
-// bringTemporalTx brings temporal object objectID to node when its
-// directory is present where it was made: it orders it packed for the move,
-// or, packed, brought to node. ok is false when it is not present (made
-// again instead).
 func bringTemporalTx(ctx context.Context, tx *sql.Tx, declared []machine.Store, objectID, node string) (bool, error) {
 	var state, lifecycle, sourceState string
 	var transfer, projectID sql.NullString
@@ -63,15 +43,11 @@ func bringTemporalTx(ctx context.Context, tx *sql.Tx, declared []machine.Store, 
 		_, err = orderFetchTx(ctx, tx, declared, objectID, node)
 		return true, err
 	}
-	return true, nil // being packed, or its pack being removed (packed again after)
+	return true, nil
 }
 
-// dropTransfersTx orders removed the transfer packs no execution waits for
-// any more (wanted lists those that one does) and none is being brought
-// from.
 func dropTransfersTx(ctx context.Context, tx *sql.Tx, wanted map[string]bool) error {
 	var packed []string
-	// (nor a move's pack while its landing is being brought: outputlandings.go)
 	err := dbtx.EachRow(ctx, tx, `SELECT d.id FROM data_objects d WHERE d.transfer_state=$1
 		AND NOT EXISTS(SELECT 1 FROM object_placements p WHERE p.object_id=d.id AND p.state='fetching')
 		AND NOT EXISTS(SELECT 1 FROM output_landings l WHERE l.object_id=d.id AND l.state IN `+landingLive+`)`, []any{transferPacked}, func(rows *sql.Rows) error {
@@ -98,9 +74,6 @@ func dropTransfersTx(ctx context.Context, tx *sql.Tx, wanted map[string]bool) er
 	return nil
 }
 
-// recordTransferTx records a pack made for the move of a temporal object
-// (made.Transfer), or its removal (made.Dropped). Recording either again is
-// no error.
 func recordTransferTx(ctx context.Context, tx *sql.Tx, made PackMade, root string, projectID sql.NullString) error {
 	var lifecycle string
 	var transfer, listSHA, packSHA sql.NullString
@@ -118,7 +91,7 @@ func recordTransferTx(ctx context.Context, tx *sql.Tx, made PackMade, root strin
 	t := dbtx.Now()
 	if made.Dropped {
 		if transfer.String != transferDropping {
-			return tx.Commit() // removed already (or packed again since: not this removal's)
+			return tx.Commit()
 		}
 		if err := checkTransition(recTransfer, transfer.String, noRecord); err != nil {
 			return err
@@ -161,8 +134,6 @@ func recordTransferTx(ctx context.Context, tx *sql.Tx, made PackMade, root strin
 	return tx.Commit()
 }
 
-// transferWaitTx says why an execution on node waits for temporal object
-// objectID being brought there (ok false: it is not being brought).
 func transferWaitTx(ctx context.Context, q dbtx.Queryer, objectID, node string) (string, bool, error) {
 	var state, sourceState string
 	var transfer sql.NullString

@@ -60,51 +60,27 @@ class ProgressEnvelope:
         }
 
 
-# --------------------------------------------------------------------------
-# Stop signals
 
 
 _stop_signal = threading.Event()
 
 
 def _on_stop_signal(signum, _frame) -> None:
-    # nothing but the flag: the handler runs between two bytecodes of
-    # whatever the main thread does, a write to stderr too, and logging from
-    # here could reenter it (RuntimeError: reentrant call); the safe point
-    # that sees the flag says so
     _stop_signal.set()
 
 
 def install_stop_signals() -> None:
-    """Turn SIGTERM into a process-wide stop request.
-
-    Kairo's force stop sends SIGTERM first and kills
-    the process only after a grace period, so a worker that installs these
-    handlers can leave at its next safe point instead of being killed
-    mid-step. :meth:`AttemptSession.safe_point` then returns ``True`` and
-    :func:`stop_requested` tells why. Call from the main thread.
-    """
     signal.signal(signal.SIGTERM, _on_stop_signal)
 
 
 def stop_requested() -> bool:
-    """Whether a stop signal arrived since :func:`install_stop_signals`."""
     return _stop_signal.is_set()
 
 
 def continuation_or(resolver: Callable[[], str | None]) -> str | None:
-    """The continuation Kairo handed this attempt, else ``resolver()``.
-
-    ``KAIRO_CONTINUATION_REF`` is set when Kairo resumes an execution from a
-    published checkpoint; a first run (or an unmanaged one) falls back to
-    ``resolver``, e.g. "the newest checkpoint in my run directory", which may
-    return ``None`` for a fresh start.
-    """
     return os.environ.get("KAIRO_CONTINUATION_REF") or resolver()
 
 
-# --------------------------------------------------------------------------
-# The attempt session
 
 
 _shared_lock = threading.Lock()
@@ -112,18 +88,6 @@ _shared_session: AttemptSession | None = None
 
 
 class AttemptSession:
-    """Managed attempt context with independent heartbeats and safe points.
-
-    Commands are delivered at least once. A checkpoint callback can therefore
-    be called repeatedly with the same command ID and must be idempotent;
-    :class:`CommandJournal` makes that a lookup.
-
-    When the attempt token stops being valid (HTTP 401) the session is
-    :attr:`retired`; when the attempt lost its lease or epoch it is
-    :attr:`fenced`. Either raises :class:`~kairo_sdk.errors.AttemptRetired` /
-    :class:`~kairo_sdk.errors.AttemptFenced` from every later call and stops
-    the background heartbeat for good: the process should exit.
-    """
 
     def __init__(
         self,
@@ -174,23 +138,15 @@ class AttemptSession:
         self._stop = threading.Event()
         self._heartbeat_thread: threading.Thread | None = None
         self.last_control_error: BaseException | None = None
-        # The failure of the latest checkpoint command that could not be saved
-        # (the worker carried on).
         self.last_checkpoint_error: BaseException | None = None
         self.retired = False
         self.fenced = False
         self._terminal_error: KairoAPIError | None = None
         self.suspend_handled = False
-        # the streams of the safe point being handled (their positions go with a checkpoint)
         self._streams: tuple[Any, ...] = ()
         self._stop_signal_handled = False
-        # A ``checkpointed`` acknowledgement whose answer did not arrive:
-        # (command id, kind, payload), sent again before anything else (_publish).
         self._pending_publication: tuple[str, str, dict[str, Any]] | None = None
-        # Waits between the tries of a ``checkpointed`` acknowledgement within
-        # one safe point.
         self.publication_retry_delays: tuple[float, ...] = (1.0, 2.0)
-        # The latest command whose ``checkpointed`` acknowledgement Kairo has.
         self._last_published: str | None = None
         self._process_identity: str | None = None
         self._process_registered = False
@@ -198,9 +154,6 @@ class AttemptSession:
 
     @property
     def process_identity(self) -> str:
-        """This process's identity (``proc:PID:starttime:T``), read from
-        ``/proc`` when first needed: only registering a managed attempt's
-        process needs it, so an unmanaged session runs anywhere."""
         if self._process_identity is None:
             self._process_identity = _current_process_identity()
         return self._process_identity
@@ -217,12 +170,6 @@ class AttemptSession:
         poll_interval_seconds: float = 1.0,
         heartbeat_interval_seconds: float = 10.0,
     ) -> AttemptSession:
-        """Read the launch environment (``sdk/conformance/worker_env.json``).
-
-        Managed when ``KAIRO_API_URL`` is set: ``KAIRO_EXECUTION_ID``,
-        ``KAIRO_ATTEMPT_ID`` and ``KAIRO_ATTEMPT_TOKEN`` are then required.
-        Unmanaged, none of those nor ``KAIRO_API_CA`` may be set.
-        """
         api_url = os.environ.get("KAIRO_API_URL")
         required = ("KAIRO_EXECUTION_ID", "KAIRO_ATTEMPT_ID", "KAIRO_ATTEMPT_TOKEN")
         values = {name: os.environ.get(name) or None for name in required}
@@ -269,7 +216,6 @@ class AttemptSession:
 
     @property
     def input_continuation_ref(self) -> str | None:
-        """Return the project-provided continuation without interpreting it."""
         return os.environ.get("KAIRO_CONTINUATION_REF")
 
     def __enter__(self) -> AttemptSession:
@@ -280,12 +226,6 @@ class AttemptSession:
         self.close()
 
     def start(self) -> None:
-        """Start the background heartbeat (managed sessions only).
-
-        The first started session also becomes the one
-        :meth:`ProgressReporter.from_environment` reports through, so a
-        process keeps a single heartbeat.
-        """
         global _shared_session
         if not self.managed or self._heartbeat_thread is not None:
             return
@@ -304,8 +244,6 @@ class AttemptSession:
         thread, self._heartbeat_thread = self._heartbeat_thread, None
         if thread is not None:
             thread.join(timeout=max(1.0, self.timeout_seconds + 0.5))
-            # A final heartbeat, so a short attempt does not end with only the
-            # progress of its first one.
             if self.managed and not (self.retired or self.fenced):
                 try:
                     self.heartbeat()
@@ -334,8 +272,6 @@ class AttemptSession:
                 if classification in (errors.TRANSIENT, errors.RETRY_LATER):
                     _log.warning("Kairo heartbeat failed (%s), retrying: %s", classification, error)
                 else:
-                    # A heartbeat is the attempt's liveness: keep trying, but
-                    # loudly, since no retry is expected to fix this.
                     _log.error("Kairo heartbeat failed (%s): %s", classification, error)
             self._stop.wait(self.heartbeat_interval_seconds)
 
@@ -348,7 +284,7 @@ class AttemptSession:
         if progress is not None:
             self.set_progress(progress)
         if not self._process_registered:
-            with self._registration_lock:  # the heartbeat thread may race a caller
+            with self._registration_lock:
                 if not self._process_registered:
                     self.register_process()
         self._request("POST", "/api/worker/heartbeat", {"progress": self._progress})
@@ -375,71 +311,10 @@ class AttemptSession:
         progress: Mapping[str, Any] | ProgressEnvelope | None = None,
         streams: Sequence[Any] = (),
     ) -> bool:
-        """Handle pending commands; ``True`` means the worker must stop now.
-
-        ``streams`` (:mod:`kairo_sdk.streams`) the worker reads: where each
-        stands when a checkpoint is published goes with it, and the attempt
-        that goes on from that checkpoint is handed the records that follow.
-
-        A ``suspend`` is acknowledged ``accepted`` and ``checkpointing``, then
-        ``checkpoint`` runs and must return the continuation Kairo resumes
-        from (a ``SuspendResult``, or a path/string used as its
-        ``continuation_ref``); the ``checkpointed`` acknowledgement publishes
-        it and ``True`` is returned. Commands arrive at least once, so the
-        callback must be idempotent by command id, for example::
-
-            journal = CommandJournal(run_dir / "kairo-commands")
-
-            def checkpoint(command):
-                if (done := journal.result(command.command_id)) is not None:
-                    return done  # redelivered: publish the same checkpoint
-                path = save_checkpoint(run_dir / f"step-{step}.pt")
-                return journal.record(
-                    command.command_id, SuspendResult(str(path), {"step": step})
-                )
-
-            if session.safe_point(checkpoint=checkpoint):
-                sys.exit(0)
-
-        A ``checkpoint`` command (``kairo task checkpoint``) runs the same
-        callback (``command.kind`` tells them apart) and is acknowledged the
-        same way, but ``False`` is returned: the worker carries on, and the
-        checkpoint it published is not a continuation. A checkpoint command
-        whose callback raises or returns no ``continuation_ref`` is
-        acknowledged ``rejected`` and the worker carries on too (the error
-        is logged and kept in :attr:`last_checkpoint_error`): it asked for a
-        copy, not for the run to end.
-
-        If a suspend's callback raises, the command is acknowledged
-        ``rejected`` and the exception propagates; if it returns no
-        ``continuation_ref``, ``rejected`` too, and
-        :class:`~kairo_sdk.errors.NoContinuationError` is raised. A command
-        that disappeared meanwhile (HTTP 404) is dropped and the worker
-        carries on. Unknown command kinds are skipped. A daemon or network
-        briefly unavailable (a transient or retry-later failure of the poll,
-        a heartbeat or an acknowledgement) is no command this time, kept in
-        :attr:`last_control_error`; the command is delivered again at a
-        later safe point.
-
-        After command handling, a stop signal (:func:`install_stop_signals`)
-        also stops the worker: ``checkpoint`` runs once, with ``reason``
-        ``"stop_signal"`` and an empty ``command_id``, so the work can be
-        resumed by hand, and ``True`` is returned. Nothing is acknowledged
-        for it: Kairo's force stop (SIGTERM first, a kill after
-        its grace period) plans no continuation. Keep that checkpoint within
-        the grace period.
-
-        Raises :class:`~kairo_sdk.errors.AttemptRetired` /
-        :class:`~kairo_sdk.errors.AttemptFenced` when the attempt is over,
-        and :class:`~kairo_sdk.errors.KairoAPIError` (see its
-        ``classification``) or a transport error that is not transient.
-        """
         self._streams = tuple(streams)
         if progress is not None:
             self.set_progress(progress)
         self._raise_if_terminal()
-        # Sessions not used as context managers retain cooperative heartbeat
-        # behavior for compatibility.
         now = time.monotonic()
         if self.managed and self._heartbeat_thread is None and now - self._last_heartbeat >= self.heartbeat_interval_seconds:
             try:
@@ -448,13 +323,10 @@ class AttemptSession:
                 if not self._unavailable(error):
                     raise
         if self.managed and self._pending_publication is not None:
-            # A checkpoint was published and only the answer may have been
-            # lost: Kairo does not deliver a checkpointed command again, so
-            # the same acknowledgement is sent again first.
             command_id, kind, payload = self._pending_publication
             published = self._publish(command_id, kind, payload)
             if published is None:
-                return False  # still unavailable: nothing else this time
+                return False
             if published and kind == "suspend":
                 self.suspend_handled = True
                 return True
@@ -500,28 +372,6 @@ class AttemptSession:
         reason: str = "",
         wait_seconds: float = 600.0,
     ) -> bool:
-        """Publish a checkpoint now, at the worker's own asking, and carry on.
-
-        Call it after the last step, before the worker exits: a run that ran
-        to its end then has its last state as a checkpoint Kairo knows, with
-        where each of ``streams`` stands, and can be continued from it
-        (``kairo task rerun --from-checkpoint latest``, with newer code too:
-        ``--source current``). Kairo issues a ``checkpoint`` command of
-        origin ``worker`` for this attempt, and ``checkpoint`` runs for it as
-        at a safe point: the same callback, idempotent by command id (a
-        checkpoint command already in flight is the one handled).
-
-        Returns ``True`` once Kairo has the checkpoint, ``False`` when it was
-        not published: Kairo refused it (the attempt not running, or its
-        execution not checkpointable; :attr:`last_control_error`), the
-        callback failed or returned no ``continuation_ref``
-        (:attr:`last_checkpoint_error`; acknowledged ``rejected``), the
-        command was withdrawn, or Kairo stayed unavailable for
-        ``wait_seconds``. The worker decides whether to end anyway.
-
-        Raises :class:`~kairo_sdk.errors.AttemptRetired` /
-        :class:`~kairo_sdk.errors.AttemptFenced` when the attempt is over.
-        """
         if not self.managed:
             raise RuntimeError("checkpoint_now needs an attempt managed by Kairo")
         if progress is not None:
@@ -553,9 +403,6 @@ class AttemptSession:
             delay = min(delay * 2, 30.0)
 
     def _request_checkpoint(self, reason: str, deadline: float) -> Mapping[str, Any] | None:
-        """Ask Kairo for a checkpoint command of this attempt (POST
-        /api/worker/checkpoints), again while it is unavailable until
-        ``deadline``; ``None`` when refused or never answered."""
         delay = 1.0
         while True:
             try:
@@ -591,11 +438,6 @@ class AttemptSession:
         raw: Mapping[str, Any],
         checkpoint: Callable[[CommandContext], SuspendResult | str | Path | None],
     ) -> str:
-        """Handle one command: ``"stop"`` (a suspend published),
-        ``"published"`` (a checkpoint published, the worker carries on),
-        ``"pending"`` (its publication kept to be sent again),
-        ``"unavailable"`` (not acknowledged: Kairo delivers it again) or
-        ``"dropped"`` (skipped, withdrawn, or refused: carry on)."""
         context = CommandContext(
             command_id=str(raw["id"]),
             execution_id=self.execution_id,
@@ -626,7 +468,7 @@ class AttemptSession:
                 _log.warning("Kairo checkpoint %s failed; the worker carries on: %s", context.command_id, error)
                 return "dropped"
             raise
-        except BaseException as error:  # KeyboardInterrupt, SystemExit: refused, then out
+        except BaseException as error:
             self._try_reject(context.command_id, f"{type(error).__name__}: {error}")
             raise
         if not result.continuation_ref:
@@ -639,22 +481,15 @@ class AttemptSession:
             raise NoContinuationError(message)
         published = self._publish(context.command_id, context.kind, suspend_payload(result, self._streams))
         if published is None:
-            return "pending"  # kept to be sent again
+            return "pending"
         if not published:
-            return "dropped"  # withdrawn
+            return "dropped"
         if context.kind == "checkpoint":
-            return "published"  # the worker carries on
+            return "published"
         self.suspend_handled = True
         return "stop"
 
     def _publish(self, command_id: str, kind: str, payload: dict[str, Any]) -> bool | None:
-        """Send the ``checkpointed`` acknowledgement: ``True`` once Kairo has
-        it, ``False`` when the command was withdrawn, ``None`` while Kairo is
-        unavailable (after the tries of :attr:`publication_retry_delays`). In
-        that last case the acknowledgement may have been recorded with only
-        its answer lost, and a checkpointed command is not delivered again,
-        so it is kept and sent again, the same (Kairo takes a repeat as the
-        same), at the start of every later safe point until answered."""
         delays = iter(self.publication_retry_delays)
         while True:
             try:
@@ -678,9 +513,6 @@ class AttemptSession:
             return True
 
     def _unavailable(self, error: BaseException) -> bool:
-        """Whether ``error`` says the daemon or the network is briefly
-        unavailable (transient or retry-later); it is then recorded in
-        :attr:`last_control_error` and the safe point carries on."""
         if isinstance(error, (AttemptRetired, AttemptFenced)):
             return False
         if errors.classify(error) not in (errors.TRANSIENT, errors.RETRY_LATER):
@@ -690,8 +522,6 @@ class AttemptSession:
         return True
 
     def _withdrawn_or_unavailable(self, command_id: str, error: BaseException) -> bool:
-        """An acknowledgement failure that means carry on: the command was
-        withdrawn (404), or will be delivered again (unavailable)."""
         if isinstance(error, KairoAPIError) and error.classification == errors.GONE:
             _log.info("Kairo command %s was withdrawn: %s", command_id, error)
             return True
@@ -700,12 +530,11 @@ class AttemptSession:
     def _try_reject(self, command_id: str, reason: str) -> None:
         try:
             self._ack(command_id, "rejected", {"reason": reason})
-        except Exception as error:  # best effort: the caller raises the real failure
+        except Exception as error:
             self.last_control_error = error
             _log.warning("could not acknowledge Kairo command %s as rejected: %s", command_id, error)
 
     def poll_commands(self) -> list[dict[str, Any]]:
-        """Fetch this attempt's pending commands without acknowledging any."""
         response = self._request("GET", "/api/worker/commands", None)
         commands = response.get("commands") or []
         if not isinstance(commands, list):
@@ -748,7 +577,6 @@ class AttemptSession:
 
 
 def _process_session() -> AttemptSession | None:
-    """The process's shared managed session, created and started on first use."""
     global _shared_session
     with _shared_lock:
         session = _shared_session
@@ -761,20 +589,13 @@ def _process_session() -> AttemptSession | None:
     with _shared_lock:
         session = _shared_session
     if session is not created:
-        created.close()  # another thread won the race
+        created.close()
     return session
 
 
-# --------------------------------------------------------------------------
-# Progress
 
 
 class ProgressReporter:
-    """Report progress through the process's one Kairo heartbeat.
-
-    ``ProgressReporter.from_environment("step", total=1000)`` does nothing
-    when the process is not managed by Kairo; reporting never raises.
-    """
 
     def __init__(
         self,
@@ -799,7 +620,6 @@ class ProgressReporter:
         total: int | float | None = None,
         message: str | None = None,
     ) -> ProgressReporter:
-        """Share the process's session (started on first use), or report nowhere."""
         return cls(_process_session(), unit, total, message)
 
     @property
@@ -834,7 +654,6 @@ class ProgressReporter:
         self._publish()
 
     def detail(self, **values: Any) -> None:
-        """Merge ``values`` into the free-form detail (``None`` removes a key)."""
         with self._lock:
             for key, value in values.items():
                 if value is None:
@@ -844,7 +663,6 @@ class ProgressReporter:
         self._publish()
 
     def phase(self, unit: str, total: int | float | None = None, message: str | None = None) -> None:
-        """Switch to counting ``unit``; the same unit again keeps its count."""
         with self._lock:
             if unit != self._unit:
                 self._unit = unit
@@ -854,7 +672,6 @@ class ProgressReporter:
         self._publish()
 
     def close(self) -> None:
-        """Send a final heartbeat with the last progress."""
         if self.session is None:
             return
         try:
@@ -873,12 +690,10 @@ class ProgressReporter:
             return
         try:
             self.session.set_progress(self.envelope)
-        except Exception as error:  # never let reporting break training
+        except Exception as error:
             _log.debug("Kairo progress update failed: %s", error)
 
 
-# --------------------------------------------------------------------------
-# Helpers
 
 
 def normalize_suspend_result(value: SuspendResult | str | Path | None) -> SuspendResult:
@@ -891,12 +706,10 @@ def normalize_suspend_result(value: SuspendResult | str | Path | None) -> Suspen
     raise TypeError("checkpoint callback must return SuspendResult, path, string, or None")
 
 
-_normalize_suspend_result = normalize_suspend_result  # compatibility alias
+_normalize_suspend_result = normalize_suspend_result
 
 
 def suspend_payload(result: SuspendResult, streams: Mapping[str, Mapping[str, Any]] | Sequence[Any] = ()) -> dict[str, Any]:
-    """The ``checkpointed`` acknowledgement payload for ``result``, with
-    where each stream stands (``streams``: streams, or positions by name)."""
     payload = dict(result.payload)
     if result.continuation_ref is not None:
         payload["continuation_ref"] = result.continuation_ref
@@ -906,13 +719,10 @@ def suspend_payload(result: SuspendResult, streams: Mapping[str, Mapping[str, An
     return payload
 
 
-# The version of the loader's order positions are of (internal/loader).
 ORDER_VERSION = 1
 
 
 def stream_positions(streams: Sequence[Any]) -> dict[str, dict[str, Any]]:
-    """Where each stream stands, by name: its ranks (``world``), the order's
-    version and this process's position of it."""
     out: dict[str, dict[str, Any]] = {}
     for stream in streams:
         entry = out.setdefault(stream.name, {"world": int(stream.world), "order": ORDER_VERSION, "positions": []})
@@ -923,7 +733,6 @@ def stream_positions(streams: Sequence[Any]) -> dict[str, dict[str, Any]]:
 
 
 def merge_stream_positions(parts: Iterable[Mapping[str, Mapping[str, Any]]]) -> dict[str, dict[str, Any]]:
-    """The positions of several processes (ranks), by stream."""
     out: dict[str, dict[str, Any]] = {}
     for part in parts:
         for name, entry in part.items():
@@ -935,7 +744,6 @@ def merge_stream_positions(parts: Iterable[Mapping[str, Mapping[str, Any]]]) -> 
 
 
 def split_der_certificates(data: bytes) -> tuple[bytes, ...]:
-    """Split concatenated DER certificates; ``ValueError`` if ``data`` is not that."""
     certificates: list[bytes] = []
     offset = 0
     while offset < len(data):
@@ -964,7 +772,7 @@ def _decode_ca_environment(text: str) -> bytes:
         der = base64.b64decode(text.strip(), validate=True)
         split_der_certificates(der)
         _http.ssl_context(ca_der=der)
-    except (ValueError, ssl.SSLError) as error:  # binascii.Error, non-ASCII, bad DER
+    except (ValueError, ssl.SSLError) as error:
         raise RuntimeError(
             "KAIRO_API_CA must be a base64 DER certificate, or several concatenated"
         ) from error
@@ -972,7 +780,6 @@ def _decode_ca_environment(text: str) -> bytes:
 
 
 def _stop_signal_context(session: "AttemptSession") -> CommandContext:
-    """The checkpoint request a stop signal stands for (no Kairo command)."""
     return CommandContext(
         command_id="",
         execution_id=session.execution_id,
@@ -993,14 +800,8 @@ def _csv_environment(name: str) -> tuple[str, ...]:
     return tuple(part for part in os.environ.get(name, "").split(",") if part)
 
 
-# --------------------------------------------------------------------------
-# Process identity (sdk/conformance/identity.json)
 
 def process_identity_from_proc_stat(pid: int, stat_text: str) -> str | None:
-    """Linux identity ``proc:PID:starttime:T`` from ``/proc/PID/stat`` text.
-
-    ``None`` when the text carries no positive start time.
-    """
     try:
         return f"proc:{pid}:starttime:{_parse_proc_stat_starttime(stat_text)}"
     except ValueError:
@@ -1008,7 +809,6 @@ def process_identity_from_proc_stat(pid: int, stat_text: str) -> str | None:
 
 
 def _current_process_identity() -> str:
-    # an attempt runs in a Linux container
     pid = os.getpid()
     try:
         stat_text = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
@@ -1021,7 +821,6 @@ def _current_process_identity() -> str:
 
 
 def _parse_proc_stat_starttime(stat_text: str) -> int:
-    """Read Linux /proc/PID/stat field 22 without splitting the comm field."""
     closing_paren = stat_text.rfind(")")
     if closing_paren < 0:
         raise ValueError("process stat has no comm terminator")

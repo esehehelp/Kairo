@@ -1,5 +1,3 @@
-//go:build windows
-
 package provider
 
 import (
@@ -29,16 +27,10 @@ func (p *Host) Observe(context.Context) (Snapshot, error) {
 	return p.snapshot(int64(m.TotalPhys), int64(m.AvailPhys)), nil
 }
 
-// filetimeSeconds is a FILETIME span (100 ns ticks) in seconds.
 func filetimeSeconds(f windows.Filetime) float64 {
 	return float64(uint64(f.HighDateTime)<<32|uint64(f.LowDateTime)) / 1e7
 }
 
-// readCPUTimes reads the node's CPU time (GetSystemTimes: kernel time
-// includes idle) and Kairo's: the wslc VM's processes (vmmemwslc*), where
-// Windows runs its containers, from the system's process list (their times
-// are read there without opening them, which a VM's process does not
-// allow).
 func readCPUTimes() (cpuTimes, error) {
 	var t cpuTimes
 	var idle, kernel, user windows.Filetime
@@ -52,15 +44,12 @@ func readCPUTimes() (cpuTimes, error) {
 		}
 	})
 	if !known {
-		return t, nil // Kairo's share unknown
+		return t, nil
 	}
 	t.kairoKnown = true
 	return t, nil
 }
 
-// eachSystemProcess calls fn with each process of the system's process list
-// (NtQuerySystemInformation: a process is read there without opening it,
-// which a VM's process does not allow); false when the list cannot be read.
 func eachSystemProcess(fn func(*windows.SYSTEM_PROCESS_INFORMATION)) bool {
 	size := uint32(1 << 20)
 	var buf []byte

@@ -19,8 +19,6 @@ import (
 
 const testToken = "kairo_admin_test"
 
-// isolateClientEnv clears the client's environment and points the user config
-// directory at a temporary one; it returns <user config dir>/kairo.
 func isolateClientEnv(t *testing.T) string {
 	t.Helper()
 	for _, key := range []string{"KAIRO_API", "KAIRO_TOKEN", "KAIRO_TOKEN_FILE", "KAIRO_CA_FILE"} {
@@ -43,8 +41,6 @@ func isolateClientEnv(t *testing.T) string {
 	return dir
 }
 
-// fakeAPI serves handler with KAIRO_TOKEN set, failing any request that does
-// not carry it as a bearer token.
 func fakeAPI(t *testing.T, handler http.Handler) *httptest.Server {
 	t.Helper()
 	isolateClientEnv(t)
@@ -60,7 +56,6 @@ func fakeAPI(t *testing.T, handler http.Handler) *httptest.Server {
 	}))
 }
 
-// captureStdout returns what fn writes to os.Stdout.
 func captureStdout(t *testing.T, fn func() error) (string, error) {
 	t.Helper()
 	r, w, err := os.Pipe()
@@ -182,8 +177,6 @@ func TestClientErrorNamesStatusAndServerMessage(t *testing.T) {
 	}
 }
 
-// tlsAPI serves whoami over TLS with a certificate from a fresh Kairo CA and
-// returns the server and the CA PEM path.
 func tlsAPI(t *testing.T) (*httptest.Server, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -290,7 +283,6 @@ func TestClientIgnoresProxyEnvironment(t *testing.T) {
 	}
 }
 
-// recordingAPI records "METHOD PATH BODY" of every request and answers {}.
 func recordingAPI(t *testing.T, requests *[]string) *httptest.Server {
 	t.Helper()
 	var mu sync.Mutex

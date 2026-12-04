@@ -10,11 +10,6 @@ import (
 	"kairo/internal/store"
 )
 
-// processTree is what this executor knows of an attempt's processes: the
-// launcher (pid 0 when it is gone or cannot be identified) and its creation
-// identity, the launcher's process group (Linux: its pid, which leads the
-// group it was started in; 0 when unknown), and the tree handle taken at
-// launch (nil for an attempt launched by an earlier executor instance).
 type processTree struct {
 	attemptID string
 	pid       int
@@ -23,33 +18,20 @@ type processTree struct {
 	handle    *treeHandle
 }
 
-// stopTreeGracefully asks the attempt to stop (ociBackend: its runner stops
-// the container, whose init passes SIGTERM on to the argv).
 func (e *Local) stopTreeGracefully(ctx context.Context, t processTree) error {
 	return e.backend().stop(ctx, t)
 }
 
-// killTree ends what is left of the attempt at once (ociBackend: its
-// container, killed by its runtime, and its runner).
 func (e *Local) killTree(ctx context.Context, t processTree) error {
 	return e.backend().kill(ctx, t)
 }
 
-// treeAlive reports whether anything of the attempt runs (ociBackend: its
-// runner's tree or its container).
 func (e *Local) treeAlive(ctx context.Context, t processTree) (bool, error) {
 	return e.backend().alive(ctx, t)
 }
 
-// forceStopCheckInterval spaces out liveness checks of a signalled tree.
 const forceStopCheckInterval = time.Second
 
-// carryOutForceStops carries out the force stops (pause --force) of this
-// executor's attempts: a graceful stop of the whole process tree first, a
-// kill of everything left once the grace period the daemon reports is over.
-// It acknowledges 'signalled' after the graceful stop and 'terminated' once no
-// process of the tree is left. Quiescence and lease release still follow from
-// reconcileQuiescence. Failures are logged, never fatal to the tick.
 func (e *Local) carryOutForceStops(ctx context.Context) {
 	orders, err := e.Store.ForceStopOrders(ctx, e.ID)
 	if err != nil {
@@ -80,7 +62,6 @@ func (e *Local) beginForceStop(ctx context.Context, o store.ForceStopOrder, t pr
 	}
 	if alive {
 		if err := e.stopTreeGracefully(ctx, t); err != nil {
-			// Nothing will act on a graceful stop that was not delivered: kill now.
 			detail["graceful_error"] = err.Error()
 			e.Logger.Warn("force stop: graceful stop unavailable; killing the process tree", "attempt_id", o.AttemptID, "error", err)
 			if err := e.killTree(ctx, t); err != nil {
@@ -160,9 +141,6 @@ func (e *Local) ackForceStop(ctx context.Context, attemptID, phase string, detai
 	return err
 }
 
-// attemptTree finds the attempt's launcher through this executor's own handle,
-// or else through the recorded pid when its creation identity still matches
-// (an executor restarted since the launch).
 func (e *Local) attemptTree(o store.ForceStopOrder) processTree {
 	t := processTree{attemptID: o.AttemptID}
 	t.identity = deref(o.ProcessIdentity)
@@ -178,12 +156,11 @@ func (e *Local) attemptTree(o store.ForceStopOrder) processTree {
 		}
 	}
 	if o.PID != nil {
-		t.group = *o.PID // the launcher's process group, also once it is gone
+		t.group = *o.PID
 	}
 	return t
 }
 
-// releaseTree drops the tree handle of an attempt that has quiesced.
 func (e *Local) releaseTree(attemptID string) {
 	e.mu.Lock()
 	h := e.trees[attemptID]
@@ -199,7 +176,6 @@ func deref(s *string) string {
 	return *s
 }
 
-// launcherAlive reports whether the tree's launcher still runs.
 func (t processTree) launcherAlive() (bool, error) {
 	if t.pid == 0 {
 		return false, nil

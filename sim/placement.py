@@ -1,41 +1,3 @@
-"""Where to run a job when its data is somewhere else: a small model of the
-LoRA-sweep case, for comparing placement policies across link bandwidths and
-prediction errors (not a replay of Kairo's trace).
-
-Hosts sit at two sites joined by one WAN link whose bandwidth follows a day
-profile (busy hours slower) with hourly noise; hosts of a site share a LAN.
-Data objects live on hosts; a transfer copies one to another host, and the
-transfers on a link share it equally. A job needs all its inputs on the host
-it runs on, which it holds (GPU idle) while what is missing is copied there.
-
-Scenario (the case of the thesis slides):
-    A  home, fast GPU (speed 1.5), holds the base model
-    C  home, small GPU (speed 0.6), holds nothing
-    B  org, GPU (speed 1.0), holds the base model and the dataset
-    8 LoRA trainings (base + dataset, ~2 h at speed 1, actual run time
-    log-normal around it), each followed by an evaluation (base + its LoRA
-    weights, 10 min); the weights are written where the training ran.
-
-Policies:
-    fixed      the usual assignment: trainings on B, evaluations on A
-    locality   run only where all its inputs already are; wait otherwise
-    oblivious  the first free host, fastest first, data copied as needed
-    eft        earliest finish time: each ready job, in order, planned on the
-               host where it is predicted to end first (wait + copy + compute),
-               a host's later work counted after what it was planned before;
-               copies start once the job has its host
-    prefetch   eft, with the copies started as soon as the job is planned, so
-               they run while it waits for its host
-    informed   prefetch knowing the true run times and bandwidth (a
-               reference, not the optimum)
-
-Predictions: a job's run time is predicted as the truth times exp(N(0, sigma))
-(--sigma; 0.8 is about Kairo's history medians, median error x2), bandwidth as
-the profile's mean at that hour (not its noise).
-
-    python sim/placement.py --wan-mbps 50 100 300 1000 --sigma 0 0.8 --seeds 20
-"""
-
 import argparse
 import math
 import random
@@ -43,24 +5,24 @@ import statistics
 
 GB = 1e9
 MB = 1e6
-DT = 30.0  # s, simulation step
+DT = 30.0
 LAN_BPS = 110 * MB
 
 
 class Host:
     def __init__(self, name, site, speed):
         self.name, self.site, self.speed = name, site, speed
-        self.job = None  # the job holding it
+        self.job = None
 
 
 class Job:
     def __init__(self, jid, kind, inputs, output, work, predicted, after=None):
         self.id, self.kind, self.inputs, self.output = jid, kind, inputs, output
-        self.work, self.predicted = work, predicted  # s at speed 1: true, as predicted
-        self.after = after  # a job that must end first
+        self.work, self.predicted = work, predicted
+        self.after = after
         self.host = None
-        self.started = None  # compute started (inputs all there)
-        self.done = 0.0  # work done
+        self.started = None
+        self.done = 0.0
         self.ended = None
 
 
@@ -71,20 +33,19 @@ class World:
         self.hosts = {h.name: h for h in (Host("A", "home", 1.5), Host("C", "home", 0.6), Host("B", "org", 1.0))}
         self.size = {"base": 30 * GB, "data": 20 * GB}
         self.where = {"base": {"A", "B"}, "data": {"B"}}
-        self.transfers = []  # [object, dst, bytes left, speculative]
+        self.transfers = []
         self.wan_mean = wan_mbps * 1e6 / 8
         self.day_factor = day_factor
         self.hour_noise = [math.exp(self.rng.gauss(0, noise_b)) for _ in range(24 * 14)]
         self.jobs = []
         for i in range(jobs):
-            true = 7200 * math.exp(self.rng.gauss(0.3, 0.5))  # declared 2 h, runs longer
+            true = 7200 * math.exp(self.rng.gauss(0.3, 0.5))
             pred = true * math.exp(self.rng.gauss(0, sigma)) if sigma > 0 else true
             train = Job(f"train{i}", "train", ["base", "data"], (f"lora{i}", 100 * MB), true, pred)
             self.jobs.append(train)
             self.jobs.append(Job(f"eval{i}", "eval", ["base", f"lora{i}"], None, 600, 600, after=train))
         self.wan_bytes = 0.0
 
-    # --- links -------------------------------------------------------------
     def wan_bps(self, t, noisy=True):
         hour = int(t // 3600)
         busy = 9 <= (hour % 24) < 18
@@ -92,14 +53,12 @@ class World:
         return mean * (self.hour_noise[hour % len(self.hour_noise)] if noisy else 1.0)
 
     def link(self, obj, dst):
-        """The link a copy of obj to dst takes: 'lan:<site>' or 'wan'."""
         site = self.hosts[dst].site
         if any(self.hosts[h].site == site for h in self.where[obj]):
             return "lan:" + site
         return "wan"
 
     def copy_seconds(self, obj, dst, informed):
-        """Predicted time to copy obj to dst now (0 if there)."""
         if dst in self.where[obj]:
             return 0.0
         for tr in self.transfers:
@@ -117,7 +76,6 @@ class World:
             return
         self.transfers.append([obj, dst, self.size[obj], speculative])
 
-    # --- jobs --------------------------------------------------------------
     def ready(self):
         return [j for j in self.jobs if j.host is None and j.ended is None and (j.after is None or j.after.ended is not None)]
 
@@ -125,12 +83,11 @@ class World:
         return list(self.hosts.values())
 
     def free_at(self, h, informed):
-        """Predicted time the job on h ends (now if free)."""
         j = h.job
         if j is None:
             return self.t
         total = j.work if informed else j.predicted
-        left = max(total - j.done, j.done * 0.5 if j.done > total else 0.0)  # past it: as long again, halved
+        left = max(total - j.done, j.done * 0.5 if j.done > total else 0.0)
         stage = max((self.copy_seconds(o, h.name, informed) for o in j.inputs), default=0.0) if j.started is None else 0.0
         return self.t + stage + left / h.speed
 
@@ -146,9 +103,7 @@ class World:
         for o in j.inputs:
             self.want(o, h.name)
 
-    # --- one step ------------------------------------------------------------
     def step(self):
-        # transfers share their link
         by_link = {}
         for tr in self.transfers:
             by_link.setdefault(self.link(tr[0], tr[1]), []).append(tr)
@@ -163,7 +118,6 @@ class World:
         for tr in [tr for tr in self.transfers if tr[2] <= 0]:
             self.transfers.remove(tr)
             self.where[tr[0]].add(tr[1])
-        # jobs compute once their inputs are there
         for h in self.hosts.values():
             j = h.job
             if j is None:
@@ -183,10 +137,6 @@ class World:
 
 
 def decide(w, policy):
-    """One planning pass. The plan policies (eft, prefetch, informed) plan
-    every ready job, in order, onto the host where it is predicted to end
-    first given what that host already runs or was planned (earliest finish
-    time); a job planned on a free host starts there now."""
     informed = policy == "informed"
     if policy in ("fixed", "locality", "oblivious"):
         for j in w.ready():
@@ -204,7 +154,7 @@ def decide(w, policy):
             else:
                 w.assign(j, max(free, key=lambda h: h.speed))
         return
-    overlap = policy in ("prefetch", "informed")  # copies run while the job waits for its host
+    overlap = policy in ("prefetch", "informed")
     avail = {h.name: w.free_at(h, informed) for h in w.gpu_hosts()}
     for j in w.ready():
         work = j.work if informed else j.predicted

@@ -12,9 +12,6 @@ import (
 	"kairo/internal/store/data"
 )
 
-// importFixture: node "node" with the test's executor ("executor") and a
-// Windows one ("win-exec"), a volatile store on D: and a durable one on E:
-// (both naming win-exec, which alone serves them), and project "imp".
 func importFixture(t *testing.T) *Store {
 	t.Helper()
 	store := openCoordinationStore(t)
@@ -46,10 +43,6 @@ cwd = "/work"
 	return store
 }
 
-// An import is refused unless each directory is an absolute path of the
-// packing store's family, outside every store of the node and holding none,
-// not a filesystem's root, not overlapping one being imported, and (to be
-// deleted) on the packing store's drive.
 func TestAnImportNamesDirectoriesOutsideEveryStore(t *testing.T) {
 	store := importFixture(t)
 	ctx := context.Background()
@@ -81,7 +74,6 @@ func TestAnImportNamesDirectoriesOutsideEveryStore(t *testing.T) {
 			t.Fatalf("object %d: %+v", i, o)
 		}
 	}
-	// F: is not deleted, so it may be imported (kept where it is)
 	if _, err := store.ImportData(ctx, data.ImportRequest{Project: "imp", Node: "node", Paths: []string{"F:/data"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +82,6 @@ func TestAnImportNamesDirectoriesOutsideEveryStore(t *testing.T) {
 			t.Fatalf("%s overlaps an import: %v", p, err)
 		}
 	}
-	// a store declared over a directory being imported stops its packing
 	orders, err := store.PacksToMake(ctx, "win-exec")
 	if err != nil || len(orders) != 3 {
 		t.Fatalf("pack orders: %+v %v", orders, err)
@@ -117,9 +108,6 @@ func TestAnImportNamesDirectoriesOutsideEveryStore(t *testing.T) {
 	}
 }
 
-// An imported directory is deleted once its copy is verified only when the
-// import asked for it: claimed, deleted (and its node trimmed); without
-// delete_source the claim is refused and it is kept.
 func TestAnImportedDirectoryIsDeletedOnlyWhenAskedFor(t *testing.T) {
 	store := importFixture(t)
 	ctx := context.Background()
@@ -175,7 +163,6 @@ func TestAnImportedDirectoryIsDeletedOnlyWhenAskedFor(t *testing.T) {
 	if err := settle(kept[0].ObjectID, data.SourceKept, "imported without delete_source"); err != nil {
 		t.Fatal(err)
 	}
-	// a store declared over the directory while its deletion is claimed is refused
 	if err := settle(deleted[0].ObjectID, data.SourceDeleting, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -206,13 +193,10 @@ func TestAnImportedDirectoryIsDeletedOnlyWhenAskedFor(t *testing.T) {
 			t.Fatalf("object %+v", o)
 		}
 	}
-	// once settled, the directory may be imported again
 	again, err := store.ImportData(ctx, data.ImportRequest{Project: "imp", Node: "node", Paths: []string{"D:/data/a"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// imported again with delete_source while not settled: the same import
-	// now deletes it once copied
 	upgraded, err := store.ImportData(ctx, data.ImportRequest{Project: "imp", Node: "node", Paths: []string{"D:/data/a"}, DeleteSource: true})
 	if err != nil || len(upgraded) != 1 || upgraded[0].ObjectID != again[0].ObjectID {
 		t.Fatalf("upgrade: %+v %v (was %+v)", upgraded, err, again)
@@ -226,8 +210,6 @@ func TestAnImportedDirectoryIsDeletedOnlyWhenAskedFor(t *testing.T) {
 	}
 }
 
-// A directory is packed on the volatile store of its own filesystem when
-// the node has one, else on the first by id.
 func TestAnImportIsPackedOnTheStoreOfItsFilesystem(t *testing.T) {
 	store := importFixture(t)
 	ctx := context.Background()
@@ -251,9 +233,6 @@ func TestAnImportIsPackedOnTheStoreOfItsFilesystem(t *testing.T) {
 	}
 }
 
-// An execution naming a volatile store is planned onto its node and its
-// launch names the store; one naming a store that is not volatile is not
-// pinned (its launch is refused by the executor).
 func TestAnExecutionNamesTheStoreItsDirectoriesGoOn(t *testing.T) {
 	store := importFixture(t)
 	ctx := context.Background()
@@ -293,8 +272,6 @@ func TestAnExecutionNamesTheStoreItsDirectoriesGoOn(t *testing.T) {
 	}
 }
 
-// A durable store's intake is where an import may name paths inside a store:
-// strictly inside <root>/intake, nowhere else in the store.
 func TestADurableStoresIntakeCanBeImported(t *testing.T) {
 	store := importFixture(t)
 	ctx := context.Background()
@@ -308,9 +285,6 @@ func TestADurableStoresIntakeCanBeImported(t *testing.T) {
 	}
 }
 
-// An imported source found gone at launch is settled deleted, so its input is
-// brought from a durable copy instead of read where it was; another path
-// changes nothing.
 func TestAnImportedSourceFoundGoneIsNoLongerReadInPlace(t *testing.T) {
 	store := importFixture(t)
 	ctx := context.Background()
@@ -344,11 +318,6 @@ func TestAnImportedSourceFoundGoneIsNoLongerReadInPlace(t *testing.T) {
 	}
 }
 
-// An import of one file is not read in place as an input (an input is a
-// directory, issue #27): one packed so (PackMade.File) is marked a file at
-// once; one packed before is marked when an executor finds its source is a
-// file (InputIsFile, its path only, on its node). Either way it is no longer
-// a place inputs are read at, nor a source to check there.
 func TestAnImportOfOneFileIsNotReadInPlace(t *testing.T) {
 	store := importFixture(t)
 	ctx := context.Background()

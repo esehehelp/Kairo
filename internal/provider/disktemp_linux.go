@@ -1,5 +1,3 @@
-//go:build linux
-
 package provider
 
 import (
@@ -13,15 +11,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Disk temperatures on Linux: the whole disks a mount point's filesystem is
-// on, found through sysfs (/sys/dev/block/MAJ:MIN, a partition's disk, a
-// device mapper's or md's slaves: LVM and its thin pools), and of each its
-// hwmon temperature: an NVMe controller's, or a SATA disk's once the
-// drivetemp module is loaded. A filesystem on no block device (ZFS, a
-// network one) gives none.
-
-// diskHealth is the temperature of each whole disk the filesystem mounted at
-// mount is on.
 func diskHealth(mount string) []DiskHealth {
 	var st syscall.Stat_t
 	if err := syscall.Stat(mount, &st); err != nil {
@@ -51,8 +40,6 @@ func diskHealth(mount string) []DiskHealth {
 	return out
 }
 
-// wholeDisks are the sysfs directories of the whole disks under the block
-// device at dir.
 func wholeDisks(dir string, depth int) []string {
 	if depth > 8 {
 		return nil
@@ -68,14 +55,11 @@ func wholeDisks(dir string, depth int) []string {
 		return out
 	}
 	if _, err := os.Stat(filepath.Join(dir, "partition")); err == nil {
-		dir = filepath.Dir(dir) // a partition: its disk
+		dir = filepath.Dir(dir)
 	}
 	return []string{dir}
 }
 
-// hwmonTemperature is the first temperature (temp1_input, millidegrees) a
-// disk's hwmon gives: an NVMe controller's (device/hwmonN, or
-// device/device/hwmonN), a SCSI disk's (device/hwmon/hwmonN).
 func hwmonTemperature(disk string) *float64 {
 	for _, pattern := range []string{"device/hwmon*/temp1_input", "device/hwmon/hwmon*/temp1_input", "device/device/hwmon*/temp1_input"} {
 		matches, _ := filepath.Glob(filepath.Join(disk, pattern))

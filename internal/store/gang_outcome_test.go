@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// A gang one of whose ranks never ran (its launch failed after the barrier,
-// so it has no exit) did not succeed because its leader exited 0: it is run
-// again from the start.
 func TestGangWithARankThatNeverRanIsNotSucceeded(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupGangInventory(t, store)
@@ -41,8 +38,6 @@ func TestGangWithARankThatNeverRanIsNotSucceeded(t *testing.T) {
 	if err = store.ActivateLaunch(ctx, leader.Attempt.ID, leader.Lease.ID, leader.Lease.CoordinationEpoch, leader.AuthorizationToken, 200, "launcher"); err != nil {
 		t.Fatal(err)
 	}
-	// Rank 1's launch fails before activation: its lease is released, its
-	// attempt quiesced without an exit.
 	refreshGangGPUs(t, store)
 	if err = store.ReleaseReservation(ctx, rb.Lease.ID, rb.Lease.CoordinationEpoch, "launch failed"); err != nil {
 		t.Fatal(err)
@@ -57,8 +52,6 @@ func TestGangWithARankThatNeverRanIsNotSucceeded(t *testing.T) {
 	}
 }
 
-// A gang whose launch fails each time is run again from the start
-// gangRestartsInARow times, then fails.
 func TestAGangLaunchThatFailsEachTimeIsNotRestartedForever(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupGangInventory(t, store)

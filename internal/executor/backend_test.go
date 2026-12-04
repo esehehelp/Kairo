@@ -10,8 +10,6 @@ import (
 	"kairo/internal/store"
 )
 
-// An executor's backend comes from its kind: every kind runs containers
-// and sweeps them; one that is no container kind runs nothing.
 func TestTheBackendComesFromTheKind(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	for _, c := range []struct {
@@ -35,7 +33,6 @@ func TestTheBackendComesFromTheKind(t *testing.T) {
 	}
 }
 
-// An executor of a kind that runs no containers (here) runs nothing.
 func TestAKindThatRunsNoContainersRunsNothing(t *testing.T) {
 	e := NewLocal("linux-x", nil, t.TempDir(), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	e.Kind = "linux"

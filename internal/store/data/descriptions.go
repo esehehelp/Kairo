@@ -9,36 +9,18 @@ import (
 	"kairo/internal/store/dbtx"
 )
 
-// A durable copy describes itself: beside <object id>.tar.zst and its file
-// list, <object id>.tar.zst.object.json (ObjectDescription) says whose it is
-// and what it holds, so what a durable store keeps can be known, and the
-// objects found again, from the store alone (kairo store catalogue; README:
-// Rebuilding an installation from its durable store). A copy made now is
-// described as it is written (CopyOrder.Description, CopyMade.Described); one
-// made before is described afterwards (describe-only orders,
-// RecordDescribed), a few at a time.
-
-// DescriptionFormat is the first field of every description.
 const DescriptionFormat = "kairo object 1"
 
-// describeBatch bounds the describe-only orders one CopiesToMake hands out.
 const describeBatch = 200
 
-// ObjectDescription is what a durable copy says of itself.
 type ObjectDescription struct {
-	Format    string `json:"format"`
-	ObjectID  string `json:"object_id"`
-	Kind      string `json:"kind"`
-	Lifecycle string `json:"lifecycle"`
-	// Project and Name: the project it belongs to and the name it was given
-	// (an import's), when it has them.
-	Project *string `json:"project,omitempty"`
-	Name    *string `json:"name,omitempty"`
-	// Task: the task whose run made it (an output or a scratch's), as
-	// project/queue/task.
-	Task *string `json:"task,omitempty"`
-	// SourceID and SourcePath: what was packed (a run, an attempt, an import)
-	// and where it was, on Node, packed on store PackedOn.
+	Format         string  `json:"format"`
+	ObjectID       string  `json:"object_id"`
+	Kind           string  `json:"kind"`
+	Lifecycle      string  `json:"lifecycle"`
+	Project        *string `json:"project,omitempty"`
+	Name           *string `json:"name,omitempty"`
+	Task           *string `json:"task,omitempty"`
 	SourceID       string  `json:"source_id"`
 	SourcePath     string  `json:"source_path"`
 	Node           string  `json:"node"`
@@ -52,7 +34,6 @@ type ObjectDescription struct {
 	PackedAt       *string `json:"packed_at,omitempty"`
 }
 
-// describeObjectsTx is the description of each of ids (those packed).
 func describeObjectsTx(ctx context.Context, q dbtx.Queryer, ids []string) (map[string]ObjectDescription, error) {
 	out := map[string]ObjectDescription{}
 	if len(ids) == 0 {
@@ -93,9 +74,6 @@ func nullableString(s sql.NullString) *string {
 	return &s.String
 }
 
-// describeOrdersTx are describe-only orders (at most describeBatch) for the
-// verified copies on durable stores executor me serves that are not described
-// yet: the copy is there, its description is to be written beside it.
 func describeOrdersTx(ctx context.Context, tx *sql.Tx, me executorInfo, executorID string) ([]CopyOrder, error) {
 	declared, err := DeclaredStores(ctx, tx)
 	if err != nil {
@@ -146,8 +124,6 @@ func describeOrdersTx(ctx context.Context, tx *sql.Tx, me executorInfo, executor
 	return orders, nil
 }
 
-// RecordDescribed records that the verified copy of objectID on storeID,
-// which executorID serves, is described beside itself now.
 func (s *Store) RecordDescribed(ctx context.Context, executorID, objectID, storeID string) error {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {

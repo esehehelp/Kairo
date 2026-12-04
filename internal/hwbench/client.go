@@ -21,8 +21,6 @@ import (
 	"kairo/internal/tlsutil"
 )
 
-// Client is the Daemon of a bench driver: the worker API's bench routes,
-// with the attempt token, for one run.
 type Client struct {
 	BaseURL string
 	Token   string
@@ -30,9 +28,6 @@ type Client struct {
 	HTTP    *http.Client
 }
 
-// NewClient is a client of the daemon at baseURL for run runID. caEnv is
-// KAIRO_API_CA (the daemon's CA, base64 DER; empty: system roots). Control
-// traffic never goes through an HTTP(S)_PROXY and never follows a redirect.
 func NewClient(baseURL, caEnv, token, runID string) (*Client, error) {
 	var caPEM []byte
 	if strings.TrimSpace(caEnv) != "" {
@@ -52,7 +47,6 @@ func NewClient(baseURL, caEnv, token, runID string) (*Client, error) {
 	}}, nil
 }
 
-// APIError is a request the daemon answered with an error.
 type APIError struct {
 	Status  int
 	Code    string
@@ -63,8 +57,6 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("worker API %d %s: %s", e.Status, e.Code, e.Message)
 }
 
-// retryable: a failure that may pass (the daemon unreachable, busy, or
-// failing on its side); a refused request (4xx) is not retried.
 func retryable(err error) bool {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
@@ -138,7 +130,6 @@ func (c *Client) CPUEnergy(ctx context.Context, from, to time.Time) (store.CPUEn
 	err := c.do(ctx, http.MethodGet, "/api/worker/bench/cpu-energy", query, nil, &energy)
 	var apiErr *APIError
 	if errors.As(err, &apiErr) && apiErr.Code == "not_found" {
-		// no samples cover the window: the energy is not known
 		return store.CPUEnergy{Seconds: to.Sub(from).Seconds()}, nil
 	}
 	return energy, err
@@ -175,12 +166,6 @@ func (c *Client) Ack(ctx context.Context, commandID, phase string, payload map[s
 	return c.do(ctx, http.MethodPost, "/api/worker/commands/"+url.PathEscape(commandID)+"/acks", nil, map[string]any{"phase": phase, "payload": payload}, nil)
 }
 
-// Main is `kairo hardware bench-run --run ID` inside a bench's attempt: the
-// daemon from KAIRO_API_URL, KAIRO_API_CA and KAIRO_ATTEMPT_TOKEN, the run
-// it resumes from KAIRO_CONTINUATION_REF, the programs from what the node
-// reports, progress on stderr. The first SIGTERM or CTRL_BREAK / Ctrl-C
-// (the graceful phase of a force stop) leaves the run at once, the workload
-// stopped; a second one cancels whatever the driver is doing.
 func Main(ctx context.Context, runID string) error {
 	apiURL, token := os.Getenv("KAIRO_API_URL"), os.Getenv("KAIRO_ATTEMPT_TOKEN")
 	if apiURL == "" || token == "" {
@@ -208,8 +193,6 @@ func Main(ctx context.Context, runID string) error {
 	}()
 	d := &Driver{Daemon: client, Runner: ExecRunner{Stderr: os.Stderr}, Logger: logger, Env: os.Getenv, Timing: DefaultTiming(),
 		Continuation: os.Getenv("KAIRO_CONTINUATION_REF"), Stopping: stopping.Load, Disk: os.Getenv("KAIRO_BENCH_DISK")}
-	// the GPU workload is built in the bench's container, once per node and
-	// source (kept in the project's cache)
 	d.GPU = func(ctx context.Context) (string, error) {
 		logger.Info("building kairo-bench-gpu (once per node and source)")
 		return BuildGPU(ctx, os.Getenv("KAIRO_CACHE_DIR"), os.Stderr)

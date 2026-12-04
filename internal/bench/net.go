@@ -19,12 +19,6 @@ import (
 	"time"
 )
 
-// The network workloads talk to kairo bench serve. A connection starts
-// with a hello line from the client, {"schema":"kairo.bench/v1","mode":M,
-// "message_bytes":N}, answered by {"ok":true} or {"ok":false,"error":E};
-// then, by mode: echo returns every message_bytes message, sink reads and
-// discards, source writes until the client closes.
-
 const (
 	latencyMessageBytes = 64
 	bulkBufferBytes     = 128 * 1024
@@ -46,20 +40,12 @@ type helloReply struct {
 	Error string `json:"error,omitempty"`
 }
 
-// PackPathPrefix is where an agent's transfer endpoint (its pack server)
-// takes a network bench's connections: /bench/net/<run>, upgraded from
-// HTTP/1.1 (Upgrade: PackUpgrade) to the bench's protocol.
 const (
 	PackPathPrefix = "/bench/net/"
 	PackUpgrade    = "kairo-bench"
-	// TokenEnv names the variable holding a network bench's token for the
-	// transfer endpoint it measures.
-	TokenEnv = "KAIRO_BENCH_NET_TOKEN"
+	TokenEnv       = "KAIRO_BENCH_NET_TOKEN"
 )
 
-// dialBench connects to the server and opens a connection in mode: to kairo
-// bench serve (cfg.Peer), or through an agent's transfer endpoint
-// (cfg.PackPeer: TLS, as transfers go, upgraded to the bench's protocol).
 func dialBench(ctx context.Context, cfg *Config, mode string, messageBytes int) (net.Conn, *bufio.Reader, error) {
 	var conn net.Conn
 	var r *bufio.Reader
@@ -104,10 +90,6 @@ func dialBench(ctx context.Context, cfg *Config, mode string, messageBytes int) 
 	return conn, r, nil
 }
 
-// dialPack opens a connection to an agent's transfer endpoint and upgrades
-// it to the bench's protocol, with the run's token (TokenEnv).
-// With no --pack-ca, the system's roots are trusted, as transfers do with
-// no ca_file.
 func dialPack(ctx context.Context, cfg *Config) (net.Conn, *bufio.Reader, error) {
 	var pool *x509.CertPool
 	if cfg.PackCA != "" {
@@ -147,8 +129,6 @@ func dialPack(ctx context.Context, cfg *Config) (net.Conn, *bufio.Reader, error)
 	return c, br, nil
 }
 
-// ServeConn serves one network bench connection for at most limit (an
-// agent's transfer endpoint hands it over once upgraded).
 func ServeConn(conn net.Conn, limit time.Duration) error {
 	if rec := serveConn(conn, limit); rec.Error != "" {
 		return errors.New(rec.Error)
@@ -156,8 +136,6 @@ func ServeConn(conn net.Conn, limit time.Duration) error {
 	return nil
 }
 
-// benchPeer is the peer measured: kairo bench serve's address, or the
-// agent's transfer endpoint's (pack:HOST:PORT).
 func benchPeer(cfg *Config) string {
 	if cfg.PackPeer != "" {
 		return "pack:" + cfg.PackPeer
@@ -165,10 +143,6 @@ func benchPeer(cfg *Config) string {
 	return cfg.Peer
 }
 
-// connectionDevice describes the path a connection takes: its addresses,
-// the local interface holding the local address (the one the route chose),
-// its MTU, and the link speed the OS reports — a fact, which for a virtual
-// NIC or loopback may mean nothing.
 func connectionDevice(conn net.Conn) map[string]any {
 	if t, ok := conn.(*tls.Conn); ok {
 		conn = t.NetConn()
@@ -205,7 +179,6 @@ func interfaceOf(ip net.IP) *net.Interface {
 	return nil
 }
 
-// unblockOnDone makes the connections' blocked reads and writes return when ctx ends.
 func unblockOnDone(ctx context.Context, conns ...net.Conn) (stop func() bool) {
 	return context.AfterFunc(ctx, func() {
 		for _, c := range conns {
@@ -311,19 +284,15 @@ func prepareNetBandwidth(ctx context.Context, cfg *Config, p *plan) error {
 	return nil
 }
 
-// ServeConfig is kairo bench serve's.
 type ServeConfig struct {
-	Listen string
-	// IdleTimeout ends the server once no connection has been open for it.
-	IdleTimeout time.Duration
-	// MaxConnDuration closes a connection that has been open for it.
+	Listen          string
+	IdleTimeout     time.Duration
 	MaxConnDuration time.Duration
 }
 
-// serveRecord is a line of kairo bench serve's output.
 type serveRecord struct {
 	Schema      string `json:"schema"`
-	Type        string `json:"type"` // serve, connection, serve_end
+	Type        string `json:"type"`
 	Program     string `json:"program"`
 	Wall        string `json:"wall"`
 	Listen      string `json:"listen,omitempty"`
@@ -337,9 +306,6 @@ type serveRecord struct {
 	Connections int    `json:"connections,omitempty"`
 }
 
-// Serve listens on cfg.Listen and serves kairo bench run's network
-// workloads, one JSON line per connection on out, until ctx ends or it has
-// been idle for cfg.IdleTimeout.
 func Serve(ctx context.Context, out io.Writer, cfg ServeConfig) error {
 	if cfg.IdleTimeout <= 0 || cfg.MaxConnDuration <= 0 {
 		return errors.New("--idle-timeout and --max-conn-duration must be positive")
@@ -433,7 +399,6 @@ func serveListener(ctx context.Context, out io.Writer, ln net.Listener, cfg Serv
 	}
 }
 
-// countingConn counts the bytes through a connection.
 type countingConn struct {
 	net.Conn
 	in, out atomic.Int64
@@ -451,7 +416,6 @@ func (c *countingConn) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// serveConn serves one connection for at most limit.
 func serveConn(raw net.Conn, limit time.Duration) serveRecord {
 	began := time.Now()
 	c := &countingConn{Conn: raw}
@@ -463,7 +427,6 @@ func serveConn(raw net.Conn, limit time.Duration) serveRecord {
 		tcp.SetNoDelay(true)
 	}
 	raw.SetDeadline(began.Add(min(helloTimeout, limit)))
-	// the hello is a line of one buffer at most (ErrBufferFull past it)
 	r := bufio.NewReaderSize(c, maxHelloBytes)
 	line, err := r.ReadSlice('\n')
 	var h hello
@@ -520,7 +483,6 @@ func serveConn(raw net.Conn, limit time.Duration) serveRecord {
 	return rec
 }
 
-// isPeerClose: the client ended the connection (the normal end of a test).
 func isPeerClose(err error) bool {
 	var op *net.OpError
 	return errors.As(err, &op) && !op.Timeout()

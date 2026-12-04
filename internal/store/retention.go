@@ -6,22 +6,10 @@ import (
 	"time"
 )
 
-// Resource observations describe the present: every reader (admission,
-// preemption, quiescence, lease reconciliation, resource status) uses only
-// the latest observation of each resource. Older rows are pruned so the
-// database does not grow by one row per resource and provider poll forever.
-
-// ObservationRetention is how long observations other than the latest of a
-// resource are kept (for looking back at a recent incident).
 var ObservationRetention = time.Hour
 
-// pruneBatch bounds one delete so the decision lock (every write takes it)
-// is never held for long while a large backlog is removed.
 const pruneBatch = 2000
 
-// PruneObservations deletes observations older than olderThan, always keeping
-// each resource's latest one. It deletes in small batches and returns how many
-// rows it removed.
 func (s *Store) PruneObservations(ctx context.Context, olderThan time.Duration) (int, error) {
 	cutoff := time.Now().UTC().Add(-olderThan).Format(time.RFC3339Nano)
 	removed := 0
@@ -42,7 +30,6 @@ func (s *Store) PruneObservations(ctx context.Context, olderThan time.Duration) 
 		if n < pruneBatch {
 			return removed, nil
 		}
-		// Let the reconcilers and executors use the connection in between.
 		select {
 		case <-ctx.Done():
 			return removed, ctx.Err()
@@ -51,21 +38,8 @@ func (s *Store) PruneObservations(ctx context.Context, olderThan time.Duration) 
 	}
 }
 
-// Device samples are a history (power, clocks and limits over time), read
-// for a device's latest state and for looking back. Each provider poll adds a
-// row per device it reports - about 5 MB a day per GPU and provider reporting
-// it at the default 5 s poll - so they are kept for DeviceSampleRetention.
-// The energy attributed to attempts is added up as samples arrive and does
-// not need them afterwards.
-
-// DeviceSampleRetention is how long device samples other than the latest of
-// a device are kept.
 var DeviceSampleRetention = 72 * time.Hour
 
-// PruneDeviceSamples deletes device samples older than olderThan, always
-// keeping each device's latest one (the next sample's energy is counted from
-// it), device by device in small batches. It returns how many rows it
-// removed.
 func (s *Store) PruneDeviceSamples(ctx context.Context, olderThan time.Duration) (int, error) {
 	cutoff := sampleStamp(time.Now().Add(-olderThan))
 	type bound struct{ device, before string }
@@ -107,10 +81,6 @@ func (s *Store) PruneDeviceSamples(ctx context.Context, olderThan time.Duration)
 	return removed, nil
 }
 
-// Compact prunes observations and device samples and vacuums their tables,
-// so the space of the deleted rows is reused and the planner's statistics
-// are fresh. It runs alongside the daemon (autovacuum does the same in
-// time).
 func (s *Store) Compact(ctx context.Context) (int, error) {
 	removed, err := s.PruneObservations(ctx, ObservationRetention)
 	if err != nil {
@@ -126,7 +96,6 @@ func (s *Store) Compact(ctx context.Context) (int, error) {
 	if err != nil {
 		return removed, err
 	}
-	// VACUUM runs outside a transaction, and changes no row.
 	_, err = s.db.ExecContext(ctx, `VACUUM (ANALYZE) resource_observations, device_samples, resource_history, device_history`)
 	return removed, err
 }

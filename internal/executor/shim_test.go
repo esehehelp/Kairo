@@ -15,7 +15,6 @@ import (
 	"kairo/internal/processidentity"
 )
 
-// fakeExits records the exits an executor records.
 type fakeExits struct {
 	Coordinator
 	mu    sync.Mutex
@@ -39,9 +38,6 @@ func (f *fakeExits) exit(attemptID string) (int, bool) {
 	return code, ok
 }
 
-// An agent restarted while an attempt runs adopts it: the new instance finds
-// the attempt's record, and once the command ends records the exit its shim
-// wrote. A record whose shim is gone without an exit is not adopted.
 func TestARestartedAgentRecordsTheExitOfAnAttemptItAdopted(t *testing.T) {
 	dir := t.TempDir()
 	flag := filepath.Join(dir, "go")
@@ -56,7 +52,6 @@ func TestARestartedAgentRecordsTheExitOfAnAttemptItAdopted(t *testing.T) {
 	if err := os.MkdirAll(recordsDir(dir), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// launched as an agent launches an attempt
 	shim, goAhead, err := shimCommand(cmd, exitPath(dir, "att"))
 	if err != nil {
 		t.Fatal(err)
@@ -81,7 +76,7 @@ func TestARestartedAgentRecordsTheExitOfAnAttemptItAdopted(t *testing.T) {
 	if err = sendGoAhead(goAhead); err != nil {
 		t.Fatal(err)
 	}
-	tree.close() // the launching agent goes away, its handles with it
+	tree.close()
 	if err = writeRecord(dir, AttemptRecord{AttemptID: "gone", ExecutorID: "e", PID: 0x7ffffff0, Identity: "gone"}); err != nil {
 		t.Fatal(err)
 	}
@@ -121,8 +116,6 @@ func TestARestartedAgentRecordsTheExitOfAnAttemptItAdopted(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	// finishAttempt records the exit first, then forgets the record, then
-	// the attempt: wait for the last, not just the first
 	for {
 		e.mu.Lock()
 		_, still := e.running["att"]
@@ -140,8 +133,6 @@ func TestARestartedAgentRecordsTheExitOfAnAttemptItAdopted(t *testing.T) {
 	}
 }
 
-// A shim given no go-ahead (its agent went away first) runs nothing and
-// writes no exit.
 func TestAShimWithoutTheGoAheadRunsNothing(t *testing.T) {
 	dir := t.TempDir()
 	marker := filepath.Join(dir, "ran")

@@ -15,64 +15,25 @@ import (
 	"kairo/internal/store/selectors"
 )
 
-// Inputs (datainput) are what an execution reads, handed to its attempts by
-// path as KAIRO_INPUT_<NAME>, never named by a path the task chose:
-//   - a task input is the output of the latest run of a task of the same
-//     project (the declaring task depends on it, so that run has succeeded
-//     before this one is planned);
-//   - a data input is the newest data object of the project with that name
-//     (an imported directory, say); an object input is a data object by id.
-//
-// An input is read where it is on the node an attempt runs on: a run's
-// output directory still on its volatile store, an imported directory still
-// where it was imported from, or the object brought to that node
-// (placements.go: fetched from its durable copy and unpacked under
-// <root>/inputs/<object id>). An execution with inputs is planned onto a
-// node (its executor selector naming none of its own): the one every input
-// is on, else the one the first is on or was made on; it waits
-// (inputs_not_ready) until each is there, those missing being brought there
-// meanwhile, and once launched each is checked to be there, in its
-// executor's namespace (a launch that finds one not there aborts saying
-// why). While a task that is pending or running, or an execution not yet
-// ended, names an input, the directory it was made in is not deleted once
-// copied (PinnedSourceTx): it is packed and copied as usual and deleted once
-// no one waits to read it.
-
-// LaunchInput is an input as an attempt is handed it: the directory it is
-// read from (Path), or why it cannot be had here now (Problem).
 type LaunchInput struct {
 	Name    string `json:"name"`
 	Path    string `json:"path,omitempty"`
 	Problem string `json:"problem,omitempty"`
-	// Object: the data object read at Path (InputGone, when Path is not
-	// there).
-	Object string `json:"object,omitempty"`
+	Object  string `json:"object,omitempty"`
 }
 
-// inputPlace is where an input can be read: on node, at path; a run's
-// output directory or an object brought to a node is on storeID (served by
-// whoever serves the store), an imported directory is in the namespace of
-// executor (the one that packs it).
 type inputPlace struct {
 	node, executor, StoreID, Path string
-	// object: the data object read there ("" for a run's output not yet
-	// identified)
-	Object string
+	Object                        string
 }
 
-// inputSource is what an input names now: its data object (objectID, ""
-// while its run's output is not packed yet; packed once it is) and where it
-// can be read (places), or, with none of either, why not (problem).
 type inputSource struct {
-	objectID string
-	// packed: a durable object with its pack made (it can be brought);
-	// temporal: an object that is not packed, made again instead (temporal.go)
+	objectID         string
 	packed, temporal bool
 	Places           []inputPlace
 	problem          string
 }
 
-// on reports whether the input can be read on node.
 func (src inputSource) On(node string) bool {
 	for _, p := range src.Places {
 		if p.node == node {
@@ -82,7 +43,6 @@ func (src inputSource) On(node string) bool {
 	return false
 }
 
-// decodeInputs reads an execution's inputs_json.
 func decodeInputs(body string) ([]datainput.Input, error) {
 	var inputs []datainput.Input
 	if body == "" {
@@ -92,9 +52,6 @@ func decodeInputs(body string) ([]datainput.Input, error) {
 	return inputs, err
 }
 
-// latestRunTx is the latest run of a task of a project (its newest
-// execution that is not a continuation); ErrNotFound for a task the project
-// does not declare or one never run.
 func latestRunTx(ctx context.Context, q dbtx.Queryer, projectScopeID, task string) (string, error) {
 	var runID string
 	err := q.QueryRowContext(ctx, `SELECT o.execution_id FROM orchestration_task_executions o JOIN orchestration_tasks t ON t.task_scope_id=o.task_scope_id
@@ -137,8 +94,6 @@ func InputsUnendedTx(ctx context.Context, q dbtx.Queryer, projectScopeID string,
 	return "", nil
 }
 
-// InputSourceTx is what an input of an execution of a project names now
-// (see inputSource).
 func InputSourceTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, projectScopeID string, in datainput.Input) (inputSource, error) {
 	var src inputSource
 	what := ""
@@ -168,7 +123,7 @@ func InputSourceTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store
 		src.temporal = lifecycle == LifecycleTemporal
 		src.packed = state == "packed" && !src.temporal
 		if src.temporal && evictedOrEvicting(sourceState) {
-			runID = "" // its output directory is (being) evicted
+			runID = ""
 		}
 	default:
 		query := `SELECT id,state,lifecycle FROM data_objects WHERE project_scope_id=$1 AND name=$2 ORDER BY created_at DESC,id DESC LIMIT 1`
@@ -200,10 +155,6 @@ func InputSourceTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store
 				runID = sourceID
 			}
 		case ObjectImport:
-			// in place while it is where it was imported from (not deleted,
-			// nor kept for having changed since it was packed); but an input
-			// is a directory: an import of one file is brought, a directory
-			// holding it, on its own node as on any other (issue #27)
 			if (sourceState == "present" || sourceState == SourceKept && !deleteSource) && (!sourceFile || src.temporal) {
 				info, err := ExecutorInfoTx(ctx, q, executorID)
 				if err != nil {
@@ -244,8 +195,6 @@ func InputSourceTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store
 		if err != nil {
 			return src, err
 		}
-		// made again (regenerate.go): read where what holds the same files is
-		// too, or only (the object it was made again as stands for it then)
 		var again sql.NullString
 		if err := q.QueryRowContext(ctx, `SELECT regenerated_as FROM data_objects WHERE id=$1`, src.objectID).Scan(&again); err != nil {
 			return src, err
@@ -267,14 +216,10 @@ func InputSourceTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store
 	return src, nil
 }
 
-// evictedOrEvicting reports whether a temporal object's directory is evicted
-// or being evicted (evictions.go): not to be read where it was.
 func evictedOrEvicting(sourceState string) bool {
 	return sourceState == "evicting" || sourceState == "evicted"
 }
 
-// runOutputPlaceTx is where a run's output directory is (rank 0's), while it
-// is on a volatile store as the declaration makes it.
 func runOutputPlaceTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, runID string) (inputPlace, bool, error) {
 	var p inputPlace
 	var root, state string
@@ -289,9 +234,6 @@ func runOutputPlaceTx(ctx context.Context, q dbtx.Queryer, declared []machine.St
 	return p, state == "active" && OutputOwnership(declared, p.node, p.StoreID, root, p.Path, runID) == "", nil
 }
 
-// ResolveInputsTx is the inputs of an execution as its attempt on executor
-// is handed them: each read where it is on the executor's node, in its
-// namespace, or the problem.
 func ResolveInputsTx(ctx context.Context, q *sql.Tx, executionID, projectScopeID, executorID string, inputsJSON sql.NullString) ([]LaunchInput, error) {
 	if !inputsJSON.Valid || inputsJSON.String == "" {
 		return nil, nil
@@ -343,9 +285,6 @@ func ResolveInputsTx(ctx context.Context, q *sql.Tx, executionID, projectScopeID
 	return out, noteInputsReadTx(ctx, q, read)
 }
 
-// sameNamespace reports whether executor (me) reaches the path of an input
-// of its node as written: on a store it serves, or an imported directory
-// (every executor of a node reaches the node's paths).
 func sameNamespace(declared []machine.Store, p inputPlace, me executorInfo, executorID string) bool {
 	if p.StoreID != "" {
 		for _, s := range declared {
@@ -358,10 +297,6 @@ func sameNamespace(declared []machine.Store, p inputPlace, me executorInfo, exec
 	return true
 }
 
-// InputsNodesTx are the nodes an execution with inputs is best planned
-// onto, best first: those (by id) every input is on, then those any input is
-// on (the first input's first), then the nodes the inputs' data objects were
-// made on.
 func InputsNodesTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, projectScopeID string, inputs []datainput.Input) ([]string, error) {
 	var sources []inputSource
 	for _, in := range inputs {
@@ -448,10 +383,6 @@ func InputCostsTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store,
 	return out, true, nil
 }
 
-// InputsWaitTx says why an execution with inputs is not admitted yet (""
-// when it may be): an input that cannot be had at all, or one not on the
-// node it is planned onto (yet: those that are packed objects are brought
-// there, OrderInputFetches).
 func InputsWaitTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, projectScopeID, selector, inputsJSON string) (string, error) {
 	inputs, err := decodeInputs(inputsJSON)
 	if err != nil {
@@ -509,10 +440,6 @@ func InputsWaitTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store,
 	return "waiting for its inputs: " + strings.Join(missing, ", "), nil
 }
 
-// PinnedSourceTx says why an object's source is not to be deleted yet (""
-// when it may be): a task of its project that is pending or running, or an
-// execution of it not yet ended, names it as an input (its task's latest
-// run's output, its name, or its id).
 func PinnedSourceTx(ctx context.Context, q dbtx.Queryer, objectID string) (string, error) {
 	var kind, sourceID string
 	var projectID, name sql.NullString
@@ -522,8 +449,6 @@ func PinnedSourceTx(ctx context.Context, q dbtx.Queryer, objectID string) (strin
 	if !projectID.Valid {
 		return "", nil
 	}
-	// each a key and value an input names it by, as the inputs' JSON has them
-	// (or names an object it was made again as, regenerate.go)
 	refs := []map[string]string{{"object": objectID}}
 	err := dbtx.EachRow(ctx, q, `WITH RECURSIVE before(id) AS (SELECT id FROM data_objects WHERE regenerated_as=$1
 		UNION SELECT d.id FROM data_objects d JOIN before b ON d.regenerated_as=b.id) SELECT id FROM before`, []any{objectID}, func(rows *sql.Rows) error {

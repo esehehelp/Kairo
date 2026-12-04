@@ -55,9 +55,6 @@ func TestAttemptLogPaths(t *testing.T) {
 	}
 }
 
-// Lists longer than a page are read on with the cursor each page ends at:
-// every row once, in the list's order, ties of the sort key broken by id
-// and attempts with no time last.
 func TestListsArePagedWithACursor(t *testing.T) {
 	store := openCoordinationStore(t)
 	ctx := context.Background()

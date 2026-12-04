@@ -1,21 +1,3 @@
-//! Soft-fail progress reporting for jobs that only want the Kairo monitor to
-//! show how far they are: one process-wide [`Session`] (one registration,
-//! one heartbeat thread) however many reporters the process starts.
-//!
-//! Outside Kairo every call is a no-op. An incomplete or malformed Kairo
-//! environment disables reporting with one warning, and a failed report
-//! never fails the job: a warning on stderr when a failure first appears or
-//! changes kind. Nothing here panics or returns an error.
-//!
-//! The heartbeat carries the most recently started live reporter; when it
-//! is dropped the previous one shows again.
-//!
-//! ```no_run
-//! let p = kairo_sdk::phase("bytes", Some(1 << 30), "span-synth build");
-//! p.add(4096);
-//! // dropped: one last heartbeat with the final count
-//! ```
-
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
@@ -26,15 +8,12 @@ use crate::session::{Options, Session};
 
 const UNKNOWN: u64 = u64::MAX;
 
-/// `None` outside Kairo or when the Kairo environment is unusable.
 static GLOBAL: OnceLock<Option<Arc<Session>>> = OnceLock::new();
-/// The live reporters, oldest first.
 static BOARD: Mutex<Board> = Mutex::new(Board { entries: Vec::new(), last: None });
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
 struct Board {
     entries: Vec<Arc<Entry>>,
-    /// What the heartbeats carry once every reporter is gone.
     last: Option<Value>,
 }
 
@@ -81,9 +60,6 @@ fn board_progress() -> Value {
     .snapshot()
 }
 
-/// The process-wide session of the reporters, started on first use; `None`
-/// outside Kairo. Jobs that report progress this way can call
-/// [`Session::safe_point`] on it.
 pub fn session() -> Option<Arc<Session>> {
     GLOBAL
         .get_or_init(|| match Attempt::from_env() {
@@ -101,19 +77,14 @@ pub fn session() -> Option<Arc<Session>> {
         .clone()
 }
 
-/// A progress reporter counting `unit`s, total unknown.
 pub fn reporter(unit: &str) -> Reporter {
     Reporter::new(unit, None, "")
 }
 
-/// A progress reporter for one phase of the job: `total` units (if known)
-/// and a message for the monitor.
 pub fn phase(unit: &str, total: Option<u64>, message: &str) -> Reporter {
     Reporter::new(unit, total, message)
 }
 
-/// A handle on one progress counter; cheap to update from any thread.
-/// Dropping it sends a final heartbeat with its last values.
 pub struct Reporter {
     entry: Arc<Entry>,
     session: Option<Arc<Session>>,
@@ -129,8 +100,6 @@ impl Reporter {
             message: Mutex::new(message.to_string()),
             detail: Mutex::new(Map::new()),
         });
-        // On the board before the session may start: its first heartbeat
-        // already carries this reporter.
         let unmanaged = matches!(GLOBAL.get(), Some(None));
         if unmanaged {
             return Reporter { entry, session: None };
@@ -159,7 +128,6 @@ impl Reporter {
         *lock(&self.entry.message) = message.to_string();
     }
 
-    /// Set one key of the progress `detail` object.
     pub fn detail(&self, key: &str, value: impl Into<Value>) {
         lock(&self.entry.detail).insert(key.to_string(), value.into());
     }
@@ -172,7 +140,6 @@ impl Reporter {
         Some(self.entry.total.load(Ordering::Relaxed)).filter(|&t| t != UNKNOWN)
     }
 
-    /// Whether this reporter reaches a Kairo daemon.
     pub fn is_managed(&self) -> bool {
         self.session.is_some()
     }
@@ -185,7 +152,6 @@ impl Drop for Reporter {
         };
         let shown = lock(&BOARD).entries.last().is_some_and(|e| e.id == self.entry.id);
         if shown {
-            // The final values, while this reporter is still the one shown.
             session.flush();
         }
         let mut board = lock(&BOARD);

@@ -12,8 +12,6 @@ import (
 	"kairo/internal/store"
 )
 
-// importedTree makes a directory outside the store with a file and a
-// subdirectory, as data an import names.
 func importedTree(t *testing.T, dir string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Join(dir, "shards"), 0o755); err != nil {
@@ -27,9 +25,6 @@ func importedTree(t *testing.T, dir string) {
 	}
 }
 
-// A round packs an imported directory onto the store it was ordered packed
-// on (outside the store, only read); a directory gone (its volume there) is
-// abandoned, asked no more.
 func TestAnImportedDirectoryIsPacked(t *testing.T) {
 	ctx := context.Background()
 	base := t.TempDir()
@@ -61,9 +56,6 @@ func TestAnImportedDirectoryIsPacked(t *testing.T) {
 	}
 }
 
-// Once copied, an imported directory is deleted only when the import asked
-// for it and it holds just what was packed; without delete_source it stays
-// and only its pack goes; one changed since is kept with why.
 func TestAnImportedDirectoryIsDeletedOnlyWhenAskedFor(t *testing.T) {
 	ctx := context.Background()
 	base := t.TempDir()
@@ -149,8 +141,6 @@ func TestAReleasedImportIsDeletedWithoutItsPack(t *testing.T) {
 	}
 }
 
-// An imported directory is deleted through its parent's handle only as a
-// plain directory: a link in its place is refused, never followed.
 func TestRemoveImportedDirRefusesALink(t *testing.T) {
 	base := t.TempDir()
 	target := filepath.Join(base, "target")
@@ -173,8 +163,6 @@ func TestRemoveImportedDirRefusesALink(t *testing.T) {
 	}
 }
 
-// A temporal object's identity is the file list a pack of it would have,
-// made without writing the pack.
 func TestAnIdentityIsThePacksFileListWithoutThePack(t *testing.T) {
 	ctx := context.Background()
 	base := t.TempDir()
@@ -202,9 +190,6 @@ func TestAnIdentityIsThePacksFileListWithoutThePack(t *testing.T) {
 	}
 }
 
-// A run's output directory gone before it was packed (its store's root
-// there) is abandoned, asked no more; one whose store's root is not there
-// (a disk not mounted) is not.
 func TestAnOutputGoneBeforeItWasPackedIsAbandoned(t *testing.T) {
 	ctx := context.Background()
 	base := t.TempDir()
@@ -229,10 +214,6 @@ func TestAnOutputGoneBeforeItWasPackedIsAbandoned(t *testing.T) {
 	}
 }
 
-// A store being moved waits for its packs: one whose directory is gone at
-// the old root is abandoned; one whose directory is there is made there, at
-// the old root, while the move waits (else each waits for the other), and
-// not once its copy may have begun (the move waits for nothing).
 func TestAGonePackOfAStoreBeingMovedIsAbandoned(t *testing.T) {
 	ctx := context.Background()
 	base := t.TempDir()
@@ -252,13 +233,11 @@ func TestAGonePackOfAStoreBeingMovedIsAbandoned(t *testing.T) {
 		{ObjectID: "obj_gone", Kind: store.ObjectOutput, SourceID: "exe_gone", StoreID: "f", Root: old},
 		{ObjectID: "obj_here", Kind: store.ObjectOutput, SourceID: "exe_here", StoreID: "f", Root: old},
 	}
-	// the move waits for nothing: its copy may be under way
 	e.storeWork().stores = []servedStore{{decl: decl, fs: localStoreFS{}, usable: false}}
 	e.storeWork().packDue(ctx)
 	if len(fake.abandoned) != 1 || fake.abandoned[0] != "obj_gone" || len(fake.made) != 0 {
 		t.Fatalf("abandoned %v, made %+v\n%s", fake.abandoned, fake.made, logs.String())
 	}
-	// the move waits for the pack: made at the old root
 	decl.MoveWait = "1 object being packed there"
 	e.storeWork().stores = []servedStore{{decl: decl, fs: localStoreFS{}, usable: false}}
 	fake.orders = fake.orders[1:]

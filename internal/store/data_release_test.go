@@ -12,21 +12,11 @@ import (
 	"kairo/internal/store/data"
 )
 
-// A source Kairo kept once copied stays until an operator releases it:
-// released, it goes back to its store's executor to be deleted without being
-// checked against its pack (work of an executor disabled since goes to the
-// one serving the store now); one on a store no longer Kairo's, on a retired
-// node, is settled deleted at once. A directory imported with
-// --delete-source and kept is warned of, and released like the rest.
-// Without a good copy, kept for nothing but a pack, of an import made
-// without --delete-source, or not kept, a source is not released; nothing
-// changes without confirm.
 func TestAKeptSourceIsDeletedOnceReleased(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
 	addTestDisk(t, store, "node", "D:")
 	ctx := context.Background()
-	// the store's executor now, with a pack server
 	if err := store.UpsertExecutor(ctx, Executor{ID: "executor", NodeID: "node", Kind: "local", Attributes: json.RawMessage(`{"pack_addr":"192.0.2.10:7475"}`), Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +93,6 @@ func TestAKeptSourceIsDeletedOnceReleased(t *testing.T) {
 		}
 		return state, reason, executor
 	}
-	// all selects the kept outputs and scratch; said, nothing changes
 	got := release(false)
 	if len(got) != 5 || !got["obj_here"].Released || !got["obj_handed"].Released || !got["obj_gone"].Gone || got["obj_nocopy"].Refused == "" || !got["obj_impdel"].Released {
 		t.Fatalf("dry run %+v", got)
@@ -145,7 +134,6 @@ func TestAKeptSourceIsDeletedOnceReleased(t *testing.T) {
 	if a := importsKept(); a != nil {
 		t.Fatalf("a released import still warned of: %+v", a)
 	}
-	// the claim keeps the source released; deleted, it is settled
 	if err := store.SettleDeletion(ctx, data.ObjectDeletion{ObjectID: "obj_here", ExecutorID: "executor", State: data.SourceDeleting}); err != nil {
 		t.Fatal(err)
 	}
@@ -158,8 +146,6 @@ func TestAKeptSourceIsDeletedOnceReleased(t *testing.T) {
 	if s, _, _ := sourceState("obj_here"); s != data.SourceDeleted {
 		t.Fatalf("obj_here once deleted: %s", s)
 	}
-	// one read in place by an execution submitted since its order was
-	// listed: its claim is refused (released, nothing else would keep it)
 	reader, _, err := store.SubmitExecution(ctx, ExecutionSpec{ClientRequestID: "reader", Scope: ScopePath{Project: "rel", Queue: "q", Task: "reader"},
 		Argv: []string{"read"}, CWD: "/w", ExecutorSelector: json.RawMessage(`{"labels":{}}`), Inputs: []datainput.Input{{Name: "in", Object: "obj_handed"}}})
 	if err != nil {
@@ -173,9 +159,6 @@ func TestAKeptSourceIsDeletedOnceReleased(t *testing.T) {
 	}
 }
 
-// A kept scratch on a retired node is often missing by then (its directory
-// went with the node): released, it is settled deleted with the rest, not
-// refused (which rolled back the whole release).
 func TestAMissingScratchOnARetiredNodeIsReleased(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)

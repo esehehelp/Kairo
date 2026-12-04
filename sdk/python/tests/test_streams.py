@@ -1,6 +1,3 @@
-"""The stream client against a fake loader speaking the protocol of
-internal/loader/server.go."""
-
 from __future__ import annotations
 
 import json
@@ -35,8 +32,6 @@ def _read(conn: socket.socket) -> tuple[int, bytes]:
 
 
 class FakeLoader:
-    """Records 0..n-1 of rank 0, each one item; record 3 gives none, record 5
-    two. It drops the first connection after `drop_after` items."""
 
     def __init__(self, n: int = 10, drop_after: int | None = None) -> None:
         self.n = n
@@ -103,10 +98,8 @@ def test_a_rank_takes_its_records_in_order_and_knows_where_it_stands() -> None:
                 got.append(item)
                 positions.append(dict(s.position))
         assert got == [b"r0", b"r1", b"r2", b"r4", b"r5", b"r5-bis", b"r6", b"r7", b"r8", b"r9"]
-        # after the first output of record 5, it stands at its second
         assert positions[4] == {"rank": 0, "record": 5, "sub": 1}
         assert positions[5] == {"rank": 0, "record": 6, "sub": 0}
-        # record 3 gave nothing: after record 2 the next item was record 4's
         assert positions[2] == {"rank": 0, "record": 3, "sub": 0}
     finally:
         loader.close()

@@ -7,25 +7,12 @@ import (
 	"fmt"
 )
 
-// Log problems: what an executor or a node agent saw go wrong with an
-// attempt's logs while it ran. They are facts on the attempt (a coordination
-// event and a row task show displays), never a reason to stop it.
 const (
-	// LogSpaceLow: the filesystem holding the attempt's logs has less free
-	// space than the executor's minimum.
-	LogSpaceLow = "log_space_low"
-	// LogSpaceExhausted: it has no space left; the attempt's output is being
-	// lost.
+	LogSpaceLow       = "log_space_low"
 	LogSpaceExhausted = "log_space_exhausted"
-	// LogForwardFailed: a node agent could not ship a log to the daemon; it
-	// keeps retrying from where the daemon's copy ends.
-	LogForwardFailed = "log_forward_failed"
+	LogForwardFailed  = "log_forward_failed"
 )
 
-// LogProblem is one problem with an attempt's logs. A report carries Problem,
-// Stream ("stdout", "stderr" or "" for both), Detail and Resolved (the
-// problem is over: a log that caught up again); the store keeps when it was
-// first and last reported and when it was resolved.
 type LogProblem struct {
 	Problem     string  `json:"problem"`
 	Stream      string  `json:"stream,omitempty"`
@@ -37,10 +24,6 @@ type LogProblem struct {
 	ResolvedAt  *string `json:"resolved_at,omitempty"`
 }
 
-// RecordAttemptLogProblem records a report of a problem with an attempt's
-// logs. A repeated report of the same problem and stream updates its detail,
-// last report and resolution; an event is appended when the problem appears,
-// is resolved, or comes back.
 func (s *Store) RecordAttemptLogProblem(ctx context.Context, attemptID string, p LogProblem) error {
 	switch p.Problem {
 	case LogSpaceLow, LogSpaceExhausted, LogForwardFailed:
@@ -90,7 +73,6 @@ func (s *Store) RecordAttemptLogProblem(ctx context.Context, attemptID string, p
 	case p.Resolved && (!existed || !wasResolved.Valid):
 		event = "attempt_log_problem_resolved"
 		if !existed {
-			// Reported only once it was over (a short shipping outage).
 			event = "attempt_log_problem"
 		}
 	case !p.Resolved && (!existed || wasResolved.Valid):
@@ -105,7 +87,6 @@ func (s *Store) RecordAttemptLogProblem(ctx context.Context, attemptID string, p
 	return tx.Commit()
 }
 
-// taskLogProblems lists the log problems of a task's attempts, by attempt.
 func (s *Store) taskLogProblems(ctx context.Context, taskScopeID string) (map[string][]LogProblem, error) {
 	out := map[string][]LogProblem{}
 	err := eachRow(ctx, s.db, `SELECT p.attempt_id,p.problem,p.stream,p.detail,p.occurrences,p.first_seen_at,p.last_seen_at,p.resolved_at

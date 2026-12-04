@@ -26,11 +26,6 @@ func testSnapshot(t *testing.T, store *Store, body string) string {
 	return id
 }
 
-// A task declared with a source is bound to the snapshot the apply made of
-// it, for good: a later apply with other code binds only the tasks it
-// declares, the executions of each run in its own snapshot, and an apply
-// that sends no snapshot (or one the daemon lacks) for a new task is
-// refused.
 func TestATaskIsBoundToTheSnapshotItWasDeclaredWith(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
@@ -91,7 +86,6 @@ func TestATaskIsBoundToTheSnapshotItWasDeclaredWith(t *testing.T) {
 	if launch.Source == nil || launch.Source.ID != want || launch.Source.PackSHA256 != strings.Repeat("ab", 32) || launch.CWD != "." {
 		t.Fatalf("launch of %s: %+v cwd %q", task, launch.Source, launch.CWD)
 	}
-	// both executions are not terminal: both snapshots in use, until one is
 	inUse, err := store.SourcesInUse(ctx, "exec")
 	if err != nil || len(inUse) != 2 || inUse[0] != min(first, second) || inUse[1] != max(first, second) {
 		t.Fatalf("in use %v %v", inUse, err)

@@ -11,12 +11,6 @@ T = TypeVar("T")
 
 
 def atomic_publish(destination: str | Path, write: Callable[[Path], T]) -> T:
-    """Publish one file atomically without prescribing its contents.
-
-    ``write`` may be called more than once for the same logical operation. It
-    must therefore be safe to rebuild the temporary file. The final replace is
-    atomic on the destination filesystem.
-    """
 
     destination = Path(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)

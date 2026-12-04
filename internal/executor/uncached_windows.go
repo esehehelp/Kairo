@@ -1,5 +1,3 @@
-//go:build windows
-
 package executor
 
 import (
@@ -13,17 +11,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// uncachedBlock is the read size around the cache: a multiple of any sector
-// size, read into a buffer aligned to 4 KiB, as FILE_FLAG_NO_BUFFERING
-// requires.
 const uncachedBlock = 1 << 20
 
-// hashUncachedFile is the sha256 (hex) and size of the file at fullPath
-// (name in dir, opened there first to check it is a regular file), read with
-// FILE_FLAG_NO_BUFFERING: from the disk, not from the cache that still holds
-// what was just written; and the file read, as its handle stats it. The file
-// opened by its path must be the one opened in dir (nothing on the path
-// changed meanwhile), and none may write it while it is read.
 func hashUncachedFile(dir *os.Root, name, fullPath string) (string, int64, os.FileInfo, error) {
 	fi, err := dir.Lstat(name)
 	if err != nil {

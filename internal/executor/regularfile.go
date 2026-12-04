@@ -6,11 +6,6 @@ import (
 	"os"
 )
 
-// readRegular reads the regular file at path, of at most limit bytes. Not a
-// link nor anything else: what an attempt can write (its container's
-// /kairo/run, a stream's directory) it could point anywhere on the node,
-// /dev/zero or another's file, for the agent to read. The file opened is
-// the one looked at (a link swapped in between is refused).
 func readRegular(path string, limit int64) ([]byte, error) {
 	seen, err := os.Lstat(path)
 	if err != nil {

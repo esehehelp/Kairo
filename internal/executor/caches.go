@@ -8,24 +8,13 @@ import (
 	"kairo/internal/store"
 )
 
-// Project caches (store/caches.go, issue #54 (c)): this executor reports
-// each project cache directory on the volatile stores it serves with its
-// bytes, and removes one when the daemon orders it evicted (only while no
-// lease of the project is live on the node), unless an attempt of the
-// project it launched still runs, or one is being launched: the cache's
-// lock (cacheMu) is held while one is made for a launch and while one is
-// removed, so neither finds the other half done.
-
-// cacheMeasureEvery is how often a project cache is measured again.
 const cacheMeasureEvery = 30 * time.Minute
 
-// cacheSize is a cache's bytes and when they were measured.
 type cacheSize struct {
 	bytes int64
 	at    time.Time
 }
 
-// scanCaches puts the project caches of s in obs.
 func (e *storeWorker) scanCaches(ctx context.Context, s servedStore, obs *store.StoreObservation) {
 	projects, unread, err := s.fs.ListKind(ctx, s.decl.Root, kindCache)
 	if err != nil {
@@ -45,8 +34,6 @@ func (e *storeWorker) scanCaches(ctx context.Context, s servedStore, obs *store.
 	obs.CachesScanned = ctx.Err() == nil
 }
 
-// cacheBytes measures the cache of project on s, at most once every
-// cacheMeasureEvery.
 func (e *storeWorker) cacheBytes(ctx context.Context, s servedStore, project string) (int64, bool) {
 	key := s.decl.ID + ":" + project
 	e.mu.Lock()
@@ -68,8 +55,6 @@ func (e *storeWorker) cacheBytes(ctx context.Context, s servedStore, project str
 	return size, true
 }
 
-// evictCache removes the cache of project o.ObjectID from s, unless an
-// attempt of the project launched here still runs.
 func (e *storeWorker) evictCache(ctx context.Context, s servedStore, o store.EvictionOrder) error {
 	e.cacheMu.Lock()
 	defer e.cacheMu.Unlock()
@@ -85,15 +70,12 @@ func (e *storeWorker) evictCache(ctx context.Context, s servedStore, o store.Evi
 	return nil
 }
 
-// projectRunsHere reports whether an attempt of project launched by this
-// executor instance runs (or is being launched) with its cache.
 func (e *Local) projectRunsHere(project string) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return len(e.cacheUsers[project]) > 0
 }
 
-// useCache notes attempt as using its project's cache until it ends.
 func (e *Local) useCache(project, attemptID string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -106,7 +88,6 @@ func (e *Local) useCache(project, attemptID string) {
 	e.cacheUsers[project][attemptID] = true
 }
 
-// endCacheUse forgets attempt as a cache's user (e.mu held).
 func (e *Local) endCacheUseLocked(attemptID string) {
 	for project, users := range e.cacheUsers {
 		delete(users, attemptID)

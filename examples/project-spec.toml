@@ -3,8 +3,6 @@ schema_version = 1
 [project]
 name = "example-project"
 
-# Every task runs in a container: its image, and the project's code
-# (a snapshot of this directory, read-only at /kairo/src).
 [images.uv]
 ref = "ghcr.io/astral-sh/uv:python3.12-bookworm"
 
@@ -72,9 +70,6 @@ cpu_millis = 4000
 ram_bytes = 17179869184
 strength = "admitted"
 
-# A persistent task (Persistent@v1) does not end by itself: Kairo may kill
-# it at any time, for what a finite task needs, and starts it again once
-# there is room. It is never checkpointable, and nothing depends on it.
 [[tasks]]
 name = "serve"
 queue = "serve"
