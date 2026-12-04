@@ -59,7 +59,7 @@ def main():
         meta["fetch"] = fetch.run(os.path.join(args.work, "fetch"), keep_tar=args.keep_tar)
     print("extracting", flush=True)
     raw = kdata.load()
-    m = model.build(raw)
+    m = model.apply_accounting(model.build(raw), "history")
     power = analyze.power_model(m, raw)
     span = m["span"]
     hosts = m["hosts"]
@@ -97,7 +97,7 @@ def main():
     for mode in model.ACCOUNTING:
         row = {}
         for label, name in (("kairo", "kairo"), ("oracle", oracle)):
-            if mode == "current":
+            if mode == "history":
                 r = results[name]
             else:
                 print(f"simulating {name} counting {mode}", flush=True)

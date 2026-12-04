@@ -267,7 +267,7 @@ def energy_note(d):
     return f"省電力配置にすると実績より {num(a - e, 1)} kWh 少ない。"
 
 
-ACCT_LABELS = {"reserved": "予約どおり", "current": "今の Kairo", "history": "実測がなければ同種の Run の履歴で数える", "used": "実使用ちょうど", "ram-free": "RAM を制約から外す",
+ACCT_LABELS = {"reserved": "予約どおり", "current": "12/4 までの Kairo（実測がなければ予約どおり）", "history": "今の Kairo（実測がなければ同種の Run の履歴で）", "used": "実使用ちょうど", "ram-free": "RAM を制約から外す",
                "cpu-free": "CPU を制約から外す", "gpu-only": "GPU だけが制約"}
 
 
@@ -277,7 +277,7 @@ def acct_rows(d):
         v = d.get("accounting", {}).get(k)
         if not v:
             continue
-        cls = ' class="hl"' if k == "current" else ""
+        cls = ' class="hl"' if k == ("history" if "history" in d.get("accounting", {}) else "current") else ""
         rows.append(f"<tr{cls}><th>{esc(ACCT_LABELS[k])}</th><td>{num(v['kairo']['excess_sum_h'])}</td><td>{num(v['kairo']['wait_mean_min'], 1)}</td>"
                     f"<td>{num(v['oracle']['excess_sum_h'])}</td><td>{num(v['oracle']['wait_mean_min'], 1)}</td></tr>")
     return "".join(rows)
@@ -285,9 +285,10 @@ def acct_rows(d):
 
 def res_title(d):
     a = d.get("accounting") or {}
-    if "current" not in a:
+    base = "history" if "history" in a else "current"
+    if base not in a:
         return "CPU と RAM の予約と実使用"
-    cur = a["current"]["kairo"]["excess_sum_h"]
+    cur = a[base]["kairo"]["excess_sum_h"]
     gains = {k: cur - a[k]["kairo"]["excess_sum_h"] for k in ("cpu-free", "ram-free") if k in a}
     k = max(gains, key=gains.get)
     name = "CPU" if k == "cpu-free" else "RAM"
