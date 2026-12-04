@@ -39,3 +39,30 @@ func TestHostReportsCPUPackagePowerWithTheCPU(t *testing.T) {
 		}
 	}
 }
+
+func TestHostReportsCPUBusySinceItsLastReading(t *testing.T) {
+	readings := []cpuTimes{{total: 100, idle: 80}, {total: 120, idle: 85}, {total: 140, idle: 104}}
+	p := &Host{ProviderID: "host", NodeID: "n", Meter: &fakeMeter{readings: []cpupower.Reading{{}, {}, {}, {}}},
+		CPUTimes: func() (cpuTimes, error) { r := readings[0]; readings = readings[1:]; return r, nil }}
+	busy := func() *float64 {
+		snap, err := p.Observe(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return snap.Observations[0].Utilization
+	}
+	if got := busy(); got != nil {
+		t.Fatalf("busy %v from a single reading", *got)
+	}
+	p.busyAt = p.busyAt.Add(-cpuBusyInterval)
+	if got := busy(); got == nil || *got != 75 {
+		t.Fatalf("busy %v, want 75", got)
+	}
+	if got := busy(); got == nil || *got != 75 || len(readings) != 1 {
+		t.Fatalf("read again within the interval: busy %v, %d readings left", got, len(readings))
+	}
+	p.busyAt = p.busyAt.Add(-cpuBusyInterval)
+	if got := busy(); got == nil || *got != 5 {
+		t.Fatalf("busy %v, want 5", got)
+	}
+}

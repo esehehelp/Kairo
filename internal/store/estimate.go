@@ -20,6 +20,8 @@ const (
 	ramHistoryMin    = 3
 	ramHeadroom      = 512 << 20
 
+	cpuHistoryMin = 3
+
 	progressWindow  = time.Hour
 	progressMinSpan = 10 * time.Minute
 	progressFresh   = 2 * ProgressIdleInterval
@@ -28,6 +30,7 @@ const (
 type runHistory struct {
 	runs map[string][]float64
 	ram  map[string][]int64
+	cpu  map[string][]int64
 }
 
 type runHistoryCache struct {
@@ -57,11 +60,11 @@ func (s *Store) runHistory(ctx context.Context) *runHistory {
 }
 
 func loadRunHistory(ctx context.Context, db *sql.DB) (*runHistory, error) {
-	h := &runHistory{runs: map[string][]float64{}, ram: map[string][]int64{}}
+	h := &runHistory{runs: map[string][]float64{}, ram: map[string][]int64{}, cpu: map[string][]int64{}}
 	err := eachRow(ctx, db, `WITH runs AS MATERIALIZED (
 			SELECT COALESCE(e.task_scope_id,e.id) AS unit,
 				SUM(EXTRACT(EPOCH FROM (a.exited_at::timestamptz-a.started_at::timestamptz))) AS seconds,
-				MAX(a.exited_at) AS ended,MAX(u.ram_bytes) AS ram
+				MAX(a.exited_at) AS ended,MAX(u.ram_bytes) AS ram,MAX(COALESCE(u.cpu_peak_millis,u.cpu_millis)) AS cpu
 			FROM execution_requests e JOIN attempts a ON a.execution_id=e.id LEFT JOIN attempt_usage u ON u.attempt_id=a.id
 			WHERE a.started_at IS NOT NULL AND a.exited_at IS NOT NULL
 			AND NOT EXISTS(SELECT 1 FROM gang_members gm WHERE gm.execution_id=e.id AND gm.rank>0)
@@ -72,15 +75,15 @@ func loadRunHistory(ctx context.Context, db *sql.DB) (*runHistory, error) {
 			FROM execution_requests e
 			ORDER BY COALESCE(e.task_scope_id,e.id),e.submitted_at DESC,e.id DESC
 		)
-		SELECT l.project_scope_id,l.queue,COALESCE(s.external_key,''),l.argv_json,r.seconds::double precision,r.ram
+		SELECT l.project_scope_id,l.queue,COALESCE(s.external_key,''),l.argv_json,r.seconds::double precision,r.ram,r.cpu
 		FROM last l JOIN runs r ON r.unit=l.unit JOIN attempts a ON a.execution_id=l.id
 		LEFT JOIN coordination_scopes s ON s.id=l.task
 		WHERE l.state='terminal' AND l.terminal_cause='process_exit' AND a.exit_code=0 AND a.exit_signal IS NULL AND r.seconds>0
 		ORDER BY r.ended,l.unit`, nil, func(rows *sql.Rows) error {
 		var project, queue, task, argv string
 		var seconds float64
-		var ram sql.NullInt64
-		if err := rows.Scan(&project, &queue, &task, &argv, &seconds, &ram); err != nil {
+		var ram, cpu sql.NullInt64
+		if err := rows.Scan(&project, &queue, &task, &argv, &seconds, &ram, &cpu); err != nil {
 			return err
 		}
 		for _, key := range estimateKeys(project, queue, task, decodeArgv(argv)) {
@@ -95,6 +98,13 @@ func loadRunHistory(ctx context.Context, db *sql.DB) (*runHistory, error) {
 					peaks = peaks[1:]
 				}
 				h.ram[key] = peaks
+			}
+			if cpu.Valid && cpu.Int64 > 0 {
+				peaks := append(h.cpu[key], cpu.Int64)
+				if len(peaks) > runHistoryDepth {
+					peaks = peaks[1:]
+				}
+				h.cpu[key] = peaks
 			}
 		}
 		return nil
@@ -124,6 +134,19 @@ func (h *runHistory) expectedRAM(keys []string) (int64, bool) {
 	for _, key := range keys[:min(3, len(keys))] {
 		if peaks := h.ram[key]; len(peaks) >= ramHistoryMin {
 			return slices.Max(peaks)/2*3 + ramHeadroom, true
+		}
+	}
+	return 0, false
+}
+
+func (h *runHistory) expectedCPU(keys []string) (int64, bool) {
+	if h == nil {
+		return 0, false
+	}
+	for _, key := range keys[:min(3, len(keys))] {
+		if peaks := h.cpu[key]; len(peaks) >= cpuHistoryMin {
+			most := slices.Max(peaks)
+			return most + most/4 + cpuHeadroom, true
 		}
 	}
 	return 0, false
@@ -259,6 +282,9 @@ func loadEstimates(ctx context.Context, tx *sql.Tx, m *planModel, candidates []*
 		units = append(units, r.unit)
 		if ram, known := history.expectedRAM(r.keys); known {
 			l.ramExpected = ram
+		}
+		if cpu, known := history.expectedCPU(r.keys); known {
+			l.cpuExpected = cpu
 		}
 	}
 	candidateRuns := make([]planRun, len(candidates))

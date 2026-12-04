@@ -523,7 +523,7 @@ func (s *Store) taskRefs(ctx context.Context, query, taskScopeID string) ([]Task
 
 func (s *Store) taskAttemptDetails(ctx context.Context, taskScopeID string) (map[string][]AttemptDetail, error) {
 	out := map[string][]AttemptDetail{}
-	err := eachRow(ctx, s.db, `SELECT x.node_id,u.ram_bytes,COALESCE(sa.address,''),COALESCE((SELECT 'Kairo, '||y.reason FROM yield_terminations y WHERE y.attempt_id=a.id),
+	err := eachRow(ctx, s.db, `SELECT x.node_id,COALESCE(u.ram_peak_bytes,u.ram_bytes),COALESCE(sa.address,''),COALESCE((SELECT 'Kairo, '||y.reason FROM yield_terminations y WHERE y.attempt_id=a.id),
 			(SELECT 'Kairo, for its gang: '||g.reason FROM gang_terminations g WHERE g.attempt_id=a.id),(SELECT 'Kairo, quarantining its node' FROM quarantine_terminations q WHERE q.attempt_id=a.id),''),`+attemptColumns+` FROM orchestration_task_executions te JOIN attempts a ON a.execution_id=te.execution_id LEFT JOIN executors x ON x.id=a.executor_id
 		LEFT JOIN attempt_usage u ON u.attempt_id=a.id LEFT JOIN fabric_service_addresses sa ON sa.kind='attempt' AND sa.owner=a.id
 		WHERE te.task_scope_id=$1 ORDER BY COALESCE(a.authorized_at,a.started_at) NULLS FIRST,a.id`, []any{taskScopeID}, func(rows *sql.Rows) error {

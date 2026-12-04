@@ -25,6 +25,49 @@ type Host struct {
 	cpuReadings cpuOwnerReadings
 	ramMu       sync.Mutex
 	ramUnder    time.Time
+
+	busyMu   sync.Mutex
+	busyLast cpuTimes
+	busyHave bool
+	busyAt   time.Time
+	busy     float64
+	busyOK   bool
+}
+
+const cpuBusyInterval = 10 * time.Second
+
+func (p *Host) readTimes() (cpuTimes, error) {
+	if p.CPUTimes != nil {
+		return p.CPUTimes()
+	}
+	return readCPUTimes()
+}
+
+func (p *Host) busyDue(now time.Time) bool {
+	p.busyMu.Lock()
+	defer p.busyMu.Unlock()
+	return !p.busyHave || now.Sub(p.busyAt) >= cpuBusyInterval || now.Before(p.busyAt)
+}
+
+func (p *Host) cpuBusy(now time.Time, cur cpuTimes, err error, read bool) (float64, bool) {
+	p.busyMu.Lock()
+	defer p.busyMu.Unlock()
+	if !read {
+		return p.busy, p.busyOK
+	}
+	if err != nil {
+		p.busyOK = false
+		return 0, false
+	}
+	prev, had := p.busyLast, p.busyHave
+	p.busyLast, p.busyHave, p.busyAt = cur, true, now
+	dt := cur.total - prev.total
+	if !had || dt <= 0 || cur.idle < prev.idle {
+		p.busyOK = false
+		return 0, false
+	}
+	p.busy, p.busyOK = min(1, max(0, (dt-(cur.idle-prev.idle))/dt)), true
+	return p.busy, true
 }
 
 func (p *Host) ID() string { return p.ProviderID }
@@ -60,6 +103,16 @@ func (p *Host) snapshot(ramTotal, ramFree int64) Snapshot {
 		ramEvidence, _ = json.Marshal(evidence)
 	}
 	observations := []store.Observation{{ResourceID: resources[0].ID, ObservedAt: stamp, ValidUntil: valid, TotalBytes: &cpuTotal, FreeBytes: &cpuTotal, Evidence: empty}, {ResourceID: resources[1].ID, ObservedAt: stamp, ValidUntil: valid, TotalBytes: &ramTotal, FreeBytes: &ramFree, Evidence: ramEvidence}}
+	due := p.busyDue(t)
+	var times cpuTimes
+	var timesErr error
+	if due || p.Owner.observed() {
+		times, timesErr = p.readTimes()
+	}
+	if busy, ok := p.cpuBusy(t, times, timesErr, due); ok {
+		percent := busy * 100
+		observations[0].Utilization = &percent
+	}
 	p.meterOnce.Do(func() {
 		if p.Meter == nil {
 			p.Meter = cpupower.New()
@@ -69,20 +122,16 @@ func (p *Host) snapshot(ramTotal, ramFree int64) Snapshot {
 		watts := reading.Watts
 		observations[0].Device = &store.DeviceSample{PowerW: &watts}
 	}
-	return Snapshot{Resources: resources, Observations: observations, Claims: p.ownerClaims(resources[0].ID)}
+	return Snapshot{Resources: resources, Observations: observations, Claims: p.ownerClaims(resources[0].ID, times, timesErr)}
 }
 
-func (p *Host) ownerClaims(cpuID string) []store.ExternalClaim {
+func (p *Host) ownerClaims(cpuID string, cur cpuTimes, err error) []store.ExternalClaim {
 	if !p.Owner.observed() {
 		return nil
 	}
 	present, _ := p.Owner.present()
 	var claims []store.ExternalClaim
-	read := p.CPUTimes
-	if read == nil {
-		read = readCPUTimes
-	}
-	if cur, err := read(); err == nil {
+	if err == nil {
 		base, have := p.cpuReadings.add(p.Owner.now(), cur)
 		if busy, kairo, owner, ok := cpuOwnerUse(base, cur); have && ok {
 			threshold := p.Owner.cpuThreshold(present)

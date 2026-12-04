@@ -152,6 +152,9 @@ type (
 		RAMBytes         *int64 `json:"ram_bytes"`
 		DiskWrittenBytes *int64 `json:"disk_written_bytes"`
 		CPUMillis        *int64 `json:"cpu_millis,omitempty"`
+		CPUPeakMillis    *int64 `json:"cpu_peak_millis,omitempty"`
+		CPUTimeMillis    *int64 `json:"cpu_time_ms,omitempty"`
+		CPUCoveredMillis *int64 `json:"cpu_covered_ms,omitempty"`
 	}
 	AttemptStreams struct {
 		AttemptID string                `json:"attempt_id"`

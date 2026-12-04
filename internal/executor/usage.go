@@ -22,6 +22,12 @@ type usageState struct {
 	cpuRead  time.Time
 	cpuMeans []cpuMean
 	cpuSince time.Time
+
+	cpuPeak    int64
+	cpuSampled bool
+	cpuTime    int64
+	cpuCovered int64
+	shareRead  time.Time
 }
 
 type cpuMean struct {
@@ -108,6 +114,14 @@ func (e *Local) account(attemptID string, s usageSample, at time.Time) (store.At
 		return store.AttemptUsage{}, false
 	}
 	report := store.AttemptUsage{RAMBytes: s.ram, CPUMillis: u.cpu(s, at)}
+	if u.cpuSampled {
+		peak := u.cpuPeak
+		report.CPUPeakMillis = &peak
+	}
+	if u.cpuCovered > 0 {
+		taken, covered := u.cpuTime, u.cpuCovered
+		report.CPUTimeMillis, report.CPUCoveredMillis = &taken, &covered
+	}
 	if s.written != nil {
 		u.written = max(u.written, *s.written)
 		written := u.written
@@ -128,9 +142,15 @@ func (u *usageState) cpu(s usageSample, at time.Time) *int64 {
 			u.cpuMeans, u.cpuSince = nil, time.Time{}
 		default:
 			u.addCPU(since, at, (taken-previous)*1000/at.Sub(since).Nanoseconds())
+			u.addCPUTime((taken-previous)/int64(time.Millisecond), at.Sub(since).Milliseconds())
 		}
 	case s.cpuMillis != nil:
 		u.addCPU(at, at, *s.cpuMillis)
+		if !u.shareRead.IsZero() && at.After(u.shareRead) {
+			span := at.Sub(u.shareRead).Milliseconds()
+			u.addCPUTime(max(*s.cpuMillis, 0)*span/1000, span)
+		}
+		u.shareRead = at
 	}
 	for len(u.cpuMeans) > 0 && at.Sub(u.cpuMeans[0].at) > cpuWindow {
 		u.cpuMeans = u.cpuMeans[1:]
@@ -154,6 +174,15 @@ func (u *usageState) addCPU(since, at time.Time, millis int64) {
 		u.cpuSince = since
 	}
 	u.cpuMeans = append(u.cpuMeans, cpuMean{at: at, millis: max(millis, 0)})
+	u.cpuPeak, u.cpuSampled = max(u.cpuPeak, millis), true
+}
+
+func (u *usageState) addCPUTime(taken, span int64) {
+	if span <= 0 {
+		return
+	}
+	u.cpuTime += max(taken, 0)
+	u.cpuCovered += span
 }
 
 func sumTree(pids []int, ram, written func(int) (int64, error)) usageSample {

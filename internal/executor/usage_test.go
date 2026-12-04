@@ -156,3 +156,49 @@ func TestRuntimesSayWhatAContainerUses(t *testing.T) {
 		}
 	}
 }
+
+func TestCPUPeakAndTimeCoverTheWholeAttempt(t *testing.T) {
+	n := func(v int64) *int64 { return &v }
+	t0 := time.Unix(1_000_000, 0)
+	at := func(i int) time.Time { return t0.Add(time.Duration(i) * usageInterval) }
+	e := &Local{ID: "exec"}
+	e.trackUsage("att_1", 100, "proc:100:starttime:600")
+	var taken int64
+	rates := []int64{0, 500, 3000, 500}
+	var report store.AttemptUsage
+	for i, rate := range rates {
+		taken += rate * int64(usageInterval) / 1000
+		var ok bool
+		if report, ok = e.account("att_1", usageSample{cpuNanos: n(taken)}, at(i)); !ok {
+			t.Fatal("not tracked")
+		}
+	}
+	if report.CPUMillis != nil {
+		t.Fatalf("window CPU %d reported before a whole window", *report.CPUMillis)
+	}
+	if report.CPUPeakMillis == nil || *report.CPUPeakMillis != 3000 {
+		t.Fatalf("peak %s, want 3000", value(report.CPUPeakMillis))
+	}
+	interval := usageInterval.Milliseconds()
+	if report.CPUCoveredMillis == nil || *report.CPUCoveredMillis != 3*interval {
+		t.Fatalf("covered %s, want %d", value(report.CPUCoveredMillis), 3*interval)
+	}
+	if report.CPUTimeMillis == nil || *report.CPUTimeMillis != 4000*interval/1000 {
+		t.Fatalf("taken %s, want %d", value(report.CPUTimeMillis), 4000*interval/1000)
+	}
+	if report, _ = e.account("att_1", usageSample{cpuNanos: n(0)}, at(4)); *report.CPUPeakMillis != 3000 || *report.CPUCoveredMillis != 3*interval {
+		t.Fatalf("a CPU time that went back lost the totals: %+v", report)
+	}
+
+	w := &usageState{}
+	w.cpu(usageSample{cpuMillis: n(200)}, at(0))
+	w.cpu(usageSample{cpuMillis: n(1000)}, at(1))
+	w.cpu(usageSample{}, at(2))
+	w.cpu(usageSample{cpuMillis: n(400)}, at(3))
+	if w.cpuPeak != 1000 || w.cpuCovered != 3*interval || w.cpuTime != (1000*interval+400*2*interval)/1000 {
+		t.Fatalf("wslc peak %d, covered %d, taken %d", w.cpuPeak, w.cpuCovered, w.cpuTime)
+	}
+	if empty, _ := (&Local{usage: map[string]*usageState{"a": {}}}).account("a", usageSample{}, at(0)); empty.CPUPeakMillis != nil || empty.CPUTimeMillis != nil {
+		t.Fatalf("totals reported without a CPU sample: %+v", empty)
+	}
+}

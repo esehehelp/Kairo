@@ -418,7 +418,8 @@ func (c *Client) AckForceStop(ctx context.Context, attemptID, phase string, deta
 }
 
 func (c *Client) RecordAttemptUsage(ctx context.Context, attemptID string, u store.AttemptUsage) error {
-	return done(ctx, c, agentops.AttemptUsed, agentops.AttemptUsage{AttemptID: attemptID, RAMBytes: u.RAMBytes, DiskWrittenBytes: u.DiskWrittenBytes, CPUMillis: u.CPUMillis})
+	return done(ctx, c, agentops.AttemptUsed, agentops.AttemptUsage{AttemptID: attemptID, RAMBytes: u.RAMBytes, DiskWrittenBytes: u.DiskWrittenBytes, CPUMillis: u.CPUMillis,
+		CPUPeakMillis: u.CPUPeakMillis, CPUTimeMillis: u.CPUTimeMillis, CPUCoveredMillis: u.CPUCoveredMillis})
 }
 
 func (c *Client) RecordAttemptStreams(ctx context.Context, attemptID string, streams []store.AttemptStream) error {

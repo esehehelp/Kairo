@@ -167,6 +167,9 @@ func resourceAmounts(r api.ResourceStatusEntry) (total, free, reserved string) {
 			free += fmt.Sprintf(" (util %s%%)", number(*r.Utilization))
 		}
 	}
+	if r.Kind == "cpu" && r.Utilization != nil {
+		free = fmt.Sprintf("(util %s%%)", number(*r.Utilization))
+	}
 	if r.Kind != "gpu" && r.Reserved > 0 {
 		reserved = format(r.Reserved)
 	}

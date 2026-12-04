@@ -78,6 +78,7 @@ type planLease struct {
 	used                                                             map[capKey]int64
 	cpuMin                                                           int64
 	ramExpected                                                      int64
+	cpuExpected                                                      int64
 	queueID, taskID                                                  *string
 	argvJSON                                                         string
 	attemptStarted                                                   string
@@ -823,6 +824,8 @@ func (l *planLease) cpuCounted(quantity, used int64, measured, persistent bool) 
 		return min(l.cpuMin, quantity)
 	case measured:
 		return min(quantity, used+used/4+cpuHeadroom)
+	case l.cpuExpected > 0:
+		return min(quantity, l.cpuExpected)
 	}
 	return quantity
 }
@@ -2209,12 +2212,19 @@ func saveNodeAlertsTx(ctx context.Context, tx *sql.Tx, m *planModel) error {
 type AttemptUsage struct {
 	RAMBytes, DiskWrittenBytes *int64
 	CPUMillis                  *int64
+
+	CPUPeakMillis, CPUTimeMillis, CPUCoveredMillis *int64
 }
 
 func (s *Store) RecordAttemptUsage(ctx context.Context, attemptID string, u AttemptUsage) error {
-	result, err := s.exec(ctx, `INSERT INTO attempt_usage(attempt_id,ram_bytes,disk_written_bytes,cpu_millis,observed_at) SELECT id,$1,$2,$3,$4 FROM attempts WHERE id=$5
-		ON CONFLICT(attempt_id) DO UPDATE SET ram_bytes=excluded.ram_bytes,disk_written_bytes=excluded.disk_written_bytes,cpu_millis=excluded.cpu_millis,observed_at=excluded.observed_at`,
-		u.RAMBytes, u.DiskWrittenBytes, u.CPUMillis, now(), attemptID)
+	result, err := s.exec(ctx, `INSERT INTO attempt_usage(attempt_id,ram_bytes,disk_written_bytes,cpu_millis,observed_at,ram_peak_bytes,cpu_peak_millis,cpu_time_ms,cpu_covered_ms)
+		SELECT id,$1::bigint,$2::bigint,$3::bigint,$4,$1::bigint,GREATEST($3::bigint,$6::bigint),$7::bigint,$8::bigint FROM attempts WHERE id=$5
+		ON CONFLICT(attempt_id) DO UPDATE SET ram_bytes=excluded.ram_bytes,disk_written_bytes=excluded.disk_written_bytes,cpu_millis=excluded.cpu_millis,observed_at=excluded.observed_at,
+			ram_peak_bytes=GREATEST(attempt_usage.ram_peak_bytes,excluded.ram_peak_bytes),
+			cpu_peak_millis=GREATEST(attempt_usage.cpu_peak_millis,excluded.cpu_peak_millis),
+			cpu_time_ms=CASE WHEN excluded.cpu_covered_ms>=COALESCE(attempt_usage.cpu_covered_ms,0) THEN excluded.cpu_time_ms ELSE attempt_usage.cpu_time_ms END,
+			cpu_covered_ms=GREATEST(attempt_usage.cpu_covered_ms,excluded.cpu_covered_ms)`,
+		u.RAMBytes, u.DiskWrittenBytes, u.CPUMillis, now(), attemptID, u.CPUPeakMillis, u.CPUTimeMillis, u.CPUCoveredMillis)
 	if err != nil {
 		return err
 	}
