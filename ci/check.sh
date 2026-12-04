@@ -19,23 +19,26 @@ pg_sha256=7a8951dc117490f2d4161600836c8b1055306aff86e0a472aad55457651e5cbd
 start_pg() {
   pg_reachable && return 0
   local cache=${KAIRO_CACHE_DIR:?start-pg needs KAIRO_CACHE_DIR} scratch=${KAIRO_SCRATCH:?start-pg needs KAIRO_SCRATCH}
-  local pg=$cache/postgres-$pg_version
-  if [ ! -x "$pg/bin/postgres" ]; then
+  local pg=$cache/pg-$pg_version
+  if [ ! -e "$pg/.complete" ]; then
     step "fetch PostgreSQL $pg_version"
-    local jar=$cache/postgres-$pg_version.jar.partial
+    find "$cache" -maxdepth 1 -name "pg-$pg_version.partial.*" -mmin +60 -exec rm -rf {} + 2>/dev/null || true
+    local tmp=$pg.partial.$$
+    local jar=$tmp.jar
+    rm -rf "$tmp" "$jar"
+    mkdir -p "$tmp"
     curl -fsSL -o "$jar" "https://repo1.maven.org/maven2/io/zonky/test/postgres/embedded-postgres-binaries-linux-amd64/$pg_version/embedded-postgres-binaries-linux-amd64-$pg_version.jar"
     echo "$pg_sha256  $jar" | sha256sum -c - >/dev/null
-    rm -rf "$pg.partial"
-    mkdir -p "$pg.partial"
-    python3 - "$jar" "$pg.partial" <<'PY'
+    python3 - "$jar" "$tmp" <<'PY'
 import lzma, sys, tarfile, zipfile
 jar = zipfile.ZipFile(sys.argv[1])
 name = next(n for n in jar.namelist() if n.endswith(".txz"))
 with tarfile.open(fileobj=lzma.open(jar.open(name)), mode="r|") as archive:
     archive.extractall(sys.argv[2])
 PY
-    mv "$pg.partial" "$pg"
     rm -f "$jar"
+    touch "$tmp/.complete"
+    mv -T "$tmp" "$pg" 2>/dev/null || rm -rf "$tmp"
   fi
   step "start PostgreSQL $pg_version"
   local data=$scratch/pgdata
