@@ -18,7 +18,7 @@ import (
 
 type fakeFetches struct {
 	Coordinator
-	fmu    sync.Mutex
+	fmu     sync.Mutex
 	orders  []store.FetchOrder
 	made    []store.FetchMade
 	refused []store.FetchRefused
