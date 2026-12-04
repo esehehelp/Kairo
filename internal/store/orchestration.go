@@ -746,7 +746,7 @@ func planTaskExecutionDecision(ctx context.Context, tx *sql.Tx, task orchestrati
 		if streamSnapshot.Valid {
 			stages = streamSnapshot.String
 		}
-	} else if pred, _ := trigger["predecessor_execution_id"].(string); pred != "" && (reason == "continuation" || reason == "loss_continuation" || reason == "failure_continuation") {
+	} else if pred, _ := trigger["predecessor_execution_id"].(string); pred != "" && keepsPredecessorSource(reason) {
 		var snapshot, image sql.NullString
 		if err := tx.QueryRowContext(ctx, `SELECT source_snapshot_id,image_ref FROM execution_requests WHERE id=$1`, pred).Scan(&snapshot, &image); err != nil {
 			return plannedOrchestrationDecision{}, err
@@ -818,6 +818,14 @@ func planTaskExecutionDecision(ctx context.Context, tx *sql.Tx, task orchestrati
 type unrunnableTask struct{ reason string }
 
 func (e unrunnableTask) Error() string { return e.reason }
+
+func keepsPredecessorSource(reason string) bool {
+	switch reason {
+	case "continuation", "loss_continuation", "failure_continuation", "persistent_restart", "quarantine_restart", "gang_restart", "launch_restart":
+		return true
+	}
+	return false
+}
 
 func planOrBlock(ctx context.Context, tx *sql.Tx, task orchestrationTaskRow, ordinal int, reason string, trigger map[string]any, continuation *string) error {
 	err := planTaskExecution(ctx, tx, task, ordinal, reason, trigger, continuation)

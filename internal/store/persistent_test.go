@@ -238,3 +238,36 @@ func TestAnOlderAgentsReservationStillDecodes(t *testing.T) {
 		t.Fatalf("priority sent: %s", body)
 	}
 }
+
+func TestAPersistentTaskStartsAgainInTheSourceItRanIn(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	ctx := context.Background()
+	if _, err := store.ApplyProject(ctx, projectSpec(t, persistentManifest)); err != nil {
+		t.Fatal(err)
+	}
+	persistentExecutions(t, store)
+	first := startNextPersistent(t, store)
+	rerunIn := testSnapshot(t, store, "b")
+	if _, err := store.testExec(`UPDATE execution_requests SET source_snapshot_id=$1,image_ref=$2 WHERE id=$3`, rerunIn, testImagePin, first.Execution.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.killPersistent(ctx, first.Attempt.ID, first.Execution.ID, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.MarkQuarantineTerminated(ctx, first.Attempt.ID); err != nil {
+		t.Fatal(err)
+	}
+	endPersistent(t, store, first, 143)
+	if reasons, _, _ := persistentExecutions(t, store); len(reasons) != 2 || reasons[1] != "persistent_restart" {
+		t.Fatalf("after a kill: %v", reasons)
+	}
+	var source, image string
+	if err := store.db.QueryRowContext(ctx, `SELECT COALESCE(e.source_snapshot_id,''),COALESCE(e.image_ref,'') FROM execution_requests e JOIN orchestration_task_executions te ON te.execution_id=e.id
+		ORDER BY te.execution_ordinal DESC LIMIT 1`).Scan(&source, &image); err != nil {
+		t.Fatal(err)
+	}
+	if source != rerunIn || image != testImagePin {
+		t.Fatalf("restarted in %q %q, want %q %q", source, image, rerunIn, testImagePin)
+	}
+}
