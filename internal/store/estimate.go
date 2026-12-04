@@ -64,7 +64,7 @@ func loadRunHistory(ctx context.Context, db *sql.DB) (*runHistory, error) {
 	err := eachRow(ctx, db, `WITH runs AS MATERIALIZED (
 			SELECT COALESCE(e.task_scope_id,e.id) AS unit,
 				SUM(EXTRACT(EPOCH FROM (a.exited_at::timestamptz-a.started_at::timestamptz))) AS seconds,
-				MAX(a.exited_at) AS ended,MAX(u.ram_bytes) AS ram,MAX(COALESCE(u.cpu_peak_millis,u.cpu_millis)) AS cpu
+				MAX(a.exited_at) AS ended,MAX(COALESCE(u.ram_peak_bytes,u.ram_bytes)) AS ram,MAX(COALESCE(u.cpu_peak_millis,u.cpu_millis)) AS cpu
 			FROM execution_requests e JOIN attempts a ON a.execution_id=e.id LEFT JOIN attempt_usage u ON u.attempt_id=a.id
 			WHERE a.started_at IS NOT NULL AND a.exited_at IS NOT NULL
 			AND NOT EXISTS(SELECT 1 FROM gang_members gm WHERE gm.execution_id=e.id AND gm.rank>0)

@@ -121,3 +121,40 @@ func TestPlannerCountsUnmeasuredCPUAsRunsLikeItTook(t *testing.T) {
 		})
 	}
 }
+
+func TestPlannerCountsRAMUpToThePeakRunsLikeItReached(t *testing.T) {
+	c := newPlanCluster(t)
+	c.node("a", 1, 16000, 64, 500)
+	for i := 1; i <= 3; i++ {
+		c.submit(planSpec(fmt.Sprintf("compress-%d", i), "p1", 0, 1000, 8))
+		launch := c.start("exec-a")
+		for _, ram := range []int64{6 << 30, 300 << 20} {
+			if err := c.store.RecordAttemptUsage(c.ctx, launch.Attempt.ID, AttemptUsage{RAMBytes: &ram}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		epoch := launch.Lease.CoordinationEpoch
+		if err := c.store.RecordTerminal(c.ctx, launch.Attempt.ID, launch.Lease.ID, epoch, 0, ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.store.FinalizeQuiescence(c.ctx, launch.Attempt.ID, launch.Lease.ID, epoch); err != nil {
+			t.Fatal(err)
+		}
+		end := time.Now().UTC()
+		c.setAttemptTimes(launch.Attempt.ID, end.Add(-time.Minute), end)
+	}
+	c.submit(planSpec("compress-9", "p1", 0, 1000, 8))
+	running := c.start("exec-a")
+	used := int64(100 << 20)
+	if err := c.store.RecordAttemptUsage(c.ctx, running.Attempt.ID, AttemptUsage{RAMBytes: &used}); err != nil {
+		t.Fatal(err)
+	}
+	c.observe("a-ram", 64*gib, 10*gib)
+	other := c.submit(planSpec("other", "p2", 0, 1000, 9))
+	if r := c.reserve("exec-a"); r != nil {
+		t.Fatalf("reserved %s beside a run whose like reached 6 GiB", r.Execution.ClientRequestID)
+	}
+	if w := c.wait(other.ID); w.Reason != "insufficient_ram" {
+		t.Fatalf("other waits for %+v", w)
+	}
+}
