@@ -12,7 +12,7 @@ const resourcesPayload = `{"resources":[
  {"id":"host-a-gpu0","node_id":"host-a","provider_id":"nv","kind":"gpu","stable_identity":"GPU-aaaa","admin_state":"enabled","derived_state":"leased","total_bytes":25769803776,"free_bytes":4294967296,"utilization":97,"temperature_c":66,
   "device":{"observed_at":"2026-10-27T01:05:00.000000000Z","power_w":289.4,"power_limit_w":320,"sm_clock_mhz":1905,"pstate":"P2","event_reasons":4,"max_power_limit_w":350},
   "holders":[{"execution_id":"exe_1","lease_state":"active","quantity":1,"project":"neo","queue":"bench","task":"lora-v4"}]},
- {"id":"host-a-cpu","node_id":"host-a","provider_id":"host","kind":"cpu","stable_identity":"logical-cpu","admin_state":"enabled","derived_state":"available","total_bytes":16000,"free_bytes":16000,"reserved":4500,
+ {"id":"host-a-cpu","node_id":"host-a","provider_id":"host","kind":"cpu","stable_identity":"logical-cpu","admin_state":"enabled","derived_state":"available","total_bytes":16000,"free_bytes":16000,"utilization":11.444851443968016,"reserved":4500,
   "device":{"observed_at":"2026-10-27T01:05:00.000000000Z","power_w":42.311},
   "holders":[{"execution_id":"exe_1","lease_state":"active","quantity":4000,"project":"neo","queue":"bench","task":"lora-v4"},{"execution_id":"exe_2","lease_state":"reserved","quantity":500,"project":"neo","queue":"bench","task":"lora-v5"}]},
  {"id":"host-gpu0","node_id":"host","provider_id":"nv","kind":"gpu","stable_identity":"GPU-bbbb","admin_state":"quarantined","quarantine_reason":"fan noise","derived_state":"quarantined"},
@@ -39,7 +39,7 @@ func TestResourceStatusIsATableByNodeAndJSONOnRequest(t *testing.T) {
 		{"host", "gpu", "GPU-bbbb", "quarantined", "(fan", "noise)", "-", "-", "-", "-", "-", "-", "-"},
 		{"host-a", "gpu", "GPU-aaaa", "leased", "24.0", "GiB", "4.0", "GiB", "(util", "97%)", "-", "66C", "289/320", "W", "1905", "MHz", "P2", "sw-power", "neo/bench/lora-v4"},
 		{"host-a", "gpu", "GPU-cccc", "conflicted", "24.0", "GiB", "1.0", "GiB", "(util", "0%)", "-", "-", "22", "W", "P8", "idle,hw-thermal,0x800", "-"},
-		{"host-a", "cpu", "logical-cpu", "available", "16", "cores", "-", "4.5", "cores", "-", "42", "W", "-", "neo/bench/lora-v4,", "neo/bench/lora-v5", "(reserved)"},
+		{"host-a", "cpu", "logical-cpu", "available", "16", "cores", "(util", "11%)", "4.5", "cores", "-", "42", "W", "-", "neo/bench/lora-v4,", "neo/bench/lora-v5", "(reserved)"},
 		{"host-a", "disk", "/srv", "available", "500.0", "GiB", "2.0", "GiB", "10.0", "GiB", "72C", "HOT", "-", "-", "neo/bench/lora-v4"},
 	}
 	for i, fields := range want {
