@@ -205,6 +205,10 @@ func gangLaunchTx(ctx context.Context, q queryer, leaseID string) (*GangLaunch, 
 }
 
 func (s *Store) deliverGangLease(ctx context.Context, executorID string) (*Reservation, error) {
+	var due bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM gang_placement_leases WHERE executor_id=$1 AND delivered_at IS NULL)`, executorID).Scan(&due); err != nil || !due {
+		return nil, err
+	}
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
 		return nil, err
