@@ -159,11 +159,18 @@ func ownerUseClearable(id, lastObserved string, now time.Time) bool {
 
 func (s *Store) ReconcileOwnerUse(ctx context.Context) (int, error) {
 	t := time.Now().UTC()
-	if _, err := s.exec(ctx, `UPDATE external_claims SET cleared_at=$1 WHERE claim_kind=$2 AND cleared_at IS NULL AND (
-		starts_with(id,$3) AND COALESCE(evidence_json::jsonb->>'until','')<>'' AND (evidence_json::jsonb->>'until')::timestamptz<$4::timestamptz
-		OR NOT starts_with(id,$3) AND last_observed_at::timestamptz<$5::timestamptz)`,
-		t.Format(time.RFC3339Nano), ClaimOwnerUse, manualOwnerPrefix, t.Format(time.RFC3339Nano), t.Add(-ownerUseHold).Format(time.RFC3339Nano)); err != nil {
+	const ended = `claim_kind=$1 AND cleared_at IS NULL AND (
+		starts_with(id,$2) AND COALESCE(evidence_json::jsonb->>'until','')<>'' AND (evidence_json::jsonb->>'until')::timestamptz<$3::timestamptz
+		OR NOT starts_with(id,$2) AND last_observed_at::timestamptz<$4::timestamptz)`
+	endedArgs := []any{ClaimOwnerUse, manualOwnerPrefix, t.Format(time.RFC3339Nano), t.Add(-ownerUseHold).Format(time.RFC3339Nano)}
+	var due bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM external_claims WHERE `+ended+`)`, endedArgs...).Scan(&due); err != nil {
 		return 0, err
+	}
+	if due {
+		if _, err := s.exec(ctx, `UPDATE external_claims SET cleared_at=$5 WHERE `+ended, append(endedArgs, t.Format(time.RFC3339Nano))...); err != nil {
+			return 0, err
+		}
 	}
 	type use struct {
 		id, resource, kind, node string
@@ -186,6 +193,7 @@ func (s *Store) ReconcileOwnerUse(ctx context.Context) (int, error) {
 	}
 	asked := 0
 	seen := map[string]bool{}
+	var errs []error
 	for _, u := range uses {
 		var targets []string
 		switch u.kind {
@@ -205,7 +213,8 @@ func (s *Store) ReconcileOwnerUse(ctx context.Context) (int, error) {
 				if err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM commands c JOIN attempts a ON a.id=c.attempt_id JOIN executors x ON x.id=a.executor_id
 					WHERE c.kind='suspend' AND c.origin=$1 AND c.state IN('pending','accepted','checkpointing') AND x.node_id=$2)
 					OR EXISTS(SELECT 1 FROM yield_terminations y WHERE y.state='pending' AND y.node_id=$2)`, ClaimOwnerUse, u.node).Scan(&inFlight); err != nil {
-					return asked, err
+					errs = append(errs, fmt.Errorf("owner use %s: %w", u.id, err))
+					continue
 				}
 				if inFlight {
 					continue
@@ -227,7 +236,8 @@ func (s *Store) ReconcileOwnerUse(ctx context.Context) (int, error) {
 			}
 		}
 		if err != nil {
-			return asked, err
+			errs = append(errs, fmt.Errorf("owner use %s: %w", u.id, err))
+			continue
 		}
 		for _, attemptID := range targets {
 			if seen[attemptID] {
@@ -239,10 +249,11 @@ func (s *Store) ReconcileOwnerUse(ctx context.Context) (int, error) {
 				if errors.Is(err, ErrNotFound) {
 					continue
 				}
-				return asked, fmt.Errorf("suspend %s: %w", attemptID, err)
+				errs = append(errs, fmt.Errorf("suspend %s: %w", attemptID, err))
+				continue
 			}
 			asked++
 		}
 	}
-	return asked, nil
+	return asked, errors.Join(errs...)
 }

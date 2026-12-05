@@ -13,12 +13,13 @@ func (s *Store) ReconcilePauseOperations(ctx context.Context, actuate bool) erro
 	if err != nil {
 		return err
 	}
+	var errs []error
 	for _, operation := range operations {
 		if err := s.reconcilePauseOperation(ctx, operation, actuate); err != nil {
-			return fmt.Errorf("reconcile pause operation %s: %w", operation.ID, err)
+			errs = append(errs, fmt.Errorf("reconcile pause operation %s: %w", operation.ID, err))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 type pauseTargetFacts struct {

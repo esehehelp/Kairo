@@ -164,18 +164,19 @@ func (s *Store) ReconcileNodeQuarantines(ctx context.Context) error {
 	if err = rows.Close(); err != nil {
 		return err
 	}
+	var errs []error
 	for _, t := range targets {
 		if t.checkpointable {
 			if _, err := s.EnqueueSuspend(ctx, t.attemptID, "node_quarantine", "node "+t.nodeID+" quarantined"); err != nil && !errors.Is(err, ErrNotFound) {
-				return fmt.Errorf("suspend %s: %w", t.attemptID, err)
+				errs = append(errs, fmt.Errorf("suspend %s: %w", t.attemptID, err))
 			}
 			continue
 		}
 		if err := s.requestQuarantineTermination(ctx, t.attemptID, t.executionID, t.executorID, t.nodeID); err != nil {
-			return fmt.Errorf("terminate %s: %w", t.attemptID, err)
+			errs = append(errs, fmt.Errorf("terminate %s: %w", t.attemptID, err))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func (s *Store) requestQuarantineTermination(ctx context.Context, attemptID, executionID, executorID, nodeID string) error {

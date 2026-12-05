@@ -50,11 +50,13 @@ func (s *Store) ReconcileMemoryPressure(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	asked := 0
+	var errs []error
 	for _, n := range nodes {
 		var unsettled bool
 		if err := s.db.QueryRowContext(ctx, `SELECT `+givingWayOn,
 			OriginMemoryPressure, n.node, t.Add(-memoryPressureSettled).Format(time.RFC3339Nano), n.observed).Scan(&unsettled); err != nil {
-			return asked, err
+			errs = append(errs, fmt.Errorf("node %s: %w", n.node, err))
+			continue
 		}
 		if unsettled {
 			continue
@@ -69,7 +71,8 @@ func (s *Store) ReconcileMemoryPressure(ctx context.Context) (int, error) {
 			continue
 		}
 		if err != nil {
-			return asked, err
+			errs = append(errs, fmt.Errorf("node %s: %w", n.node, err))
+			continue
 		}
 		reason := fmt.Sprintf("node %s has had less RAM available than the %s kept free since %s (%s now); this attempt holds %s",
 			n.node, formatBytes(n.floor), n.since.Local().Format("15:04:05"), formatBytes(n.free), formatBytes(held))
@@ -77,9 +80,10 @@ func (s *Store) ReconcileMemoryPressure(ctx context.Context) (int, error) {
 			if errors.Is(err, ErrNotFound) {
 				continue
 			}
-			return asked, fmt.Errorf("suspend %s: %w", attemptID, err)
+			errs = append(errs, fmt.Errorf("suspend %s: %w", attemptID, err))
+			continue
 		}
 		asked++
 	}
-	return asked, nil
+	return asked, errors.Join(errs...)
 }
