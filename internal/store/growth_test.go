@@ -205,3 +205,43 @@ func TestAThinPoolsGrowthLeavesOutWhatItsContainerEngineGrewBy(t *testing.T) {
 		t.Fatalf("the pool's growth %v %v, want 15000 (40000 fallen, its engine 25000 more)", growths, err)
 	}
 }
+
+func TestAStoresEngineGrowthIsLeftOutOfItsFilesystemAndItsThinPool(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	addTestDisk(t, store, "node", "/srv/kairo-volatile")
+	addTestDisk(t, store, "node", "lvm-thin:pve/data")
+	declareTestStore(t, store, machine.Store{ID: "v", Class: machine.StoreVolatile, Node: "node", Root: "/srv/kairo-volatile/store", Filesystem: "/srv/kairo-volatile", Containers: true})
+	ctx := context.Background()
+	at := time.Now().UTC()
+	total, free, seen := int64(100_000), int64(50_000), int64(90_000)
+	if err := store.ApplyObservationBatch(ctx, "node-fs", nil, []Observation{{ResourceID: "node-disk-/srv/kairo-volatile", ObservedAt: at.Format(time.RFC3339Nano), ValidUntil: at.Add(time.Minute).Format(time.RFC3339Nano),
+		TotalBytes: &total, FreeBytes: &seen, Evidence: json.RawMessage(`{"thin_pool":"pve/data"}`)}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	fs, pool := "node-disk-/srv/kairo-volatile", "node-disk-lvm-thin:pve/data"
+	for _, id := range []string{fs, pool} {
+		history(t, store, id, 50*time.Minute, 100_000)
+		history(t, store, id, 10*time.Minute, 90_000)
+	}
+	for _, engine := range []int64{1_000, 7_000, 4_000} {
+		if err := store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: "v", ExecutorID: "executor", Root: "/srv/kairo-volatile/store", Usable: true, TotalBytes: &total, FreeBytes: &free, EngineBytes: engine}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	growths, err := data.DiskGrowthsTx(ctx, store.db, time.Now())
+	if err != nil || growths[fs] != 10_000-3_000 || growths[pool] != 10_000-3_000 {
+		t.Fatalf("growths %v %v, want 7000 on the filesystem and its pool", growths, err)
+	}
+	if _, err := store.testExec(`UPDATE store_engine_history SET sampled_at=sampled_at-interval '3 hours'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: "v", ExecutorID: "executor", Root: "/srv/kairo-volatile/store", Usable: true, TotalBytes: &total, FreeBytes: &free, EngineBytes: 4_000}); err != nil {
+		t.Fatal(err)
+	}
+	var kept int
+	if err := store.db.QueryRow(`SELECT COUNT(*) FROM store_engine_history`).Scan(&kept); err != nil || kept != 1 {
+		t.Fatalf("history kept %d rows %v", kept, err)
+	}
+}

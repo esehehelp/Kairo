@@ -123,6 +123,7 @@ func ownWritesTx(ctx context.Context, q dbtx.Queryer, since time.Time) (map[stri
 		`SELECT c.store_id,COALESCE(SUM(o.pack_bytes),0)::bigint FROM object_copies c JOIN data_objects o ON o.id=c.object_id
 			WHERE c.state='copying' OR c.verified_at IS NOT NULL AND c.verified_at::timestamptz>$1::timestamptz GROUP BY c.store_id`,
 		`SELECT store_id,COALESCE(SUM(bytes),0)::bigint FROM object_placements WHERE state='fetching' OR ready_at IS NOT NULL AND ready_at::timestamptz>$1::timestamptz GROUP BY store_id`,
+		`SELECT store_id,GREATEST((array_agg(engine_bytes ORDER BY sampled_at DESC))[1]-MIN(engine_bytes),0)::bigint FROM store_engine_history WHERE sampled_at>$1::timestamptz GROUP BY store_id`,
 	} {
 		if err := dbtx.EachRow(ctx, q, query, []any{at}, addStore); err != nil {
 			return nil, err

@@ -146,8 +146,18 @@ func (s *Store) RecordStoreObservation(ctx context.Context, obs StoreObservation
 		obs.StoreID, obs.ExecutorID, t, obs.Usable, dbtx.Nullable(obs.Problem), obs.TotalBytes, obs.FreeBytes, active, kept, unrecorded, outputs, cache, unusableAt, identity, max(0, obs.EngineBytes)); err != nil {
 		return err
 	}
+	if obs.Usable {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO store_engine_history(store_id,sampled_at,engine_bytes) VALUES($1,$2::timestamptz,$3) ON CONFLICT DO NOTHING`, obs.StoreID, t, max(0, obs.EngineBytes)); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `DELETE FROM store_engine_history WHERE store_id=$1 AND sampled_at<$2::timestamptz`, obs.StoreID, time.Now().UTC().Add(-engineHistoryKept).Format(time.RFC3339Nano)); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
+
+const engineHistoryKept = 2 * growthWindow
 
 func recordOutputsObservedTx(ctx context.Context, tx *sql.Tx, obs StoreObservation, t string) (int64, error) {
 	type found struct {
