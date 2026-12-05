@@ -124,6 +124,9 @@ func (f *fakeWslc) run(_ context.Context, args ...string) ([]byte, error) {
 		}
 		return nil, nil
 	case call == "images --format json":
+		if f.images == "" {
+			return nil, errors.New("wslc images: session not answering")
+		}
 		return []byte(f.images), nil
 	}
 	return nil, fmt.Errorf("unexpected wslc %s", call)
@@ -256,6 +259,12 @@ func TestTheEnginesSessionIsMadeAgainWhenItsDisksGrewPastItsImages(t *testing.T)
 	if size, _ := fileSize(filepath.Join(sessionDir(base, "s"), "storage.vhdx")); size != 10 {
 		t.Fatalf("its disk is %d bytes", size)
 	}
+	disk(t, sessionDir(base, "s"), "storage.vhdx", 500)
+	f.images, f.calls = "", nil
+	if done, err = g.keep(ctx, base, 0, func() bool { return true }); err == nil || !strings.Contains(err.Error(), "not compared with its images") || f.restarts() != 0 {
+		t.Fatalf("images not read: %v %v %v", done, err, f.calls)
+	}
+	disk(t, sessionDir(base, "s"), "storage.vhdx", 10)
 	disk(t, sessionDir(base, "s"), "swap.vhdx", 2000)
 	f.images = `{"Size":"1GB"}` + "\n"
 	if done, err = g.keep(ctx, base, 0, func() bool { return true }); err != nil || len(done) != 2 || !strings.Contains(done[1], "swap disk") || exists(filepath.Join(sessionDir(base, "s"), "swap.vhdx")) {
@@ -272,7 +281,7 @@ func TestTheEnginesSessionIsNotTouchedWhenItCannotBeToldApart(t *testing.T) {
 	f := &fakeWslc{t: t, base: base, ours: "mine", next: 2, running: map[string]string{"1": "mine", "2": "theirs"}, failTerminate: true}
 	g := &wslcEngine{settings: filepath.Join(home, "wslc", "settings.yaml"), home: home, run: f.run}
 	done, err := g.keep(ctx, base, 0, func() bool { return true })
-	if err == nil || !strings.Contains(err.Error(), "not told apart") {
+	if err == nil || !strings.Contains(err.Error(), "not terminated") || !strings.Contains(err.Error(), "E_FAIL") {
 		t.Fatalf("%v %v", done, err)
 	}
 	if !exists(sessionDir(home, "mine")) || !exists(sessionDir(home, "theirs")) {

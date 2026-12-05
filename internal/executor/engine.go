@@ -201,7 +201,10 @@ func (g *wslcEngine) keep(ctx context.Context, base string, total int64, idle fu
 	}
 	reclaim, why := false, ""
 	if name != "" && !moving {
-		reclaim, why = g.grown(ctx, sessionDir(place, name))
+		var err error
+		if reclaim, why, err = g.grown(ctx, sessionDir(place, name)); err != nil {
+			return done, err
+		}
 	}
 	unlinked := name != "" && !g.linked(base, name)
 	if !moving && !reclaim && !unlinked && name != "" {
@@ -306,7 +309,10 @@ func (g *wslcEngine) restart(ctx context.Context, remove func(name string) (stri
 	var r engineRestart
 	switch len(gone) {
 	case 0:
-		if termErr == nil && len(before) != 0 {
+		if termErr != nil && len(before) != 0 {
+			return r, fmt.Errorf("its session not terminated: %w", termErr)
+		}
+		if len(before) != 0 {
 			return r, errors.New("its session was terminated, yet no session ended")
 		}
 	case 1:
@@ -375,23 +381,23 @@ func parseSessions(out []byte) map[string]string {
 	return found
 }
 
-func (g *wslcEngine) grown(ctx context.Context, dir string) (bool, string) {
+func (g *wslcEngine) grown(ctx context.Context, dir string) (bool, string, error) {
 	disk, _ := fileSize(filepath.Join(dir, engineDisks[0]))
 	swap, _ := fileSize(filepath.Join(dir, engineDisks[1]))
 	if swap > engineSwapMost {
-		return true, fmt.Sprintf("its swap disk is %s, over %s", formatBytes(swap), formatBytes(engineSwapMost))
+		return true, fmt.Sprintf("its swap disk is %s, over %s", formatBytes(swap), formatBytes(engineSwapMost)), nil
 	}
 	if disk <= engineDiskSlack {
-		return false, ""
+		return false, "", nil
 	}
 	images, err := g.imageBytes(ctx)
 	if err != nil {
-		return false, ""
+		return false, "", fmt.Errorf("its disk (%s) not compared with its images: %w", formatBytes(disk), err)
 	}
 	if disk > images+engineDiskSlack {
-		return true, fmt.Sprintf("its disk is %s, its images %s", formatBytes(disk), formatBytes(images))
+		return true, fmt.Sprintf("its disk is %s, its images %s", formatBytes(disk), formatBytes(images)), nil
 	}
-	return false, ""
+	return false, "", nil
 }
 
 func (g *wslcEngine) imageBytes(ctx context.Context) (int64, error) {
