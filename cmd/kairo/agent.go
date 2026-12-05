@@ -77,7 +77,7 @@ func agentCommand(args []string) error {
 	owner := &provider.OwnerUse{Disabled: o.Disabled, KairoFirst: o.KairoFirst, GPUSMPercent: o.GPUSMPercent, GPUSMPercentPresent: o.GPUSMPercentPresent, CPUPercent: o.CPUPercent,
 		CPUPercentPresent: o.CPUPercentPresent, RAMFreeBytes: o.RAMFreeMiB << 20, RAMFreeBytesPresent: o.RAMFreeMiBPresent << 20, InputFile: o.InputFile}
 	for _, p := range cfg.Providers {
-		ttl := time.Duration(p.ObservationTTLSeconds) * time.Second
+		ttl := provider.ObservationTTL(p.Kind, time.Duration(p.ObservationTTLSeconds)*time.Second, time.Duration(cfg.ObservationIntervalSeconds)*time.Second)
 		switch p.Kind {
 		case "nvidia":
 			providerSet[p.ID] = &provider.NVIDIA{ProviderID: p.ID, NodeID: cfg.Node.ID, TTL: ttl, Owner: owner}

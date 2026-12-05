@@ -110,10 +110,7 @@ func (p *Host) snapshotWithGuest(ramTotal, ramFree, resident, held int64) Snapsh
 
 func (p *Host) snapshot(ramTotal, ramFree int64) Snapshot {
 	t := time.Now().UTC()
-	ttl := p.TTL
-	if ttl == 0 {
-		ttl = 15 * time.Second
-	}
+	ttl := ObservationTTL("host", p.TTL, 0)
 	stamp, valid := t.Format(time.RFC3339Nano), t.Add(ttl).Format(time.RFC3339Nano)
 	cpuTotal := int64(runtime.NumCPU() * 1000)
 	empty := json.RawMessage(`{}`)

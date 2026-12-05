@@ -21,10 +21,7 @@ func (p *Filesystem) ID() string { return p.ProviderID }
 func (p *Filesystem) Observe(ctx context.Context) (Snapshot, error) {
 	snap := Snapshot{}
 	t := time.Now().UTC()
-	ttl := p.TTL
-	if ttl == 0 {
-		ttl = 15 * time.Second
-	}
+	ttl := ObservationTTL("filesystem", p.TTL, 0)
 	var failed error
 	for _, filesystem := range p.Filesystems {
 		path, err := windows.UTF16PtrFromString(filesystem + `\`)

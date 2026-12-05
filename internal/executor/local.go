@@ -79,6 +79,7 @@ type Local struct {
 	caches        map[string]string
 	cacheUsers    map[string]map[string]bool
 	cacheUnsure   map[string]bool
+	observeApart  bool
 	unowned       map[string]map[string]bool
 	attemptStores map[string]string
 	cacheMu       sync.Mutex
@@ -134,6 +135,10 @@ func (e *Local) Run(ctx context.Context) error {
 	}
 	go e.watchSteps(ctx)
 	go e.maintainEngine(ctx)
+	e.observeApart = len(e.Providers) != 0
+	for providerID, p := range e.Providers {
+		go e.observeLoop(ctx, providerID, p)
+	}
 	ticker := time.NewTicker(e.Interval)
 	defer ticker.Stop()
 	for {
@@ -152,7 +157,7 @@ func (e *Local) tick(ctx context.Context) error {
 	if e.ObservationInterval == 0 {
 		e.ObservationInterval = 5 * time.Second
 	}
-	if time.Since(e.lastObservation) >= e.ObservationInterval {
+	if !e.observeApart && time.Since(e.lastObservation) >= e.ObservationInterval {
 		e.observeProviders(ctx)
 		e.lastObservation = time.Now()
 	}
@@ -226,24 +231,52 @@ func (e *Local) observeProviders(ctx context.Context) {
 		e.observeRetry = backoffs{}
 	}
 	for providerID, p := range e.Providers {
-		if e.observeRetry.waiting(providerID, time.Now()) {
-			continue
-		}
 		e.beginStep("observe:" + providerID)
-		snap, err := providerCall(ctx, e, providerID, p.Observe)
-		if err == nil {
-			if err = e.Store.ApplyObservationBatch(ctx, providerID, snap.Resources, snap.Observations, snap.Claims); err != nil {
-				err = fmt.Errorf("observation not applied: %w", err)
-			}
-		}
+		e.observeOne(ctx, providerID, p, e.observeRetry)
 		e.endStep()
-		if err != nil {
-			delay := e.observeRetry.failed(providerID, time.Now(), e.ObservationInterval, observeRetryMost)
-			e.Logger.Warn("provider observation failed", "provider_id", providerID, "error", err, "retry_seconds", delay.Seconds())
-			continue
-		}
-		e.observeRetry.ok(providerID)
 	}
+}
+
+func (e *Local) observeLoop(ctx context.Context, providerID string, p provider.Provider) {
+	retry := backoffs{}
+	for {
+		e.observeOne(ctx, providerID, p, retry)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(e.observationInterval()):
+		}
+	}
+}
+
+func (e *Local) observationInterval() time.Duration {
+	if e.ObservationInterval > 0 {
+		return e.ObservationInterval
+	}
+	return 5 * time.Second
+}
+
+func (e *Local) observeOne(ctx context.Context, providerID string, p provider.Provider, retry backoffs) {
+	if retry.waiting(providerID, time.Now()) {
+		return
+	}
+	began := time.Now()
+	snap, err := providerCall(ctx, e, providerID, p.Observe)
+	observed := time.Since(began)
+	if err == nil {
+		if err = e.Store.ApplyObservationBatch(ctx, providerID, snap.Resources, snap.Observations, snap.Claims); err != nil {
+			err = fmt.Errorf("observation not applied: %w", err)
+		}
+	}
+	if took := time.Since(began); took > 2*e.observationInterval() {
+		e.Logger.Info("provider observation slow", "executor_id", e.ID, "provider_id", providerID, "observe_seconds", observed.Seconds(), "apply_seconds", (took - observed).Seconds())
+	}
+	if err != nil {
+		delay := retry.failed(providerID, time.Now(), e.observationInterval(), observeRetryMost)
+		e.Logger.Warn("provider observation failed", "provider_id", providerID, "error", err, "retry_seconds", delay.Seconds())
+		return
+	}
+	retry.ok(providerID)
 }
 
 func (e *Local) reserveNext(ctx context.Context) (*store.Reservation, error) {
