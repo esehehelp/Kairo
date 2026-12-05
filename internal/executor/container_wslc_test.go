@@ -12,7 +12,7 @@ func TestWSLCRunsTheInitAsRoot(t *testing.T) {
 		GPUs: []string{"GPU-1"}, RAMBytes: 3<<30 + 1, Mounts: []containerMount{{Source: `C:\k\run`, Path: "/kairo/run"}, {Source: `C:\k\src`, Path: "/kairo/src", ReadOnly: true}}}
 	want := []string{"run", "--name", "kairo-att-0123", "--user", "0:0", "--entrypoint", "/kairo/bin/kairo",
 		"--label", "kairo.attempt=att_0123", "--stop-signal", "SIGTERM", "--stop-timeout", "30", "--shm-size", "16g", "--pull", "never",
-		"--gpus", "all", "--memory", "3073M", "--volume", `C:\k\run:/kairo/run`, "--volume", `C:\k\src:/kairo/src:ro`,
+		"--gpus", "all", "--memory", "4097M", "--volume", `C:\k\run:/kairo/run`, "--volume", `C:\k\src:/kairo/src:ro`,
 		"docker.io/library/python@sha256:abc", containerInitArg, containerSpecIn}
 	if got := wslcRunArgs(spec); !reflect.DeepEqual(got, want) {
 		t.Fatalf("wslc run %q\nwant %q", got, want)

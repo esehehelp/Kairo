@@ -52,7 +52,7 @@ func wslcRunArgs(spec containerSpec) []string {
 		args = append(args, "--gpus", "all")
 	}
 	if spec.RAMBytes > 0 {
-		args = append(args, "--memory", fmt.Sprintf("%dM", ramMiB(spec.RAMBytes)))
+		args = append(args, "--memory", fmt.Sprintf("%dM", ramMiB(ramCeiling(spec.RAMBytes))))
 	}
 	for _, m := range spec.Mounts {
 		v := m.Source + ":" + m.Path

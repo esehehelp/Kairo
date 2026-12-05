@@ -41,19 +41,63 @@ func TestTheRAMAContainerUsesIsItsAnonymousSharedAndSwappedMemory(t *testing.T) 
 	}
 }
 
+func TestAContainersRAMLimitLeavesRoomForFileCacheAboveWhatItDeclared(t *testing.T) {
+	for declared, want := range map[int64]int64{
+		256 << 20: 256<<20 + 1<<30,
+		8 << 30:   10 << 30,
+		64 << 30:  72 << 30,
+	} {
+		if got := ramCeiling(declared); got != want {
+			t.Errorf("limit of %d: %d, want %d", declared, got, want)
+		}
+	}
+}
+
+func TestTheInitReadsItsOwnCgroup(t *testing.T) {
+	for body, want := range map[string]string{
+		"0::/\n":                       cgroupRoot,
+		"12:pids:/x\n0::/init.scope\n": cgroupRoot + "/init.scope",
+		"0::/a/../../b\n":              cgroupRoot + "/b",
+		"1:name=systemd:/user.slice\n0::/lxc.payload": cgroupRoot + "/lxc.payload",
+	} {
+		if got, err := cgroupOf(body); err != nil || filepath.ToSlash(got) != want {
+			t.Errorf("%q: %q %v, want %q", body, got, err, want)
+		}
+	}
+	for _, body := range []string{"", "1:memory:/x\n", "0::relative\n"} {
+		if got, err := cgroupOf(body); err == nil {
+			t.Errorf("%q read as %q", body, got)
+		}
+	}
+}
+
 func TestAnOOMKillIsTheContainersOwnOnlyWhenItReachedItsLimit(t *testing.T) {
 	for events, want := range map[string]bool{
 		"low 0\nhigh 0\nmax 12\noom 1\noom_kill 1\noom_group_kill 0\n":  true,
 		"low 0\nhigh 0\nmax 12\noom 0\noom_kill 1\noom_group_kill 0\n":  false,
 		"low 0\nhigh 0\nmax 948\noom 0\noom_kill 0\noom_group_kill 0\n": false,
 	} {
-		if got := cgroupOOMKilled(writeCgroup(t, map[string]string{"memory.events": events})); got != want {
+		if got := cgroupOOMKilled(writeCgroup(t, map[string]string{"memory.events": events}), oomCounts{}); got != want {
 			t.Errorf("%q: %v, want %v", events, got, want)
 		}
 	}
-	if cgroupOOMKilled(t.TempDir()) {
+	if cgroupOOMKilled(t.TempDir(), oomCounts{}) {
 		t.Fatal("no memory.events read as an OOM kill")
 	}
+	earlier := writeCgroup(t, map[string]string{"memory.events": "max 3\noom 2\noom_kill 2\n"})
+	before := cgroupOOMs(earlier)
+	if before != (oomCounts{oom: 2, kills: 2}) || cgroupOOMKilled(earlier, before) {
+		t.Fatalf("kills before the work started (%+v) read as its own", before)
+	}
+	if err := os.WriteFile(filepath.Join(earlier, "memory.events"), []byte("max 9\noom 3\noom_kill 3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !cgroupOOMKilled(earlier, before) {
+		t.Fatal("a kill after the work started not read")
+	}
+}
+
+func TestTheRAMHeldAtAnOOMKillLeavesOutFileCache(t *testing.T) {
 	base := t.TempDir()
 	runDir := filepath.Join(base, "run")
 	if err := os.Mkdir(runDir, 0o755); err != nil {
@@ -61,13 +105,23 @@ func TestAnOOMKillIsTheContainersOwnOnlyWhenItReachedItsLimit(t *testing.T) {
 	}
 	cgroup := writeCgroup(t, map[string]string{"memory.peak": "268435456\n", "memory.swap.peak": "1024\n"})
 	heldAtOOM(cgroup, runDir)
-	if current, peak, ok := readRAMHeld(base); !ok || current != 0 || peak != 268435456+1024 {
-		t.Fatalf("held at an OOM kill before any sample: %d %d %v", current, peak, ok)
+	if _, _, ok := readRAMHeld(base); ok {
+		t.Fatal("a peak with file cache in it written as held")
+	}
+	cgroup = writeCgroup(t, map[string]string{"memory.peak": "268435456\n", "memory.swap.peak": "1024\n",
+		"memory.current": "100000000\n", "memory.stat": "anon 40000000\nfile 59000000\nshmem 1000000\nkernel 0\n"})
+	heldAtOOM(cgroup, runDir)
+	want := int64(268435456 - (100000000 - 41000000) + 1024)
+	if current, peak, ok := readRAMHeld(base); !ok || current != 0 || peak != want {
+		t.Fatalf("held at an OOM kill before any sample: %d %d %v, want peak %d", current, peak, ok, want)
 	}
 	writeRAMHeld(runDir, 5, 1<<30)
 	heldAtOOM(cgroup, runDir)
 	if _, peak, _ := readRAMHeld(base); peak != 1<<30 {
 		t.Fatalf("a higher peak the init saw lowered to %d", peak)
+	}
+	if entries, err := os.ReadDir(runDir); err != nil || len(entries) != 1 {
+		t.Fatalf("run dir after writes: %v %v", entries, err)
 	}
 }
 

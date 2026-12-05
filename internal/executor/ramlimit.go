@@ -1,6 +1,7 @@
 package executor
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -16,11 +17,43 @@ const (
 	ramHeldEvery    = 5
 	ramWatchEvery   = time.Second
 	ramMarkLimit    = 4 << 10
+	ramSlackMin     = 1 << 30
+	ramSlackMax     = 8 << 30
 )
 
 func ramMiB(bytes int64) int64 { return (bytes + 1<<20 - 1) >> 20 }
 
-func cgroupRAM(dir string) (int64, error) {
+func ramCeiling(declared int64) int64 {
+	return declared + min(max(declared/4, ramSlackMin), ramSlackMax)
+}
+
+func cgroupOf(procSelf string) (string, error) {
+	for line := range strings.SplitSeq(procSelf, "\n") {
+		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "0::"); ok && strings.HasPrefix(rest, "/") {
+			return filepath.Join(cgroupRoot, filepath.Clean(rest)), nil
+		}
+	}
+	return "", errors.New("no cgroup v2 entry in /proc/self/cgroup")
+}
+
+func ownCgroup() (string, error) {
+	body, err := os.ReadFile("/proc/self/cgroup")
+	if err != nil {
+		return "", err
+	}
+	return cgroupOf(string(body))
+}
+
+func cgroupInt(dir, name string) (int64, bool) {
+	body, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(string(body)), 10, 64)
+	return n, err == nil
+}
+
+func residentHeld(dir string) (int64, error) {
 	stat, err := os.ReadFile(filepath.Join(dir, "memory.stat"))
 	if err != nil {
 		return 0, err
@@ -37,49 +70,96 @@ func cgroupRAM(dir string) (int64, error) {
 		}
 		used += n
 	}
-	if swap, err := os.ReadFile(filepath.Join(dir, "memory.swap.current")); err == nil {
-		if n, err := strconv.ParseInt(strings.TrimSpace(string(swap)), 10, 64); err == nil {
-			used += n
-		}
+	return used, nil
+}
+
+func cgroupRAM(dir string) (int64, error) {
+	used, err := residentHeld(dir)
+	if err != nil {
+		return 0, err
+	}
+	if swap, ok := cgroupInt(dir, "memory.swap.current"); ok {
+		used += swap
 	}
 	return used, nil
 }
 
-func cgroupPeak(dir string) int64 {
-	var total int64
-	for _, name := range []string{"memory.peak", "memory.swap.peak"} {
-		if body, err := os.ReadFile(filepath.Join(dir, name)); err == nil {
-			if n, err := strconv.ParseInt(strings.TrimSpace(string(body)), 10, 64); err == nil {
-				total += n
-			}
-		}
+func peakHeld(dir string) (int64, bool) {
+	peak, ok := cgroupInt(dir, "memory.peak")
+	if !ok {
+		return 0, false
 	}
-	return total
+	current, ok := cgroupInt(dir, "memory.current")
+	if !ok {
+		return 0, false
+	}
+	resident, err := residentHeld(dir)
+	if err != nil {
+		return 0, false
+	}
+	held := peak - max(current-resident, 0)
+	if swap, ok := cgroupInt(dir, "memory.swap.peak"); ok {
+		held += swap
+	}
+	return max(held, resident), true
 }
 
 func heldAtOOM(cgroup, runDir string) {
 	current, peak, _ := readRAMHeld(filepath.Dir(runDir))
-	if at := cgroupPeak(cgroup); at > peak {
+	if at, ok := peakHeld(cgroup); ok && at > peak {
 		writeRAMHeld(runDir, current, at)
 	}
 }
 
-func cgroupOOMKilled(dir string) bool {
+type oomCounts struct{ oom, kills int64 }
+
+func cgroupOOMs(dir string) oomCounts {
 	body, err := os.ReadFile(filepath.Join(dir, "memory.events"))
 	if err != nil {
-		return false
+		return oomCounts{}
 	}
-	counts := map[string]int64{}
+	var c oomCounts
 	for line := range strings.SplitSeq(string(body), "\n") {
-		if key, value, ok := strings.Cut(strings.TrimSpace(line), " "); ok {
-			counts[key], _ = strconv.ParseInt(strings.TrimSpace(value), 10, 64)
+		key, value, ok := strings.Cut(strings.TrimSpace(line), " ")
+		if !ok {
+			continue
+		}
+		n, _ := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
+		switch key {
+		case "oom":
+			c.oom = n
+		case "oom_kill":
+			c.kills = n
 		}
 	}
-	return counts["oom"] > 0 && counts["oom_kill"] > 0
+	return c
+}
+
+func cgroupOOMKilled(dir string, since oomCounts) bool {
+	now := cgroupOOMs(dir)
+	return now.oom > since.oom && now.kills > since.kills
+}
+
+func writeRunFile(runDir, name string, body []byte) error {
+	tmp, err := os.CreateTemp(runDir, "."+name+".*")
+	if err != nil {
+		return err
+	}
+	_, werr := tmp.Write(body)
+	cerr := tmp.Close()
+	if err := errors.Join(werr, cerr, os.Chmod(tmp.Name(), 0o644)); err != nil {
+		_ = os.Remove(tmp.Name())
+		return err
+	}
+	if err := os.Rename(tmp.Name(), filepath.Join(runDir, name)); err != nil {
+		_ = os.Remove(tmp.Name())
+		return err
+	}
+	return nil
 }
 
 func markRAMExceeded(runDir, why string) {
-	_ = os.WriteFile(filepath.Join(runDir, ramExceededName), []byte(why), 0o644)
+	_ = writeRunFile(runDir, ramExceededName, []byte(why))
 }
 
 func ramMarked(runDir string) bool {
@@ -88,7 +168,7 @@ func ramMarked(runDir string) bool {
 }
 
 func writeRAMHeld(runDir string, current, peak int64) {
-	_ = os.WriteFile(filepath.Join(runDir, ramHeldName), fmt.Appendf(nil, "%d %d\n", current, peak), 0o644)
+	_ = writeRunFile(runDir, ramHeldName, fmt.Appendf(nil, "%d %d\n", current, peak))
 }
 
 func readRAMHeld(containerDir string) (int64, int64, bool) {
