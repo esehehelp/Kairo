@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -88,28 +89,51 @@ func (wslcRuntime) run(ctx context.Context, spec containerSpec, logf func(string
 	if s := spec.Service; s != nil {
 		go wslcConnect(ctx, spec.Instance, s.Device, s.Address, logf)
 	}
+	exitFile := filepath.Join(spec.RunDir, "exit")
+	var runErr error
 	for try := 1; ; try++ {
 		if try > 1 && !starting(spec.Instance) {
 			logf("asked to stop before %s started: not started", spec.Instance)
-			return "", exitStoppedBeforeStart, nil
+			return spec.Instance, exitStoppedBeforeStart, nil
 		}
-		run := exec.Command(wslcExe(), wslcRunArgs(spec)...)
-		run.Stdout, run.Stderr = io.Discard, os.Stderr
-		ownProcessGroup(run)
-		err := run.Run()
-		if err == nil {
+		said := &tailBuffer{limit: notStartedLimit}
+		runErr = wslcStart(wslcRunArgs(spec), io.MultiWriter(os.Stderr, said))
+		if runErr == nil {
 			break
 		}
-		logf("wslc run %s: %v", spec.Instance, err)
-		if _, written := readExitFile(filepath.Join(spec.RunDir, "exit")); written || try == wslcRunTries || wslcHas(ctx, spec.Instance) {
+		if tail := strings.TrimSpace(said.String()); tail != "" {
+			runErr = fmt.Errorf("%w: %s", runErr, tail)
+		}
+		logf("wslc run %s: %v", spec.Instance, runErr)
+		if _, written := readExitFile(exitFile); written || try == wslcRunTries {
 			break
 		}
-		time.Sleep(time.Duration(try) * 3 * time.Second)
+		if state, found, err := wslcState(ctx, spec.Instance); err == nil && found && !wslcNeverRan(state) {
+			break
+		}
+		time.Sleep(time.Duration(try) * wslcRunPause)
 	}
-	for deadline := time.Now().Add((wslcStopSeconds + 60) * time.Second); wslcRunning(ctx, spec.Instance) && time.Now().Before(deadline); {
-		time.Sleep(time.Second)
+	if _, written := readExitFile(exitFile); !written && runErr != nil {
+		if state, found, err := wslcState(ctx, spec.Instance); err == nil && (!found || wslcNeverRan(state)) {
+			return spec.Instance, shimNotStarted, fmt.Errorf("wslc run %s: %w", spec.Instance, runErr)
+		}
 	}
-	exit, ok := readExitFile(filepath.Join(spec.RunDir, "exit"))
+	unlisted := 0
+	for deadline := time.Now().Add(wslcExitWait); time.Now().Before(deadline); time.Sleep(wslcListPause) {
+		state, found, err := wslcState(ctx, spec.Instance)
+		if err != nil {
+			if unlisted++; unlisted >= wslcListTries {
+				logf("containers not listed %d times running: %v", unlisted, err)
+				break
+			}
+			continue
+		}
+		unlisted = 0
+		if !found || !wslcAlive(state) {
+			break
+		}
+	}
+	exit, ok := readExitFile(exitFile)
 	if !ok {
 		logf("the container stopped without writing its exit")
 		exit = -1
@@ -127,12 +151,14 @@ func wslcConnect(ctx context.Context, instance, network, prefixed string, logf f
 		logf("segment address %q: %v", prefixed, err)
 		return
 	}
-	for deadline := time.Now().Add(gangAddressWait); !wslcHas(ctx, instance); {
+	for deadline := time.Now().Add(gangAddressWait); ; time.Sleep(500 * time.Millisecond) {
+		if _, found, err := wslcState(ctx, instance); err == nil && found {
+			break
+		}
 		if time.Now().After(deadline) || ctx.Err() != nil {
 			logf("container %s not made in %s: not connected to segment network %s", instance, gangAddressWait, network)
 			return
 		}
-		time.Sleep(500 * time.Millisecond)
 	}
 	if _, err := wslcCommand(ctx, "network", "connect", "--ip", address.Addr().String(), network, instance); err != nil {
 		logf("connect %s to segment network %s: %v", instance, network, err)
@@ -141,17 +167,17 @@ func wslcConnect(ctx context.Context, instance, network, prefixed string, logf f
 	logf("%s connected to segment network %s as %s", instance, network, address.Addr())
 }
 
-func wslcRunning(ctx context.Context, name string) bool {
+func wslcState(ctx context.Context, name string) (string, bool, error) {
 	list, err := wslcContainers(ctx)
 	if err != nil {
-		return true
+		return "", false, err
 	}
 	for _, c := range list {
 		if c.Names == name {
-			return wslcAlive(c.State)
+			return c.State, true, nil
 		}
 	}
-	return false
+	return "", false, nil
 }
 
 func wslcAlive(state string) bool {
@@ -160,6 +186,39 @@ func wslcAlive(state string) bool {
 		return false
 	}
 	return true
+}
+
+func wslcNeverRan(state string) bool {
+	return strings.EqualFold(state, "created")
+}
+
+type tailBuffer struct {
+	mu    sync.Mutex
+	limit int
+	b     []byte
+}
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.b = append(t.b, p...)
+	if over := len(t.b) - t.limit; over > 0 {
+		t.b = append(t.b[:0], t.b[over:]...)
+	}
+	return len(p), nil
+}
+
+func (t *tailBuffer) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return string(t.b)
+}
+
+var wslcStart = func(args []string, stderr io.Writer) error {
+	run := exec.Command(wslcExe(), args...)
+	run.Stdout, run.Stderr = io.Discard, stderr
+	ownProcessGroup(run)
+	return run.Run()
 }
 
 var wslcGPUs = func(ctx context.Context) (int, error) {
@@ -277,20 +336,16 @@ func (wslcRuntime) containers(ctx context.Context) ([]ociContainer, error) {
 	return out, nil
 }
 
-const wslcRunTries = 3
+const (
+	wslcRunTries  = 3
+	wslcListTries = 5
+)
 
-func wslcHas(ctx context.Context, name string) bool {
-	list, err := wslcContainers(ctx)
-	if err != nil {
-		return true
-	}
-	for _, c := range list {
-		if c.Names == name {
-			return true
-		}
-	}
-	return false
-}
+var (
+	wslcRunPause  = 3 * time.Second
+	wslcListPause = time.Second
+	wslcExitWait  = (wslcStopSeconds + 60) * time.Second
+)
 
 type wslcContainer struct {
 	Names string `json:"Names"`
