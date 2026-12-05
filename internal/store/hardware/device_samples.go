@@ -1,10 +1,11 @@
-package store
+package hardware
 
 import (
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"kairo/internal/store/dbtx"
 	"time"
 )
 
@@ -53,11 +54,11 @@ type AttemptEnergy struct {
 
 const sampleStampLayout = "2006-01-02T15:04:05.000000000Z07:00"
 
-func sampleStamp(t time.Time) string { return t.UTC().Format(sampleStampLayout) }
+func SampleStamp(t time.Time) string { return t.UTC().Format(sampleStampLayout) }
 
 const deviceKey = `CASE WHEN r.kind='gpu' THEN r.stable_identity ELSE r.id END`
 
-func recordDeviceSampleTx(ctx context.Context, tx *sql.Tx, resourceID, observedAt, validUntil string, sample DeviceSample) error {
+func RecordDeviceSampleTx(ctx context.Context, tx *sql.Tx, resourceID, observedAt, validUntil string, sample DeviceSample) error {
 	var device, kind string
 	if err := tx.QueryRowContext(ctx, `SELECT `+deviceKey+`,r.kind FROM resource_instances r WHERE r.id=$1`, resourceID).Scan(&device, &kind); err != nil {
 		return err
@@ -75,9 +76,9 @@ func recordDeviceSampleTx(ctx context.Context, tx *sql.Tx, resourceID, observedA
 			return err
 		}
 	}
-	stamp := sampleStamp(at)
+	stamp := SampleStamp(at)
 	if _, err = tx.ExecContext(ctx, `INSERT INTO device_samples(device,resource_id,observed_at,valid_until,power_w,power_limit_w,sm_clock_mhz,mem_clock_mhz,pstate,event_reasons,mem_util,fan_pct,pcie_gen,pcie_width) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
-		device, resourceID, stamp, sampleStamp(until), sample.PowerW, sample.PowerLimitW, sample.SMClockMHz, sample.MemClockMHz, sample.PState, sample.EventReasons, sample.MemUtilization, sample.FanPercent, sample.PCIeGen, sample.PCIeWidth); err != nil {
+		device, resourceID, stamp, SampleStamp(until), sample.PowerW, sample.PowerLimitW, sample.SMClockMHz, sample.MemClockMHz, sample.PState, sample.EventReasons, sample.MemUtilization, sample.FanPercent, sample.PCIeGen, sample.PCIeWidth); err != nil {
 		return err
 	}
 	if err = recordDeviceHistoryTx(ctx, tx, device, at, sample); err != nil {
@@ -94,7 +95,7 @@ func recordDeviceSampleTx(ctx context.Context, tx *sql.Tx, resourceID, observedA
 }
 
 func accrueAttemptEnergyTx(ctx context.Context, tx *sql.Tx, device string, t1 time.Time, p1 *float64) error {
-	stamp1 := sampleStamp(t1)
+	stamp1 := SampleStamp(t1)
 	var t0 time.Time
 	covered := false
 	var p0 float64
@@ -124,11 +125,11 @@ func accrueAttemptEnergyTx(ctx context.Context, tx *sql.Tx, device string, t1 ti
 		exited, released, staleAt *time.Time
 	}
 	var holders []holder
-	err = eachRow(ctx, tx, `SELECT DISTINCT a.id,a.started_at,a.exited_at,l.released_at,l.stale_at FROM resource_instances r
+	err = dbtx.EachRow(ctx, tx, `SELECT DISTINCT a.id,a.started_at,a.exited_at,l.released_at,l.stale_at FROM resource_instances r
 		JOIN lease_items li ON li.resource_id=r.id JOIN leases l ON l.id=li.lease_id JOIN attempts a ON a.id=l.attempt_id
 		WHERE r.kind='gpu' AND r.stable_identity=$1 AND a.started_at IS NOT NULL AND (a.started_at)::timestamptz<($2)::timestamptz
 		AND (a.exited_at IS NULL OR (a.exited_at)::timestamptz>($3)::timestamptz) AND (l.released_at IS NULL OR (l.released_at)::timestamptz>($4)::timestamptz)`,
-		[]any{device, stamp1, sampleStamp(t0), sampleStamp(t0)}, func(rows *sql.Rows) error {
+		[]any{device, stamp1, SampleStamp(t0), SampleStamp(t0)}, func(rows *sql.Rows) error {
 			var h holder
 			var started string
 			var exited, released, staleAt sql.NullString
@@ -160,7 +161,7 @@ func accrueAttemptEnergyTx(ctx context.Context, tx *sql.Tx, device string, t1 ti
 	powerAt := func(t time.Time) float64 {
 		return p0 + (*p1-p0)*t.Sub(t0).Seconds()/t1.Sub(t0).Seconds()
 	}
-	updated := now()
+	updated := dbtx.Now()
 	for _, h := range holders {
 		from, to := h.start, t1
 		if from.Before(t0) {
@@ -189,9 +190,9 @@ func accrueAttemptEnergyTx(ctx context.Context, tx *sql.Tx, device string, t1 ti
 	return nil
 }
 
-func (s *Store) deviceReadings(ctx context.Context) (map[string]DeviceReading, error) {
+func (s *Store) DeviceReadings(ctx context.Context) (map[string]DeviceReading, error) {
 	out := map[string]DeviceReading{}
-	err := eachRow(ctx, s.db, `SELECT r.id,d.observed_at,d.power_w,d.power_limit_w,d.sm_clock_mhz,d.mem_clock_mhz,d.pstate,d.event_reasons,d.mem_util,d.fan_pct,d.pcie_gen,d.pcie_width,
+	err := dbtx.EachRow(ctx, s.db, `SELECT r.id,d.observed_at,d.power_w,d.power_limit_w,d.sm_clock_mhz,d.mem_clock_mhz,d.pstate,d.event_reasons,d.mem_util,d.fan_pct,d.pcie_gen,d.pcie_width,
 		p.default_power_limit_w,p.min_power_limit_w,p.max_power_limit_w,p.max_sm_clock_mhz,p.max_mem_clock_mhz,p.pcie_gen_max,p.pcie_width_max
 		FROM resource_instances r JOIN device_samples d ON d.id=(SELECT x.id FROM device_samples x WHERE x.device=`+deviceKey+` ORDER BY x.observed_at DESC LIMIT 1)
 		LEFT JOIN device_properties p ON p.device=d.device`, nil, func(rows *sql.Rows) error {
@@ -207,9 +208,9 @@ func (s *Store) deviceReadings(ctx context.Context) (map[string]DeviceReading, e
 	return out, err
 }
 
-func (s *Store) taskAttemptEnergy(ctx context.Context, taskScopeID string) (map[string]AttemptEnergy, error) {
+func (s *Store) TaskAttemptEnergy(ctx context.Context, taskScopeID string) (map[string]AttemptEnergy, error) {
 	out := map[string]AttemptEnergy{}
-	err := eachRow(ctx, s.db, `SELECT ae.attempt_id,ae.gpu_joules,ae.gpu_seconds_covered,ae.partial,ae.policy_seconds,ae.policy_saved_joules,ae.policy_unestimated_seconds,ae.updated_at
+	err := dbtx.EachRow(ctx, s.db, `SELECT ae.attempt_id,ae.gpu_joules,ae.gpu_seconds_covered,ae.partial,ae.policy_seconds,ae.policy_saved_joules,ae.policy_unestimated_seconds,ae.updated_at
 		FROM orchestration_task_executions te JOIN attempts a ON a.execution_id=te.execution_id JOIN attempt_energy ae ON ae.attempt_id=a.id
 		WHERE te.task_scope_id=$1`, []any{taskScopeID}, func(rows *sql.Rows) error {
 		var attemptID string
@@ -238,7 +239,7 @@ func (s *Store) RecordControllerSamples(ctx context.Context, nodeID string, samp
 		return nil, err
 	}
 	defer tx.Rollback()
-	spec, err := declaredSpec(ctx, tx)
+	spec, err := DeclaredSpec(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
@@ -263,7 +264,7 @@ func (s *Store) RecordControllerSamples(ctx context.Context, nodeID string, samp
 			return nil, fmt.Errorf("controller sample: valid_until: %w", err)
 		}
 		if _, err = tx.ExecContext(ctx, `INSERT INTO device_samples(device,resource_id,observed_at,valid_until,power_w) VALUES($1,NULL,$2,$3,$4)`,
-			HostCPUDevice(hostID), sampleStamp(at), sampleStamp(until), sample.PowerW); err != nil {
+			HostCPUDevice(hostID), SampleStamp(at), SampleStamp(until), sample.PowerW); err != nil {
 			return nil, err
 		}
 		if err = recordDeviceHistoryTx(ctx, tx, HostCPUDevice(hostID), at, DeviceSample{PowerW: sample.PowerW}); err != nil {
@@ -288,7 +289,7 @@ func (e CPUEnergy) MeanPowerW() float64 {
 }
 
 func (s *Store) HostCPUEnergy(ctx context.Context, hostID string, from, to time.Time) (CPUEnergy, error) {
-	spec, err := declaredSpec(ctx, s.db)
+	spec, err := DeclaredSpec(ctx, s.db)
 	if err != nil {
 		return CPUEnergy{}, err
 	}
@@ -298,7 +299,7 @@ func (s *Store) HostCPUEnergy(ctx context.Context, hostID string, from, to time.
 			continue
 		}
 		for _, node := range host.Nodes {
-			err := eachRow(ctx, s.db, `SELECT id FROM resource_instances WHERE node_id=$1 AND kind='cpu' ORDER BY id`, []any{node}, func(rows *sql.Rows) error {
+			err := dbtx.EachRow(ctx, s.db, `SELECT id FROM resource_instances WHERE node_id=$1 AND kind='cpu' ORDER BY id`, []any{node}, func(rows *sql.Rows) error {
 				var id string
 				if err := rows.Scan(&id); err != nil {
 					return err
@@ -322,7 +323,7 @@ func (s *Store) HostCPUEnergy(ctx context.Context, hostID string, from, to time.
 		}
 	}
 	if best.SecondsCovered == 0 {
-		return best, fmt.Errorf("%w: no CPU package power of host %s between %s and %s", ErrNotFound, hostID, from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339))
+		return best, fmt.Errorf("%w: no CPU package power of host %s between %s and %s", dbtx.ErrNotFound, hostID, from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339))
 	}
 	return best, nil
 }
@@ -334,11 +335,11 @@ func (s *Store) seriesEnergy(ctx context.Context, device string, from, to time.T
 		power     sql.NullFloat64
 	}
 	var samples []sample
-	err := eachRow(ctx, s.db, `SELECT observed_at,valid_until,power_w FROM (SELECT observed_at,valid_until,power_w FROM device_samples WHERE device=$1 AND observed_at<$2 ORDER BY observed_at DESC LIMIT 1)
+	err := dbtx.EachRow(ctx, s.db, `SELECT observed_at,valid_until,power_w FROM (SELECT observed_at,valid_until,power_w FROM device_samples WHERE device=$1 AND observed_at<$2 ORDER BY observed_at DESC LIMIT 1)
 		UNION ALL SELECT observed_at,valid_until,power_w FROM (SELECT observed_at,valid_until,power_w FROM device_samples WHERE device=$3 AND observed_at>=$4 AND observed_at<$5 ORDER BY observed_at)
 		UNION ALL SELECT observed_at,valid_until,power_w FROM (SELECT observed_at,valid_until,power_w FROM device_samples WHERE device=$6 AND observed_at>=$7 ORDER BY observed_at LIMIT 1)
 		ORDER BY observed_at`,
-		[]any{device, sampleStamp(from), device, sampleStamp(from), sampleStamp(to), device, sampleStamp(to)}, func(rows *sql.Rows) error {
+		[]any{device, SampleStamp(from), device, SampleStamp(from), SampleStamp(to), device, SampleStamp(to)}, func(rows *sql.Rows) error {
 			var at, until string
 			var x sample
 			if err := rows.Scan(&at, &until, &x.power); err != nil {

@@ -201,3 +201,5 @@ func AppendEvent(ctx context.Context, tx *sql.Tx, eventType string, projectScope
 	_, err = tx.ExecContext(ctx, `INSERT INTO coordination_events(event_type,project_scope_id,aggregate_type,aggregate_id,coordination_epoch,payload_json,created_at) VALUES($1,$2,$3,$4,$5,$6,$7)`, eventType, projectScopeID, aggregateType, aggregateID, epoch, string(body), Now())
 	return err
 }
+
+const PruneBatch = 2000

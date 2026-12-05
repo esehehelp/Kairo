@@ -1,9 +1,10 @@
-package store
+package hardware
 
 import (
 	"context"
 	"database/sql"
 	"fmt"
+	"kairo/internal/store/dbtx"
 	"math"
 	"slices"
 	"sort"
@@ -12,12 +13,10 @@ import (
 
 const HistoryInterval = 30 * time.Second
 
-var HistoryRetention = 72 * time.Hour
-
-func recordHistoryTx(ctx context.Context, tx *sql.Tx, o Observation) error {
+func RecordHistoryTx(ctx context.Context, tx *sql.Tx, o Observation) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO resource_history(resource_id,sampled_at,total_bytes,free_bytes,utilization,reserved,temperature_c)
 		SELECT $1,$2::timestamptz,$3,$4,$5,
-			(SELECT COALESCE(SUM(li.quantity),0) FROM lease_items li JOIN leases l ON l.id=li.lease_id WHERE li.resource_id=$1 AND l.state IN `+liveLeaseStates+`),$7
+			(SELECT COALESCE(SUM(li.quantity),0) FROM lease_items li JOIN leases l ON l.id=li.lease_id WHERE li.resource_id=$1 AND l.state IN `+dbtx.LiveLeaseStates+`),$7
 		WHERE NOT EXISTS(SELECT 1 FROM resource_history WHERE resource_id=$1 AND sampled_at>$2::timestamptz-$6*interval '1 second' AND sampled_at<$2::timestamptz+$6*interval '1 second')
 		ON CONFLICT DO NOTHING`,
 		o.ResourceID, o.ObservedAt, o.TotalBytes, o.FreeBytes, o.Utilization, HistoryInterval.Seconds(), o.TemperatureC)
@@ -43,13 +42,13 @@ func (s *Store) PruneHistory(ctx context.Context, olderThan time.Duration) (int,
 	removed := 0
 	for _, table := range []string{"resource_history", "device_history"} {
 		for {
-			result, err := s.execUnlocked(ctx, `DELETE FROM `+table+` WHERE ctid IN (SELECT ctid FROM `+table+` WHERE sampled_at<$1::timestamptz LIMIT $2)`, cutoff, pruneBatch)
+			result, err := s.execUnlocked(ctx, `DELETE FROM `+table+` WHERE ctid IN (SELECT ctid FROM `+table+` WHERE sampled_at<$1::timestamptz LIMIT $2)`, cutoff, dbtx.PruneBatch)
 			if err != nil {
 				return removed, err
 			}
 			n, _ := result.RowsAffected()
 			removed += int(n)
-			if n < pruneBatch {
+			if n < dbtx.PruneBatch {
 				break
 			}
 			select {
@@ -112,7 +111,7 @@ func (s *Store) HardwareSamples(ctx context.Context, since, until time.Time, ste
 		}
 		b.buckets[ms][metric] = value.Float64
 	}
-	err := eachRow(ctx, s.db, `SELECT `+deviceKey+`,r.kind,r.node_id,r.id FROM resource_instances r WHERE r.kind IN('gpu','cpu','ram','disk') ORDER BY r.node_id,r.id`, nil, func(rows *sql.Rows) error {
+	err := dbtx.EachRow(ctx, s.db, `SELECT `+deviceKey+`,r.kind,r.node_id,r.id FROM resource_instances r WHERE r.kind IN('gpu','cpu','ram','disk') ORDER BY r.node_id,r.id`, nil, func(rows *sql.Rows) error {
 		var key, kind, node, resourceID string
 		if err := rows.Scan(&key, &kind, &node, &resourceID); err != nil {
 			return err
@@ -131,7 +130,7 @@ func (s *Store) HardwareSamples(ctx context.Context, since, until time.Time, ste
 		return out, err
 	}
 	interval := fmt.Sprintf("%d seconds", int64(step/time.Second))
-	err = eachRow(ctx, s.db, `SELECT `+deviceKey+`,date_bin($3::interval,h.sampled_at,$1::timestamptz),
+	err = dbtx.EachRow(ctx, s.db, `SELECT `+deviceKey+`,date_bin($3::interval,h.sampled_at,$1::timestamptz),
 			AVG(h.utilization),AVG(h.total_bytes-h.free_bytes),AVG(h.total_bytes),AVG(h.reserved),MAX(h.temperature_c)
 		FROM resource_history h JOIN resource_instances r ON r.id=h.resource_id
 		WHERE h.sampled_at>=$1::timestamptz AND h.sampled_at<$2::timestamptz AND r.kind IN('gpu','cpu','ram','disk')
@@ -163,7 +162,7 @@ func (s *Store) HardwareSamples(ctx context.Context, since, until time.Time, ste
 		return out, err
 	}
 	hostNodes := map[string][]string{}
-	if spec, err := declaredSpec(ctx, s.db); err == nil {
+	if spec, err := DeclaredSpec(ctx, s.db); err == nil {
 		for _, host := range spec.Hosts {
 			if device := HostCPUDevice(host.ID); want(device) {
 				hostNodes[device] = host.Nodes
@@ -179,7 +178,7 @@ func (s *Store) HardwareSamples(ctx context.Context, since, until time.Time, ste
 	for device := range hostNodes {
 		devices = append(devices, device)
 	}
-	err = eachRow(ctx, s.db, `SELECT device,date_bin($3::interval,sampled_at,$1::timestamptz),
+	err = dbtx.EachRow(ctx, s.db, `SELECT device,date_bin($3::interval,sampled_at,$1::timestamptz),
 			AVG(power_w),AVG(power_limit_w),AVG(sm_clock_mhz),AVG(mem_util)
 		FROM device_history WHERE device=ANY($4::text[]) AND sampled_at>=$1::timestamptz AND sampled_at<$2::timestamptz
 		GROUP BY 1,2`, []any{out.Since, out.Until, interval, devices}, func(rows *sql.Rows) error {
@@ -254,7 +253,7 @@ type LeaseInterval struct {
 
 func (s *Store) LeaseIntervals(ctx context.Context, since, until time.Time, keys []string) ([]LeaseInterval, error) {
 	out := []LeaseInterval{}
-	err := eachRow(ctx, s.db, `SELECT `+deviceKey+`,r.id,r.kind,r.node_id,l.id,l.state,e.id,p.external_key,COALESCE(q.external_key,''),COALESCE(t.external_key,''),li.quantity,l.created_at,
+	err := dbtx.EachRow(ctx, s.db, `SELECT `+deviceKey+`,r.id,r.kind,r.node_id,l.id,l.state,e.id,p.external_key,COALESCE(q.external_key,''),COALESCE(t.external_key,''),li.quantity,l.created_at,
 			CASE WHEN l.state='released' THEN COALESCE(l.released_at,l.releasing_at,l.stale_at,l.activated_at,l.prepared_at,l.created_at) END
 		FROM lease_items li JOIN leases l ON l.id=li.lease_id JOIN resource_instances r ON r.id=li.resource_id
 		JOIN execution_requests e ON e.id=l.execution_id JOIN coordination_scopes p ON p.id=e.project_scope_id

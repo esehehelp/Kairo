@@ -6,6 +6,7 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"kairo/internal/store/hardware"
 	"log/slog"
 	"path"
 	"sort"
@@ -49,6 +50,7 @@ type dataStore = data.Store
 
 type Store struct {
 	*dataStore
+	*hardwareStore
 	db       *sql.DB
 	lockDB   *sql.DB
 	policy   SchedulingPolicy
@@ -99,6 +101,7 @@ func open(dsn string, create bool, tracer pgx.QueryTracer) (*Store, error) {
 	dbtx.SetLockPool(db, lockDB)
 	s := &Store{db: db, lockDB: lockDB, policy: SchedulingPolicy{DiskMinFreeBytes: DefaultDiskMinFreeBytes}}
 	s.dataStore = data.New(db, dataCallbacks{})
+	s.hardwareStore = hardware.New(db)
 	return s, nil
 }
 

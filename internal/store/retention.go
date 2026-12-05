@@ -4,12 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"kairo/internal/store/dbtx"
 	"time"
 )
 
 var ObservationRetention = time.Hour
 
-const pruneBatch = 2000
+const pruneBatch = dbtx.PruneBatch
 
 func (s *Store) PruneObservations(ctx context.Context, olderThan time.Duration) (int, error) {
 	cutoff := time.Now().UTC().Add(-olderThan).Format(time.RFC3339Nano)

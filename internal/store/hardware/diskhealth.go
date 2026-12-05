@@ -1,4 +1,4 @@
-package store
+package hardware
 
 import (
 	"context"
@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"kairo/internal/store/dbtx"
 	"strings"
 )
 
@@ -82,7 +83,7 @@ func (d diskReport) problems(base diskBaseline) []string {
 	return out
 }
 
-func diskHealthTx(ctx context.Context, tx *sql.Tx, o Observation) error {
+func DiskHealthTx(ctx context.Context, tx *sql.Tx, o Observation) error {
 	if len(o.Evidence) == 0 {
 		return nil
 	}
@@ -134,7 +135,7 @@ func diskHealthTx(ctx context.Context, tx *sql.Tx, o Observation) error {
 				if _, err = tx.ExecContext(ctx, `DELETE FROM node_alerts WHERE node_id=$1 AND kind=$2 AND subject=$3`, nodeID, AlertDiskHealth, d.Disk); err != nil {
 					return err
 				}
-				if err = appendCoordinationEventTx(ctx, tx, "disk_health_cleared", nil, "resource", o.ResourceID, nil, map[string]any{"node_id": nodeID, "disk": d.Disk, "model": d.Model}); err != nil {
+				if err = dbtx.AppendEvent(ctx, tx, "disk_health_cleared", nil, "resource", o.ResourceID, nil, map[string]any{"node_id": nodeID, "disk": d.Disk, "model": d.Model}); err != nil {
 					return err
 				}
 			}
@@ -153,7 +154,7 @@ func diskHealthTx(ctx context.Context, tx *sql.Tx, o Observation) error {
 			return err
 		}
 		if !existed {
-			if err = appendCoordinationEventTx(ctx, tx, "disk_health_problem", nil, "resource", o.ResourceID, nil, map[string]any{"node_id": nodeID, "disk": d.Disk, "model": d.Model, "problems": problems}); err != nil {
+			if err = dbtx.AppendEvent(ctx, tx, "disk_health_problem", nil, "resource", o.ResourceID, nil, map[string]any{"node_id": nodeID, "disk": d.Disk, "model": d.Model, "problems": problems}); err != nil {
 				return err
 			}
 		}

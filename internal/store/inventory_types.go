@@ -48,18 +48,6 @@ func ProcessesUnknown(evidence json.RawMessage) bool {
 	return json.Unmarshal(evidence, &e) == nil && e.Processes == ProcessesNotRead
 }
 
-type Observation struct {
-	ResourceID   string          `json:"resource_id"`
-	ObservedAt   string          `json:"observed_at"`
-	ValidUntil   string          `json:"valid_until"`
-	TotalBytes   *int64          `json:"total_bytes,omitempty"`
-	FreeBytes    *int64          `json:"free_bytes,omitempty"`
-	Utilization  *float64        `json:"utilization,omitempty"`
-	TemperatureC *float64        `json:"temperature_c,omitempty"`
-	Evidence     json.RawMessage `json:"evidence"`
-	Device       *DeviceSample   `json:"device,omitempty"`
-}
-
 type ExternalClaim struct {
 	ID              string          `json:"id"`
 	ResourceID      string          `json:"resource_id"`
