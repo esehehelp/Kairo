@@ -50,6 +50,13 @@ func sourceOwnership(declared []machine.Store, kind, nodeID, storeID, root, path
 }
 
 func goodCopyTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, objectID string) (bool, error) {
+	var empty bool
+	if err := q.QueryRowContext(ctx, `SELECT kind='output' AND COALESCE(files,-1)=0 AND state='packed' FROM data_objects WHERE id=$1`, objectID).Scan(&empty); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	if empty {
+		return true, nil
+	}
 	good := false
 	err := dbtx.EachRow(ctx, q, `SELECT store_id,root FROM object_copies WHERE object_id=$1 AND state='verified' AND check_problem IS NULL`, []any{objectID}, func(rows *sql.Rows) error {
 		var storeID, root string
@@ -81,7 +88,7 @@ func (s *Store) DeletionsToMake(ctx context.Context, executorID string) ([]Delet
 	var rows []row
 	err = dbtx.EachRow(ctx, tx, `SELECT d.id,d.kind,d.source_id,d.store_id,d.root,d.source_path,d.delete_source,d.source_state,x.node_id,COALESCE(d.source_reason,'') FROM data_objects d JOIN executors x ON x.id=d.executor_id
 		WHERE d.executor_id=$1 AND d.state='packed' AND d.source_state IN('present','deleting')
-		AND EXISTS(SELECT 1 FROM object_copies c WHERE c.object_id=d.id AND c.state='verified') ORDER BY d.packed_at,d.id`, []any{executorID}, func(r *sql.Rows) error {
+		AND (EXISTS(SELECT 1 FROM object_copies c WHERE c.object_id=d.id AND c.state='verified') OR d.kind='output' AND COALESCE(d.files,-1)=0) ORDER BY d.packed_at,d.id`, []any{executorID}, func(r *sql.Rows) error {
 		var x row
 		var reason string
 		if err := r.Scan(&x.order.ObjectID, &x.order.Kind, &x.order.SourceID, &x.order.StoreID, &x.order.Root, &x.order.Path, &x.order.DeleteSource, &x.state, &x.nodeID, &reason); err != nil {

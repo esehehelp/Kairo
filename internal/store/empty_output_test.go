@@ -90,3 +90,26 @@ func TestAnEmptyOutputIsDurableWithNoCopyAndIsBroughtAsAnEmptyDirectory(t *testi
 		t.Fatalf("the empty data not read where it was brought: %+v %v", src, err)
 	}
 }
+
+func TestAnEmptyOutputsSourceIsDeletedWithNoCopy(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	addTestDisk(t, store, "node", "D:")
+	ctx := context.Background()
+	declareTestStore(t, store, machine.Store{ID: "d-scratch", Class: machine.StoreVolatile, Node: "node", Root: "D:/kairo", Filesystem: "D:"})
+	for id, files := range map[string]int{"obj_empty": 0, "obj_full": 2} {
+		insertPacked(t, store, id, "executor", "d-scratch", "D:/kairo", strings.Repeat("aa", 32))
+		run := "exe_" + strings.TrimPrefix(id, "obj_")
+		if _, err := store.testExec(`UPDATE data_objects SET kind='output',files=$2,lifecycle='durable',source_id=$3,source_path=$4,source_state='present' WHERE id=$1`,
+			id, files, run, "D:/kairo/outputs/"+run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	orders, err := store.DeletionsToMake(ctx, "executor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(orders) != 1 || orders[0].ObjectID != "obj_empty" {
+		t.Fatalf("deletions %+v, want the empty output's source only (the other has no copy yet)", orders)
+	}
+}

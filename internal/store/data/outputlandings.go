@@ -471,7 +471,7 @@ func (s *Store) ReconcileOutputLandings(ctx context.Context) error {
 		if !ok {
 			continue
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE output_landings SET object_id=$1,store_id=$2,executor_id=$3,bytes=$4,state=$5,updated_at=$6 WHERE execution_id=$7 AND state=$8`,
+		if _, err = tx.ExecContext(ctx, `UPDATE output_landings SET object_id=$1,store_id=$2,executor_id=$3,bytes=$4,state=$5,updated_at=$6,problem=NULL WHERE execution_id=$7 AND state=$8`,
 			objectID, target.ID, executorID, bytes, LandingBringing, t, w.executionID, LandingWaiting); err != nil {
 			return err
 		}
@@ -481,7 +481,9 @@ func (s *Store) ReconcileOutputLandings(ctx context.Context) error {
 		bytes                                                           int64
 	}
 	var lives []live
-	err = dbtx.EachRow(ctx, tx, `SELECT l.execution_id,e.project_scope_id,l.state,e.state,l.created_at,COALESCE(l.bytes,0),l.from_run_id FROM output_landings l JOIN execution_requests e ON e.id=l.execution_id
+	err = dbtx.EachRow(ctx, tx, `SELECT l.execution_id,e.project_scope_id,l.state,e.state,
+		CASE WHEN d.packed_at IS NOT NULL AND d.packed_at::timestamptz>l.created_at::timestamptz THEN d.packed_at ELSE l.created_at END,COALESCE(l.bytes,0),l.from_run_id
+		FROM output_landings l JOIN execution_requests e ON e.id=l.execution_id LEFT JOIN data_objects d ON d.id=l.object_id
 		WHERE l.state IN `+landingLive, nil, func(rows *sql.Rows) error {
 		var l live
 		if err := rows.Scan(&l.executionID, &l.projectID, &l.state, &l.executionState, &l.created, &l.bytes, &l.fromRun); err != nil {
@@ -511,7 +513,10 @@ func (s *Store) ReconcileOutputLandings(ctx context.Context) error {
 			case !durable && kept:
 				problem = "the output of run " + l.fromRun + " is not kept durable (temporal or dropped): it cannot be brought"
 			case !durable && time.Since(created) > landingWaitMost:
-				problem = fmt.Sprintf("the output of run %s was not packed within %s of when it was ordered", l.fromRun, dbtx.FormatAbout(landingWaitMost))
+				waited := fmt.Sprintf("the output of run %s is not packed %s after it was ordered", l.fromRun, dbtx.FormatAbout(landingWaitMost))
+				if _, err := tx.ExecContext(ctx, `UPDATE output_landings SET problem=$1 WHERE execution_id=$2 AND state=$3 AND problem IS DISTINCT FROM $1`, waited, l.executionID, LandingWaiting); err != nil {
+					return err
+				}
 			}
 		}
 		if problem == "" {

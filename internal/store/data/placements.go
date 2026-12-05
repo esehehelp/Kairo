@@ -374,7 +374,7 @@ func (s *Store) DataPlacement(ctx context.Context, objectID, node string) (Place
 	var objectState, lifecycle, transfer, sourceState string
 	var verifiedCopy bool
 	err := s.db.QueryRowContext(ctx, `SELECT d.state,d.lifecycle,COALESCE(d.transfer_state,''),d.source_state,
-		EXISTS(SELECT 1 FROM object_copies c WHERE c.object_id=d.id AND c.state='verified' AND c.check_problem IS NULL)
+		EXISTS(SELECT 1 FROM object_copies c WHERE c.object_id=d.id AND c.state='verified' AND c.check_problem IS NULL) OR d.kind='output' AND COALESCE(d.files,-1)=0 AND d.state='packed'
 		FROM data_objects d WHERE d.id=$1`, objectID).Scan(&objectState, &lifecycle, &transfer, &sourceState, &verifiedCopy)
 	if errors.Is(err, sql.ErrNoRows) {
 		return status, fmt.Errorf("%w: object %s", dbtx.ErrNotFound, objectID)

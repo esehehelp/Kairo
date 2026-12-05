@@ -69,13 +69,26 @@ func TestALandingThatCanNeverBeBroughtFails(t *testing.T) {
 	if err := store.ReconcileOutputLandings(ctx); err != nil {
 		t.Fatal(err)
 	}
-	for id, want := range map[string]string{temporal: "is not kept durable", stale: "was not packed within", fresh: "", packing: ""} {
+	landingIs := func(id, wantState, wantProblem string) {
+		t.Helper()
 		var state, problem string
 		if err := store.db.QueryRow(`SELECT state,COALESCE(problem,'') FROM output_landings WHERE execution_id=$1`, id).Scan(&state, &problem); err != nil {
 			t.Fatal(err)
 		}
-		if want == "" && state != "waiting" || want != "" && (state != "failed" || !strings.Contains(problem, want)) {
-			t.Fatalf("landing %s %q, want %q", state, problem, want)
+		if state != wantState || wantProblem == "" && problem != "" || !strings.Contains(problem, wantProblem) {
+			t.Fatalf("landing %s %q, want %s %q", state, problem, wantState, wantProblem)
 		}
 	}
+	landingIs(temporal, "failed", "is not kept durable")
+	landingIs(stale, "waiting", "is not packed 6h00m after it was ordered")
+	landingIs(fresh, "waiting", "")
+	landingIs(packing, "waiting", "")
+	insertPacked(t, store, "obj_late", "executor", "d-scratch", "D:/kairo", strings.Repeat("ef", 32))
+	if _, err := store.testExec(`UPDATE data_objects SET kind='output',source_id='exe_nothing',lifecycle='durable',packed_at=$1 WHERE id='obj_late'`, now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReconcileOutputLandings(ctx); err != nil {
+		t.Fatal(err)
+	}
+	landingIs(stale, "bringing", "")
 }
