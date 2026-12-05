@@ -8,6 +8,7 @@ import (
 
 	"kairo/internal/config"
 	"kairo/internal/machine"
+	"kairo/internal/store"
 )
 
 const (
@@ -16,8 +17,23 @@ const (
 	launchPauseMost  = 30 * time.Minute
 )
 
-func (e *Local) launchFailed(err error) {
+func launchKey(launch *store.Launch) string {
+	if launch.Execution.TaskScopeID != nil && *launch.Execution.TaskScopeID != "" {
+		return "task:" + *launch.Execution.TaskScopeID
+	}
+	return "execution:" + launch.Execution.ID
+}
+
+func (e *Local) launchFailed(key string, err error) {
 	e.mu.Lock()
+	if e.launchFailedBy == nil {
+		e.launchFailedBy = map[string]bool{}
+	}
+	if e.launchFailedBy[key] {
+		e.mu.Unlock()
+		return
+	}
+	e.launchFailedBy[key] = true
 	e.launchFailures++
 	failures := e.launchFailures
 	var pause time.Duration
@@ -51,7 +67,7 @@ func (e *Local) launchBlocked() string {
 	until, failures := e.launchBreakUntil, e.launchFailures
 	e.mu.Unlock()
 	if time.Now().Before(until) {
-		return fmt.Sprintf("%d launches in a row failed before they started: nothing is reserved until %s", failures, until.Format(time.RFC3339))
+		return fmt.Sprintf("launches of %d different tasks in a row failed before they started: nothing is reserved until %s", failures, until.Format(time.RFC3339))
 	}
 	return ""
 }

@@ -88,6 +88,7 @@ type Local struct {
 	forceOrdersFailing bool
 
 	launchFailures    int
+	launchFailedBy    map[string]bool
 	launchPause       time.Duration
 	launchBreakUntil  time.Time
 	blockedWhy        string
@@ -429,11 +430,11 @@ func (e *Local) launchAuthorized(launch *store.Launch) {
 	if err := e.start(launch); err != nil {
 		e.Logger.Error("attempt launch failed", "attempt_id", launch.Attempt.ID, "error", err)
 		e.abandonReservation(launch.Lease, launch.Resources, "launch failed before activation: "+err.Error(), launch.Attempt.ID, e.takeLeftover(launch.Attempt.ID))
-		e.launchFailed(err)
+		e.launchFailed(launchKey(launch), err)
 		return
 	}
 	e.mu.Lock()
-	e.launchFailures, e.launchPause = 0, 0
+	e.launchFailures, e.launchPause, e.launchFailedBy = 0, 0, nil
 	e.mu.Unlock()
 }
 

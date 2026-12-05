@@ -40,26 +40,30 @@ func TestLaunchesThatKeepFailingBeforeTheyStartPauseReserving(t *testing.T) {
 	e := storesExecutor(t, &fakeHealth{}, &logs)
 	e.FreeSpace = func(string) (int64, error) { return 1 << 40, nil }
 	failed := errors.New("ensureSource: no space")
-	for i := 1; i < launchBreakAfter; i++ {
-		e.launchFailed(failed)
-		if why := e.launchBlocked(); why != "" {
-			t.Fatalf("paused after %d failures: %q", i, why)
-		}
+	for i := 0; i < 5; i++ {
+		e.launchFailed("task:one", failed)
 	}
-	e.launchFailed(failed)
-	if why := e.launchBlocked(); !strings.Contains(why, "3 launches in a row failed") {
+	if why := e.launchBlocked(); why != "" {
+		t.Fatalf("paused for one task failing again and again: %q", why)
+	}
+	e.launchFailed("task:two", failed)
+	if why := e.launchBlocked(); why != "" {
+		t.Fatalf("paused after two tasks failed: %q", why)
+	}
+	e.launchFailed("task:three", failed)
+	if why := e.launchBlocked(); !strings.Contains(why, "launches of 3 different tasks in a row failed") {
 		t.Fatalf("not paused: %q", why)
 	}
 	if e.launchPause != launchPauseFirst {
 		t.Fatalf("pause %s", e.launchPause)
 	}
 	e.launchBreakUntil = time.Now().Add(-time.Second)
-	e.launchFailed(failed)
+	e.launchFailed("task:four", failed)
 	if e.launchPause != 2*launchPauseFirst {
 		t.Fatalf("pause not doubled: %s", e.launchPause)
 	}
 	e.mu.Lock()
-	e.launchFailures, e.launchPause, e.launchBreakUntil = 0, 0, time.Time{}
+	e.launchFailures, e.launchPause, e.launchBreakUntil, e.launchFailedBy = 0, 0, time.Time{}, nil
 	e.mu.Unlock()
 	if why := e.launchBlocked(); why != "" {
 		t.Fatalf("blocked after a launch went through: %q", why)
