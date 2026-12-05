@@ -97,12 +97,12 @@ func done[Req any](ctx context.Context, c *Client, op agentops.Op[Req, agentops.
 type Provider = agentops.Provider
 
 func (c *Client) Register(ctx context.Context, node store.Node, executors []store.Executor, providers []Provider) (map[string]int, error) {
-	stale, _, err := c.RegisterAdopting(ctx, node, executors, providers, nil)
+	stale, _, err := c.RegisterAdopting(ctx, node, executors, providers, nil, nil)
 	return stale, err
 }
 
-func (c *Client) RegisterAdopting(ctx context.Context, node store.Node, executors []store.Executor, providers []Provider, adopt []store.AdoptedAttempt) (stale map[string]int, adopted []string, err error) {
-	req := agentops.RegisterRequest{Node: node, Executors: executors, Providers: providers, Adopt: adopt}
+func (c *Client) RegisterAdopting(ctx context.Context, node store.Node, executors []store.Executor, providers []Provider, adopt []store.AdoptedAttempt, absent []store.AbsentAttempt) (stale map[string]int, adopted []string, err error) {
+	req := agentops.RegisterRequest{Node: node, Executors: executors, Providers: providers, Adopt: adopt, Absent: absent}
 	if seconds, ok := uptimeSeconds(); ok {
 		req.UptimeSeconds = &seconds
 	}

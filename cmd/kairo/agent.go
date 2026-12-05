@@ -173,12 +173,17 @@ func agentCommand(args []string) error {
 	for _, e := range executors {
 		ours[e.ID] = e.Enabled
 	}
-	records := executor.AdoptableAttempts(cfg.LogDirectory, ours, logger)
+	records, lost := executor.AdoptableAndLost(cfg.LogDirectory, ours, logger)
+	kinds := map[string]string{}
+	for _, e := range executors {
+		kinds[e.ID] = e.Kind
+	}
+	absent := executor.ConfirmAbsent(ctx, kinds, lost, logger)
 	var adopted []string
 	for delay := time.Second; ; delay = min(2*delay, 30*time.Second) {
-		stale, kept, regErr := client.RegisterAdopting(ctx, node, executors, registered, executor.Adopted(records))
+		stale, kept, regErr := client.RegisterAdopting(ctx, node, executors, registered, executor.Adopted(records), absent)
 		if regErr != nil && bootstrap != nil {
-			if s, k, err := bootstrap.RegisterAdopting(ctx, node, executors, registered, executor.Adopted(records)); err == nil {
+			if s, k, err := bootstrap.RegisterAdopting(ctx, node, executors, registered, executor.Adopted(records), absent); err == nil {
 				logger.Info("registered at the fabric's bootstrap address", "server_url_error", regErr)
 				stale, kept, regErr = s, k, nil
 				if fab != nil {

@@ -1,6 +1,7 @@
 package executor
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -162,8 +163,13 @@ func readExitFile(path string) (int, bool) {
 }
 
 func AdoptableAttempts(logDir string, executors map[string]bool, logger *slog.Logger) []AttemptRecord {
+	out, _ := AdoptableAndLost(logDir, executors, logger)
+	return out
+}
+
+func AdoptableAndLost(logDir string, executors map[string]bool, logger *slog.Logger) ([]AttemptRecord, []AttemptRecord) {
 	paths, _ := filepath.Glob(filepath.Join(recordsDir(logDir), "*.json"))
-	var out []AttemptRecord
+	var out, lost []AttemptRecord
 	for _, path := range paths {
 		body, err := os.ReadFile(path)
 		var r AttemptRecord
@@ -183,12 +189,64 @@ func AdoptableAttempts(logDir string, executors map[string]bool, logger *slog.Lo
 		if liveness == processidentity.LivenessAbsent {
 			logger.Warn("attempt's shim is gone without its exit: not adopted (lost)", "attempt_id", r.AttemptID, "pid", r.PID)
 			forgetRecord(logDir, r.AttemptID)
+			lost = append(lost, r)
 			continue
 		}
 		if err != nil {
 			logger.Warn("attempt's shim liveness unknown; adopting it", "attempt_id", r.AttemptID, "error", err)
 		}
 		out = append(out, r)
+	}
+	return out, lost
+}
+
+func ConfirmAbsent(ctx context.Context, kinds map[string]string, lost []AttemptRecord, logger *slog.Logger) []store.AbsentAttempt {
+	byKind := map[string][]AttemptRecord{}
+	for _, r := range lost {
+		byKind[kinds[r.ExecutorID]] = append(byKind[kinds[r.ExecutorID]], r)
+	}
+	var out []store.AbsentAttempt
+	for kind, records := range byKind {
+		rt, ok := runtimeFor(kind)
+		if !ok || rt == nil {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(ctx, containerSweepTimeout)
+		list, err := rt.containers(ctx)
+		if err != nil {
+			cancel()
+			logger.Warn("lost attempts' containers not listed: their absence not reported", "kind", kind, "error", err)
+			continue
+		}
+		removed := false
+		for _, r := range records {
+			for _, c := range list {
+				if c.attempt != r.AttemptID {
+					continue
+				}
+				if err := rt.remove(ctx, c.handle); err != nil {
+					logger.Warn("lost attempt's container not removed: its absence not reported", "attempt_id", r.AttemptID, "container", c.handle, "error", err)
+				}
+				removed = true
+			}
+		}
+		if removed {
+			if list, err = rt.containers(ctx); err != nil {
+				cancel()
+				logger.Warn("lost attempts' containers not listed again: their absence not reported", "kind", kind, "error", err)
+				continue
+			}
+		}
+		cancel()
+		for _, r := range records {
+			there := false
+			for _, c := range list {
+				there = there || c.attempt == r.AttemptID
+			}
+			if !there {
+				out = append(out, store.AbsentAttempt{AttemptID: r.AttemptID, ExecutorID: r.ExecutorID})
+			}
+		}
 	}
 	return out
 }

@@ -1,0 +1,93 @@
+package executor
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"os"
+	"sort"
+	"testing"
+
+	"kairo/internal/processidentity"
+)
+
+type absentRuntime struct {
+	fakeRuntime
+	present  map[string]bool
+	stuck    map[string]bool
+	listFail bool
+}
+
+func (r *absentRuntime) containers(context.Context) ([]ociContainer, error) {
+	if r.listFail {
+		return nil, errors.New("incus list: exit status 1")
+	}
+	var out []ociContainer
+	for id := range r.present {
+		out = append(out, ociContainer{attempt: id, handle: "kairo-" + id})
+	}
+	return out, nil
+}
+
+func (r *absentRuntime) remove(_ context.Context, handle string) error {
+	id := handle[len("kairo-"):]
+	if r.stuck[id] {
+		return errors.New("incus delete: exit status 1")
+	}
+	delete(r.present, id)
+	return nil
+}
+
+func TestOnlyALostAttemptWhoseShimAndContainerAreGoneIsReportedAbsent(t *testing.T) {
+	dir := t.TempDir()
+	identity, err := processidentity.ForPID(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []AttemptRecord{
+		{AttemptID: "alive", ExecutorID: "e", PID: os.Getpid(), Identity: identity},
+		{AttemptID: "gone", ExecutorID: "e", PID: 0x7ffffff0, Identity: "gone"},
+	} {
+		if err := writeRecord(dir, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	adoptable, lost := AdoptableAndLost(dir, map[string]bool{"e": true}, slog.Default())
+	if len(adoptable) != 1 || adoptable[0].AttemptID != "alive" || len(lost) != 1 || lost[0].AttemptID != "gone" {
+		t.Fatalf("adoptable %+v, lost %+v", adoptable, lost)
+	}
+
+	incus := &absentRuntime{present: map[string]bool{"att_a": true, "att_c": true, "att_other": true}, stuck: map[string]bool{"att_c": true}}
+	wslc := &absentRuntime{listFail: true}
+	old := runtimeFor
+	runtimeFor = func(kind string) (ociRuntime, bool) {
+		switch kind {
+		case "incus":
+			return incus, true
+		case "wslc":
+			return wslc, true
+		}
+		return nil, false
+	}
+	t.Cleanup(func() { runtimeFor = old })
+	kinds := map[string]string{"lx": "incus", "win": "wslc", "proc": "process"}
+	gone := []AttemptRecord{
+		{AttemptID: "att_a", ExecutorID: "lx"},
+		{AttemptID: "att_b", ExecutorID: "lx"},
+		{AttemptID: "att_c", ExecutorID: "lx"},
+		{AttemptID: "att_w", ExecutorID: "win"},
+		{AttemptID: "att_p", ExecutorID: "proc"},
+	}
+	absent := ConfirmAbsent(context.Background(), kinds, gone, slog.Default())
+	var got []string
+	for _, a := range absent {
+		got = append(got, a.ExecutorID+"/"+a.AttemptID)
+	}
+	sort.Strings(got)
+	if len(got) != 2 || got[0] != "lx/att_a" || got[1] != "lx/att_b" {
+		t.Fatalf("reported absent %v, want lx/att_a (its container removed) and lx/att_b (none there)", got)
+	}
+	if incus.present["att_a"] || !incus.present["att_other"] {
+		t.Fatalf("containers left %v", incus.present)
+	}
+}
