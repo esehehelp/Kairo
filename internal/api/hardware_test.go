@@ -22,7 +22,8 @@ func declareHost(t *testing.T, d *testDaemon) string {
 	if status != http.StatusOK {
 		t.Fatalf("controller register: %d %s", status, body)
 	}
-	spec := machine.Spec{Hosts: []machine.Host{{ID: "h", Nodes: []string{"work"}, Controller: "ctl", MaxSlowdown: 0.05}}}
+	scratchDisk(t, d.store, "work")
+	spec := machine.Spec{Hosts: []machine.Host{{ID: "h", Nodes: []string{"work"}, Controller: "ctl", MaxSlowdown: 0.05}}, Nodes: []machine.Node{{ID: "work"}}, Stores: []machine.Store{scratchStore("work")}}
 	if status, body = d.call(t, "POST", "/api/machines", d.admin, spec); status != http.StatusOK {
 		t.Fatalf("machine apply: %d %s", status, body)
 	}

@@ -168,6 +168,7 @@ func (d *testDaemon) launchNext(t *testing.T) *store.Launch {
 	if err := d.store.UpsertExecutor(ctx, store.Executor{ID: "executor", NodeID: "node", Kind: "incus", Attributes: json.RawMessage(`{"runtime":"incus"}`), Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
+	declareScratch(t, d.store, "node", "executor")
 	reservation, err := d.store.ReserveNext(ctx, "executor")
 	if err != nil || reservation == nil {
 		t.Fatalf("reserve: %+v %v", reservation, err)

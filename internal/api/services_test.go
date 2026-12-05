@@ -47,6 +47,7 @@ func TestAServiceATaskPublishesIsReachedThroughTheDaemon(t *testing.T) {
 	if err := st.UpsertExecutor(ctx, store.Executor{ID: "executor", NodeID: "node", Kind: "local", Attributes: attributes, Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
+	declareScratch(t, st, "node", "executor")
 	if _, _, err := st.SubmitExecution(ctx, store.ExecutionSpec{ClientRequestID: "serve", Scope: store.ScopePath{Project: "p", Queue: "q", Task: "serve"}, Argv: []string{"serve"}, CWD: ".",
 		ExecutorSelector: json.RawMessage(`{"labels":{}}`), Image: testImage, Ports: []store.Port{{Container: 8300, Host: hostPort}}}); err != nil {
 		t.Fatal(err)

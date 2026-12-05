@@ -21,6 +21,7 @@ func benchAttempt(t *testing.T, d *testDaemon) (string, string, store.BenchRun) 
 	if err := d.store.UpsertExecutor(ctx, store.Executor{ID: "work-exec", NodeID: "work", Kind: "incus", Attributes: json.RawMessage(`{"runtime":"incus"}`), Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
+	reportScratch(t, d.store, "work", "work-exec")
 	if err := d.store.UpsertProvider(ctx, "work-host", "work", "host", nil); err != nil {
 		t.Fatal(err)
 	}
