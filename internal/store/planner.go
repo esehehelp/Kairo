@@ -88,7 +88,7 @@ type planLease struct {
 	attemptStarted                                                   string
 	attemptExited                                                    bool
 	storeID                                                          string
-	written                                                          sql.NullInt64
+	stored                                                           sql.NullInt64
 }
 
 type gpuDemand struct {
@@ -369,8 +369,30 @@ func loadPlanModel(ctx context.Context, tx *sql.Tx, policy SchedulingPolicy, cal
 	if err := m.loadWorkStores(ctx, tx); err != nil {
 		return nil, err
 	}
-	m.countWritten()
+	if err := m.loadStored(ctx, tx); err != nil {
+		return nil, err
+	}
+	m.countStored()
 	return m, nil
+}
+
+func (m *planModel) loadStored(ctx context.Context, tx *sql.Tx) error {
+	return eachRow(ctx, tx, `WITH l AS (SELECT l.id,l.attempt_id,l.store_id,`+data.ExecutionRunID+` AS run_id
+			FROM leases l JOIN execution_requests e ON e.id=l.execution_id`+data.ExecutionRunJoins+`
+			WHERE l.state IN `+liveLeaseStates+` AND l.store_id IS NOT NULL)
+		SELECT l.id,s.bytes,r.bytes FROM l
+		LEFT JOIN attempt_scratch s ON s.attempt_id=l.attempt_id AND s.store_id=l.store_id
+		LEFT JOIN run_outputs r ON r.run_id=l.run_id AND r.store_id=l.store_id AND r.state='active'`, nil, func(rows *sql.Rows) error {
+		var id string
+		var scratch, output sql.NullInt64
+		if err := rows.Scan(&id, &scratch, &output); err != nil {
+			return err
+		}
+		if l := m.leases[id]; l != nil && (scratch.Valid || output.Valid) {
+			l.stored = sql.NullInt64{Int64: scratch.Int64 + output.Int64, Valid: true}
+		}
+		return nil
+	})
 }
 
 func (m *planModel) findMovingStores(ctx context.Context, tx *sql.Tx) error {
@@ -708,7 +730,6 @@ func (m *planModel) loadLeases(ctx context.Context, tx *sql.Tx) error {
 		if !running[l.id] || !u.at.Valid || parseErr != nil || m.stamp.Sub(at) > usageFreshness {
 			continue
 		}
-		l.written = u.disk
 		for _, key := range sortedCapKeys(l.capacity) {
 			switch {
 			case key.kind == "ram" && u.ram.Valid:
@@ -871,11 +892,10 @@ func (m *planModel) findLowDisk() {
 	}
 }
 
-func (m *planModel) countWritten() {
-	written := map[capKey]int64{}
+func (m *planModel) countStored() {
 	for _, id := range m.leaseIDs {
 		l := m.leases[id]
-		if !l.written.Valid || l.storeID == "" {
+		if !l.stored.Valid || l.storeID == "" {
 			continue
 		}
 		var key capKey
@@ -894,17 +914,7 @@ func (m *planModel) countWritten() {
 		if !held || quantity <= 0 {
 			continue
 		}
-		l.used[key] = min(max(l.written.Int64, 0), quantity)
-		written[key] += l.used[key]
-		if poolKey, _, pooled := m.thinPoolOf(key, m.capacity[key]); pooled {
-			written[poolKey] += l.used[key]
-		}
-	}
-	for key, bytes := range written {
-		if row, ok := m.capacity[key]; ok && row.growth > 0 {
-			row.growth = max(0, row.growth-bytes)
-			m.capacity[key] = row
-		}
+		l.used[key] = min(max(l.stored.Int64, 0), quantity)
 	}
 }
 

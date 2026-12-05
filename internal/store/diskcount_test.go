@@ -37,14 +37,22 @@ func (c *planCluster) disk(node, filesystem string, total, free int64, evidence 
 	return id
 }
 
-func TestWhatRunningWorkHasWrittenIsCountedOnceAgainstItsReservation(t *testing.T) {
+func TestWhatRunningWorkHoldsOnItsStoreIsCountedOnceAgainstItsReservation(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 0, 16000, 64, 100)
 	c.volatileStore("a", "a-vol", "/srv/vol", "/")
 	c.submit(withDisk(planSpec("writer", "p1", 0, 1000, 1), 40*gib))
 	writer := c.start("exec-a")
-	written := 37 * gib
-	if err := c.store.RecordAttemptUsage(c.ctx, writer.Attempt.ID, AttemptUsage{DiskWrittenBytes: &written}); err != nil {
+	if writer.Store != "a-vol" || writer.RunID == "" {
+		t.Fatalf("writer on %q, run %q", writer.Store, writer.RunID)
+	}
+	stamp := now()
+	if _, err := c.store.testExec(`INSERT INTO attempt_scratch(attempt_id,store_id,executor_id,root,path,state,bytes,created_at,updated_at) VALUES($1,'a-vol','exec-a','/srv/vol','scratch/x','active',$2,$3,$3)`,
+		writer.Attempt.ID, 30*gib, stamp); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.store.testExec(`INSERT INTO run_outputs(run_id,store_id,executor_id,root,path,state,last_attempt_id,bytes,created_at,updated_at) VALUES($1,'a-vol','exec-a','/srv/vol','outputs/x','active',$2,$3,$4,$4)`,
+		writer.RunID, writer.Attempt.ID, 7*gib, stamp); err != nil {
 		t.Fatal(err)
 	}
 	history(t, c.store, "a-disk", 30*time.Minute, 100*gib)
