@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"kairo/internal/store/plan"
 	"slices"
 	"strings"
 	"testing"
@@ -81,8 +82,8 @@ func TestDirectedLinksAreMeasuredByTransfersAndForgottenWithTheirPath(t *testing
 		t.Fatalf("links %+v %v", links, err)
 	}
 	perf, err := loadNodePerf(ctx, store.db)
-	if err != nil || perf.link("a", "b") != 32<<20 || perf.link("b", "a") != defaultLinkBytesPerSecond {
-		t.Fatalf("a->b %v, b->a %v, %v", perf.link("a", "b"), perf.link("b", "a"), err)
+	if err != nil || perf.Link("a", "b") != 32<<20 || perf.Link("b", "a") != plan.DefaultLinkBytesPerSecond {
+		t.Fatalf("a->b %v, b->a %v, %v", perf.Link("a", "b"), perf.Link("b", "a"), err)
 	}
 	if err := store.RecordFabricLinks(ctx, "a", FabricLinksReport{Peers: []FabricPeerSeen{{Node: "b", Path: FabricPathRelay, Endpoint: "198.51.100.9:41000"}}}); err != nil {
 		t.Fatal(err)

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"kairo/internal/store/plan"
 	"strings"
 	"testing"
 	"time"
@@ -503,11 +504,11 @@ func TestBestMoveNeedsAGain(t *testing.T) {
 }
 
 func TestTransferTimeUsesTheMeasuredPath(t *testing.T) {
-	m := &planModel{perf: &nodePerf{links: map[[2]string]float64{linkKey("b", "a"): 50e6}}}
+	m := &planModel{perf: &nodePerf{Links: map[[2]string]float64{linkKey("b", "a"): 50e6}}}
 	if got := m.transferTime(1e9, "a", "b"); got != time.Duration((1e9/50e6*1.25+30)*float64(time.Second)) {
 		t.Fatalf("measured: %s", got)
 	}
-	if got := m.transferTime(1e9, "a", "c"); got != time.Duration((1e9/defaultLinkBytesPerSecond*1.25+30)*float64(time.Second)) {
+	if got := m.transferTime(1e9, "a", "c"); got != time.Duration((1e9/plan.DefaultLinkBytesPerSecond*1.25+30)*float64(time.Second)) {
 		t.Fatalf("unmeasured: %s", got)
 	}
 }

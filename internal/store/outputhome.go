@@ -142,7 +142,7 @@ func loadCandidateOutputs(ctx context.Context, tx *sql.Tx, m *planModel, candida
 }
 
 func (m *planModel) transferTime(bytes int64, a, b string) time.Duration {
-	seconds := float64(max(bytes, 0))/m.perf.link(a, b)*1.25 + 30
+	seconds := float64(max(bytes, 0))/m.perf.Link(a, b)*1.25 + 30
 	return time.Duration(seconds * float64(time.Second))
 }
 
@@ -155,12 +155,12 @@ func (m *planModel) speed(node string, demand planDemand) float64 {
 		gpus = gpus || g.count > 0
 	}
 	if !gpus {
-		return m.perf.cpu[node]
+		return m.perf.CPU[node]
 	}
 	var sum float64
 	n := 0
 	for _, g := range m.gpus[node] {
-		if v, ok := m.perf.gpu[g.device]; ok {
+		if v, ok := m.perf.GPU[g.device]; ok {
 			sum += v
 			n++
 		}
