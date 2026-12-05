@@ -273,3 +273,36 @@ func TestACheckpointCommandSaysWhenItsSnapshotWasEmptiedOrItsAttemptEnded(t *tes
 		t.Fatalf("ended with no snapshot: %+v %v", c, err)
 	}
 }
+
+func TestDataListGivesTheRemakeChainBothWays(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	ctx := context.Background()
+	train := failureProject(t, store, "")
+	stamp := now()
+	for _, o := range []struct{ id, source string }{{"obj_new", train.RunID}, {"obj_old", "exe_older"}} {
+		if _, err := store.testExec(`INSERT INTO data_objects(id,kind,source_id,store_id,executor_id,root,source_path,project_scope_id,state,lifecycle,created_at,updated_at)
+			VALUES($1,'output',$2,'d-scratch','executor','D:/kairo','D:/kairo/outputs/x',$3,'packed','temporal',$4,$4)`, o.id, o.source, train.Execution.ProjectScopeID, stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.testExec(`UPDATE data_objects SET regenerated_as='obj_new' WHERE id='obj_old'`); err != nil {
+		t.Fatal(err)
+	}
+	objects, err := store.DataObjects(ctx, data.DataObjectFilter{Project: "orchestrated"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range objects {
+		switch o.ID {
+		case "obj_new":
+			if o.RegeneratedFrom == nil || *o.RegeneratedFrom != "obj_old" || o.RegeneratedAs != nil {
+				t.Fatalf("the remade object: %+v", o)
+			}
+		case "obj_old":
+			if o.RegeneratedAs == nil || *o.RegeneratedAs != "obj_new" || o.RegeneratedFrom != nil {
+				t.Fatalf("the object it was remade from: %+v", o)
+			}
+		}
+	}
+}

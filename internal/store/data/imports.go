@@ -272,6 +272,7 @@ type DataObject struct {
 	DeleteSource        bool    `json:"delete_source"`
 	Lifecycle           string  `json:"lifecycle"`
 	RegeneratedAs       *string `json:"regenerated_as,omitempty"`
+	RegeneratedFrom     *string `json:"regenerated_from,omitempty"`
 	RegenerationProblem *string `json:"regeneration_problem,omitempty"`
 	PackProblem         *string `json:"pack_problem,omitempty"`
 	Files               *int64  `json:"files,omitempty"`
@@ -311,17 +312,18 @@ func (s *Store) DataObjects(ctx context.Context, filter DataObjectFilter) ([]Dat
 			(SELECT COUNT(*) FROM object_copies c WHERE c.object_id=d.id AND c.state='verified' AND c.check_problem IS NULL),
 			(SELECT c.path FROM object_copies c WHERE c.object_id=d.id AND c.state='verified' AND c.check_problem IS NULL ORDER BY c.store_id LIMIT 1),
 			(SELECT t.name FROM orchestration_task_executions te JOIN orchestration_tasks t ON t.task_scope_id=te.task_scope_id
-				WHERE d.kind IN('output','run-snapshot') AND te.execution_id=regexp_replace(regexp_replace(d.source_id,'~[0-9]+$',''),'-rank[0-9]+$','') LIMIT 1)
+				WHERE d.kind IN('output','run-snapshot') AND te.execution_id=regexp_replace(regexp_replace(d.source_id,'~[0-9]+$',''),'-rank[0-9]+$','') LIMIT 1),
+			(SELECT string_agg(b.id,', ' ORDER BY b.id) FROM data_objects b WHERE b.regenerated_as=d.id)
 		FROM data_objects d JOIN executors x ON x.id=d.executor_id LEFT JOIN coordination_scopes p ON p.id=d.project_scope_id
 		`+where+` ORDER BY d.created_at DESC,d.id DESC LIMIT $3`, args, func(rows *sql.Rows) error {
 		var o DataObject
-		var name, project, reason, packedAt, copyPath, again, problem, packProblem, task sql.NullString
+		var name, project, reason, packedAt, copyPath, again, problem, packProblem, task, from sql.NullString
 		var files, content, pack sql.NullInt64
 		if err := rows.Scan(&o.ID, &o.Kind, &name, &project, &o.Node, &o.StoreID, &o.SourceID, &o.SourcePath, &o.State, &o.SourceState, &reason, &o.DeleteSource, &o.Lifecycle,
-			&again, &problem, &files, &content, &pack, &o.CreatedAt, &packedAt, &packProblem, &o.Copies, &copyPath, &task); err != nil {
+			&again, &problem, &files, &content, &pack, &o.CreatedAt, &packedAt, &packProblem, &o.Copies, &copyPath, &task, &from); err != nil {
 			return err
 		}
-		o.PackProblem, o.Task = stringPtr(packProblem), stringPtr(task)
+		o.PackProblem, o.Task, o.RegeneratedFrom = stringPtr(packProblem), stringPtr(task), stringPtr(from)
 		o.Name, o.Project, o.SourceReason, o.PackedAt, o.CopyPath = stringPtr(name), stringPtr(project), stringPtr(reason), stringPtr(packedAt), stringPtr(copyPath)
 		o.Files, o.ContentBytes, o.PackBytes = int64Ptr(files), int64Ptr(content), int64Ptr(pack)
 		o.RegeneratedAs, o.RegenerationProblem = stringPtr(again), stringPtr(problem)

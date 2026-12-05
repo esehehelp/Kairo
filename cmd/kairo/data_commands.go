@@ -311,6 +311,9 @@ func formatDataObjects(objects []store.DataObject) string {
 		if o.RegeneratedAs != nil {
 			source += " (made again as " + *o.RegeneratedAs + ")"
 		}
+		if o.RegeneratedFrom != nil {
+			source += " (made again from " + *o.RegeneratedFrom + ", the same files)"
+		}
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\n", o.ID, o.Kind, dash(o.Lifecycle), dash(valueOr(o.Project)), dash(valueOr(o.Task)), dash(valueOr(o.Name)), o.Node, o.State, files,
 			optionalSize(o.ContentBytes), optionalSize(o.PackBytes), o.Copies, source, o.SourcePath)
 	}
