@@ -242,3 +242,34 @@ func TestTheRunSnapshotsOfATaskAreListedWithItsOutputsUnderItsName(t *testing.T)
 		}
 	}
 }
+
+func TestACheckpointCommandSaysWhenItsSnapshotWasEmptiedOrItsAttemptEnded(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	ctx := context.Background()
+	train := failureProject(t, store, "")
+	publishCheckpoint(t, store, train, "/kairo/output/checkpoints/step-100.pt")
+	var commandID string
+	if err := store.db.QueryRow(`SELECT id FROM commands WHERE attempt_id=$1 AND state='checkpointed'`, train.Attempt.ID).Scan(&commandID); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := store.GetCommand(ctx, commandID); err != nil || c.Snapshot != nil || c.AttemptEnded {
+		t.Fatalf("running, no snapshot yet: %+v %v", c, err)
+	}
+	stamp := now()
+	if _, err := store.testExec(`INSERT INTO data_objects(id,kind,source_id,store_id,executor_id,root,source_path,project_scope_id,state,lifecycle,name,files,dropped_at,created_at,updated_at,checkpoint_command_id)
+		VALUES('obj_empty','run-snapshot',$1,'d-scratch','executor','D:/kairo','D:/kairo/outputs/x',$2,'packed','temporal',$3,0,$4,$4,$4,$5)`,
+		train.RunID+"~4", train.Execution.ProjectScopeID, "run-snapshots/"+train.RunID+"~4", stamp, commandID); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := store.GetCommand(ctx, commandID); err != nil || c.Snapshot == nil || !c.Snapshot.Dropped || c.Snapshot.Files == nil || *c.Snapshot.Files != 0 {
+		t.Fatalf("an emptied snapshot: %+v %v", c.Snapshot, err)
+	}
+	if _, err := store.testExec(`DELETE FROM data_objects WHERE id='obj_empty'`); err != nil {
+		t.Fatal(err)
+	}
+	finishLaunch(t, store, train, 0)
+	if c, err := store.GetCommand(ctx, commandID); err != nil || c.Snapshot != nil || !c.AttemptEnded {
+		t.Fatalf("ended with no snapshot: %+v %v", c, err)
+	}
+}

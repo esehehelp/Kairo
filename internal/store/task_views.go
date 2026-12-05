@@ -319,6 +319,9 @@ type CheckpointSnap struct {
 	ObjectID  string `json:"object_id"`
 	Name      string `json:"name"`
 	State     string `json:"state"`
+	Files     *int64 `json:"files,omitempty"`
+	Dropped   bool   `json:"dropped,omitempty"`
+	Problem   string `json:"problem,omitempty"`
 }
 
 const snapshotUnlinked = "no run snapshot is known to be this checkpoint's (it was made before snapshots named their checkpoint, or none is ordered yet)"

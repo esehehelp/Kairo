@@ -233,6 +233,7 @@ type Command struct {
 	Payload       json.RawMessage `json:"payload,omitempty"`
 	Snapshot      *CheckpointSnap `json:"snapshot,omitempty"`
 	InSnapshotOf  *CheckpointSnap `json:"in_snapshot_of,omitempty"`
+	AttemptEnded  bool            `json:"attempt_ended,omitempty"`
 }
 
 type PauseOperation struct {

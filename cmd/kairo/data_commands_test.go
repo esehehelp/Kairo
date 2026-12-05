@@ -149,3 +149,36 @@ func TestTaskCheckpointWaitPrintsTheRunSnapshotAndItsFiles(t *testing.T) {
 		t.Fatalf("checkpoint --wait: %q %v", out, err)
 	}
 }
+
+func TestTaskCheckpointWaitEndsWhenNoSnapshotIsComing(t *testing.T) {
+	zero := int64(0)
+	for _, c := range []struct {
+		name    string
+		command store.Command
+		want    string
+	}{
+		{"an emptied snapshot", store.Command{ID: "cmd_1", State: "checkpointed", Payload: json.RawMessage(`{}`),
+			Snapshot: &store.CheckpointSnap{ObjectID: "obj_snap", Name: "run-snapshots/exe_x~15", State: "packed", Files: &zero, Dropped: true}}, "no file changed since the run's previous snapshot"},
+		{"an attempt that ended first", store.Command{ID: "cmd_1", State: "checkpointed", Payload: json.RawMessage(`{}`), AttemptEnded: true}, "the attempt ended before a run snapshot was ordered"},
+	} {
+		f := newContractAPI()
+		f.fallback = func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/checkpoint"):
+				writeJSONResponse(w, http.StatusOK, store.CheckpointResult{Commands: []string{"cmd_1"}})
+			case r.URL.Path == "/api/commands/cmd_1":
+				writeJSONResponse(w, http.StatusOK, c.command)
+			default:
+				http.NotFound(w, r)
+			}
+		}
+		server := f.serve(t)
+		started := time.Now()
+		out, err := captureStdout(t, func() error {
+			return run([]string{"task", "checkpoint", "--api", server.URL, "p", "train", "--wait", "--timeout", "1m"})
+		})
+		if err != nil || !strings.Contains(out, c.want) || time.Since(started) > 10*time.Second {
+			t.Fatalf("%s: %q %v after %s", c.name, out, err, time.Since(started))
+		}
+	}
+}

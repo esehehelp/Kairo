@@ -455,6 +455,7 @@ func taskCheckpoint(args []string) error {
 	deadline := time.Now().Add(*timeout)
 	pending := append([]string(nil), result.Commands...)
 	snapshotted := map[string]bool{}
+	told := map[string]string{}
 	failed := false
 	for len(pending) > 0 {
 		var still []string
@@ -473,7 +474,7 @@ func taskCheckpoint(args []string) error {
 					fmt.Println("checkpoint", commandID, body.ContinuationRef)
 					snapshotted[commandID] = true
 				}
-				if !printCheckpointSnapshot(client, ref.project, command) {
+				if !printCheckpointSnapshot(client, ref.project, command, told) {
 					still = append(still, commandID)
 				}
 			case "rejected":
@@ -499,15 +500,27 @@ func taskCheckpoint(args []string) error {
 	return nil
 }
 
-func printCheckpointSnapshot(client *apiClient, project string, command store.Command) bool {
+func printCheckpointSnapshot(client *apiClient, project string, command store.Command, told map[string]string) bool {
+	snap := command.Snapshot
 	switch {
 	case command.InSnapshotOf != nil:
 		fmt.Printf("snapshot: none of its own; its output is in checkpoint %s's snapshot %s (%s)\n", command.InSnapshotOf.CommandID, command.InSnapshotOf.ObjectID, command.InSnapshotOf.Name)
 		return true
-	case command.Snapshot == nil || command.Snapshot.State != "packed":
+	case snap == nil && command.AttemptEnded:
+		fmt.Println("snapshot: none; the attempt ended before a run snapshot was ordered for this checkpoint")
+		return true
+	case snap == nil:
+		return false
+	case snap.Dropped || snap.State == "packed" && snap.Files != nil && *snap.Files == 0:
+		fmt.Printf("snapshot %s %s: no file changed since the run's previous snapshot\n", snap.ObjectID, snap.Name)
+		return true
+	case snap.State != "packed":
+		if snap.Problem != "" && told[command.ID] != snap.Problem {
+			fmt.Printf("snapshot %s %s: not packed yet: %s\n", snap.ObjectID, snap.Name, snap.Problem)
+			told[command.ID] = snap.Problem
+		}
 		return false
 	}
-	snap := command.Snapshot
 	fmt.Printf("snapshot %s %s: the files changed since the run's previous snapshot\n", snap.ObjectID, snap.Name)
 	path := "/api/projects/" + url.PathEscape(project) + "/object-files?" + url.Values{"object": {snap.ObjectID}}.Encode()
 	status, payload, err := client.do(http.MethodGet, path, nil)
