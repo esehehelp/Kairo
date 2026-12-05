@@ -323,6 +323,7 @@ func TestResourceAndNodeCommandsUseTheAPIRoutes(t *testing.T) {
 	want := []string{
 		"GET /api/alerts",
 		"GET /api/resources",
+		"GET /api/hardware",
 		`POST /api/resources/gpu-0/quarantine {"reason":"fan noise"}`,
 		"POST /api/resources/gpu-0/enable",
 		`POST /api/resources/gpu-0/reconcile {"confirm_process_absent":false}`,
@@ -390,7 +391,7 @@ func TestDoctorChecksTheTokenThenShowsResources(t *testing.T) {
 	if !strings.HasPrefix(out, "authenticated as operator (admin)\n") || !strings.HasSuffix(out, "\n\nno resources registered\n") {
 		t.Fatalf("output: %q", out)
 	}
-	if strings.Join(requests, ",") != "GET /api/whoami,GET /api/resources" {
+	if strings.Join(requests, ",") != "GET /api/whoami,GET /api/resources,GET /api/hardware" {
 		t.Fatalf("requests: %v", requests)
 	}
 }
@@ -422,5 +423,34 @@ func TestProjectStatusAndPruneUseTheAPIRoutes(t *testing.T) {
 		if p != "/api/projects/p" {
 			t.Fatalf("paths: %v", paths)
 		}
+	}
+}
+
+func TestResourceStatusWarnsOfHostsOutsideThePolicy(t *testing.T) {
+	server := fakeAPI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/resources":
+			_, _ = w.Write([]byte(`{"resources":[],"external_claims":[],"undeclared_gpus":[]}`))
+		case "/api/hardware":
+			_, _ = w.Write([]byte(`{"hosts":[{"id":"pve0","nodes":["pve0"],"max_slowdown":0.1,"devices":[{"device_id":"GPU-1","kind":"gpu"}]},{"id":"win","nodes":["windows-host-1"],"controller":"ctl-a","max_slowdown":0,"devices":[{"device_id":"GPU-2","kind":"gpu"}]},{"id":"nas","nodes":["nas"],"max_slowdown":0,"devices":[]}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	out, err := captureStdout(t, func() error { return run([]string{"resource", "status", "--api", server.URL}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"warning: host pve0: its 1 GPU(s) are outside the operating-point policy: the host names no controller (kairo hardware show)",
+		"warning: host win: its 1 GPU(s) are outside the operating-point policy: max_slowdown is 0 (kairo hardware show)",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output %q lacks %q", out, want)
+		}
+	}
+	if strings.Contains(out, "host nas") {
+		t.Fatalf("a host without GPUs warned of: %q", out)
 	}
 }

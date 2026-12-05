@@ -41,7 +41,29 @@ func printResources(client *apiClient, asJSON, all bool) error {
 	if !all {
 		status = withoutDisabledNodes(status)
 	}
-	return renderResources(os.Stdout, status)
+	if err := renderResources(os.Stdout, status); err != nil {
+		return err
+	}
+	for _, w := range hostsOutsidePolicy(client) {
+		fmt.Println(w)
+	}
+	return nil
+}
+
+func hostsOutsidePolicy(client *apiClient) []string {
+	var body struct {
+		Hosts []store.HardwareHost `json:"hosts"`
+	}
+	if err := client.callJSON(http.MethodGet, "/api/hardware", nil, &body); err != nil {
+		return nil
+	}
+	var out []string
+	for _, host := range body.Hosts {
+		if why := outsidePolicy(host); why != "" {
+			out = append(out, "warning: host "+host.ID+": "+why+" (kairo hardware show)")
+		}
+	}
+	return out
 }
 
 func withoutDisabledNodes(s resourceStatus) resourceStatus {
