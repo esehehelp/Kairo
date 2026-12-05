@@ -299,13 +299,20 @@ func TestAnInputPinsItsCopiesOnlyOnTheNodeItsReaderRunsOn(t *testing.T) {
 	for node, pinned := range map[string]bool{"": true, "node": true, "other": false} {
 		t.Run("reader on "+node, func(t *testing.T) {
 			store, ctx, _, evictions, observe := evictionFixture(t, node)
-			observe(1)
-			evicted := false
-			for _, o := range evictions() {
-				evicted = evicted || o == "temporal:t2"
+			if _, err := store.testExec(`UPDATE execution_requests SET inputs_json='[{"name":"data","data":"t2"},{"name":"d","data":"dur"}]' WHERE inputs_json IS NOT NULL`); err != nil {
+				t.Fatal(err)
 			}
-			if evicted == pinned {
-				t.Fatalf("t2 evicted %v with its reader on %q", evicted, node)
+			observe(1)
+			temporal, placement := false, false
+			for _, o := range evictions() {
+				temporal = temporal || o == "temporal:t2"
+				placement = placement || o == "placement:dur"
+			}
+			if temporal {
+				t.Fatalf("the only content of t2, which a reader on %q waits for, evicted", node)
+			}
+			if placement == pinned {
+				t.Fatalf("dur's copy here evicted %v with its reader on %q", placement, node)
 			}
 			sha := strings.Repeat("9a", 32)
 			if _, err := store.testExec(`UPDATE execution_requests SET streams_json=$1 WHERE inputs_json IS NOT NULL`, `[{"files":{"r":[{"url":"https://x/r","sha256":"`+sha+`"}]}}]`); err != nil {

@@ -189,7 +189,13 @@ func (s *Store) EvictionsToMake(ctx context.Context, executorID string) ([]Evict
 				out = append(out, o)
 				continue
 			}
-			pinned, err := PinnedSourceOnNodeTx(ctx, tx, o.ObjectID, me.nodeID)
+			pin := PinnedSourceTx
+			if o.Kind == EvictPlacement {
+				pin = func(ctx context.Context, q dbtx.Queryer, objectID string) (string, error) {
+					return PinnedSourceOnNodeTx(ctx, q, objectID, me.nodeID)
+				}
+			}
+			pinned, err := pin(ctx, tx, o.ObjectID)
 			if err != nil {
 				return nil, err
 			}
