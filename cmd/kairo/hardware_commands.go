@@ -70,9 +70,11 @@ func renderHardware(w io.Writer, hosts []store.HardwareHost, now time.Time) erro
 		rows := []string{"DEVICE\tKIND\tSLOWDOWN\tCONTROL\tDESIRED\tOWNER\tAPPLIED\tSTATE"}
 		var notes []string
 		for _, d := range host.Devices {
-			desired, owner := "defaults", "-"
+			desired, owner := desiredSettings(d).String(), "-"
 			if d.Effective != nil {
-				desired, owner = d.Effective.Settings.String(), d.Effective.Owner.String()
+				owner = d.Effective.Owner.String()
+			} else if d.Desired != nil && !d.Desired.IsDefault() {
+				owner = "host"
 			}
 			applied := "-"
 			if d.Applied != nil {
@@ -155,6 +157,16 @@ func controllerText(host store.HardwareHost, now time.Time) string {
 	return text
 }
 
+func desiredSettings(d store.HardwareDevice) store.DeviceSettings {
+	switch {
+	case d.Desired != nil:
+		return *d.Desired
+	case d.Effective != nil:
+		return d.Effective.Settings
+	}
+	return store.DeviceSettings{}
+}
+
 func deviceState(d store.HardwareDevice) string {
 	switch {
 	case !d.Control:
@@ -164,10 +176,7 @@ func deviceState(d store.HardwareDevice) string {
 	case d.ReportedAt == nil:
 		return "not reported"
 	}
-	desired := store.DeviceSettings{}
-	if d.Effective != nil {
-		desired = d.Effective.Settings
-	}
+	desired := desiredSettings(d)
 	inSync := d.Applied != nil && d.Applied.Equal(desired) && d.AppliedGeneration != nil && *d.AppliedGeneration == d.Generation
 	switch {
 	case inSync:

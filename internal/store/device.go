@@ -195,6 +195,17 @@ func valueOr(v *float64, or float64) float64 {
 	return *v
 }
 
+func desiredOf(policy machine.DevicePolicy, settings []DeviceSetting) DeviceSettings {
+	var desired DeviceSettings
+	if len(settings) != 0 {
+		desired = settings[0].Settings
+	}
+	if policy.Kind == "gpu" {
+		desired.FanSpeedPct = mergedFan(policy.FanSpeed, settings)
+	}
+	return desired
+}
+
 func mergedFan(declared int, settings []DeviceSetting) *int {
 	fan := declared
 	for _, s := range settings {
@@ -266,6 +277,7 @@ type HardwareDevice struct {
 	machine.DevicePolicy
 	Generation        int64               `json:"generation"`
 	Effective         *DeviceSetting      `json:"effective,omitempty"`
+	Desired           *DeviceSettings     `json:"desired,omitempty"`
 	Settings          []DeviceSetting     `json:"settings"`
 	AppliedGeneration *int64              `json:"applied_generation,omitempty"`
 	Applied           *DeviceSettings     `json:"applied,omitempty"`
@@ -685,15 +697,12 @@ func (s *Store) PollDeviceSettings(ctx context.Context, nodeID string) ([]Contro
 		device := ControlledDevice{HostID: policy.HostID, DeviceID: policy.DeviceID, Kind: policy.Kind, Generation: result.Generation}
 		if result.Effective != nil {
 			device.Owner = &result.Effective.Owner
-			device.Settings = result.Effective.Settings
 		}
-		if policy.Kind == "gpu" {
-			all, err := deviceSettingsTx(ctx, tx, policy.HostID, policy.DeviceID)
-			if err != nil {
-				return nil, err
-			}
-			device.Settings.FanSpeedPct = mergedFan(policy.FanSpeed, all)
+		all, err := deviceSettingsTx(ctx, tx, policy.HostID, policy.DeviceID)
+		if err != nil {
+			return nil, err
 		}
+		device.Settings = desiredOf(policy, all)
 		out = append(out, device)
 	}
 	return out, tx.Commit()
@@ -850,6 +859,8 @@ func hardwareDeviceTx(ctx context.Context, tx *sql.Tx, policy machine.DevicePoli
 	if len(device.Settings) != 0 {
 		device.Effective = &device.Settings[0]
 	}
+	desired := desiredOf(policy, device.Settings)
+	device.Desired = &desired
 	var appliedJSON, capsJSON sql.NullString
 	err = tx.QueryRowContext(ctx, `SELECT generation,applied_generation,applied_json,applied_note,applied_at,last_error,last_error_at,capabilities_json,capabilities_at,reported_at FROM device_state WHERE host_id=$1 AND device_id=$2`, policy.HostID, policy.DeviceID).
 		Scan(&device.Generation, &device.AppliedGeneration, &appliedJSON, &device.AppliedNote, &device.AppliedAt, &device.LastError, &device.LastErrorAt, &capsJSON, &device.CapabilitiesAt, &device.ReportedAt)

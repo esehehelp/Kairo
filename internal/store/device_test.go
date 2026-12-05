@@ -472,6 +472,10 @@ func TestAGPUsFanIsTheHighestAnyOwnerOrItsHostAsksFor(t *testing.T) {
 	if got.Settings.FanSpeedPct == nil || *got.Settings.FanSpeedPct != 100 || got.Owner == nil || got.Owner.Kind != OwnerManual {
 		t.Fatalf("the host's fan_speed under a lower manual one: %+v %+v", got.Settings, got.Owner)
 	}
+	hosts, err := store.ListHardware(ctx, "h")
+	if err != nil || len(hosts) != 1 || hosts[0].Devices[0].Desired == nil || hosts[0].Devices[0].Desired.FanSpeedPct == nil || *hosts[0].Devices[0].Desired.FanSpeedPct != 100 {
+		t.Fatalf("hardware does not show the fan the controller is given: %+v %v", hosts, err)
+	}
 	if cpu := polled(t, store, "cpu"); cpu.Settings.FanSpeedPct != nil {
 		t.Fatalf("a cpu given a fan: %+v", cpu.Settings)
 	}

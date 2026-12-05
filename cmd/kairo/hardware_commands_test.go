@@ -193,3 +193,16 @@ func TestAHostWhoseGPUsAreOutsideThePolicySaysSo(t *testing.T) {
 		}
 	}
 }
+
+func TestADeviceGivenOnlyItsHostsFanIsInSync(t *testing.T) {
+	ctl, seen, gen := "ctl", "2026-12-05T22:10:00Z", int64(0)
+	full := 100
+	d := store.HardwareDevice{Desired: &store.DeviceSettings{FanSpeedPct: &full}, Applied: &store.DeviceSettings{FanSpeedPct: &full}, AppliedGeneration: &gen, ReportedAt: &seen}
+	d.Kind, d.Control, d.Controller = "gpu", true, &ctl
+	if got := deviceState(d); got != "in sync" {
+		t.Fatalf("%q", got)
+	}
+	if got := desiredSettings(d).String(); got != "fan_speed_pct=100%" {
+		t.Fatalf("desired %q", got)
+	}
+}
