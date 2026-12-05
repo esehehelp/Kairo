@@ -998,6 +998,7 @@ func (e *Local) finishAttempt(r AttemptRecord, exit int, closeLogs func()) {
 		}
 		e.Logger.Error("could not record attempt exit", "attempt_id", r.AttemptID, "error", err)
 		if errors.Is(err, store.ErrStaleEpoch) || errors.Is(err, store.ErrNotFound) {
+			e.releaseTree(r.AttemptID)
 			break
 		}
 		time.Sleep(delay)
