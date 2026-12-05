@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"kairo/internal/datainput"
+	"kairo/internal/machine"
 	"kairo/internal/store/dbtx"
 )
 
@@ -270,4 +271,34 @@ func checkpointRefsTx(ctx context.Context, q dbtx.Queryer, objectID string) ([]m
 		refs = append(refs, map[string]string{"task": task, "checkpoint": datainput.LatestCheckpoint})
 	}
 	return refs, nil
+}
+
+func listedSnapshotTx(ctx context.Context, q dbtx.Queryer, objectID string) (bool, error) {
+	var listed bool
+	err := q.QueryRowContext(ctx, `SELECT kind='run-snapshot' AND present_listed FROM data_objects WHERE id=$1`, objectID).Scan(&listed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return listed, err
+}
+
+func chainsRefusedTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, objectID, node string) (string, error) {
+	listed, err := listedSnapshotTx(ctx, q, objectID)
+	if err != nil || !listed {
+		return "", err
+	}
+	stores, err := placementStoresTx(ctx, q, declared, node)
+	if err != nil {
+		return "", err
+	}
+	for _, s := range stores {
+		info, err := ExecutorInfoTx(ctx, q, s.executor)
+		if err != nil {
+			return "", err
+		}
+		if info.chains {
+			return "", nil
+		}
+	}
+	return "the agent on " + node + " cannot bring a checkpoint's snapshots yet", nil
 }

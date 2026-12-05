@@ -27,6 +27,7 @@ type FetchOrder struct {
 	LeaveFree      int64       `json:"leave_free,omitempty"`
 	Empty          bool        `json:"empty,omitempty"`
 	Chain          []FetchPart `json:"chain,omitempty"`
+	PresentListed  bool        `json:"present_listed,omitempty"`
 }
 
 type FetchPart struct {
@@ -381,6 +382,15 @@ func orderFetchTx(ctx context.Context, tx *sql.Tx, declared []machine.Store, obj
 	if err != nil || !ok {
 		return false, err
 	}
+	if listed, err := listedSnapshotTx(ctx, tx, objectID); err != nil || listed {
+		if err != nil {
+			return false, err
+		}
+		info, err := ExecutorInfoTx(ctx, tx, executorID)
+		if err != nil || !info.chains {
+			return false, err
+		}
+	}
 	t := dbtx.Now()
 	if err := checkMade(recPlacement, "fetching"); err != nil {
 		return false, err
@@ -624,6 +634,12 @@ func (s *Store) FetchesToMake(ctx context.Context, executorID string) ([]FetchOr
 			continue
 		}
 		o := x.order
+		if o.PresentListed, err = listedSnapshotTx(ctx, tx, o.ObjectID); err != nil {
+			return nil, err
+		}
+		if o.PresentListed && !me.chains {
+			continue
+		}
 		chain, ok, err := chainPartsTx(ctx, tx, me, executorID, byID, o.ObjectID, o.StoreID, expires)
 		if err != nil {
 			return nil, err

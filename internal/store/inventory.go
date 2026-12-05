@@ -33,7 +33,7 @@ func (s *Store) UpsertExecutor(ctx context.Context, e Executor) error {
 		return errors.New("executor id, node id, and kind are required")
 	}
 	t := now()
-	result, err := s.exec(ctx, `INSERT INTO executors(id,node_id,kind,attributes_json,enabled,last_seen_at,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,attributes_json=excluded.attributes_json,enabled=excluded.enabled,last_seen_at=excluded.last_seen_at,updated_at=excluded.updated_at WHERE executors.node_id=excluded.node_id`, e.ID, e.NodeID, e.Kind, validJSON(e.Attributes), e.Enabled, e.LastSeenAt, t, t)
+	result, err := s.exec(ctx, `INSERT INTO executors(id,node_id,kind,attributes_json,enabled,last_seen_at,created_at,updated_at,snapshot_chains) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,attributes_json=excluded.attributes_json,enabled=excluded.enabled,last_seen_at=excluded.last_seen_at,updated_at=excluded.updated_at,snapshot_chains=excluded.snapshot_chains WHERE executors.node_id=excluded.node_id`, e.ID, e.NodeID, e.Kind, validJSON(e.Attributes), e.Enabled, e.LastSeenAt, t, t, e.SnapshotChains)
 	return ownedUpsert(result, err, "executor", e.ID)
 }
 func (s *Store) UpsertProvider(ctx context.Context, providerID, nodeID, kind string, config json.RawMessage) error {

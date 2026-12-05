@@ -156,8 +156,16 @@ func TestATaskAtACheckpointIsReadAsItsSnapshotsUpToIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if why, err := data.InputsWaitTx(ctx, store.db, declared, projectID, `{"node":"node"}`, inputsJSON); err != nil || !strings.Contains(why, "being brought to node") {
-		t.Fatalf("wait %q %v (source %+v)", why, err, src)
+	wait := func(want string) {
+		t.Helper()
+		if why, err := data.InputsWaitTx(ctx, store.db, declared, projectID, `{"node":"node"}`, inputsJSON); err != nil || !strings.Contains(why, want) {
+			t.Fatalf("wait %q %v, want %q (source %+v)", why, err, want, src)
+		}
+	}
+	wait("the agent on node cannot bring a checkpoint's snapshots yet")
+	var placed int
+	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM object_placements WHERE object_id='obj_s3'`).Scan(&placed); err != nil || placed != 0 {
+		t.Fatalf("a checkpoint's snapshot ordered to an agent that cannot bring its chain: %d %v", placed, err)
 	}
 	if need, err := data.FetchNeedTx(ctx, store.db, "obj_s3"); err != nil || need != 220 {
 		t.Fatalf("to bring the checkpoint's output %d %v", need, err)
@@ -170,11 +178,25 @@ func TestATaskAtACheckpointIsReadAsItsSnapshotsUpToIt(t *testing.T) {
 	if _, err := store.testExec(`INSERT INTO object_placements(object_id,store_id,executor_id,root,path,state,created_at,updated_at) VALUES('obj_s3','d-scratch','executor','D:/kairo','D:/kairo/inputs/obj_s3','fetching',$1,$1) ON CONFLICT DO NOTHING`, now()); err != nil {
 		t.Fatal(err)
 	}
+	if orders, err := store.FetchesToMake(ctx, "executor"); err != nil || len(orders) != 0 {
+		t.Fatalf("a checkpoint's snapshot handed to an agent that cannot bring its chain: %+v %v", orders, err)
+	}
+	if err := store.UpsertExecutor(ctx, Executor{ID: "remote-exec", NodeID: "remote", Kind: "linux", Attributes: json.RawMessage(`{"pack_addr":"10.0.0.2:7475"}`), Enabled: true, SnapshotChains: true}); err != nil {
+		t.Fatal(err)
+	}
+	var declares bool
+	if err := store.db.QueryRowContext(ctx, `SELECT snapshot_chains FROM executors WHERE id='remote-exec'`).Scan(&declares); err != nil || !declares {
+		t.Fatalf("an agent's declaration not kept: %v %v", declares, err)
+	}
+	if _, err := store.testExec(`UPDATE executors SET snapshot_chains=true WHERE id='executor'`); err != nil {
+		t.Fatal(err)
+	}
+	wait("being brought to node")
 	orders, err := store.FetchesToMake(ctx, "executor")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(orders) != 1 || orders[0].ObjectID != "obj_s3" || !orders[0].Source.Local || len(orders[0].Chain) != 1 {
+	if len(orders) != 1 || orders[0].ObjectID != "obj_s3" || !orders[0].Source.Local || !orders[0].PresentListed || len(orders[0].Chain) != 1 {
 		t.Fatalf("fetch orders %+v", orders)
 	}
 	part := orders[0].Chain[0]

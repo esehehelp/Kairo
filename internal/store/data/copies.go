@@ -67,12 +67,13 @@ type executorInfo struct {
 	nodeID  string
 	Enabled bool
 	attrs   map[string]string
+	chains  bool
 }
 
 func ExecutorInfoTx(ctx context.Context, q dbtx.Queryer, executorID string) (executorInfo, error) {
 	var info executorInfo
 	var attrs string
-	if err := q.QueryRowContext(ctx, `SELECT node_id,enabled,attributes_json FROM executors WHERE id=$1`, executorID).Scan(&info.nodeID, &info.Enabled, &attrs); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT node_id,enabled,attributes_json,snapshot_chains FROM executors WHERE id=$1`, executorID).Scan(&info.nodeID, &info.Enabled, &attrs, &info.chains); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return info, dbtx.ErrNotFound
 		}

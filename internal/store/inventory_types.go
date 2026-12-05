@@ -13,12 +13,13 @@ type Node struct {
 }
 
 type Executor struct {
-	ID         string          `json:"id"`
-	NodeID     string          `json:"node_id"`
-	Kind       string          `json:"kind"`
-	Attributes json.RawMessage `json:"attributes"`
-	Enabled    bool            `json:"enabled"`
-	LastSeenAt *string         `json:"last_seen_at,omitempty"`
+	ID             string          `json:"id"`
+	NodeID         string          `json:"node_id"`
+	Kind           string          `json:"kind"`
+	Attributes     json.RawMessage `json:"attributes"`
+	Enabled        bool            `json:"enabled"`
+	LastSeenAt     *string         `json:"last_seen_at,omitempty"`
+	SnapshotChains bool            `json:"snapshot_chains,omitempty"`
 }
 
 type ResourceInstance struct {

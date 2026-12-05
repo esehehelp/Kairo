@@ -538,6 +538,12 @@ func InputsWaitTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store,
 			}
 			missing = append(missing, in.Name+" ("+why+")")
 		case node != "" && !src.On(node):
+			if why, err := chainsRefusedTx(ctx, q, declared, src.objectID, node); err != nil {
+				return "", err
+			} else if why != "" {
+				missing = append(missing, in.Name+" ("+why+")")
+				continue
+			}
 			missing = append(missing, in.Name+" (being brought to "+node+")")
 		}
 	}
