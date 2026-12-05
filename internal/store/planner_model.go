@@ -961,3 +961,36 @@ func (m *planModel) cpuLeft(f planFit, ov planOverlay) float64 {
 	available -= ov.capacity[key] + f.chosen(key)
 	return float64(available) / float64(row.total.Int64)
 }
+
+func (m *planModel) neverHolds(node string, demand planDemand) string {
+	if problem := m.nodeEngineFailing[node]; problem != "" {
+		return node + ": its container engine fails: " + problem
+	}
+	for _, d := range demand.gpus {
+		var usable int64
+		for _, g := range m.gpus[node] {
+			if (d.constraints.Device == "" || g.device == d.constraints.Device) && (!g.total.Valid || g.total.Int64 >= d.constraints.MinTotal) {
+				usable++
+			}
+		}
+		if usable < d.count {
+			return fmt.Sprintf("%s: %d GPUs it can use, %d needed", node, usable, d.count)
+		}
+	}
+	for _, c := range m.capacityDemands(node, demand) {
+		if c.kind != "cpu" && c.kind != "ram" {
+			continue
+		}
+		row, registered := m.capacity[capKey{node, c.kind, c.filesystem}]
+		if !registered {
+			return node + ": no observed " + c.kind
+		}
+		if row.total.Valid && c.quantity > row.total.Int64-row.floor {
+			return fmt.Sprintf("%s: %d %s needed, %d in all", node, c.quantity, c.kind, row.total.Int64-row.floor)
+		}
+	}
+	if m.lacksWorkStore(node, demand) {
+		return node + ": no usable volatile store to hold its scratch and output"
+	}
+	return ""
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -218,4 +219,21 @@ func (m *planModel) chooseStore(f *planFit, node string, demand planDemand, ov p
 	if need > 0 {
 		f.capacity = append(f.capacity, planCapacityChoice{resourceID: best.row.resourceID, key: best.key, quantity: need})
 	}
+}
+
+func (m *planModel) lacksWorkStore(node string, demand planDemand) bool {
+	if !demand.chooseStore {
+		return false
+	}
+	var need int64
+	for _, c := range demand.capacity {
+		if c.kind == "disk" && c.filesystem == "" {
+			need += c.quantity
+		}
+	}
+	stores := m.workStores[node]
+	if demand.homeNode == node && demand.homeStore != "" {
+		stores = slices.DeleteFunc(slices.Clone(stores), func(s planStore) bool { return s.id != demand.homeStore })
+	}
+	return len(stores) == 0 && (need > 0 || demand.container || demand.homeNode == node && demand.homeStore != "")
 }

@@ -30,7 +30,7 @@ func selectorNodesTx(ctx context.Context, q queryer, selector string) (map[strin
 	return match, nodes, err
 }
 
-func pinInputNodeTx(ctx context.Context, q queryer, project string, spec *ExecutionSpec) error {
+func pinInputNodeTx(ctx context.Context, q *sql.Tx, project string, spec *ExecutionSpec) error {
 	if len(spec.Inputs) == 0 && spec.Store == "" || spec.Gang != nil {
 		return nil
 	}
@@ -81,7 +81,7 @@ func pinInputNodeTx(ctx context.Context, q queryer, project string, spec *Execut
 	if err != nil {
 		return err
 	}
-	may, err := nodesThatMayHoldTx(ctx, q, spec)
+	may, err := nodesThatMayHoldTx(ctx, q, projectScopeID, declared, spec)
 	if err != nil {
 		return err
 	}
@@ -271,61 +271,55 @@ func pinChoice(best, matching []string, match, may map[string]bool) string {
 	return matching[0]
 }
 
-func nodesThatMayHoldTx(ctx context.Context, q queryer, spec *ExecutionSpec) (map[string]bool, error) {
-	type gpu struct {
-		device string
-		total  sql.NullInt64
-	}
-	gpus := map[string][]gpu{}
-	cpus := map[string]sql.NullInt64{}
-	err := eachRow(ctx, q, `SELECT ri.node_id,ri.kind,ri.stable_identity,o.total_bytes FROM resource_instances ri
-		LEFT JOIN resource_observations o ON o.id=(SELECT id FROM resource_observations WHERE resource_id=ri.id ORDER BY id DESC LIMIT 1)
-		WHERE ri.admin_state='enabled' AND (ri.kind='cpu' OR ri.kind='gpu' AND `+declaredGPUFilter+`) ORDER BY ri.node_id,ri.id`, nil, func(rows *sql.Rows) error {
-		var node, kind, identity string
-		var total sql.NullInt64
-		if err := rows.Scan(&node, &kind, &identity, &total); err != nil {
-			return err
-		}
-		if kind == "gpu" {
-			gpus[node] = append(gpus[node], gpu{identity, total})
-		} else if _, seen := cpus[node]; !seen {
-			cpus[node] = total
-		}
-		return nil
-	})
+func nodesThatMayHoldTx(ctx context.Context, tx *sql.Tx, projectScopeID string, declared []machine.Store, spec *ExecutionSpec) (map[string]bool, error) {
+	m, err := loadPlanModel(ctx, tx, SchedulingPolicy{}, "")
 	if err != nil {
 		return nil, err
 	}
-	nodes := map[string]bool{}
-	for n := range gpus {
-		nodes[n] = true
+	requests, err := specRequestRows(*spec)
+	if err != nil {
+		return nil, err
 	}
-	for n := range cpus {
-		nodes[n] = true
-	}
-	cpu := spec.Capacity.CPUMillis
+	demand := demandOf(requests)
 	if spec.Capacity.CPUMillisMin > 0 {
-		cpu = spec.Capacity.CPUMillisMin
+		for i := range demand.capacity {
+			if demand.capacity[i].kind == "cpu" {
+				demand.capacity[i].quantity = min(demand.capacity[i].quantity, spec.Capacity.CPUMillisMin)
+			}
+		}
+	}
+	demand.container = selectors.Container(string(spec.ExecutorSelector))
+	demand.chooseStore = spec.Store == ""
+	inputs, err := json.Marshal(spec.Inputs)
+	if err != nil {
+		return nil, err
+	}
+	c := &planCandidate{demand: demand}
+	if c.inputCosts, _, err = data.InputCostsTx(ctx, tx, declared, projectScopeID, string(inputs)); err != nil {
+		return nil, err
+	}
+	if bringsInputs(c.inputCosts) {
+		if c.inputRooms, err = inputRoomsTx(ctx, tx, declared); err != nil {
+			return nil, err
+		}
+		if c.inputRefusals, err = data.FetchRefusalsTx(ctx, tx, declared, time.Now().Add(-data.RefusalMemory)); err != nil {
+			return nil, err
+		}
 	}
 	may := map[string]bool{}
-	for n := range nodes {
-		ok := true
-		if total, seen := cpus[n]; seen && total.Valid && cpu > total.Int64 {
-			ok = false
+	if err := eachRow(ctx, tx, `SELECT id FROM nodes`, nil, func(rows *sql.Rows) error {
+		var node string
+		if err := rows.Scan(&node); err != nil {
+			return err
 		}
-		for _, r := range spec.Exclusive {
-			if r.Kind != "gpu" || r.Count <= 0 {
-				continue
-			}
-			usable := 0
-			for _, g := range gpus[n] {
-				if (r.Device == "" || g.device == r.Device) && (!g.total.Valid || g.total.Int64 >= r.MinTotalMemoryBytes) {
-					usable++
-				}
-			}
-			ok = ok && usable >= r.Count
-		}
-		may[n] = ok
+		may[node] = false
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	for _, e := range newPlanner(m, false).slotsFor(string(spec.ExecutorSelector), false) {
+		fits, _ := inputsFit(c, e.nodeID)
+		may[e.nodeID] = fits && m.neverHolds(e.nodeID, demand) == ""
 	}
 	return may, nil
 }

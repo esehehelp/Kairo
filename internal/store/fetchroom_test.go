@@ -221,21 +221,21 @@ func TestARequestNoNodeCanEverHoldSaysSo(t *testing.T) {
 	if w := waitFor(pinned); strings.Contains(w.Message, "no node can") || !strings.Contains(w.Message, "a: 1 GPU(s) of >= 30.0 GiB needed") {
 		t.Fatalf("a request pinned to a node: %+v", w)
 	}
-	may, err := nodesThatMayHoldTx(c.ctx, c.store.db, &big)
+	may, err := c.mayHold(big)
 	if err != nil || may["a"] || may["b"] {
 		t.Fatalf("may hold a 30 GiB GPU request: %v %v", may, err)
 	}
 	mid := planSpec("mid", "p1", 1, 1000, 1)
 	mid.Exclusive[0].MinTotalMemoryBytes = 20 * gib
-	if may, err = nodesThatMayHoldTx(c.ctx, c.store.db, &mid); err != nil || !may["a"] || !may["b"] {
+	if may, err = c.mayHold(mid); err != nil || !may["a"] || !may["b"] {
 		t.Fatalf("may hold a 20 GiB GPU request: %v %v", may, err)
 	}
 	two := planSpec("two", "p1", 2, 1000, 1)
 	two.Exclusive[0].MinTotalMemoryBytes = 20 * gib
-	if may, err = nodesThatMayHoldTx(c.ctx, c.store.db, &two); err != nil || may["a"] || may["b"] {
+	if may, err = c.mayHold(two); err != nil || may["a"] || may["b"] {
 		t.Fatalf("may hold two 20 GiB GPUs: %v %v", may, err)
 	}
-	if may, err = nodesThatMayHoldTx(c.ctx, c.store.db, &cpu); err != nil || may["a"] || may["b"] {
+	if may, err = c.mayHold(cpu); err != nil || may["a"] || may["b"] {
 		t.Fatalf("may hold 64 CPUs: %v %v", may, err)
 	}
 }
@@ -290,5 +290,43 @@ func TestAWaitSaysWhichCopyOfAnInputMadeAgainIsRead(t *testing.T) {
 		}}
 	if got, want := copiesNote(c), "; input weights is read on windows-host-1 from obj_32ee (the same files are also obj_22cf on pve0)"; got != want {
 		t.Fatalf("%q, want %q", got, want)
+	}
+}
+
+func (c *planCluster) mayHold(spec ExecutionSpec) (map[string]bool, error) {
+	c.t.Helper()
+	tx, err := c.store.db.BeginTx(c.ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	declared, err := data.DeclaredStores(c.ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	return nodesThatMayHoldTx(c.ctx, tx, "", declared, &spec)
+}
+
+func TestAnInputsNodeIsNotPinnedWhereThePlannerCouldNeverPlaceIt(t *testing.T) {
+	c := newPlanCluster(t)
+	c.node("a", 0, 16000, 64, 500)
+	c.node("b", 0, 16000, 8, 500)
+	c.node("q", 0, 16000, 64, 500)
+	c.node("e", 0, 16000, 64, 500)
+	if _, err := c.store.QuarantineNode(c.ctx, "q", "operator", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.store.testExec(`INSERT INTO node_alerts(node_id,kind,subject,detail_json,since) VALUES('e',$1,'exec-e','{"problem":"wslc does not answer"}',$2)`, AlertContainerEngine, now()); err != nil {
+		t.Fatal(err)
+	}
+	may, err := c.mayHold(planSpec("work", "p1", 0, 1000, 16))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !may["a"] || may["b"] || may["q"] || may["e"] {
+		t.Fatalf("may hold 16 GiB of RAM: %v (a fits; b has 8 GiB in all; q is quarantined; e's engine fails)", may)
+	}
+	if got := pinChoice([]string{"b", "q", "e", "a"}, nil, nil, may); got != "a" {
+		t.Fatalf("pinned to %s", got)
 	}
 }
