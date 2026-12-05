@@ -64,6 +64,9 @@ func renderHardware(w io.Writer, hosts []store.HardwareHost, now time.Time) erro
 			fmt.Fprintln(w)
 		}
 		fmt.Fprintf(w, "%s  nodes %s  controller %s  max_slowdown %s\n", host.ID, strings.Join(host.Nodes, ","), controllerText(host, now), number(host.MaxSlowdown))
+		if why := outsidePolicy(host); why != "" {
+			fmt.Fprintf(w, "  warning: %s\n", why)
+		}
 		rows := []string{"DEVICE\tKIND\tSLOWDOWN\tCONTROL\tDESIRED\tOWNER\tAPPLIED\tSTATE"}
 		var notes []string
 		for _, d := range host.Devices {
@@ -97,7 +100,11 @@ func renderHardware(w io.Writer, hosts []store.HardwareHost, now time.Time) erro
 				notes = append(notes, fmt.Sprintf("  %s: supports %s", d.DeviceID, capabilitiesText(*d.Capabilities)))
 			}
 			if d.Policy != nil {
-				notes = append(notes, fmt.Sprintf("  %s: policy %s", d.DeviceID, policyText(*d.Policy)))
+				line := fmt.Sprintf("  %s: policy %s", d.DeviceID, policyText(*d.Policy))
+				if host.Controller == nil {
+					line += " (not in force: the host has no controller)"
+				}
+				notes = append(notes, line)
 			}
 			if d.Bench != nil {
 				notes = append(notes, fmt.Sprintf("  %s: bench %s", d.DeviceID, benchRunText(*d.Bench)))
@@ -111,6 +118,24 @@ func renderHardware(w io.Writer, hosts []store.HardwareHost, now time.Time) erro
 		}
 	}
 	return nil
+}
+
+func outsidePolicy(host store.HardwareHost) string {
+	gpus := 0
+	for _, d := range host.Devices {
+		if d.Kind == "gpu" {
+			gpus++
+		}
+	}
+	switch {
+	case gpus == 0:
+		return ""
+	case host.Controller == nil:
+		return fmt.Sprintf("its %d GPU(s) are outside the operating-point policy: the host names no controller", gpus)
+	case host.MaxSlowdown == 0:
+		return fmt.Sprintf("its %d GPU(s) are outside the operating-point policy: max_slowdown is 0", gpus)
+	}
+	return ""
 }
 
 func controllerText(host store.HardwareHost, now time.Time) string {

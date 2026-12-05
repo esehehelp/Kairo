@@ -44,6 +44,15 @@ type deviceState struct {
 	pendingCount int
 	lastChange   time.Time
 	lastError    string
+	thermal      *thermalState
+}
+
+type thermalState struct {
+	since     string
+	fanAt     time.Time
+	loweredAt time.Time
+	powerW    *int
+	until     time.Time
 }
 
 func (p *Policy) now() time.Time {
@@ -145,6 +154,11 @@ func (p *Policy) evaluate(ctx context.Context, d store.PolicyDevice, now time.Ti
 		return
 	}
 	decision := Decide(d, runs)
+	if d.Kind != machine.CPU {
+		if hot, ok := thermalDecision(d, st, decision, now); ok {
+			decision = hot
+		}
+	}
 	have := store.DeviceSettings{}
 	if current != nil {
 		have = current.Settings

@@ -14,6 +14,7 @@ const (
 	BasisProfile  = "profile"
 	BasisFallback = "fallback"
 	BasisDefault  = "default"
+	BasisThermal  = "thermal"
 )
 
 type PolicyExpectation struct {
@@ -67,9 +68,11 @@ type PolicyUsage struct {
 
 type PolicyDevice struct {
 	HardwareDevice
-	Lease *PolicyLease `json:"lease,omitempty"`
-	Bench bool         `json:"bench"`
-	Usage PolicyUsage  `json:"usage"`
+	Lease        *PolicyLease `json:"lease,omitempty"`
+	Bench        bool         `json:"bench"`
+	Usage        PolicyUsage  `json:"usage"`
+	ThermalSince *string      `json:"thermal_since,omitempty"`
+	TemperatureC *float64     `json:"temperature_c,omitempty"`
 }
 
 func (d PolicyDevice) PolicySetting() *DeviceSetting {
@@ -105,6 +108,18 @@ func (s *Store) PolicyDevices(ctx context.Context, window time.Duration) ([]Poli
 			}
 			out = append(out, device)
 			continue
+		}
+		var thermal sql.NullString
+		var temp sql.NullFloat64
+		if err = tx.QueryRowContext(ctx, `SELECT MIN(r.hot_since),MAX((SELECT o.temperature_c FROM resource_observations o WHERE o.resource_id=r.id ORDER BY o.id DESC LIMIT 1))
+			FROM resource_instances r WHERE r.kind='gpu' AND r.stable_identity=$1`, policy.DeviceID).Scan(&thermal, &temp); err != nil {
+			return nil, err
+		}
+		if thermal.Valid {
+			device.ThermalSince = &thermal.String
+		}
+		if temp.Valid {
+			device.TemperatureC = &temp.Float64
 		}
 		var lease PolicyLease
 		var attempt, activated sql.NullString

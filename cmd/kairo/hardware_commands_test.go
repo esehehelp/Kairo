@@ -173,3 +173,23 @@ func TestAFansRangeAndWhyItCannotBeSetAreShown(t *testing.T) {
 		t.Fatalf("%q", got)
 	}
 }
+
+func TestAHostWhoseGPUsAreOutsideThePolicySaysSo(t *testing.T) {
+	ctl := "ctl"
+	gpu := store.HardwareDevice{}
+	gpu.Kind = "gpu"
+	cases := []struct {
+		host store.HardwareHost
+		want string
+	}{
+		{store.HardwareHost{ID: "pve0", Devices: []store.HardwareDevice{gpu}}, "names no controller"},
+		{store.HardwareHost{ID: "h", Controller: &ctl, Devices: []store.HardwareDevice{gpu}}, "max_slowdown is 0"},
+		{store.HardwareHost{ID: "h", Controller: &ctl, MaxSlowdown: 0.05, Devices: []store.HardwareDevice{gpu}}, ""},
+		{store.HardwareHost{ID: "cpu-only"}, ""},
+	}
+	for _, c := range cases {
+		if got := outsidePolicy(c.host); c.want == "" && got != "" || !strings.Contains(got, c.want) {
+			t.Errorf("%s: %q, want %q", c.host.ID, got, c.want)
+		}
+	}
+}

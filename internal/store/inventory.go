@@ -106,6 +106,9 @@ func recordObservationTx(ctx context.Context, tx *sql.Tx, p ThermalPolicy, o Obs
 	if err := diskHealthTx(ctx, tx, o); err != nil {
 		return err
 	}
+	if err := gpuThrottleTx(ctx, tx, o); err != nil {
+		return err
+	}
 	return diskThermalTx(ctx, tx, p, o)
 }
 
