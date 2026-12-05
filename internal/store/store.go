@@ -51,6 +51,11 @@ type Store struct {
 	runs     runHistoryCache
 	perf     perfCache
 	thermal  ThermalPolicy
+
+	passThrottle time.Duration
+	passEvent    atomic.Int64
+	lastRoom     atomic.Int64
+	roomEvent    atomic.Int64
 }
 
 func Open(dsn string) (*Store, error) { return open(dsn, true, nil) }

@@ -139,3 +139,27 @@ func TestWorkPlacedOnAnExecutorWhosePollsFailSaysSo(t *testing.T) {
 		t.Fatalf("note after a poll that worked: %q", note)
 	}
 }
+
+func TestAnExecutorPlansAgainWithinTheThrottleOnlyWhenSomethingChanged(t *testing.T) {
+	c := newPlanCluster(t)
+	c.store.SetPassThrottle(time.Minute)
+	c.node("a", 0, 16000, 64, 500)
+	c.node("b", 0, 16000, 64, 500)
+	c.observe("a-ram", 64*gib, 2*gib)
+	c.observe("b-ram", 64*gib, 2*gib)
+	big := c.submit(planSpec("big", "p1", 0, 1000, 8))
+	if r := c.reserve("exec-a"); r != nil {
+		t.Fatalf("reserved %s", r.Execution.ClientRequestID)
+	}
+	c.observe("a-ram", 64*gib, 60*gib)
+	if r := c.reserve("exec-a"); r != nil {
+		t.Fatalf("planned again for an observation within the throttle: %s", r.Execution.ClientRequestID)
+	}
+	c.store.lastPass.Add(-int64(time.Minute))
+	c.expectReserved("exec-a", big)
+	small := c.submit(planSpec("small", "p2", 0, 1000, 1))
+	c.observe("b-ram", 64*gib, 60*gib)
+	if r := c.reserve("exec-b"); r == nil || r.Execution.ID != small.ID {
+		t.Fatalf("a new submission within the throttle: %+v", r)
+	}
+}

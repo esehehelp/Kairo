@@ -107,6 +107,7 @@ func serve(args []string) error {
 	}
 	policy.GangSegmentPrefix = daemonConfig.Fabric.SegmentPrefix
 	st.SetSchedulingPolicy(policy)
+	st.SetPassThrottle(2 * time.Second)
 	scrubEvery, err := daemonConfig.Data.ScrubEvery()
 	if err != nil {
 		return err

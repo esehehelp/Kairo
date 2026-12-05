@@ -5,14 +5,22 @@ import (
 	"database/sql"
 	"errors"
 	"sort"
+	"time"
 
 	"kairo/internal/id"
 )
 
 func (s *Store) EnsureRoom(ctx context.Context, executorID string) ([]string, error) {
-	if work, err := s.planWork(ctx); err != nil || !work {
+	settled := time.Since(time.Unix(0, s.lastRoom.Load())) >= s.passThrottle
+	if work, err := s.planWork(ctx, executorID, settled, s.roomEvent.Load()); err != nil || !work {
 		return nil, err
 	}
+	event, err := s.lastEvent(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s.lastRoom.Store(time.Now().UnixNano())
+	s.roomEvent.Store(event)
 	history := s.runHistory(ctx)
 	perf := s.nodePerf(ctx)
 	tx, err := s.beginWrite(ctx)

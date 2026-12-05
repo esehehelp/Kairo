@@ -137,10 +137,14 @@ func (s *Store) reserveNext(ctx context.Context, executorID string) (*Reservatio
 	if reservation, err := s.deliverGangLease(ctx, executorID); reservation != nil || err != nil {
 		return reservation, err
 	}
-	if time.Since(time.Unix(0, s.lastPass.Load())) < idlePassInterval {
-		if work, err := s.planWork(ctx); err != nil || !work {
+	if since := time.Since(time.Unix(0, s.lastPass.Load())); since < idlePassInterval {
+		if work, err := s.planWork(ctx, executorID, since >= s.passThrottle, s.passEvent.Load()); err != nil || !work {
 			return nil, err
 		}
+	}
+	event, err := s.lastEvent(ctx)
+	if err != nil {
+		return nil, err
 	}
 	history := s.runHistory(ctx)
 	perf := s.nodePerf(ctx)
@@ -246,6 +250,7 @@ func (s *Store) reserveNext(ctx context.Context, executorID string) (*Reservatio
 	}
 	if complete {
 		s.lastPass.Store(started.UnixNano())
+		s.passEvent.Store(event)
 	}
 	if gangPlaced {
 		return s.deliverGangLease(ctx, executorID)
@@ -255,15 +260,27 @@ func (s *Store) reserveNext(ctx context.Context, executorID string) (*Reservatio
 
 const idlePassInterval = 10 * time.Second
 
-func (s *Store) planWork(ctx context.Context) (bool, error) {
-	var work bool
-	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM execution_requests e WHERE e.state='waiting'
+func (s *Store) SetPassThrottle(d time.Duration) { s.passThrottle = d }
+
+func (s *Store) lastEvent(ctx context.Context) (int64, error) {
+	var event int64
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(sequence),0) FROM coordination_events`).Scan(&event)
+	return event, err
+}
+
+func (s *Store) planWork(ctx context.Context, executorID string, settled bool, since int64) (bool, error) {
+	var work, fresh bool
+	err := s.db.QueryRowContext(ctx, `WITH waiting AS (SELECT e.id FROM execution_requests e WHERE e.state='waiting'
 		AND NOT EXISTS (SELECT 1 FROM leases l WHERE l.execution_id=e.id AND l.state!='released')
 		AND NOT EXISTS (
 			SELECT 1 FROM admission_gates g
 			WHERE g.scope_id IN(e.project_scope_id,e.queue_scope_id,e.task_scope_id) AND g.state!='open'
-		)) OR EXISTS(SELECT 1 FROM admission_waits)`).Scan(&work)
-	return work, err
+		))
+		SELECT EXISTS(SELECT 1 FROM waiting) OR EXISTS(SELECT 1 FROM admission_waits),
+			EXISTS(SELECT 1 FROM waiting w WHERE NOT EXISTS(SELECT 1 FROM admission_waits a WHERE a.execution_id=w.id))
+			OR EXISTS(SELECT 1 FROM admission_waits a JOIN executors x ON x.node_id=a.node_id WHERE x.id=$1 AND a.reason_code='awaiting_executor')
+			OR COALESCE((SELECT MAX(sequence) FROM coordination_events),0)>$2`, executorID, since).Scan(&work, &fresh)
+	return work && (settled || fresh), err
 }
 
 func callerMayPlanTx(ctx context.Context, tx *sql.Tx, executorID string) (bool, error) {
