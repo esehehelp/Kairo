@@ -398,17 +398,41 @@ func writeMarker(dir *os.Root, attemptID string) error {
 	return writeMarkerOf(dir, scratchMarkerName, attemptID)
 }
 
+const markerTempInfix = ".tmp-"
+
 func writeMarkerOf(dir *os.Root, marker, attemptID string) error {
-	f, err := dir.OpenFile(marker, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if _, err := dir.Lstat(marker); err == nil {
+		return &fs.PathError{Op: "create", Path: marker, Err: fs.ErrExist}
+	}
+	var suffix [8]byte
+	_, _ = rand.Read(suffix[:])
+	tmp := marker + markerTempInfix + hex.EncodeToString(suffix[:])
+	f, err := dir.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		return err
 	}
-	if _, err = f.WriteString(attemptID + "\n"); err != nil {
-		f.Close()
+	_, err = f.WriteString(attemptID + "\n")
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	defer dir.Remove(tmp)
+	if err != nil {
 		return err
 	}
-	return f.Close()
+	err = dir.Link(tmp, marker)
+	if err == nil || errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	if _, lerr := dir.Lstat(marker); lerr == nil {
+		return &fs.PathError{Op: "create", Path: marker, Err: fs.ErrExist}
+	}
+	return dir.Rename(tmp, marker)
 }
+
+func markerTemp(name string) bool { return strings.Contains(name, markerTempInfix) }
 
 func readNames(ctx context.Context, dir *os.Root) ([]string, error) {
 	f, err := dir.Open(".")

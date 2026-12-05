@@ -78,6 +78,13 @@ func removeOuterMarker(kr *os.Root, kind dirKind, id string) error {
 }
 
 func removeOrphanMarker(kr *os.Root, kind dirKind, name string, now time.Time) bool {
+	if markerTemp(name) && strings.HasPrefix(name, ".") {
+		fi, err := kr.Lstat(name)
+		if err != nil || isLink(fi) || !fi.Mode().IsRegular() || now.Sub(fi.ModTime()) < orphanMarkerAge {
+			return false
+		}
+		return kr.Remove(name) == nil
+	}
 	id, ok := outerMarkerID(kind, name)
 	if !ok {
 		return false

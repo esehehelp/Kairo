@@ -168,6 +168,21 @@ func TestAnOrphanOuterMarkerIsRemovedOnlyOnceItIsOld(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := time.Now().Add(-2 * orphanMarkerAge)
+	for name, age := range map[string]time.Duration{outerMarkerName(kindScratch, "att_tmp") + markerTempInfix + "aa": 2 * orphanMarkerAge, outerMarkerName(kindScratch, "att_tmp") + markerTempInfix + "bb": 0} {
+		p := filepath.Join(kinds, name)
+		if err := os.WriteFile(p, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		at := time.Now().Add(-age)
+		if err := os.Chtimes(p, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer func() {
+		if exists(filepath.Join(kinds, outerMarkerName(kindScratch, "att_tmp")+markerTempInfix+"aa")) || !exists(filepath.Join(kinds, outerMarkerName(kindScratch, "att_tmp")+markerTempInfix+"bb")) {
+			t.Error("an old marker being written not removed, or a fresh one removed")
+		}
+	}()
 	for _, id := range []string{"att_fresh", "att_old", "att_going"} {
 		p := filepath.Join(kinds, outerMarkerName(kindScratch, id))
 		if err := os.WriteFile(p, []byte(id+"\n"), 0o644); err != nil {
