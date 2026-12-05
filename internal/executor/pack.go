@@ -776,7 +776,10 @@ func (e *storeWorker) packRunSnapshot(ctx context.Context, o store.PackOrder, s 
 		since = t
 	}
 	var need int64
-	if size, err := s.fs.Size(ctx, kindPath(s.fs, s.decl.Root, kindOutput, store.RunOfSnapshot(o.SourceID))); err == nil {
+	dir := kindPath(s.fs, s.decl.Root, kindOutput, store.RunOfSnapshot(o.SourceID))
+	if _, local := s.fs.(localStoreFS); local {
+		need = bytesSince(dir, since)
+	} else if size, err := s.fs.Size(ctx, dir); err == nil {
 		need = size
 	}
 	release, err := e.claimRoom(ctx, s, need, o.LeaveFree)

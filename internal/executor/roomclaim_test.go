@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -62,5 +64,29 @@ func TestAWriterRefusedForRoomIsTriedAgainSoon(t *testing.T) {
 	e.retryWithin(&e.fetches, "obj_1", roomRetryMost)
 	if at := e.fetches.retryAt["obj_1"]; time.Until(at) > roomRetryMost {
 		t.Fatalf("a refusal for room waits %s", time.Until(at))
+	}
+}
+
+func TestARunSnapshotNeedsRoomOnlyForWhatChangedSinceTheLast(t *testing.T) {
+	dir := t.TempDir()
+	old, recent := filepath.Join(dir, "ckpt", "step_10.pt"), filepath.Join(dir, "log.txt")
+	if err := os.MkdirAll(filepath.Dir(old), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(old, make([]byte, 9000), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(recent, make([]byte, 300), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	since := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(old, since.Add(-time.Hour), since.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if got := bytesSince(dir, since); got != 300 {
+		t.Fatalf("bytes since the last snapshot %d, want 300", got)
+	}
+	if got := bytesSince(dir, time.Time{}); got != 9300 {
+		t.Fatalf("bytes of a first snapshot %d, want 9300", got)
 	}
 }

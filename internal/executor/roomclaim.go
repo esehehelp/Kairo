@@ -3,6 +3,8 @@ package executor
 import (
 	"context"
 	"fmt"
+	"io/fs"
+	"path/filepath"
 	"time"
 )
 
@@ -27,6 +29,20 @@ type roomShort struct {
 
 func (r *roomShort) Error() string {
 	return fmt.Sprintf("%d bytes free on %s (%d of them being written by Kairo), %d to write, %d to leave free", r.free, r.store, r.held, r.need, r.leave)
+}
+
+func bytesSince(dir string, since time.Time) int64 {
+	var total int64
+	_ = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return nil
+		}
+		if fi, err := d.Info(); err == nil && fi.ModTime().After(since) {
+			total += fi.Size()
+		}
+		return nil
+	})
+	return total
 }
 
 func roomKey(s servedStore) string {
