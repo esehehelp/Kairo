@@ -22,6 +22,18 @@ type fakeLogDaemon struct {
 	failAfter int64
 }
 
+func (f *fakeLogDaemon) size(name string) int64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.sizes[name]
+}
+
+func (f *fakeLogDaemon) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
 func (f *fakeLogDaemon) serve(t *testing.T) *httptest.Server {
 	t.Helper()
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -92,8 +104,8 @@ func TestOldShippedLogsAreRemovedAndUnshippedOnesKept(t *testing.T) {
 			t.Fatalf("%s removed: %v", p, err)
 		}
 	}
-	if f.sizes["att_old.stdout.log"] != 5 || f.sizes["att_new.stdout.log"] != 8 {
-		t.Fatalf("shipped %v", f.sizes)
+	if f.size("att_old.stdout.log") != 5 || f.size("att_new.stdout.log") != 8 {
+		t.Fatalf("shipped %d %d", f.size("att_old.stdout.log"), f.size("att_new.stdout.log"))
 	}
 }
 
@@ -111,8 +123,8 @@ func TestASweepStopsAtADaemonThatDoesNotAnswer(t *testing.T) {
 	defer cancel()
 	at := time.Now()
 	s.Sweep(ctx)
-	if f.calls != 1 || time.Since(at) > 3*time.Second {
-		t.Fatalf("%d calls in %s: the rest of the sweep was not given up", f.calls, time.Since(at))
+	if f.count() != 1 || time.Since(at) > 3*time.Second {
+		t.Fatalf("%d calls in %s: the rest of the sweep was not given up", f.count(), time.Since(at))
 	}
 }
 
@@ -133,8 +145,8 @@ func TestAnOldLogIsRemovedOnlyOnceTheDaemonSaysItHasAllOfIt(t *testing.T) {
 	if _, err := os.Stat(p); err != nil {
 		t.Fatalf("an old log the daemon took part of removed: %v", err)
 	}
-	if f.sizes["att_old.stdout.log"] != 2 {
-		t.Fatalf("the daemon took %d bytes", f.sizes["att_old.stdout.log"])
+	if f.size("att_old.stdout.log") != 2 {
+		t.Fatalf("the daemon took %d bytes", f.size("att_old.stdout.log"))
 	}
 	s = &LogShipper{Client: New(ts.URL, "token", nil), Dir: dir, Chunk: 2}
 	s.Sweep(context.Background())
@@ -145,7 +157,7 @@ func TestAnOldLogIsRemovedOnlyOnceTheDaemonSaysItHasAllOfIt(t *testing.T) {
 	f.failAfter = 0
 	f.mu.Unlock()
 	s.Sweep(context.Background())
-	if _, err := os.Stat(p); !os.IsNotExist(err) || f.sizes["att_old.stdout.log"] != 6 {
-		t.Fatalf("not removed once the daemon had all %d bytes: %v", f.sizes["att_old.stdout.log"], err)
+	if _, err := os.Stat(p); !os.IsNotExist(err) || f.size("att_old.stdout.log") != 6 {
+		t.Fatalf("not removed once the daemon had all %d bytes: %v", f.size("att_old.stdout.log"), err)
 	}
 }
