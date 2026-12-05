@@ -2,11 +2,13 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
+	"kairo/internal/datainput"
 	"kairo/internal/machine"
 	"kairo/internal/store/data"
 )
@@ -346,5 +348,66 @@ func TestAPersistentTasksOutputIsTemporalUnlessItDeclaresItDurable(t *testing.T)
 				t.Fatalf("lifecycle %s %v", lifecycle, err)
 			}
 		})
+	}
+}
+
+func TestOnlyTheLatestDurableOutputOfAPersistentTaskIsKept(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	addTestDisk(t, store, "node", "/")
+	declareTestStore(t, store, machine.Store{ID: "w-scratch", Class: machine.StoreVolatile, Node: "node", Executor: "executor", Root: "/var/kairo", Filesystem: "/"})
+	ctx := context.Background()
+	if _, err := store.ApplyProject(ctx, projectSpec(t, persistentManifest)); err != nil {
+		t.Fatal(err)
+	}
+	persistentExecutions(t, store)
+	var runs []string
+	for i := 0; i < 4; i++ {
+		launch := startNextPersistent(t, store)
+		runs = append(runs, launch.Execution.ID)
+		endPersistent(t, store, launch, 1)
+		if _, err := store.testExec(`UPDATE execution_requests SET terminal_at=$1 WHERE id=$2`, time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano), launch.Execution.ID); err != nil {
+			t.Fatal(err)
+		}
+		persistentExecutions(t, store)
+	}
+	var project string
+	if err := store.db.QueryRow(`SELECT project_scope_id FROM execution_requests WHERE id=$1`, runs[0]).Scan(&project); err != nil {
+		t.Fatal(err)
+	}
+	for i, run := range runs {
+		id := "obj_out" + string(rune('a'+i))
+		insertPacked(t, store, id, "executor", "w-scratch", "/var/kairo", strings.Repeat("ab", 32))
+		if _, err := store.testExec(`UPDATE data_objects SET kind='output',source_id=$2,lifecycle='durable',project_scope_id=$3,manifest='path	bytes	sha256	mtime_ns',packed_at=$4 WHERE id=$1`,
+			id, run, project, time.Now().UTC().Add(time.Duration(i-10)*time.Minute).Format(time.RFC3339Nano)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reader := schedulerExecutionSpec("reader")
+	reader.Scope.Project = "infer"
+	reader.Inputs = []datainput.Input{{Name: "old", Object: "obj_outb"}}
+	if _, _, err := store.SubmitExecution(ctx, reader); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PacksToMake(ctx, "executor"); err != nil {
+		t.Fatal(err)
+	}
+	dropped := map[string]bool{}
+	if err := eachRow(ctx, store.db, `SELECT id,dropped_at IS NOT NULL FROM data_objects WHERE id LIKE 'obj_out%'`, nil, func(rows *sql.Rows) error {
+		var id string
+		var d bool
+		if err := rows.Scan(&id, &d); err != nil {
+			return err
+		}
+		dropped[id] = d
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{"obj_outa": true, "obj_outb": false, "obj_outc": true, "obj_outd": false}
+	for id, d := range want {
+		if dropped[id] != d {
+			t.Fatalf("dropped %v, want %v (b is read by an execution, d is the latest)", dropped, want)
+		}
 	}
 }
