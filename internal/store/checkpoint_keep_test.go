@@ -205,6 +205,36 @@ func TestATaskKeepsItsLastCheckpointsAndTheOthersAreRemovedFromItsRun(t *testing
 	if got = checks(); len(got) != 0 {
 		t.Fatalf("checked again with no newer removal: %+v", got)
 	}
+	snapshot("obj_w20", "20")
+	snapshot("obj_w21", "21")
+	snapshot("obj_w23", "23")
+	if _, err := store.testExec(`UPDATE data_objects SET checkpoint_command_id='cmd_kept' WHERE id='obj_w21'`); err != nil {
+		t.Fatal(err)
+	}
+	got = checks()
+	if later := got["obj_w20"]; later == nil || len(later.Later) != 1 || later.Later[0].ObjectID != "obj_w21" {
+		t.Fatalf("a snapshot before a kept checkpoint's checked past it: %+v", later)
+	}
+	if later := got["obj_w21"]; later == nil || len(later.Later) != 0 {
+		t.Fatalf("a kept checkpoint's snapshot checked against later ones: %+v", later)
+	}
+	for _, c := range []struct{ id, by string }{{"obj_w20", "obj_w23"}, {"obj_w21", "obj_w23"}} {
+		if err := store.RecordSupersession(ctx, "durable-exec", c.id, "e-durable", []string{c.by}, 1, true); err != nil {
+			t.Fatal(err)
+		}
+		if gone(c.id) {
+			t.Fatalf("%s dropped as covered by %s, past the kept checkpoint's snapshot", c.id, c.by)
+		}
+	}
+	if err := store.RecordSupersession(ctx, "durable-exec", "obj_w20", "e-durable", []string{"obj_w21"}, 1, true); err != nil {
+		t.Fatal(err)
+	}
+	if !gone("obj_w20") {
+		t.Fatal("a snapshot covered up to the kept checkpoint's snapshot not dropped")
+	}
+	if _, err := store.testExec(`UPDATE data_objects SET lifecycle='temporal',dropped_at=$1 WHERE id IN('obj_w21','obj_w23')`, now()); err != nil {
+		t.Fatal(err)
+	}
 
 	if _, err := store.testExec(`UPDATE commands SET created_at='2026-01-01T00:00:00Z'`); err != nil {
 		t.Fatal(err)

@@ -16,6 +16,16 @@ const coverageBatch = 50
 
 const laterSnapshotsChecked = 32
 
+func snapshotWall(run, seq string) string {
+	return `(SELECT MIN(CASE WHEN w.source_id ~ '~[0-9]+$' THEN split_part(w.source_id,'~',2)::bigint END) FROM data_objects w
+		WHERE w.kind='run-snapshot' AND w.source_id ~ '~[0-9]+$' AND split_part(w.source_id,'~',1)=` + run + `
+		AND (CASE WHEN w.source_id ~ '~[0-9]+$' THEN split_part(w.source_id,'~',2)::bigint END)>=` + seq + `
+		AND w.checkpoint_command_id IS NOT NULL
+		AND NOT EXISTS(SELECT 1 FROM checkpoint_removals r WHERE r.command_id=w.checkpoint_command_id AND r.state IN('removing','removed')))`
+}
+
+const noWall = "9223372036854775807"
+
 type CoverCheck struct {
 	OutputID             string          `json:"output_id"`
 	OutputMonth          string          `json:"output_month"`
@@ -54,6 +64,7 @@ func coverageOrdersTx(ctx context.Context, tx *sql.Tx, me executorInfo, executor
 		JOIN data_objects o ON o.kind='output' AND o.source_id=split_part(s.source_id,'~',1) AND o.state='packed' AND o.lifecycle='durable' AND o.dropped_at IS NULL
 		JOIN object_copies co ON co.object_id=o.id AND co.store_id=cs.store_id AND co.root=cs.root AND co.state='verified' AND co.check_problem IS NULL
 		WHERE s.kind='run-snapshot' AND s.state='packed' AND s.lifecycle='durable' AND s.dropped_at IS NULL AND s.coverage_checked_at IS NULL
+		AND `+snapshotWall("split_part(s.source_id,'~',1)", "(CASE WHEN s.source_id ~ '~[0-9]+$' THEN split_part(s.source_id,'~',2)::bigint END)")+` IS NULL
 		ORDER BY s.id,o.packed_at DESC LIMIT $3`, []any{ids, roots, coverageBatch}, func(rows *sql.Rows) error {
 		x := sourced{order: CopyOrder{CoveredBy: &CoverCheck{}}}
 		o := &x.order
@@ -110,6 +121,7 @@ func laterSnapshotsTx(ctx context.Context, q dbtx.Queryer, run, source, storeID,
 		JOIN object_copies c ON c.object_id=l.id AND c.store_id=$3 AND c.root=$4 AND c.state='verified' AND c.check_problem IS NULL
 		WHERE l.kind='run-snapshot' AND l.state='packed' AND l.lifecycle='durable' AND l.dropped_at IS NULL AND l.store_id=$2
 		AND l.source_id ~ '~[0-9]+$' AND split_part(l.source_id,'~',1)=$1 AND (CASE WHEN l.source_id ~ '~[0-9]+$' THEN split_part(l.source_id,'~',2)::bigint END)>$5
+		AND (CASE WHEN l.source_id ~ '~[0-9]+$' THEN split_part(l.source_id,'~',2)::bigint END)<=COALESCE(`+snapshotWall("$1", "$5::bigint")+`,`+noWall+`)
 		ORDER BY (CASE WHEN l.source_id ~ '~[0-9]+$' THEN split_part(l.source_id,'~',2)::bigint END) LIMIT $6`, []any{run, source, storeID, root, seq, laterSnapshotsChecked}, func(rows *sql.Rows) error {
 		var l LaterSnapshot
 		if err := rows.Scan(&l.ObjectID, &l.Month, &l.ManifestSHA256); err != nil {
@@ -158,6 +170,15 @@ func (s *Store) RecordCoverage(ctx context.Context, executorID, objectID, storeI
 	}
 	if gone || checked {
 		return tx.Commit()
+	}
+	if seq, numbered := snapshotSeq(sourceID); numbered {
+		var walled bool
+		if err = tx.QueryRowContext(ctx, `SELECT `+snapshotWall("$1", "$2::bigint")+` IS NOT NULL`, RunOfSnapshot(sourceID), seq).Scan(&walled); err != nil {
+			return err
+		}
+		if walled {
+			return tx.Commit()
+		}
 	}
 	removed, err := RemovedCheckpointFilesTx(ctx, tx, RunOfSnapshot(sourceID), sourceStore)
 	if err != nil {
@@ -299,7 +320,8 @@ func (s *Store) RecordSupersession(ctx context.Context, executorID, objectID, st
 			var ok bool
 			if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM data_objects l JOIN object_copies c ON c.object_id=l.id AND c.store_id=$2 AND c.state='verified' AND c.check_problem IS NULL
 				WHERE l.id=$1 AND l.kind='run-snapshot' AND l.state='packed' AND l.lifecycle='durable' AND l.dropped_at IS NULL AND l.store_id=$3
-				AND l.source_id ~ '~[0-9]+$' AND split_part(l.source_id,'~',1)=$4 AND (CASE WHEN l.source_id ~ '~[0-9]+$' THEN split_part(l.source_id,'~',2)::bigint END)>$5)`, id, storeID, sourceStore, run, seq).Scan(&ok); err != nil {
+				AND l.source_id ~ '~[0-9]+$' AND split_part(l.source_id,'~',1)=$4 AND (CASE WHEN l.source_id ~ '~[0-9]+$' THEN split_part(l.source_id,'~',2)::bigint END)>$5
+				AND (CASE WHEN l.source_id ~ '~[0-9]+$' THEN split_part(l.source_id,'~',2)::bigint END)<=COALESCE(`+snapshotWall("$4", "$5::bigint")+`,`+noWall+`))`, id, storeID, sourceStore, run, seq).Scan(&ok); err != nil {
 				return err
 			}
 			covered = covered && ok

@@ -157,3 +157,64 @@ func TestARunSnapshotOfNoFileIsDropped(t *testing.T) {
 		t.Fatalf("drop event %q %v", reason, err)
 	}
 }
+
+func TestASnapshotAtOrBeforeAKeptCheckpointsIsNotDroppedForItsOutput(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	addTestDisk(t, store, "node", "D:")
+	ctx := context.Background()
+	if err := store.UpsertExecutor(ctx, Executor{ID: "durable-exec", NodeID: "node", Kind: "windows", Attributes: json.RawMessage(`{"environment":"windows"}`), Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	declareTestStore(t, store,
+		machine.Store{ID: "e-durable", Class: machine.StoreDurable, Node: "node", Executor: "durable-exec", Root: "E:/kairo", Filesystem: "D:"},
+		machine.Store{ID: "d-scratch", Class: machine.StoreVolatile, Node: "node", Executor: "durable-exec", Root: "D:/kairo", Filesystem: "D:"},
+	)
+	sha := strings.Repeat("ab", 32)
+	for id, source := range map[string]string{"obj_out": "exe_1", "obj_s1": "exe_1~1", "obj_s2": "exe_1~2", "obj_s3": "exe_1~3"} {
+		insertPacked(t, store, id, "executor", "d-scratch", "D:/kairo", sha)
+		kind := data.ObjectRunSnapshot
+		if id == "obj_out" {
+			kind = data.ObjectOutput
+		}
+		if _, err := store.testExec(`UPDATE data_objects SET kind=$2,source_id=$3 WHERE id=$1`, id, kind, source); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.testExec(`INSERT INTO object_copies(object_id,store_id,executor_id,root,month,state,created_at,updated_at,verified_at)
+			VALUES($1,'e-durable','durable-exec','E:/kairo','202611','verified',$2,$2,$2)`, id, now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.testExec(`UPDATE data_objects SET checkpoint_command_id='cmd_kept' WHERE id='obj_s2'`); err != nil {
+		t.Fatal(err)
+	}
+	orders, err := store.CopiesToMake(ctx, "durable-exec")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checked := map[string]bool{}
+	for _, o := range orders {
+		if o.CoveredBy != nil {
+			checked[o.ObjectID] = true
+		}
+	}
+	if checked["obj_s1"] || checked["obj_s2"] || !checked["obj_s3"] {
+		t.Fatalf("checked against the output: %v", checked)
+	}
+	for _, id := range []string{"obj_s1", "obj_s2", "obj_s3"} {
+		if err := store.RecordCoverage(ctx, "durable-exec", id, "e-durable", "obj_out", 0, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dropped := func(id string) bool {
+		t.Helper()
+		var gone bool
+		if err := store.db.QueryRowContext(ctx, `SELECT dropped_at IS NOT NULL FROM data_objects WHERE id=$1`, id).Scan(&gone); err != nil {
+			t.Fatal(err)
+		}
+		return gone
+	}
+	if dropped("obj_s1") || dropped("obj_s2") || !dropped("obj_s3") {
+		t.Fatalf("dropped s1 %v, s2 %v, s3 %v", dropped("obj_s1"), dropped("obj_s2"), dropped("obj_s3"))
+	}
+}
