@@ -197,17 +197,26 @@ func migrateTo(ctx context.Context, tx *sql.Tx, create bool, target int) error {
 	if version > len(steps) {
 		return fmt.Errorf("the database schema is version %d, newer than this Kairo knows (%d)", version, len(steps))
 	}
+	upgrade := version > 0
+	created := time.Now()
 	for v := version + 1; v <= len(steps); v++ {
 		started := time.Now()
-		slog.Default().Info("schema migration started", "version", v)
+		if upgrade {
+			slog.Default().Info("schema migration started", "version", v)
+		}
 		if _, err := tx.ExecContext(ctx, steps[v-1]); err != nil {
 			slog.Default().Error("schema migration failed", "version", v, "took", time.Since(started).Round(time.Millisecond).String(), "error", err)
 			return fmt.Errorf("apply schema migration %d: %w", v, err)
 		}
-		slog.Default().Info("schema migration applied", "version", v, "took", time.Since(started).Round(time.Millisecond).String())
+		if upgrade {
+			slog.Default().Info("schema migration applied", "version", v, "took", time.Since(started).Round(time.Millisecond).String())
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_version(version,applied_at) VALUES($1,$2)`, v, now()); err != nil {
 			return err
 		}
+	}
+	if !upgrade && len(steps) > 0 {
+		slog.Default().Debug("schema created", "version", len(steps), "took", time.Since(created).Round(time.Millisecond).String())
 	}
 	return nil
 }
