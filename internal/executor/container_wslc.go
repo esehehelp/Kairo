@@ -34,6 +34,13 @@ func wslcExe() string {
 }
 
 var wslcCommand = func(ctx context.Context, args ...string) ([]byte, error) {
+	if err := guardWslc(ctx, args); err != nil {
+		return nil, err
+	}
+	return wslcRaw(ctx, args...)
+}
+
+var wslcRaw = func(ctx context.Context, args ...string) ([]byte, error) {
 	limit := wslcCallTimeout
 	if args[0] == "pull" {
 		limit = wslcPullTimeout

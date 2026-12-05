@@ -10,8 +10,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"kairo/internal/config"
@@ -47,6 +49,12 @@ type wslcEngine struct {
 	at       time.Time
 	swept    time.Time
 	problem  string
+
+	mu     sync.Mutex
+	making sync.Mutex
+	base   string
+	total  int64
+	seenAt time.Time
 }
 
 func newWslcEngine() *wslcEngine {
@@ -55,7 +63,7 @@ func newWslcEngine() *wslcEngine {
 		home, _ = os.UserCacheDir()
 	}
 	return &wslcEngine{settings: filepath.Join(home, "wslc", "settings.yaml"), home: home,
-		run:   func(ctx context.Context, args ...string) ([]byte, error) { return wslcCommand(ctx, args...) },
+		run:   func(ctx context.Context, args ...string) ([]byte, error) { return wslcRaw(ctx, args...) },
 		procs: wslcSessionProcs, kill: killSessionProc}
 }
 
@@ -64,6 +72,10 @@ func (e *Local) wslcEngine() *wslcEngine {
 	defer e.mu.Unlock()
 	if e.engine == nil {
 		e.engine = newWslcEngine()
+		if e.Kind == config.KindWSLC {
+			ensure := e.engine.ensure
+			wslcGuard.Store(&ensure)
+		}
 	}
 	return e.engine
 }
@@ -157,28 +169,42 @@ func (e *Local) engineIdle() bool {
 
 func (g *wslcEngine) keep(ctx context.Context, base string, total int64, idle func() bool) ([]string, error) {
 	var done []string
+	g.settled(base, total)
 	current, err := readEngineSetting(g.settings, engineSettingsKey)
 	if err != nil {
 		return nil, fmt.Errorf("wslc settings %s: %w", g.settings, err)
 	}
+	if err := os.MkdirAll(base, 0o755); err != nil {
+		return nil, err
+	}
+	owner, err := g.ownerSettings(base)
+	if err != nil {
+		return nil, err
+	}
+	ownerPath := ""
+	if v := owner[engineSettingsKey]; v != nil {
+		ownerPath = *v
+	}
 	olds := []string{}
-	for _, p := range []string{g.home, current} {
+	for _, p := range []string{g.home, ownerPath, current} {
 		if p != "" && !enginePlace(p, base) && !slicesContainsPlace(olds, p) {
 			olds = append(olds, p)
 		}
 	}
-	if current == "" || !enginePlace(current, base) {
-		if err := os.MkdirAll(base, 0o755); err != nil {
-			return nil, err
+	if current != "" && enginePlace(current, base) {
+		if readEnginePlace(base) == "" {
+			if err := writeEnginePlace(base, filepath.Clean(current)); err != nil {
+				return nil, err
+			}
 		}
-		if err := writeEngineSettings(g.settings, map[string]string{engineSettingsKey: base, engineMaxKey: engineMaxSize(total)}); err != nil {
-			return nil, fmt.Errorf("wslc settings %s: %w", g.settings, err)
+		if err := g.giveBack(owner); err != nil {
+			return nil, fmt.Errorf("wslc settings %s not given back to their owner: %w", g.settings, err)
 		}
-		was := current
+		was := ownerPath
 		if was == "" {
-			was = g.home + " (wslc's default)"
+			was = "wslc's default"
 		}
-		done = append(done, fmt.Sprintf("its session disks are made under %s from now on (were under %s)", base, was))
+		done = append(done, fmt.Sprintf("wslc's settings given back to their owner (storagePath %s); its own session is made under %s only while it starts", was, g.placeOf(base)))
 	}
 	place := g.placeOf(base)
 	name := readEngineSession(base)
@@ -274,10 +300,14 @@ func (g *wslcEngine) recover(ctx context.Context, base string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	err = g.tracked(base, func() error {
-		_, err := g.run(ctx, "list", "--all", "--format", "json")
-		return err
+	g.making.Lock()
+	err = g.withOurs(base, func() error {
+		return g.tracked(base, func() error {
+			_, err := g.run(ctx, "list", "--all", "--format", "json")
+			return err
+		})
 	})
+	g.making.Unlock()
 	why := fmt.Sprintf("%d of its session's processes stopped; %s", killed, laid)
 	if err != nil {
 		return why, fmt.Errorf("its session not started again: %w", err)
@@ -333,10 +363,25 @@ func (g *wslcEngine) restart(ctx context.Context, remove func(name string) (stri
 			return r, err
 		}
 	}
-	if err := g.tracked(base, func() error {
-		_, err := g.run(ctx, "list", "--all", "--format", "json")
-		return err
-	}); err != nil {
+	start := func() error {
+		return g.tracked(base, func() error {
+			_, err := g.run(ctx, "list", "--all", "--format", "json")
+			return err
+		})
+	}
+	if base == "" {
+		g.mu.Lock()
+		base = g.base
+		g.mu.Unlock()
+	}
+	g.making.Lock()
+	if base != "" {
+		err = g.withOurs(base, start)
+	} else {
+		err = start()
+	}
+	g.making.Unlock()
+	if err != nil {
 		return r, fmt.Errorf("its session not started again: %w", err)
 	}
 	after, err := g.sessions(ctx)
@@ -590,6 +635,42 @@ func readEngineSetting(path, key string) (string, error) {
 		}
 	}
 	return "", nil
+}
+
+func removeEngineSettings(path string, keys ...string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	body, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	lines, eol := splitSettings(body)
+	start, end := sessionBlock(lines)
+	if start < 0 {
+		return nil
+	}
+	kept := append([]string(nil), lines[:start]...)
+	removed := false
+	for i := start; i < end; i++ {
+		if k, _, ok := settingLine(lines[i]); ok && slices.Contains(keys, k) {
+			removed = true
+			continue
+		}
+		kept = append(kept, lines[i])
+	}
+	if !removed {
+		return nil
+	}
+	kept = append(kept, lines[end:]...)
+	tmp := path + ".kairo-new"
+	if err := os.WriteFile(tmp, []byte(strings.Join(kept, eol)+eol), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 func writeEngineSettings(path string, values map[string]string) error {

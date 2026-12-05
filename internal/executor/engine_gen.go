@@ -123,6 +123,9 @@ func sessionsOf(place string) string {
 }
 
 func (g *wslcEngine) placeOf(base string) string {
+	if place := readEnginePlace(base); place != "" {
+		return place
+	}
 	current, err := readEngineSetting(g.settings, engineSettingsKey)
 	if err == nil && current != "" && enginePlace(current, base) {
 		return filepath.Clean(current)
@@ -248,8 +251,8 @@ func (g *wslcEngine) newPlace(base, name, from string) (string, error) {
 	if err := retire(base, held); err != nil {
 		return "", err
 	}
-	if err := writeEngineSettings(g.settings, map[string]string{engineSettingsKey: place}); err != nil {
-		return "", fmt.Errorf("wslc settings %s: %w", g.settings, err)
+	if err := writeEnginePlace(base, place); err != nil {
+		return "", fmt.Errorf("its session's place %s not recorded: %w", place, err)
 	}
 	return fmt.Sprintf("its session's directory %s is held, so wslc's sessions are under %s from now on (the others' linked to where they were) and its disks are made in %s", held, place, genDir(base, n)), nil
 }

@@ -42,8 +42,8 @@ func TestAHeldSessionDirectoryMovesWslcsSessionsToANewPlaceLinkingTheOthers(t *t
 		t.Fatalf("%q %v", said, err)
 	}
 	place := filepath.Join(base, "r1")
-	if v, _ := readEngineSetting(g.settings, engineSettingsKey); !samePlace(v, place) {
-		t.Fatalf("storagePath %q, want %s", v, place)
+	if v := g.placeOf(base); !samePlace(v, place) || !samePlace(readEnginePlace(base), place) {
+		t.Fatalf("its place %q, want %s", v, place)
 	}
 	if v, _ := readEngineSetting(g.settings, engineMaxKey); v != "100GB" {
 		t.Fatalf("maxStorageSize %q", v)

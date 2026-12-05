@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"kairo/internal/config"
 	"kairo/internal/datainput"
 	"kairo/internal/envspec"
 	"kairo/internal/processidentity"
@@ -832,6 +833,14 @@ func (e *Local) start(launch *store.Launch) error {
 	}
 	if err := e.storeWork().checkStore(launch); err != nil {
 		return err
+	}
+	if e.Kind == config.KindWSLC {
+		ctx, cancel := context.WithTimeout(context.Background(), engineRestartTimeout)
+		err := e.wslcEngine().ensure(ctx)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("container engine: %w", err)
+		}
 	}
 	e.beginLaunch(launch.Attempt.ID)
 	e.makeScratch(launch)

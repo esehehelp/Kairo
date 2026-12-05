@@ -76,6 +76,8 @@ type fakeWslc struct {
 	calls         []string
 	images        string
 	failTerminate bool
+	settings      string
+	madeUnder     []string
 }
 
 func (f *fakeWslc) run(_ context.Context, args ...string) ([]byte, error) {
@@ -113,6 +115,10 @@ func (f *fakeWslc) run(_ context.Context, args ...string) ([]byte, error) {
 		}
 		f.next++
 		f.running[fmt.Sprint(f.next)] = f.ours
+		if f.settings != "" {
+			under, _ := readEngineSetting(f.settings, engineSettingsKey)
+			f.madeUnder = append(f.madeUnder, under)
+		}
 		dir := sessionDir(f.base, f.ours)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			f.t.Fatal(err)
@@ -159,18 +165,16 @@ func TestTheEnginesSessionMovesToItsStoreWhenNothingRuns(t *testing.T) {
 	disk(t, sessionDir(home, "wslc-cli-admin-admin"), "storage.vhdx", 300)
 	disk(t, sessionDir(home, "wslc-cli-admin-admin"), "swap.vhdx", 200)
 	disk(t, sessionDir(home, "wslc-cli-admin"), "storage.vhdx", 100)
-	f := &fakeWslc{t: t, base: base, ours: "wslc-cli-admin-admin", next: 2, running: map[string]string{"1": "wslc-cli-admin-admin", "2": "wslc-cli-admin"}}
-	g := &wslcEngine{settings: filepath.Join(home, "wslc", "settings.yaml"), home: home, run: f.run}
+	settings := filepath.Join(home, "wslc", "settings.yaml")
+	f := &fakeWslc{t: t, base: base, ours: "wslc-cli-admin-admin", next: 2, running: map[string]string{"1": "wslc-cli-admin-admin", "2": "wslc-cli-admin"}, settings: settings}
+	g := &wslcEngine{settings: settings, home: home, run: f.run}
 	idle := false
 	done, err := g.keep(ctx, base, 4000e9, func() bool { return idle })
-	if err != nil || len(done) != 1 || !strings.Contains(done[0], "made under "+base) {
+	if err != nil || len(done) != 0 {
 		t.Fatalf("busy: %v %v", done, err)
 	}
-	if v, _ := readEngineSetting(g.settings, engineSettingsKey); v != base {
-		t.Fatalf("storagePath %q", v)
-	}
-	if v, _ := readEngineSetting(g.settings, engineMaxKey); v != "1000GB" {
-		t.Fatalf("maxStorageSize %q", v)
+	if v, _ := readEngineSetting(g.settings, engineSettingsKey); v != "" {
+		t.Fatalf("the owner's storagePath changed while nothing was started: %q", v)
 	}
 	if f.restarts() != 0 || !exists(filepath.Join(sessionDir(home, "wslc-cli-admin-admin"), "storage.vhdx")) {
 		t.Fatalf("restarted while busy: %v", f.calls)
@@ -192,6 +196,14 @@ func TestTheEnginesSessionMovesToItsStoreWhenNothingRuns(t *testing.T) {
 	if readEngineSession(base) != "wslc-cli-admin-admin" || !exists(filepath.Join(sessionDir(base, "wslc-cli-admin-admin"), "storage.vhdx")) {
 		t.Fatalf("session not recorded or not started under the store: %v", f.calls)
 	}
+	if len(f.madeUnder) != 1 || f.madeUnder[0] != base {
+		t.Fatalf("its session made under %v", f.madeUnder)
+	}
+	for _, key := range engineSettingKeys {
+		if v, _ := readEngineSetting(g.settings, key); v != "" {
+			t.Fatalf("%s left %q once its session started", key, v)
+		}
+	}
 	f.calls = nil
 	if done, err = g.keep(ctx, base, 4000e9, func() bool { return idle }); err != nil || len(done) != 0 || f.restarts() != 0 {
 		t.Fatalf("again: %v %v %v", done, err, f.calls)
@@ -205,9 +217,6 @@ func TestTheEnginesOldDisksGoWithoutARestartOnceItRunsOnItsStore(t *testing.T) {
 	disk(t, sessionDir(home, "s"), "storage.vhdx", 30)
 	disk(t, sessionDir(base, "s"), "storage.vhdx", 10)
 	if err := writeEngineSession(base, "s"); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeEngineSettings(filepath.Join(home, "wslc", "settings.yaml"), map[string]string{engineSettingsKey: base}); err != nil {
 		t.Fatal(err)
 	}
 	f := &fakeWslc{t: t, base: base, ours: "s", next: 1, running: map[string]string{"1": "s"}}
@@ -227,9 +236,6 @@ func TestTheEnginesSessionIsMadeAgainWhenItsDisksGrewPastItsImages(t *testing.T)
 	base := filepath.Join(t.TempDir(), "store", engineDirName)
 	disk(t, sessionDir(base, "s"), "storage.vhdx", 500)
 	if err := writeEngineSession(base, "s"); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeEngineSettings(filepath.Join(home, "wslc", "settings.yaml"), map[string]string{engineSettingsKey: base}); err != nil {
 		t.Fatal(err)
 	}
 	f := &fakeWslc{t: t, base: base, ours: "s", next: 1, running: map[string]string{"1": "s", "2": "other"}, images: `{"Size":"450B"}` + "\n"}
