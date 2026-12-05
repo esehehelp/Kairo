@@ -163,3 +163,39 @@ func TestAnExecutorPlansAgainWithinTheThrottleOnlyWhenSomethingChanged(t *testin
 		t.Fatalf("a new submission within the throttle: %+v", r)
 	}
 }
+
+func TestTaskReconcilingRunsWithinTheThrottleOnlyAfterAnEvent(t *testing.T) {
+	store := openCoordinationStore(t)
+	ctx := context.Background()
+	due := func() bool {
+		t.Helper()
+		run, err := store.tasksDue(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return run
+	}
+	if !due() || !due() {
+		t.Fatal("skipped with no throttle")
+	}
+	store.SetPassThrottle(time.Minute)
+	if !due() {
+		t.Fatal("skipped its first run")
+	}
+	if due() {
+		t.Fatal("ran again within the throttle with no event")
+	}
+	if _, err := store.testExec(`INSERT INTO coordination_events(event_type,aggregate_type,aggregate_id,payload_json,created_at) VALUES('test','test','x','{}',$1)`, now()); err != nil {
+		t.Fatal(err)
+	}
+	if !due() {
+		t.Fatal("skipped after an event")
+	}
+	if due() {
+		t.Fatal("ran again for the same event")
+	}
+	store.lastTasks.Add(-int64(time.Minute))
+	if !due() {
+		t.Fatal("skipped after the throttle")
+	}
+}
