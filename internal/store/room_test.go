@@ -397,3 +397,42 @@ func TestRoomIsNotMadeInVain(t *testing.T) {
 		}
 	})
 }
+
+func TestRoomIsMadeFromTheWorkHoldingMostOfWhatIsShortNotTheNewest(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	roomRAMNode(t, store, 15<<30)
+	ctx := context.Background()
+	c := &planCluster{t: t, store: store, ctx: ctx}
+	resident := func(name string, ram int64) *Launch {
+		t.Helper()
+		spec := schedulerExecutionSpec(name)
+		spec.Exclusive = nil
+		spec.Persistent, spec.Checkpointable, spec.Preemptible = true, false, false
+		spec.Capacity = CapacityRequest{RAMBytes: ram, Strength: "admitted"}
+		if _, _, err := store.SubmitExecution(ctx, spec); err != nil {
+			t.Fatal(err)
+		}
+		launch := c.start("executor")
+		if err := store.RecordAttemptUsage(ctx, launch.Attempt.ID, AttemptUsage{RAMBytes: &ram}); err != nil {
+			t.Fatal(err)
+		}
+		return launch
+	}
+	serve := resident("serve", 6<<30)
+	time.Sleep(5 * time.Millisecond)
+	router := resident("router", 1<<30)
+	roomObserveRAM(t, store, 8<<30+512<<20)
+	waiter := schedulerExecutionSpec("ram-waiter")
+	waiter.Exclusive = nil
+	waiter.Capacity = CapacityRequest{RAMBytes: 9 << 30, Strength: "admitted"}
+	if _, _, err := store.SubmitExecution(ctx, waiter); err != nil {
+		t.Fatal(err)
+	}
+	if asked, err := store.EnsureRoom(ctx, "executor"); err != nil || len(asked) != 1 || asked[0] != serve.Attempt.ID {
+		t.Fatalf("room: %v %v (serve %s, router %s)", asked, err, serve.Attempt.ID, router.Attempt.ID)
+	}
+	if _, kills := stopsAsked(t, store, router.Attempt.ID); kills != 0 {
+		t.Fatalf("the newest and smallest resident was killed")
+	}
+}

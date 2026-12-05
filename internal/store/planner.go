@@ -1949,7 +1949,8 @@ func (p *planner) commit(c *planCandidate, slots []planSlot) {
 }
 
 func (p *planner) makeRoom(c *planCandidate, ranks []planRank, target []planSlot, ov planOverlay) ([]*planLease, []planSlot, bool) {
-	pool := p.victimPool(c, target)
+	held := p.contention(ranks, target, ov)
+	pool := p.contended(p.victimPool(c, target), held)
 	sort.SliceStable(pool, func(a, b int) bool {
 		x, y := pool[a], pool[b]
 		if gx, gy := x.suspending || x.terminating, y.suspending || y.terminating; gx != gy {
@@ -1960,6 +1961,12 @@ func (p *planner) makeRoom(c *planCandidate, ranks []planRank, target []planSlot
 		}
 		if x.gang != y.gang {
 			return !x.gang
+		}
+		if hx, hy := held[x.id], held[y.id]; hx != hy {
+			if hx.gpus != hy.gpus {
+				return hx.gpus > hy.gpus
+			}
+			return hx.share > hy.share
 		}
 		if !x.startedAt.Equal(y.startedAt) {
 			return x.startedAt.After(y.startedAt)
@@ -2024,8 +2031,74 @@ func (p *planner) victimPool(c *planCandidate, target []planSlot) []*planLease {
 	return pool
 }
 
+type leaseContention struct {
+	gpus  int
+	share float64
+}
+
+func (p *planner) contention(ranks []planRank, target []planSlot, ov planOverlay) map[string]leaseContention {
+	out := map[string]leaseContention{}
+	for i, s := range target {
+		node, demand := s.fit.node, ranks[i].demand
+		f := p.m.fit(node, demand, ov, noneFreed)
+		var want int64
+		for _, d := range demand.gpus {
+			want += d.count
+		}
+		gpuShort := int64(len(f.devices)) < want
+		short := map[capKey]bool{}
+		for _, c := range p.m.capacityDemands(node, demand) {
+			if c.kind == "disk" && c.filesystem == "" {
+				continue
+			}
+			if key := (capKey{node, c.kind, c.filesystem}); f.chosen(key) < c.quantity {
+				short[key] = true
+			}
+		}
+		diskShort := f.reason == "insufficient_disk"
+		ports := map[string]bool{}
+		for _, host := range demand.ports {
+			if id := p.m.portHolders[portKey(node, host)]; id != "" {
+				ports[id] = true
+			}
+		}
+		on := map[string]bool{node: true}
+		for _, id := range p.m.leaseIDs {
+			l := p.m.leases[id]
+			if !p.reaches(l, on) {
+				continue
+			}
+			k, holds := out[id], ports[id]
+			if gpuShort && len(l.devices) > 0 {
+				k.gpus += len(l.devices)
+				holds = true
+			}
+			for key, q := range l.capacity {
+				if q <= 0 || key.node != node || !(short[key] || diskShort && key.kind == "disk") || key.kind == "cpu" && l.persistent {
+					continue
+				}
+				holds = true
+				if row := p.m.capacity[key]; row.total.Valid && row.total.Int64 > 0 {
+					k.share += float64(q) / float64(row.total.Int64)
+				}
+			}
+			if holds {
+				out[id] = k
+			}
+		}
+	}
+	return out
+}
+
+func (p *planner) contended(pool []*planLease, held map[string]leaseContention) []*planLease {
+	return slices.DeleteFunc(pool, func(l *planLease) bool {
+		_, holds := held[l.id]
+		return !holds
+	})
+}
+
 func (p *planner) stillShort(c *planCandidate, ranks []planRank, target []planSlot, ov planOverlay) planWait {
-	pool := p.victimPool(c, target)
+	pool := p.contended(p.victimPool(c, target), p.contention(ranks, target, ov))
 	if len(pool) == 0 {
 		return planWait{}
 	}
