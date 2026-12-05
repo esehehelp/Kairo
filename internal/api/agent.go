@@ -529,8 +529,7 @@ func (s *Server) agentOps() []agentOp {
 				return s.Store.AttemptNode(ctx, b.AttemptID)
 			},
 			func(ctx context.Context, b agentops.AttemptUsage) (agentops.OK, error) {
-				return recorded(s.Store.RecordAttemptUsage(ctx, b.AttemptID, store.AttemptUsage{RAMBytes: b.RAMBytes, DiskWrittenBytes: b.DiskWrittenBytes, CPUMillis: b.CPUMillis,
-					CPUPeakMillis: b.CPUPeakMillis, CPUTimeMillis: b.CPUTimeMillis, CPUCoveredMillis: b.CPUCoveredMillis}))
+				return recorded(s.Store.RecordAttemptUsage(ctx, b.AttemptID, b.Usage()))
 			}),
 		handle(s, agentops.FabricSync,
 			func(_ context.Context, b agentops.FabricSyncRequest) (string, error) { return b.NodeID, nil },

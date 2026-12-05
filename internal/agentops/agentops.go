@@ -155,6 +155,8 @@ type (
 		CPUPeakMillis    *int64 `json:"cpu_peak_millis,omitempty"`
 		CPUTimeMillis    *int64 `json:"cpu_time_ms,omitempty"`
 		CPUCoveredMillis *int64 `json:"cpu_covered_ms,omitempty"`
+		RAMHeldBytes     *int64 `json:"ram_held_bytes,omitempty"`
+		RAMHeldPeakBytes *int64 `json:"ram_held_peak_bytes,omitempty"`
 	}
 	AttemptStreams struct {
 		AttemptID string                `json:"attempt_id"`
@@ -536,4 +538,14 @@ type FabricSyncRequest struct {
 type FabricLinksRequest struct {
 	NodeID string `json:"node_id"`
 	store.FabricLinksReport
+}
+
+func UsageOf(attemptID string, u store.AttemptUsage) AttemptUsage {
+	return AttemptUsage{AttemptID: attemptID, RAMBytes: u.RAMBytes, DiskWrittenBytes: u.DiskWrittenBytes, CPUMillis: u.CPUMillis,
+		CPUPeakMillis: u.CPUPeakMillis, CPUTimeMillis: u.CPUTimeMillis, CPUCoveredMillis: u.CPUCoveredMillis, RAMHeldBytes: u.RAMHeldBytes, RAMHeldPeakBytes: u.RAMHeldPeakBytes}
+}
+
+func (b AttemptUsage) Usage() store.AttemptUsage {
+	return store.AttemptUsage{RAMBytes: b.RAMBytes, DiskWrittenBytes: b.DiskWrittenBytes, CPUMillis: b.CPUMillis,
+		CPUPeakMillis: b.CPUPeakMillis, CPUTimeMillis: b.CPUTimeMillis, CPUCoveredMillis: b.CPUCoveredMillis, RAMHeldBytes: b.RAMHeldBytes, RAMHeldPeakBytes: b.RAMHeldPeakBytes}
 }
