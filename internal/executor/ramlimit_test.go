@@ -54,6 +54,21 @@ func TestAnOOMKillIsTheContainersOwnOnlyWhenItReachedItsLimit(t *testing.T) {
 	if cgroupOOMKilled(t.TempDir()) {
 		t.Fatal("no memory.events read as an OOM kill")
 	}
+	base := t.TempDir()
+	runDir := filepath.Join(base, "run")
+	if err := os.Mkdir(runDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cgroup := writeCgroup(t, map[string]string{"memory.peak": "268435456\n", "memory.swap.peak": "1024\n"})
+	heldAtOOM(cgroup, runDir)
+	if current, peak, ok := readRAMHeld(base); !ok || current != 0 || peak != 268435456+1024 {
+		t.Fatalf("held at an OOM kill before any sample: %d %d %v", current, peak, ok)
+	}
+	writeRAMHeld(runDir, 5, 1<<30)
+	heldAtOOM(cgroup, runDir)
+	if _, peak, _ := readRAMHeld(base); peak != 1<<30 {
+		t.Fatalf("a higher peak the init saw lowered to %d", peak)
+	}
 }
 
 type fakeUsage struct {

@@ -45,6 +45,25 @@ func cgroupRAM(dir string) (int64, error) {
 	return used, nil
 }
 
+func cgroupPeak(dir string) int64 {
+	var total int64
+	for _, name := range []string{"memory.peak", "memory.swap.peak"} {
+		if body, err := os.ReadFile(filepath.Join(dir, name)); err == nil {
+			if n, err := strconv.ParseInt(strings.TrimSpace(string(body)), 10, 64); err == nil {
+				total += n
+			}
+		}
+	}
+	return total
+}
+
+func heldAtOOM(cgroup, runDir string) {
+	current, peak, _ := readRAMHeld(filepath.Dir(runDir))
+	if at := cgroupPeak(cgroup); at > peak {
+		writeRAMHeld(runDir, current, at)
+	}
+}
+
 func cgroupOOMKilled(dir string) bool {
 	body, err := os.ReadFile(filepath.Join(dir, "memory.events"))
 	if err != nil {

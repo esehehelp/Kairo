@@ -733,6 +733,7 @@ func containerInit(specPath string) int {
 	if spec.RAMBytes > 0 && (exit != 0 || sig != 0) && !ramMarked(containerRunDir) && cgroupOOMKilled(cgroupRoot) {
 		why := fmt.Sprintf("a process was killed when the container reached the %s of RAM it declared", formatBytes(spec.RAMBytes))
 		markRAMExceeded(containerRunDir, why)
+		heldAtOOM(cgroupRoot, containerRunDir)
 		fmt.Fprintln(stderr, "kairo container:", why)
 	}
 	return finish(exit)
