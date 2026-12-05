@@ -128,7 +128,12 @@ func TestARunSnapshotOfNoFileIsDropped(t *testing.T) {
 	snapshot("obj_empty", "exe_1~1", 0)
 	snapshot("obj_full", "exe_1~2", 3)
 	snapshot("obj_other", "exe_2~1", 0)
+	snapshot("obj_kept_listed", "exe_1~3", 0)
+	snapshot("obj_kept_unlisted", "exe_1~4", 0)
 	if _, err := store.testExec(`UPDATE data_objects SET executor_id='durable-exec' WHERE id='obj_other'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`UPDATE data_objects SET checkpoint_command_id=id,present_listed=(id='obj_kept_listed') WHERE id IN('obj_kept_listed','obj_kept_unlisted')`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.PacksToMake(ctx, "executor"); err != nil {
@@ -151,6 +156,12 @@ func TestARunSnapshotOfNoFileIsDropped(t *testing.T) {
 	}
 	if l, d := state("obj_other"); l != data.LifecycleDurable || d {
 		t.Fatalf("another executor's snapshot: %s dropped %v", l, d)
+	}
+	if l, d := state("obj_kept_listed"); l != data.LifecycleDurable || d {
+		t.Fatalf("a kept checkpoint's snapshot listing what its output held: %s dropped %v", l, d)
+	}
+	if l, d := state("obj_kept_unlisted"); l != data.LifecycleTemporal || !d {
+		t.Fatalf("a kept checkpoint's snapshot of no file and no list: %s dropped %v", l, d)
 	}
 	var reason string
 	if err := store.db.QueryRowContext(ctx, `SELECT payload_json::json->>'reason' FROM coordination_events WHERE event_type='data_dropped' AND aggregate_id='obj_empty'`).Scan(&reason); err != nil || reason != "it holds no file" {

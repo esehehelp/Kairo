@@ -16,12 +16,16 @@ const coverageBatch = 50
 
 const laterSnapshotsChecked = 32
 
+func keptCheckpoint(object string) string {
+	return object + `.checkpoint_command_id IS NOT NULL
+		AND NOT EXISTS(SELECT 1 FROM checkpoint_removals r WHERE r.command_id=` + object + `.checkpoint_command_id AND r.state IN('removing','removed'))`
+}
+
 func snapshotWall(run, seq string) string {
 	return `(SELECT MIN(CASE WHEN w.source_id ~ '~[0-9]+$' THEN split_part(w.source_id,'~',2)::bigint END) FROM data_objects w
 		WHERE w.kind='run-snapshot' AND w.source_id ~ '~[0-9]+$' AND split_part(w.source_id,'~',1)=` + run + `
 		AND (CASE WHEN w.source_id ~ '~[0-9]+$' THEN split_part(w.source_id,'~',2)::bigint END)>=` + seq + `
-		AND w.checkpoint_command_id IS NOT NULL
-		AND NOT EXISTS(SELECT 1 FROM checkpoint_removals r WHERE r.command_id=w.checkpoint_command_id AND r.state IN('removing','removed')))`
+		AND ` + keptCheckpoint("w") + `)`
 }
 
 const noWall = "9223372036854775807"
@@ -229,6 +233,7 @@ func dropEmptySnapshotsTx(ctx context.Context, tx *sql.Tx, executorID string) er
 	var found []empty
 	err := dbtx.EachRow(ctx, tx, `SELECT s.id,s.project_scope_id,COALESCE(s.pack_bytes,0) FROM data_objects s
 		WHERE s.executor_id=$1 AND s.kind='run-snapshot' AND s.state='packed' AND s.lifecycle='durable' AND s.dropped_at IS NULL AND s.files=0
+		AND NOT (s.present_listed AND `+keptCheckpoint("s")+`)
 		AND NOT EXISTS(SELECT 1 FROM object_placements p WHERE p.object_id=s.id AND p.state='fetching')
 		ORDER BY s.id LIMIT $2 FOR UPDATE OF s SKIP LOCKED`, []any{executorID, coverageBatch}, func(rows *sql.Rows) error {
 		var e empty
