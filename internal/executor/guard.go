@@ -17,7 +17,34 @@ const (
 	panicTextMax = 512
 )
 
-var panicExit = func(code int) { os.Exit(code) }
+var (
+	panicExit       = func(code int) { os.Exit(code) }
+	panicLockWait   = 5 * time.Second
+	panicEngineWait = time.Minute
+)
+
+func (e *Local) lockLeftHeld(name string) string {
+	type held struct {
+		name string
+		mu   *sync.Mutex
+		wait time.Duration
+	}
+	locks := []held{{"mu", &e.mu, panicLockWait}, {"cacheMu", &e.cacheMu, panicLockWait}, {"the store worker's mu", &e.storeWork().mu, panicLockWait}}
+	if name == "engine" {
+		locks = append(locks, held{"engineMu", &e.engineMu, panicEngineWait})
+	}
+	for _, l := range locks {
+		deadline := time.Now().Add(l.wait)
+		for !l.mu.TryLock() {
+			if time.Now().After(deadline) {
+				return l.name
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		l.mu.Unlock()
+	}
+	return ""
+}
 
 type panicLog struct {
 	mu sync.Mutex
@@ -78,6 +105,11 @@ func (e *Local) panicked(ctx context.Context, name string, r any, stack []byte) 
 	}
 	n := e.panics.add(name, time.Now())
 	e.Logger.Error("goroutine panicked", "executor_id", e.ID, "goroutine", name, "panic", what, "times_in_10_min", n, "stack", string(stack))
+	if lock := e.lockLeftHeld(name); lock != "" {
+		e.Logger.Error("goroutine panicked holding a lock: the agent ends to be started again", "executor_id", e.ID, "goroutine", name, "lock", lock)
+		panicExit(panicExitTo)
+		return
+	}
 	e.recordEngineHealth(ctx, fmt.Sprintf("%s panicked: %s", name, what))
 	if n >= panicsMost {
 		e.Logger.Error("goroutine panicked 3 times in 10 min: the agent ends to be started again", "executor_id", e.ID, "goroutine", name)

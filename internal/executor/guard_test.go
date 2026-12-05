@@ -51,3 +51,34 @@ func TestAGoroutineThatPanicsIsToldAndStartedAgainUntilItPanicsTooOften(t *testi
 		t.Fatal("ended for panics older than 10 min")
 	}
 }
+
+func TestAGoroutineThatPanicsHoldingALockEndsTheAgent(t *testing.T) {
+	var logs syncBuffer
+	e := NewLocal("e", &fakeHealth{}, t.TempDir(), slog.New(slog.NewTextHandler(&logs, nil)))
+	e.Interval = time.Millisecond
+	var exited atomic.Int32
+	oldExit, oldWait := panicExit, panicLockWait
+	panicExit, panicLockWait = func(code int) { exited.Store(int32(code)) }, 50*time.Millisecond
+	t.Cleanup(func() { panicExit, panicLockWait = oldExit, oldWait })
+	ctx := context.Background()
+	e.runGuarded(ctx, "tick", func(context.Context) {
+		e.cacheMu.Lock()
+		panic("nil map")
+	})
+	if exited.Load() != panicExitTo || !strings.Contains(logs.String(), "panicked holding a lock") || !strings.Contains(logs.String(), "lock=cacheMu") {
+		t.Fatalf("exited %d\n%s", exited.Load(), logs.String())
+	}
+	e.cacheMu.Unlock()
+	exited.Store(0)
+	var runs atomic.Int32
+	e.guarded(ctx, "tick", func(context.Context) {
+		if runs.Add(1) == 1 {
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			panic("deferred unlock")
+		}
+	})
+	if exited.Load() != 0 || runs.Load() != 2 {
+		t.Fatalf("a panic that let go of its lock: exited %d, ran %d", exited.Load(), runs.Load())
+	}
+}
