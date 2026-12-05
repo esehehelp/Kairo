@@ -25,6 +25,7 @@ type FetchOrder struct {
 	Source         CopySource `json:"source"`
 	RunID          string     `json:"run_id,omitempty"`
 	LeaveFree      int64      `json:"leave_free,omitempty"`
+	Empty          bool       `json:"empty,omitempty"`
 }
 
 type FetchMade struct {
@@ -470,11 +471,12 @@ func (s *Store) FetchesToMake(ctx context.Context, executorID string) ([]FetchOr
 		packExecutor, packStore, packRoot, sourceState string
 	}
 	var rows []row
-	err = dbtx.EachRow(ctx, tx, `SELECT p.object_id,p.store_id,p.root,d.pack_bytes,COALESCE(d.content_bytes,0),d.pack_sha256,d.manifest_sha256,d.executor_id,d.store_id,d.root,d.source_state
+	err = dbtx.EachRow(ctx, tx, `SELECT p.object_id,p.store_id,p.root,d.pack_bytes,COALESCE(d.content_bytes,0),d.pack_sha256,d.manifest_sha256,d.executor_id,d.store_id,d.root,d.source_state,
+		d.kind='output' AND COALESCE(d.files,-1)=0
 		FROM object_placements p JOIN data_objects d ON d.id=p.object_id WHERE p.executor_id=$1 AND p.state='fetching' AND d.state='packed' AND (d.lifecycle='durable' OR d.transfer_state='packed') ORDER BY p.created_at,p.object_id`, []any{executorID}, func(r *sql.Rows) error {
 		var x row
 		if err := r.Scan(&x.order.ObjectID, &x.order.StoreID, &x.order.Root, &x.order.PackBytes, &x.order.ContentBytes, &x.order.PackSHA256, &x.order.ManifestSHA256,
-			&x.packExecutor, &x.packStore, &x.packRoot, &x.sourceState); err != nil {
+			&x.packExecutor, &x.packStore, &x.packRoot, &x.sourceState, &x.order.Empty); err != nil {
 			return err
 		}
 		rows = append(rows, x)
@@ -501,6 +503,10 @@ func (s *Store) FetchesToMake(ctx context.Context, executorID string) ([]FetchOr
 			}
 		}
 		x.order.LeaveFree = leave[d.ID]
+		if x.order.Empty {
+			out = append(out, x.order)
+			continue
+		}
 		var local, remote []source
 		type copyRow struct{ storeID, root, month, copier string }
 		var copyRows []copyRow

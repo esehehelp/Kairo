@@ -195,7 +195,7 @@ func (s *Store) CopiesToMake(ctx context.Context, executorID string) ([]CopyOrde
 			bytes                        int64
 		}
 		err = dbtx.EachRow(ctx, tx, `SELECT d.id,d.created_at,COALESCE(d.project_scope_id,''),COALESCE(d.pack_bytes,0),COALESCE(x.node_id,'') FROM data_objects d LEFT JOIN executors x ON x.id=d.executor_id
-			WHERE d.state='packed' AND d.lifecycle='durable' AND NOT EXISTS(SELECT 1 FROM object_copies c WHERE c.object_id=d.id) ORDER BY d.packed_at,d.id`, nil, func(rows *sql.Rows) error {
+			WHERE d.state='packed' AND d.lifecycle='durable' AND NOT (d.kind='output' AND COALESCE(d.files,-1)=0) AND NOT EXISTS(SELECT 1 FROM object_copies c WHERE c.object_id=d.id) ORDER BY d.packed_at,d.id`, nil, func(rows *sql.Rows) error {
 			var d struct {
 				id, created, projectID, node string
 				bytes                        int64

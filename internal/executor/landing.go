@@ -40,6 +40,10 @@ func (e *storeWorker) landOne(ctx context.Context, s servedStore, o store.FetchO
 		made.Bytes, err = s.fs.Size(ctx, made.Path)
 		return made, err
 	}
+	if o.Empty {
+		made.Path, err = s.fs.CreateKind(ctx, root, kindOutput, o.RunID)
+		return made, err
+	}
 	if err = checkParentNotMounted(root, kindOutput); err != nil {
 		return made, err
 	}

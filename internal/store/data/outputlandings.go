@@ -145,12 +145,12 @@ func landingFetchOrdersTx(ctx context.Context, tx *sql.Tx, me executorInfo, exec
 	}
 	var rows []row
 	err := dbtx.EachRow(ctx, tx, `SELECT l.execution_id,l.run_id,l.object_id,l.store_id,d.pack_bytes,COALESCE(d.content_bytes,0),d.pack_sha256,d.manifest_sha256,
-		d.kind,d.source_state,COALESCE(d.transfer_state,''),d.store_id,d.root
+		d.kind,d.source_state,COALESCE(d.transfer_state,''),d.store_id,d.root,d.kind='output' AND COALESCE(d.files,-1)=0
 		FROM output_landings l JOIN data_objects d ON d.id=l.object_id
 		WHERE l.executor_id=$1 AND l.state=$2 AND d.state='packed' ORDER BY l.created_at,l.execution_id`, []any{executorID, LandingBringing}, func(r *sql.Rows) error {
 		var x row
 		if err := r.Scan(&x.executionID, &x.order.RunID, &x.order.ObjectID, &x.order.StoreID, &x.order.PackBytes, &x.order.ContentBytes, &x.order.PackSHA256, &x.order.ManifestSHA256,
-			&x.kind, &x.sourceState, &x.transfer, &x.packStore, &x.packRoot); err != nil {
+			&x.kind, &x.sourceState, &x.transfer, &x.packStore, &x.packRoot, &x.order.Empty); err != nil {
 			return err
 		}
 		rows = append(rows, x)
@@ -167,6 +167,10 @@ func landingFetchOrdersTx(ctx context.Context, tx *sql.Tx, me executorInfo, exec
 			continue
 		}
 		x.order.Root = d.Root
+		if x.order.Empty {
+			out = append(out, x.order)
+			continue
+		}
 		var sources []CopySource
 		addPack := x.kind == ObjectOutputMove && x.transfer == transferPacked || x.kind != ObjectOutputMove && (x.sourceState == SourcePresent || x.sourceState == SourceDeleting)
 		if x.kind != ObjectOutputMove {

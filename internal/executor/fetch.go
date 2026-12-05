@@ -117,6 +117,12 @@ func (e *storeWorker) fetchOne(ctx context.Context, s servedStore, o store.Fetch
 		made.Bytes = bytes
 		return made, err
 	}
+	if o.Empty {
+		if err := dir.Mkdir(o.ObjectID, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+			return made, err
+		}
+		return made, nil
+	}
 	packName := o.ObjectID + packSuffix
 	needed := fetchBytesNeeded(dir, packName, o)
 	if free := freeOn(ctx, s); free >= 0 && free-needed < headroom(s, o.LeaveFree) {
