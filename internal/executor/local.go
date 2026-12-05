@@ -87,6 +87,10 @@ type Local struct {
 	forceKilled        map[string]bool
 	forceOrdersFailing bool
 
+	launchFailures    int
+	launchPause       time.Duration
+	launchBreakUntil  time.Time
+	blockedWhy        string
 	observeRetry      backoffs
 	quiesceRetry      backoffs
 	terminationKilled map[string]time.Time
@@ -192,7 +196,7 @@ func (e *Local) tick(ctx context.Context) error {
 	if err := e.inStep("gang-retry", func() error { return e.retryPendingGangRanks(ctx) }); err != nil {
 		return err
 	}
-	if e.engineFails() {
+	if e.engineFails() || e.reservingBlocked() {
 		return nil
 	}
 	for {
@@ -425,7 +429,12 @@ func (e *Local) launchAuthorized(launch *store.Launch) {
 	if err := e.start(launch); err != nil {
 		e.Logger.Error("attempt launch failed", "attempt_id", launch.Attempt.ID, "error", err)
 		e.abandonReservation(launch.Lease, launch.Resources, "launch failed before activation: "+err.Error(), launch.Attempt.ID, e.takeLeftover(launch.Attempt.ID))
+		e.launchFailed(err)
+		return
 	}
+	e.mu.Lock()
+	e.launchFailures, e.launchPause = 0, 0
+	e.mu.Unlock()
 }
 
 func (e *Local) holdGangRank(reservation *store.Reservation, prepared []store.ResourceInstance) {

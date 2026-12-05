@@ -60,9 +60,11 @@ func TestLaunchIsRefusedWhileTheLogFilesystemIsShortOfSpace(t *testing.T) {
 	if err != nil || len(executions) != 1 {
 		t.Fatalf("executions: %+v %v", executions, err)
 	}
-	want := "launch_aborted: launch failed before activation: the filesystem of the attempt log directory " + logDir + " has 10.0 MiB free, below the minimum of 1.0 GiB (log_min_free_mib)"
-	if x := executions[0]; x.State != "terminal" || x.TerminalCause == nil || *x.TerminalCause != want {
-		t.Fatalf("execution: %s %v, want cause %q", x.State, x.TerminalCause, want)
+	if x := executions[0]; x.State == "terminal" || x.TerminalCause != nil {
+		t.Fatalf("execution reserved and failed though the log filesystem was short: %s %v", x.State, x.TerminalCause)
+	}
+	if why := e.launchBlocked(); !strings.Contains(why, "has 10.0 MiB free, below the minimum of 1.0 GiB") {
+		t.Fatalf("blocked for %q", why)
 	}
 	if files, _ := os.ReadDir(logDir); len(files) != 0 {
 		t.Fatalf("log files of a refused launch: %v", files)
@@ -74,8 +76,8 @@ func TestLaunchIsRefusedWhileTheLogFilesystemIsShortOfSpace(t *testing.T) {
 		t.Fatal(err)
 	}
 	executions, _ = st.ListExecutions(ctx, store.ExecutionFilter{})
-	if x := executions[0]; x.TerminalCause == nil || !strings.HasSuffix(*x.TerminalCause, "the free space for attempt logs is unknown: statfs: input/output error") {
-		t.Fatalf("cause: %v", x.TerminalCause)
+	if x := executions[0]; x.State == "terminal" || !strings.HasSuffix(e.launchBlocked(), "the free space for attempt logs is unknown: statfs: input/output error") {
+		t.Fatalf("execution %s, blocked for %q", x.State, e.launchBlocked())
 	}
 }
 
@@ -85,7 +87,7 @@ func TestAttemptExitRecordsAFullLogFilesystemAndFlushesLogsFirst(t *testing.T) {
 	logDir := t.TempDir()
 	var checks atomic.Int32
 	e := logSpaceExecutor(st, logDir, func(string) (int64, error) {
-		if checks.Add(1) == 1 {
+		if checks.Add(1) <= 2 {
 			return 2 << 30, nil
 		}
 		return 0, nil
