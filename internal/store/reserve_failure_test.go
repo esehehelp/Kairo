@@ -209,3 +209,20 @@ func TestTheDaemonsConnectionsWaitForALockAndIdleInATransactionOnlySoLong(t *tes
 		}
 	}
 }
+
+func TestWritersUnderTheDecisionLockUseTheirOwnPool(t *testing.T) {
+	store := openCoordinationStore(t)
+	ctx := context.Background()
+	tx, err := store.beginWrite(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if locked, plain := store.lockDB.Stats().InUse, store.db.Stats().InUse; locked != 1 || plain != 0 {
+		t.Fatalf("connections in use: %d of the lock pool, %d of the other", locked, plain)
+	}
+	var one int
+	if err := store.db.QueryRowContext(ctx, `SELECT 1`).Scan(&one); err != nil || one != 1 {
+		t.Fatalf("a read beside a held decision lock: %d %v", one, err)
+	}
+}

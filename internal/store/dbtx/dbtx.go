@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -29,7 +30,16 @@ const decisionLock int64 = 0x4b4149524f
 
 var LockStatement = "SET TRANSACTION READ WRITE; SELECT pg_advisory_xact_lock(" + strconv.FormatInt(decisionLock, 10) + ")"
 
+var lockPools sync.Map
+
+func SetLockPool(db, pool *sql.DB) { lockPools.Store(db, pool) }
+
+func ForgetLockPool(db *sql.DB) { lockPools.Delete(db) }
+
 func BeginWrite(ctx context.Context, db *sql.DB) (*sql.Tx, error) {
+	if pool, ok := lockPools.Load(db); ok {
+		db = pool.(*sql.DB)
+	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err

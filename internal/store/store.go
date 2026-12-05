@@ -40,11 +40,14 @@ var LockStatement = dbtx.LockStatement
 
 const maxConns = 16
 
+const lockConns = 8
+
 type dataStore = data.Store
 
 type Store struct {
 	*dataStore
 	db       *sql.DB
+	lockDB   *sql.DB
 	policy   SchedulingPolicy
 	lastPass atomic.Int64
 	polls    pollFailures
@@ -86,7 +89,12 @@ func open(dsn string, create bool, tracer pgx.QueryTracer) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	s := &Store{db: db, policy: SchedulingPolicy{DiskMinFreeBytes: DefaultDiskMinFreeBytes}}
+	lockDB := stdlib.OpenDB(*config)
+	lockDB.SetMaxOpenConns(lockConns)
+	lockDB.SetMaxIdleConns(lockConns)
+	lockDB.SetConnMaxIdleTime(5 * time.Minute)
+	dbtx.SetLockPool(db, lockDB)
+	s := &Store{db: db, lockDB: lockDB, policy: SchedulingPolicy{DiskMinFreeBytes: DefaultDiskMinFreeBytes}}
 	s.dataStore = data.New(db, dataCallbacks{})
 	return s, nil
 }
@@ -236,7 +244,10 @@ func (s *Store) execUnlocked(ctx context.Context, query string, args ...any) (sq
 	return result, tx.Commit()
 }
 
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error {
+	dbtx.ForgetLockPool(s.db)
+	return errors.Join(s.lockDB.Close(), s.db.Close())
+}
 
 func now() string                    { return dbtx.Now() }
 func bind(args *[]any, v any) string { return dbtx.Bind(args, v) }
