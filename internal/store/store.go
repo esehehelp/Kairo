@@ -70,8 +70,10 @@ func open(dsn string, create bool, tracer pgx.QueryTracer) (*Store, error) {
 		return nil, fmt.Errorf("database url: %w", err)
 	}
 	config.RuntimeParams["default_transaction_read_only"] = "on"
-	if config.RuntimeParams["application_name"] == "" {
-		config.RuntimeParams["application_name"] = "kairo"
+	for name, value := range map[string]string{"application_name": "kairo", "lock_timeout": "30s", "idle_in_transaction_session_timeout": "5min", "statement_timeout": "10min"} {
+		if config.RuntimeParams[name] == "" {
+			config.RuntimeParams[name] = value
+		}
 	}
 	config.Tracer = tracer
 	db := stdlib.OpenDB(*config)

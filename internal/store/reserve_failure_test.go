@@ -199,3 +199,13 @@ func TestTaskReconcilingRunsWithinTheThrottleOnlyAfterAnEvent(t *testing.T) {
 		t.Fatal("skipped after the throttle")
 	}
 }
+
+func TestTheDaemonsConnectionsWaitForALockAndIdleInATransactionOnlySoLong(t *testing.T) {
+	store := openCoordinationStore(t)
+	for name, want := range map[string]string{"lock_timeout": "30s", "idle_in_transaction_session_timeout": "5min", "statement_timeout": "10min"} {
+		var got string
+		if err := store.db.QueryRow(`SELECT current_setting($1)`, name).Scan(&got); err != nil || got != want {
+			t.Fatalf("%s = %q %v, want %s", name, got, err, want)
+		}
+	}
+}
