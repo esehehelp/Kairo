@@ -56,6 +56,8 @@ type Store struct {
 	passEvent    atomic.Int64
 	lastRoom     atomic.Int64
 	roomEvent    atomic.Int64
+	lastTasks    atomic.Int64
+	tasksEvent   atomic.Int64
 }
 
 func Open(dsn string) (*Store, error) { return open(dsn, true, nil) }

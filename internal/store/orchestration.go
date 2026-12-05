@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"kairo/internal/loader"
 	"kairo/internal/orchestration"
@@ -306,6 +307,9 @@ func sameAsReadNow(stored, digest string) ([]byte, bool, error) {
 }
 
 func (s *Store) ReconcileProjectTasks(ctx context.Context) error {
+	if run, err := s.tasksDue(ctx); err != nil || !run {
+		return err
+	}
 	var errs []error
 	if err := s.planProjectTasks(ctx); err != nil {
 		errs = append(errs, fmt.Errorf("planning tasks: %w", err))
@@ -328,6 +332,22 @@ func (s *Store) ReconcileProjectTasks(ctx context.Context) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func (s *Store) tasksDue(ctx context.Context) (bool, error) {
+	if s.passThrottle <= 0 {
+		return true, nil
+	}
+	event, err := s.lastEvent(ctx)
+	if err != nil {
+		return false, err
+	}
+	if event == s.tasksEvent.Load() && time.Since(time.Unix(0, s.lastTasks.Load())) < s.passThrottle {
+		return false, nil
+	}
+	s.tasksEvent.Store(event)
+	s.lastTasks.Store(time.Now().UnixNano())
+	return true, nil
 }
 
 func (s *Store) planProjectTasks(ctx context.Context) error {
