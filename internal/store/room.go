@@ -10,6 +10,10 @@ import (
 	"kairo/internal/id"
 )
 
+func (s *Store) EnsureRoomAll(ctx context.Context) ([]string, error) {
+	return s.EnsureRoom(ctx, "")
+}
+
 func (s *Store) EnsureRoom(ctx context.Context, executorID string) ([]string, error) {
 	settled := time.Since(time.Unix(0, s.lastRoom.Load())) >= s.passThrottle
 	if work, err := s.planWork(ctx, executorID, settled, s.roomEvent.Load()); err != nil || !work {
@@ -28,8 +32,10 @@ func (s *Store) EnsureRoom(ctx context.Context, executorID string) ([]string, er
 		return nil, err
 	}
 	defer tx.Rollback()
-	if ok, err := callerMayPlanTx(ctx, tx, executorID); err != nil || !ok {
-		return nil, err
+	if executorID != "" {
+		if ok, err := callerMayPlanTx(ctx, tx, executorID); err != nil || !ok {
+			return nil, err
+		}
 	}
 	m, err := loadPlanModel(ctx, tx, s.policy, executorID)
 	if err != nil {

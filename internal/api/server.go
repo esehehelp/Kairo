@@ -26,6 +26,7 @@ const APIVersion = 1
 type Server struct {
 	Store               *store.Store
 	ObserveOnly         bool
+	CentralRoom         bool
 	FabricPrefix        string
 	FabricASN           uint32
 	FabricVXLANPort     int

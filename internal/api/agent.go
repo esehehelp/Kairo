@@ -104,6 +104,9 @@ func (s *Server) agentOps() []agentOp {
 			}),
 		handle(s, agentops.EnsurePreemption, byExecutor,
 			func(ctx context.Context, b agentops.ExecutorRequest) (agentops.CommandsAnswer, error) {
+				if s.CentralRoom {
+					return agentops.CommandsAnswer{}, nil
+				}
 				commands, err := s.Store.EnsureRoom(ctx, b.ExecutorID)
 				return agentops.CommandsAnswer{Commands: commands}, err
 			}),

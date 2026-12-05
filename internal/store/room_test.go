@@ -519,3 +519,85 @@ func TestAPersistentServiceIsNotKilledForWorkThatStartsSoonWithoutIt(t *testing.
 		t.Fatalf("waiter waits for %+v", w)
 	}
 }
+
+func TestRoomIsMadeForAWaiterWithoutAnyAgentAsking(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	ctx := context.Background()
+	_, launch := startRoomVictim(t, store, "executor", persistentVictim, "wait")
+	submitRoomWaiter(t, store, false)
+	asked, err := store.EnsureRoomAll(ctx)
+	if err != nil || len(asked) != 1 || asked[0] != launch.Attempt.ID {
+		t.Fatalf("room: %v %v", asked, err)
+	}
+	if _, kills := stopsAsked(t, store, launch.Attempt.ID); kills != 1 {
+		t.Fatalf("kills %d", kills)
+	}
+}
+
+func TestRoomMadeWithoutAnAgentChoosesTheSameVictimAsAnAgentsPass(t *testing.T) {
+	for _, all := range []bool{false, true} {
+		store := openCoordinationStore(t)
+		setupSchedulerInventory(t, store)
+		roomRAMNode(t, store, 15<<30)
+		ctx := context.Background()
+		c := &planCluster{t: t, store: store, ctx: ctx}
+		resident := func(name string, ram int64) *Launch {
+			t.Helper()
+			spec := schedulerExecutionSpec(name)
+			spec.Exclusive = nil
+			spec.Persistent, spec.Checkpointable, spec.Preemptible = true, false, false
+			spec.Capacity = CapacityRequest{RAMBytes: ram, Strength: "admitted"}
+			if _, _, err := store.SubmitExecution(ctx, spec); err != nil {
+				t.Fatal(err)
+			}
+			launch := c.start("executor")
+			if err := store.RecordAttemptUsage(ctx, launch.Attempt.ID, AttemptUsage{RAMBytes: &ram}); err != nil {
+				t.Fatal(err)
+			}
+			return launch
+		}
+		serve := resident("serve", 6<<30)
+		resident("router", 1<<30)
+		roomObserveRAM(t, store, 8<<30+512<<20)
+		waiter := schedulerExecutionSpec("ram-waiter")
+		waiter.Exclusive = nil
+		waiter.Capacity = CapacityRequest{RAMBytes: 9 << 30, Strength: "admitted"}
+		if _, _, err := store.SubmitExecution(ctx, waiter); err != nil {
+			t.Fatal(err)
+		}
+		ensure := func() ([]string, error) { return store.EnsureRoom(ctx, "executor") }
+		if all {
+			ensure = func() ([]string, error) { return store.EnsureRoomAll(ctx) }
+		}
+		if asked, err := ensure(); err != nil || len(asked) != 1 || asked[0] != serve.Attempt.ID {
+			t.Fatalf("all=%v room: %v %v", all, asked, err)
+		}
+	}
+}
+
+func TestRoomWithoutAnAgentIsNotMadeForANodeQuarantinedOrNotPolling(t *testing.T) {
+	for _, gone := range []string{"quarantined", "silent"} {
+		store := openCoordinationStore(t)
+		setupSchedulerInventory(t, store)
+		ctx := context.Background()
+		_, launch := startRoomVictim(t, store, "executor", persistentVictim, "wait")
+		submitRoomWaiter(t, store, false)
+		switch gone {
+		case "quarantined":
+			if _, err := store.QuarantineNode(ctx, "node", "tester", "maintenance"); err != nil {
+				t.Fatal(err)
+			}
+		case "silent":
+			if _, err := store.testExec(`UPDATE executors SET last_seen_at=$1 WHERE id='executor'`, time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if asked, err := store.EnsureRoomAll(ctx); err != nil || len(asked) != 0 {
+			t.Fatalf("%s: room made for a node work cannot go to: %v %v", gone, asked, err)
+		}
+		if _, kills := stopsAsked(t, store, launch.Attempt.ID); kills != 0 {
+			t.Fatalf("%s: killed", gone)
+		}
+	}
+}

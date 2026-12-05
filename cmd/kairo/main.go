@@ -177,7 +177,7 @@ func serve(args []string) error {
 			return fmt.Errorf("read TLS CA: %w", err)
 		}
 	}
-	handler := (&api.Server{Store: st, ObserveOnly: daemonConfig.ObserveOnly, LogDirectory: daemonConfig.LogDirectory, SourceDirectory: daemonConfig.SourceDirectory, Logger: logger, ServiceCA: serviceCA,
+	handler := (&api.Server{Store: st, ObserveOnly: daemonConfig.ObserveOnly, CentralRoom: !daemonConfig.ObserveOnly, LogDirectory: daemonConfig.LogDirectory, SourceDirectory: daemonConfig.SourceDirectory, Logger: logger, ServiceCA: serviceCA,
 		FabricPrefix: daemonConfig.Fabric.Prefix, FabricASN: daemonConfig.Fabric.ASN, FabricVXLANPort: daemonConfig.Fabric.VXLANPort,
 		FabricSegmentPrefix: daemonConfig.Fabric.SegmentPrefix,
 		DumpDatabase:        func(ctx context.Context, w io.Writer) error { return pgDumpTo(ctx, pgDump, dsn, w) }, ControlFiles: controlFiles}).Handler()
@@ -378,6 +378,9 @@ func serve(args []string) error {
 	}
 	if !daemonConfig.ObserveOnly {
 		go (&hwpolicy.Policy{Store: st, Logger: logger}).Run(ctx)
+	}
+	if !daemonConfig.ObserveOnly {
+		go runRoomLoop(ctx, st, logger)
 	}
 	if !daemonConfig.ObserveOnly {
 		go func() {
