@@ -147,7 +147,7 @@ func (m *planModel) chooseStore(f *planFit, node string, demand planDemand, ov p
 		room, kept := int64(-1), int64(0)
 		if known {
 			kept = max(minFree, m.watermark(row)) + row.growth
-			room = available - ov.capacity[key] - kept
+			room = available - ov.capacity[key] - f.chosen(key) - kept
 		} else if need > 0 {
 			short = append(short, fmt.Sprintf("%s: its filesystem %s is not observed", s.id, s.filesystem))
 			continue

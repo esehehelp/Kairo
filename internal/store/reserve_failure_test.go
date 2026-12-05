@@ -1,0 +1,141 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"kairo/internal/machine"
+	"kairo/internal/store/data"
+)
+
+func observeNodeResource(t *testing.T, store *Store, node, id, kind, identity string, total, free int64) {
+	t.Helper()
+	ctx := context.Background()
+	if err := store.UpsertResourceInstance(ctx, ResourceInstance{ID: id, NodeID: node, ProviderID: "gpu-provider", Kind: kind, StableIdentity: identity, Binding: json.RawMessage(`{}`), AdminState: "enabled"}); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().UTC()
+	if err := store.RecordObservation(ctx, Observation{ResourceID: id, ObservedAt: at.Format(time.RFC3339Nano), ValidUntil: at.Add(time.Minute).Format(time.RFC3339Nano), TotalBytes: &total, FreeBytes: &free}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func scratchContainerSpec(name string, scratch int64) ExecutionSpec {
+	spec := schedulerExecutionSpec(name)
+	spec.Image = testImagePin
+	spec.Exclusive, spec.Checkpointable, spec.Preemptible = []ExclusiveRequest{}, false, false
+	spec.Capacity.Disks = []DiskRequest{{ReserveBytes: scratch}}
+	return spec
+}
+
+func TestAWslcContainerWhoseScratchIsOnTheContainersStoreTakesOneDiskItemOfBoth(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	ctx := context.Background()
+	if err := store.UpsertExecutor(ctx, Executor{ID: "win", NodeID: "node", Kind: "wslc", Attributes: json.RawMessage(`{"environment":"wsl2","runtime":"wslc"}`), Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	observeNodeResource(t, store, "node", "ram", "ram", "physical-memory", 64<<30, 40<<30)
+	observeNodeResource(t, store, "node", "f", "disk", "F:", 100<<30, 30<<30)
+	declareTestStore(t, store, machine.Store{ID: "f-volatile", Class: machine.StoreVolatile, Node: "node", Root: "F:/_kairo-volatile", Filesystem: "F:", Containers: true})
+	total, free := int64(100<<30), int64(30<<30)
+	if err := store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: "f-volatile", ExecutorID: "win", Root: "F:/_kairo-volatile", Usable: true, TotalBytes: &total, FreeBytes: &free}); err != nil {
+		t.Fatal(err)
+	}
+	first, _, err := store.SubmitExecution(ctx, scratchContainerSpec("first", 4<<30))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reservation, err := store.ReserveNext(ctx, "win")
+	if err != nil || reservation == nil || reservation.Execution.ID != first.ID {
+		t.Fatalf("first not reserved: %+v %v", reservation, err)
+	}
+	var rows int
+	var reserved int64
+	if err := store.db.QueryRow(`SELECT COUNT(*),COALESCE(SUM(quantity),0) FROM lease_items WHERE lease_id=$1 AND kind='disk' AND filesystem='F:'`, reservation.Lease.ID).Scan(&rows, &reserved); err != nil || rows != 1 || reserved != 4<<30+2<<30 {
+		t.Fatalf("disk items on F:: %d rows, %d bytes, %v", rows, reserved, err)
+	}
+	second, _, err := store.SubmitExecution(ctx, scratchContainerSpec("second", 18<<30))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err := store.ReserveNext(ctx, "win"); err != nil || r != nil {
+		t.Fatalf("second placed though its scratch and the container's reserve together pass what F: keeps free: %+v %v", r, err)
+	}
+	if reason, detail := waitOf(t, store, second.ID); reason != "insufficient_disk" || !strings.Contains(detail, "f-volatile") {
+		t.Fatalf("wait %s %s", reason, detail)
+	}
+}
+
+func TestACandidateWhoseReservationFailsWaitsAndTheNextIsReserved(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	ctx := context.Background()
+	observeNodeResource(t, store, "node", "ram", "ram", "physical-memory", 64<<30, 40<<30)
+	submit := func(name string) string {
+		t.Helper()
+		spec := schedulerExecutionSpec(name)
+		spec.Exclusive, spec.Checkpointable, spec.Preemptible = []ExclusiveRequest{}, false, false
+		e, _, err := store.SubmitExecution(ctx, spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e.ID
+	}
+	first := submit("first")
+	second := submit("second")
+	for _, query := range []string{
+		`CREATE FUNCTION refuse_lease() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused for the test'; END; $$`,
+		`CREATE TRIGGER refuse_lease BEFORE INSERT ON leases FOR EACH ROW WHEN (NEW.execution_id='` + first + `') EXECUTE FUNCTION refuse_lease()`,
+	} {
+		if _, err := store.testExec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reservation, err := store.ReserveNext(ctx, "executor")
+	if err != nil || reservation == nil || reservation.Execution.ID != second {
+		t.Fatalf("second not reserved past the failing first: %+v %v", reservation, err)
+	}
+	if reason, detail := waitOf(t, store, first); reason != "reservation_failed" || !strings.Contains(detail, "refused for the test") {
+		t.Fatalf("first's wait %s %s", reason, detail)
+	}
+	var leases int
+	if err := store.db.QueryRow(`SELECT COUNT(*) FROM leases WHERE execution_id=$1`, first).Scan(&leases); err != nil || leases != 0 {
+		t.Fatalf("first's leases: %d %v", leases, err)
+	}
+}
+
+func TestWorkPlacedOnAnExecutorWhosePollsFailSaysSo(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	ctx := context.Background()
+	if err := store.UpsertNode(ctx, Node{ID: "other", Name: "other", OS: "linux", Architecture: "amd64", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertExecutor(ctx, Executor{ID: "other-exec", NodeID: "other", Kind: "local", Attributes: json.RawMessage(`{"environment":"wsl2"}`), Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	observeNodeResource(t, store, "other", "other-ram", "ram", "physical-memory", 64<<30, 40<<30)
+	spec := schedulerExecutionSpec("elsewhere")
+	spec.Exclusive, spec.Checkpointable, spec.Preemptible = []ExclusiveRequest{}, false, false
+	spec.ExecutorSelector = json.RawMessage(`{"node":"other"}`)
+	e, _, err := store.SubmitExecution(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.polls.record("other-exec", errors.New("duplicate key value violates unique constraint"))
+	if r, err := store.ReserveNext(ctx, "executor"); err != nil || r != nil {
+		t.Fatalf("reserved by the wrong executor: %+v %v", r, err)
+	}
+	if reason, detail := waitOf(t, store, e.ID); reason != "awaiting_executor" || !strings.Contains(detail, "its polls have failed since") || !strings.Contains(detail, "duplicate key") {
+		t.Fatalf("wait %s %s", reason, detail)
+	}
+	store.polls.record("other-exec", nil)
+	if note := store.polls.note("other-exec"); note != "" {
+		t.Fatalf("note after a poll that worked: %q", note)
+	}
+}

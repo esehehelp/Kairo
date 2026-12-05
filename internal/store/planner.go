@@ -246,6 +246,32 @@ func (f *planFit) fail(reason, message string, terminal bool) {
 	f.message += "; " + strings.TrimPrefix(message, f.node+": ")
 }
 
+func (f *planFit) chosen(key capKey) int64 {
+	var total int64
+	for _, c := range f.capacity {
+		if c.key == key {
+			total += c.quantity
+		}
+	}
+	return total
+}
+
+func mergedCapacity(choices []planCapacityChoice) []planCapacityChoice {
+	type itemKey struct{ resourceID, kind, filesystem string }
+	at := map[itemKey]int{}
+	var merged []planCapacityChoice
+	for _, c := range choices {
+		k := itemKey{c.resourceID, c.key.kind, c.key.filesystem}
+		if i, ok := at[k]; ok {
+			merged[i].quantity += c.quantity
+			continue
+		}
+		at[k] = len(merged)
+		merged = append(merged, c)
+	}
+	return merged
+}
+
 const assignedRank = "(another rank of this placement)"
 
 func (o planOverlay) take(f planFit, executionID string) {
@@ -260,6 +286,23 @@ func (o planOverlay) take(f planFit, executionID string) {
 		if c.quantity > 0 && !slices.Contains(o.takers[c.key], executionID) {
 			o.takers[c.key] = append(o.takers[c.key], executionID)
 		}
+	}
+}
+
+func (o planOverlay) give(f planFit, executionID string) {
+	for _, d := range f.devices {
+		if o.devices[d] == executionID {
+			delete(o.devices, d)
+		}
+	}
+	for _, k := range f.ports {
+		if o.ports[k] == executionID {
+			delete(o.ports, k)
+		}
+	}
+	for _, c := range f.capacity {
+		o.capacity[c.key] -= c.quantity
+		o.takers[c.key] = slices.DeleteFunc(o.takers[c.key], func(id string) bool { return id == executionID })
 	}
 }
 
@@ -999,7 +1042,7 @@ func (m *planModel) fit(node string, demand planDemand, ov planOverlay, freed fu
 			f.fail("insufficient_"+c.kind, fmt.Sprintf("%s: %s is not observed", node, name), false)
 			continue
 		}
-		available -= ov.capacity[key]
+		available -= ov.capacity[key] + f.chosen(key)
 		heldNote := ""
 		if held := ov.capacity[key]; held > 0 {
 			amount := formatBytes(held)
@@ -1100,12 +1143,7 @@ func (m *planModel) cpuLeft(f planFit, ov planOverlay) float64 {
 		return 0
 	}
 	available, _ := m.available(key, row, noneFreed, true)
-	available -= ov.capacity[key]
-	for _, c := range f.capacity {
-		if c.key == key {
-			available -= c.quantity
-		}
-	}
+	available -= ov.capacity[key] + f.chosen(key)
 	return float64(available) / float64(row.total.Int64)
 }
 

@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
+	"sync"
 	"time"
 
 	"kairo/internal/id"
@@ -85,7 +87,53 @@ type executionCandidate struct {
 	selectorJSON string
 }
 
+type pollFailure struct {
+	since time.Time
+	last  string
+}
+
+type pollFailures struct {
+	mu     sync.Mutex
+	failed map[string]pollFailure
+}
+
+func (p *pollFailures) record(executorID string, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err == nil {
+		delete(p.failed, executorID)
+		return
+	}
+	if p.failed == nil {
+		p.failed = map[string]pollFailure{}
+	}
+	f, ok := p.failed[executorID]
+	if !ok {
+		f.since = time.Now().UTC()
+	}
+	f.last = err.Error()
+	p.failed[executorID] = f
+}
+
+func (p *pollFailures) note(executorID string) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	f, ok := p.failed[executorID]
+	if !ok {
+		return ""
+	}
+	return "; its polls have failed since " + formatInstant(f.since, time.UTC) + ", last: " + f.last
+}
+
 func (s *Store) ReserveNext(ctx context.Context, executorID string) (*Reservation, error) {
+	reservation, err := s.reserveNext(ctx, executorID)
+	if err == nil || ctx.Err() == nil {
+		s.polls.record(executorID, err)
+	}
+	return reservation, err
+}
+
+func (s *Store) reserveNext(ctx context.Context, executorID string) (*Reservation, error) {
 	if reservation, err := s.deliverGangLease(ctx, executorID); reservation != nil || err != nil {
 		return reservation, err
 	}
@@ -159,11 +207,21 @@ func (s *Store) ReserveNext(ctx context.Context, executorID string) (*Reservatio
 			}
 		case m.onNode(placement.slots[0], caller, c.selectorJSON).id != executorID:
 			slot := placement.slots[0]
-			waits[c.execution.ID] = planWait{reason: "awaiting_executor", node: slot.fit.node, message: "placed on executor " + slot.executor.id + ", which reserves it when it next polls"}
+			waits[c.execution.ID] = planWait{reason: "awaiting_executor", node: slot.fit.node, message: "placed on executor " + slot.executor.id + ", which reserves it when it next polls" + s.polls.note(slot.executor.id)}
 		default:
-			r, writeErr := writeReservationTx(ctx, tx, executorID, c.executionCandidate, placement.slots[0].fit)
+			fit := placement.slots[0].fit
+			r, failed, writeErr := reserveUnderSavepointTx(ctx, tx, executorID, c.executionCandidate, fit)
+			if writeErr != nil {
+				return true, writeErr
+			}
+			if failed != nil {
+				p.ov.give(fit, c.execution.ID)
+				slog.Default().Warn("reservation failed", "execution_id", c.execution.ID, "executor_id", executorID, "error", failed)
+				waits[c.execution.ID] = planWait{reason: "reservation_failed", node: fit.node, message: "placed on executor " + executorID + ", and writing its reservation failed: " + failed.Error()}
+				return false, nil
+			}
 			reservation = r
-			return r != nil || writeErr != nil, writeErr
+			return r != nil, nil
 		}
 		return false, nil
 	})
@@ -222,6 +280,25 @@ func callerMayPlanTx(ctx context.Context, tx *sql.Tx, executorID string) (bool, 
 	return !quarantined, err
 }
 
+func reserveUnderSavepointTx(ctx context.Context, tx *sql.Tx, executorID string, candidate executionCandidate, fit planFit) (*Reservation, error, error) {
+	if _, err := tx.ExecContext(ctx, `SAVEPOINT reserve_candidate`); err != nil {
+		return nil, nil, err
+	}
+	r, failed := writeReservationTx(ctx, tx, executorID, candidate, fit)
+	if failed != nil {
+		if _, err := tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT reserve_candidate`); err != nil {
+			return nil, nil, err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `RELEASE SAVEPOINT reserve_candidate`); err != nil {
+		return nil, nil, err
+	}
+	if failed != nil && ctx.Err() != nil {
+		return nil, nil, failed
+	}
+	return r, failed, nil
+}
+
 func writeReservationTx(ctx context.Context, tx *sql.Tx, executorID string, candidate executionCandidate, fit planFit) (*Reservation, error) {
 	gates, err := executionGatesTx(ctx, tx, candidate.execution.ID)
 	if err != nil {
@@ -265,7 +342,7 @@ func writeReservationTx(ctx context.Context, tx *sql.Tx, executorID string, cand
 			return nil, err
 		}
 	}
-	for _, c := range fit.capacity {
+	for _, c := range mergedCapacity(fit.capacity) {
 		if _, err = tx.ExecContext(ctx, `INSERT INTO lease_items(lease_id,resource_id,kind,quantity,filesystem) VALUES($1,$2,$3,$4,$5)`, leaseID, c.resourceID, c.key.kind, c.quantity, c.key.filesystem); err != nil {
 			return nil, err
 		}

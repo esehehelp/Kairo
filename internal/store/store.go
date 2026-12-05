@@ -47,6 +47,7 @@ type Store struct {
 	db       *sql.DB
 	policy   SchedulingPolicy
 	lastPass atomic.Int64
+	polls    pollFailures
 	runs     runHistoryCache
 	perf     perfCache
 	thermal  ThermalPolicy
