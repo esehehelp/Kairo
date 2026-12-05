@@ -403,6 +403,13 @@ func (s *Store) AuthorizePackRead(ctx context.Context, nodeID, objectID, token s
 		read.Month = month.String
 	}
 	if errors.Is(err, sql.ErrNoRows) {
+		var month sql.NullString
+		err = s.db.QueryRowContext(ctx, `SELECT pp.source_store_id,pp.source_root,pp.source_month,pp.token_expires_at FROM placement_parts pp
+			JOIN object_placements p ON p.object_id=pp.object_id AND p.store_id=pp.store_id AND p.state='fetching'
+			WHERE pp.part_id=$1 AND pp.token_hash=$2 AND pp.source_node_id=$3`, objectID, dbtx.HashToken(token), nodeID).Scan(&read.StoreID, &read.Root, &month, &expires)
+		read.Month = month.String
+	}
+	if errors.Is(err, sql.ErrNoRows) {
 		read, expires, err = authorizeLandingRead(ctx, s.db, nodeID, objectID, token)
 	}
 	if errors.Is(err, sql.ErrNoRows) {

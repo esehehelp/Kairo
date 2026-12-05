@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
+	"kairo/internal/datainput"
 	"kairo/internal/loader"
 	"kairo/internal/orchestration"
 	"kairo/internal/store/data"
@@ -204,6 +206,18 @@ func applyProjectTx(ctx context.Context, tx *sql.Tx, spec orchestration.Validate
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
 			return ApplyResult{}, err
+		}
+		for _, in := range task.Execution.Inputs {
+			if in.Checkpoint == "" {
+				continue
+			}
+			cp, err := data.CheckpointInputTx(ctx, tx, projectScope.ID, in)
+			if err != nil {
+				return ApplyResult{}, err
+			}
+			if cp.Problem != "" {
+				return ApplyResult{}, fmt.Errorf("task %q input %q: %s", task.Name, in.Name, cp.Problem)
+			}
 		}
 		scopes, err := ensureScopePathTx(ctx, tx, ScopePath{Project: spec.Manifest.Project.Name, Queue: task.Queue, Task: task.Name})
 		if err != nil {
@@ -740,6 +754,15 @@ func planTaskExecutionDecision(ctx context.Context, tx *sql.Tx, task orchestrati
 	spec.Persistent = task.policyID == policyPersistent
 	if err != nil {
 		return plannedOrchestrationDecision{}, err
+	}
+	if slices.ContainsFunc(spec.Inputs, func(in datainput.Input) bool { return in.Checkpoint == datainput.LatestCheckpoint }) {
+		var projectScopeID string
+		if err := tx.QueryRowContext(ctx, `SELECT project_scope_id FROM orchestration_tasks WHERE task_scope_id=$1`, task.taskScopeID).Scan(&projectScopeID); err != nil {
+			return plannedOrchestrationDecision{}, err
+		}
+		if spec.Inputs, err = data.FixCheckpointInputsTx(ctx, tx, projectScopeID, spec.Inputs); err != nil {
+			return plannedOrchestrationDecision{}, err
+		}
 	}
 	if spec.SourceSnapshot, err = taskSourceTx(ctx, tx, task.taskScopeID); err != nil {
 		return plannedOrchestrationDecision{}, err

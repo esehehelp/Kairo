@@ -1,0 +1,198 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+
+	"kairo/internal/datainput"
+	"kairo/internal/id"
+	"kairo/internal/machine"
+	"kairo/internal/store/data"
+)
+
+const checkpointTrainSpec = `schema_version = 1
+[project]
+name = "evals"
+[[tasks]]
+name = "train"
+queue = "q"
+depends_on = []
+policy = "RunToCompletion@v1"
+[tasks.execution]
+schema_version = 2
+argv = ["python", "train.py"]
+cwd = "/work"
+[tasks.execution.executor]
+labels = { environment = "wsl2" }
+`
+
+func checkpointEvalSpec(checkpoint string) string {
+	return checkpointTrainSpec + `[[tasks]]
+name = "eval"
+queue = "q"
+depends_on = []
+policy = "RunToCompletion@v1"
+[tasks.execution]
+schema_version = 2
+argv = ["python", "eval.py"]
+cwd = "/work"
+[tasks.execution.executor]
+labels = { environment = "wsl2" }
+[[tasks.execution.inputs]]
+name = "model"
+task = "train"
+checkpoint = "` + checkpoint + `"
+`
+}
+
+func TestATaskAtACheckpointIsReadAsItsSnapshotsUpToIt(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	addTestDisk(t, store, "node", "D:")
+	ctx := context.Background()
+	if err := store.UpsertNode(ctx, Node{ID: "remote", Name: "remote", OS: "linux", Architecture: "amd64", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertExecutor(ctx, Executor{ID: "remote-exec", NodeID: "remote", Kind: "linux", Attributes: json.RawMessage(`{"pack_addr":"10.0.0.2:7475"}`), Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	addTestDisk(t, store, "remote", "/")
+	declareTestStore(t, store,
+		machine.Store{ID: "d-scratch", Class: machine.StoreVolatile, Node: "node", Executor: "executor", Root: "D:/kairo", Filesystem: "D:"},
+		machine.Store{ID: "e-durable", Class: machine.StoreDurable, Node: "node", Executor: "executor", Root: "E:/kairo", Filesystem: "D:"},
+		machine.Store{ID: "z-durable", Class: machine.StoreDurable, Node: "remote", Root: "/srv/durable", Filesystem: "/"},
+	)
+	if _, err := store.ApplyProject(ctx, projectSpec(t, checkpointTrainSpec)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReconcileProjectTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	train := authorizeNext(t, store)
+	var projectID string
+	if err := store.db.QueryRowContext(ctx, `SELECT project_scope_id FROM execution_requests WHERE id=$1`, train.Execution.ID).Scan(&projectID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ApplyProject(ctx, projectSpec(t, checkpointEvalSpec("latest"))); err == nil || !strings.Contains(err.Error(), "task train has no checkpoint with a snapshot yet") {
+		t.Fatalf("a checkpoint input of a task with none: %v", err)
+	}
+	checkpoint := id.New("cmd")
+	if _, err := store.testExec(`INSERT INTO commands(id,execution_id,attempt_id,lease_id,coordination_epoch,kind,origin,reason,state,created_at,updated_at)
+		VALUES($1,$2,$3,$4,$5,'checkpoint','operator_checkpoint','test','checkpointed',$6,$6)`,
+		checkpoint, train.Execution.ID, train.Attempt.ID, train.Lease.ID, train.Lease.CoordinationEpoch, now()); err != nil {
+		t.Fatal(err)
+	}
+	sha := strings.Repeat("ab", 32)
+	for _, s := range []struct {
+		id, store string
+		seq       string
+		files     int
+	}{{"obj_s1", "z-durable", "1", 2}, {"obj_s2", "e-durable", "2", 0}, {"obj_s3", "e-durable", "3", 1}} {
+		insertPacked(t, store, s.id, "executor", "d-scratch", "D:/kairo", sha)
+		if _, err := store.testExec(`UPDATE data_objects SET kind='run-snapshot',source_id=$2,project_scope_id=$3,files=$4,lifecycle='durable',present_listed=true,source_state='evicted' WHERE id=$1`,
+			s.id, train.RunID+"~"+s.seq, projectID, s.files); err != nil {
+			t.Fatal(err)
+		}
+		root := "E:/kairo"
+		if s.store == "z-durable" {
+			root = "/srv/durable"
+		}
+		if _, err := store.testExec(`INSERT INTO object_copies(object_id,store_id,executor_id,root,month,state,created_at,updated_at,verified_at)
+			VALUES($1,$2,'executor',$3,'202611','verified',$4,$4,$4)`, s.id, s.store, root, now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.testExec(`UPDATE data_objects SET checkpoint_command_id=$1 WHERE id='obj_s3'`, checkpoint); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ApplyProject(ctx, projectSpec(t, checkpointEvalSpec("cmd_"+strings.Repeat("0", 32)))); err == nil || !strings.Contains(err.Error(), "is not a checkpoint of task train") {
+		t.Fatalf("a checkpoint input of another command: %v", err)
+	}
+	if _, err := store.testExec(`UPDATE data_objects SET dropped_at=$1 WHERE id='obj_s1'`, now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ApplyProject(ctx, projectSpec(t, checkpointEvalSpec(checkpoint))); err == nil || !strings.Contains(err.Error(), "snapshot ~1 (obj_s1) of its run was dropped") {
+		t.Fatalf("a checkpoint whose earlier snapshot was dropped: %v", err)
+	}
+	if _, err := store.testExec(`UPDATE data_objects SET dropped_at=NULL WHERE id='obj_s1'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`UPDATE data_objects SET present_listed=false WHERE id='obj_s3'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ApplyProject(ctx, projectSpec(t, checkpointEvalSpec(checkpoint))); err == nil || !strings.Contains(err.Error(), "does not list every file") {
+		t.Fatalf("a checkpoint whose snapshot lists no file: %v", err)
+	}
+	if _, err := store.testExec(`UPDATE data_objects SET present_listed=true WHERE id='obj_s3'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ApplyProject(ctx, projectSpec(t, checkpointEvalSpec("latest"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReconcileProjectTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var inputsJSON string
+	if err := store.db.QueryRowContext(ctx, `SELECT e.inputs_json FROM execution_requests e JOIN orchestration_task_executions o ON o.execution_id=e.id
+		JOIN orchestration_tasks t ON t.task_scope_id=o.task_scope_id WHERE t.name='eval'`).Scan(&inputsJSON); err != nil {
+		t.Fatal(err)
+	}
+	var inputs []datainput.Input
+	if err := json.Unmarshal([]byte(inputsJSON), &inputs); err != nil || len(inputs) != 1 || inputs[0].Checkpoint != checkpoint {
+		t.Fatalf("latest is not fixed to the checkpoint at submission: %s %v", inputsJSON, err)
+	}
+	if why, err := data.InputsUnendedTx(ctx, store.db, projectID, sql.NullString{String: inputsJSON, Valid: true}); err != nil || why != "" {
+		t.Fatalf("a checkpoint input waits for its task to end: %q %v", why, err)
+	}
+	declared, err := data.DeclaredStores(ctx, store.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := data.InputSourceTx(ctx, store.db, declared, projectID, inputs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if why, err := data.InputsWaitTx(ctx, store.db, declared, projectID, `{"node":"node"}`, inputsJSON); err != nil || !strings.Contains(why, "being brought to node") {
+		t.Fatalf("wait %q %v (source %+v)", why, err, src)
+	}
+	if need, err := data.FetchNeedTx(ctx, store.db, "obj_s3"); err != nil || need != 220 {
+		t.Fatalf("to bring the checkpoint's output %d %v", need, err)
+	}
+	for _, id := range []string{"obj_s1", "obj_s3"} {
+		if why, err := data.PinnedSourceTx(ctx, store.db, id); err != nil || !strings.Contains(why, "reads it") {
+			t.Fatalf("%s, needed for the checkpoint read, is not pinned: %q %v", id, why, err)
+		}
+	}
+	if _, err := store.testExec(`INSERT INTO object_placements(object_id,store_id,executor_id,root,path,state,created_at,updated_at) VALUES('obj_s3','d-scratch','executor','D:/kairo','D:/kairo/inputs/obj_s3','fetching',$1,$1) ON CONFLICT DO NOTHING`, now()); err != nil {
+		t.Fatal(err)
+	}
+	orders, err := store.FetchesToMake(ctx, "executor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(orders) != 1 || orders[0].ObjectID != "obj_s3" || !orders[0].Source.Local || len(orders[0].Chain) != 1 {
+		t.Fatalf("fetch orders %+v", orders)
+	}
+	part := orders[0].Chain[0]
+	if part.ObjectID != "obj_s1" || part.PackBytes != 100 || part.ContentBytes != 10 || part.PackSHA256 != sha || part.Source.Local || part.Source.Addr != "10.0.0.2:7475" ||
+		part.Source.StoreID != "z-durable" || !strings.HasPrefix(part.Source.Token, "kairo_fetch_") {
+		t.Fatalf("chain part %+v", part)
+	}
+	read, err := store.AuthorizePackRead(ctx, "remote", "obj_s1", part.Source.Token)
+	if err != nil || read.StoreID != "z-durable" || read.Root != "/srv/durable" || read.Month != "202611" {
+		t.Fatalf("the part read %+v %v", read, err)
+	}
+	if _, err := store.AuthorizePackRead(ctx, "remote", "obj_s3", part.Source.Token); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a part's token reads the head: %v", err)
+	}
+	if err := store.RecordFetch(ctx, data.FetchMade{ObjectID: "obj_s3", StoreID: "d-scratch", ExecutorID: "executor", Path: "D:/kairo/inputs/obj_s3", Bytes: 20}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AuthorizePackRead(ctx, "remote", "obj_s1", part.Source.Token); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a part's token reads after the fetch: %v", err)
+	}
+}

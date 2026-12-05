@@ -46,3 +46,37 @@ name = "smoke"
 		}
 	}
 }
+
+func TestACheckpointInputNeedsNoDependencyOnItsTask(t *testing.T) {
+	spec := func(task string) string {
+		return `schema_version = 1
+[project]
+name = "p"
+[defaults]
+queue = "q"
+policy = "RunToCompletion@v1"
+[defaults.execution]
+schema_version = 2
+argv = ["run"]
+cwd = "/work"
+
+[[tasks]]
+name = "train"
+
+[[tasks]]
+name = "eval"
+[[tasks.execution.inputs]]
+name = "model"
+task = "` + task + `"
+checkpoint = "latest"
+`
+	}
+	if _, err := Parse([]byte(spec("train"))); err != nil {
+		t.Fatal(err)
+	}
+	for _, task := range []string{"eval", "elsewhere"} {
+		if _, err := Parse([]byte(spec(task))); err == nil || !strings.Contains(err.Error(), "which is not another task of the project") {
+			t.Fatalf("a checkpoint of %s: %v", task, err)
+		}
+	}
+}

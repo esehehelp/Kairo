@@ -357,7 +357,7 @@ func Normalize(manifest Manifest) (Validated, error) {
 		}
 		sort.Strings(task.DependsOn)
 		for _, in := range task.Execution.Inputs {
-			if in.Task != "" && !slices.Contains(task.DependsOn, in.Task) {
+			if in.Task != "" && in.Checkpoint == "" && !slices.Contains(task.DependsOn, in.Task) {
 				return Validated{}, fmt.Errorf("task %q input %q names task %q, which it does not depend on (add it to depends_on)", task.Name, in.Name, in.Task)
 			}
 		}
@@ -375,6 +375,16 @@ func Normalize(manifest Manifest) (Validated, error) {
 	persistent := map[string]bool{}
 	for _, task := range manifest.Tasks {
 		persistent[task.Name] = task.Policy == PolicyPersistent
+	}
+	for _, task := range manifest.Tasks {
+		for _, in := range task.Execution.Inputs {
+			if in.Checkpoint == "" {
+				continue
+			}
+			if _, ok := persistent[in.Task]; !ok || in.Task == task.Name {
+				return Validated{}, fmt.Errorf("task %q input %q reads a checkpoint of task %q, which is not another task of the project", task.Name, in.Name, in.Task)
+			}
+		}
 	}
 	for _, task := range manifest.Tasks {
 		for _, dependency := range task.DependsOn {

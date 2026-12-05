@@ -49,7 +49,15 @@ func FetchNeedTx(ctx context.Context, q dbtx.Queryer, objectID string) (int64, e
 	if err := q.QueryRowContext(ctx, `SELECT content_bytes,pack_bytes FROM data_objects WHERE id=$1`, objectID).Scan(&content, &pack); err != nil {
 		return 0, err
 	}
-	return bringBytes(content, pack), nil
+	need := bringBytes(content, pack)
+	chain, listed, err := snapshotChainTx(ctx, q, objectID)
+	if err != nil || !listed {
+		return need, err
+	}
+	for _, p := range chain {
+		need += p.PackBytes + p.ContentBytes
+	}
+	return need, nil
 }
 
 func storeRoomTx(ctx context.Context, q dbtx.Queryer, d machine.Store, executorID, objectID string) (StoreRoom, error) {
@@ -119,17 +127,34 @@ func fetchStoreTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store,
 
 func fetchesItCanHoldTx(ctx context.Context, tx *sql.Tx, d machine.Store, executorID string) (int64, error) {
 	var needs []int64
-	err := dbtx.EachRow(ctx, tx, `SELECT COALESCE(d.pack_bytes,0)+COALESCE(d.content_bytes,0) FROM object_placements p JOIN data_objects d ON d.id=p.object_id
+	var heads []string
+	err := dbtx.EachRow(ctx, tx, `SELECT COALESCE(d.pack_bytes,0)+COALESCE(d.content_bytes,0),d.id,d.kind='run-snapshot' AND d.present_listed FROM object_placements p JOIN data_objects d ON d.id=p.object_id
 		WHERE p.store_id=$1 AND p.root=$2 AND p.state='fetching'`, []any{d.ID, d.Root}, func(rows *sql.Rows) error {
 		var n int64
-		if err := rows.Scan(&n); err != nil {
+		var id string
+		var head bool
+		if err := rows.Scan(&n, &id, &head); err != nil {
 			return err
+		}
+		if head {
+			heads = append(heads, id)
+			return nil
 		}
 		needs = append(needs, n)
 		return nil
 	})
-	if err != nil || len(needs) == 0 {
+	if err != nil {
 		return 0, err
+	}
+	for _, id := range heads {
+		n, err := FetchNeedTx(ctx, tx, id)
+		if err != nil {
+			return 0, err
+		}
+		needs = append(needs, n)
+	}
+	if len(needs) == 0 {
+		return 0, nil
 	}
 	room, err := storeRoomTx(ctx, tx, d, executorID, "")
 	if err != nil {

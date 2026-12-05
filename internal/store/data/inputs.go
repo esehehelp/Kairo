@@ -81,7 +81,7 @@ func InputsUnendedTx(ctx context.Context, q dbtx.Queryer, projectScopeID string,
 		return "", nil
 	}
 	for _, in := range inputs {
-		if in.Task == "" {
+		if in.Task == "" || in.Checkpoint != "" {
 			continue
 		}
 		state, err := taskUnendedTx(ctx, q, projectScopeID, in.Task)
@@ -138,6 +138,18 @@ func inputSourceTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store
 	what := ""
 	runID := ""
 	switch {
+	case in.Task != "" && in.Checkpoint != "":
+		cp, err := CheckpointInputTx(ctx, q, projectScopeID, in)
+		if err != nil {
+			return src, err
+		}
+		switch {
+		case cp.Problem != "":
+			return inputSource{problem: cp.Problem}, nil
+		case cp.Wait != "":
+			return inputSource{problem: cp.Wait}, nil
+		}
+		src.objectID, src.packed = cp.Head, true
 	case in.Task != "":
 		what = "task " + in.Task
 		var err error
@@ -462,6 +474,16 @@ func InputCostsTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store,
 				c.Bytes = pack.Int64
 			}
 			c.Bring = bringBytes(content, pack)
+			chain, listed, err := snapshotChainTx(ctx, q, src.objectID)
+			if err != nil {
+				return nil, false, err
+			}
+			if listed {
+				for _, p := range chain {
+					c.Bytes += p.ContentBytes
+					c.Bring += p.PackBytes + p.ContentBytes
+				}
+			}
 		}
 		out = append(out, c)
 	}
@@ -572,6 +594,13 @@ func pinnedSourceTx(ctx context.Context, q dbtx.Queryer, objectID, nodeID string
 	}
 	if name.Valid && name.String != "" {
 		refs = append(refs, map[string]string{"data": name.String})
+	}
+	if kind == ObjectRunSnapshot {
+		more, err := checkpointRefsTx(ctx, q, objectID)
+		if err != nil {
+			return "", err
+		}
+		refs = append(refs, more...)
 	}
 	if kind == ObjectOutput {
 		var task, taskProject string

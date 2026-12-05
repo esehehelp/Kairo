@@ -8,11 +8,16 @@ import (
 )
 
 type Input struct {
-	Name   string `toml:"name" json:"name"`
-	Task   string `toml:"task" json:"task,omitempty"`
-	Data   string `toml:"data" json:"data,omitempty"`
-	Object string `toml:"object" json:"object,omitempty"`
+	Name       string `toml:"name" json:"name"`
+	Task       string `toml:"task" json:"task,omitempty"`
+	Data       string `toml:"data" json:"data,omitempty"`
+	Object     string `toml:"object" json:"object,omitempty"`
+	Checkpoint string `toml:"checkpoint" json:"checkpoint,omitempty"`
 }
+
+const LatestCheckpoint = "latest"
+
+var checkpointPattern = regexp.MustCompile(`^cmd_[0-9a-f]{32}$`)
 
 const MaxInputs = 32
 
@@ -27,7 +32,7 @@ func Validate(inputs []Input, taskAllowed bool) error {
 	seen := map[string]bool{}
 	for i := range inputs {
 		in := &inputs[i]
-		in.Name, in.Task, in.Data, in.Object = strings.TrimSpace(in.Name), strings.TrimSpace(in.Task), strings.TrimSpace(in.Data), strings.TrimSpace(in.Object)
+		in.Name, in.Task, in.Data, in.Object, in.Checkpoint = strings.TrimSpace(in.Name), strings.TrimSpace(in.Task), strings.TrimSpace(in.Data), strings.TrimSpace(in.Object), strings.TrimSpace(in.Checkpoint)
 		if !namePattern.MatchString(in.Name) {
 			return fmt.Errorf("input %d: name %q is not a letter then letters, digits and _ (64 at most)", i, in.Name)
 		}
@@ -47,6 +52,12 @@ func Validate(inputs []Input, taskAllowed bool) error {
 		}
 		if in.Task != "" && !taskAllowed {
 			return fmt.Errorf("input %q: task inputs are for tasks of a project (kairo project apply)", in.Name)
+		}
+		if in.Checkpoint != "" && in.Task == "" {
+			return fmt.Errorf("input %q: checkpoint is a checkpoint of the task it names (task = \"...\")", in.Name)
+		}
+		if in.Checkpoint != "" && in.Checkpoint != LatestCheckpoint && !checkpointPattern.MatchString(in.Checkpoint) {
+			return fmt.Errorf("input %q: checkpoint %q is neither %q nor a checkpoint's command id (cmd_ and 32 hex digits)", in.Name, in.Checkpoint, LatestCheckpoint)
 		}
 		for _, v := range []string{in.Task, in.Data, in.Object} {
 			if len(v) > 200 || strings.ContainsFunc(v, unicode.IsControl) {

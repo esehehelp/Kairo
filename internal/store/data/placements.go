@@ -15,17 +15,130 @@ import (
 )
 
 type FetchOrder struct {
+	ObjectID       string      `json:"object_id"`
+	StoreID        string      `json:"store_id"`
+	Root           string      `json:"root"`
+	PackBytes      int64       `json:"pack_bytes"`
+	ContentBytes   int64       `json:"content_bytes"`
+	PackSHA256     string      `json:"pack_sha256"`
+	ManifestSHA256 string      `json:"manifest_sha256"`
+	Source         CopySource  `json:"source"`
+	RunID          string      `json:"run_id,omitempty"`
+	LeaveFree      int64       `json:"leave_free,omitempty"`
+	Empty          bool        `json:"empty,omitempty"`
+	Chain          []FetchPart `json:"chain,omitempty"`
+}
+
+type FetchPart struct {
 	ObjectID       string     `json:"object_id"`
-	StoreID        string     `json:"store_id"`
-	Root           string     `json:"root"`
 	PackBytes      int64      `json:"pack_bytes"`
 	ContentBytes   int64      `json:"content_bytes"`
 	PackSHA256     string     `json:"pack_sha256"`
 	ManifestSHA256 string     `json:"manifest_sha256"`
 	Source         CopySource `json:"source"`
-	RunID          string     `json:"run_id,omitempty"`
-	LeaveFree      int64      `json:"leave_free,omitempty"`
-	Empty          bool       `json:"empty,omitempty"`
+}
+
+type fetchSource struct {
+	src  CopySource
+	node string
+}
+
+func fetchSourcesTx(ctx context.Context, tx *sql.Tx, me executorInfo, executorID string, byID map[string]machine.Store, objectID, packStore, packRoot, sourceState string) ([]fetchSource, []fetchSource, error) {
+	var local, remote []fetchSource
+	type copyRow struct{ storeID, root, month, copier string }
+	var copyRows []copyRow
+	err := dbtx.EachRow(ctx, tx, `SELECT c.store_id,c.root,c.month,c.executor_id FROM object_copies c WHERE c.object_id=$1 AND c.state='verified' AND c.check_problem IS NULL ORDER BY c.store_id`,
+		[]any{objectID}, func(r *sql.Rows) error {
+			var c copyRow
+			if err := r.Scan(&c.storeID, &c.root, &c.month, &c.copier); err != nil {
+				return err
+			}
+			copyRows = append(copyRows, c)
+			return nil
+		})
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, c := range copyRows {
+		d, ok := byID[c.storeID]
+		if !ok || d.Class != machine.StoreDurable || d.Root != c.root {
+			continue
+		}
+		if me.Serves(d, executorID) {
+			local = append(local, fetchSource{src: CopySource{Local: true, StoreID: c.storeID, Root: c.root, Month: c.month}})
+			continue
+		}
+		info, found, err := storeServerTx(ctx, tx, d)
+		if err != nil {
+			return nil, nil, err
+		}
+		if found {
+			remote = append(remote, fetchSource{src: CopySource{StoreID: c.storeID, Root: c.root, Month: c.month, Addr: info.attrs["pack_addr"]}, node: info.nodeID})
+		}
+	}
+	if d, ok := byID[packStore]; ok && d.Root == packRoot && (sourceState == "present" || sourceState == SourceDeleting) {
+		if me.Serves(d, executorID) {
+			local = append(local, fetchSource{src: CopySource{Local: true, StoreID: packStore, Root: packRoot}})
+		} else if info, found, err := storeServerTx(ctx, tx, d); err != nil {
+			return nil, nil, err
+		} else if found {
+			remote = append(remote, fetchSource{src: CopySource{StoreID: packStore, Root: packRoot, Addr: info.attrs["pack_addr"]}, node: info.nodeID})
+		}
+	}
+	return local, remote, nil
+}
+
+func chooseRemote(remote []fetchSource) fetchSource {
+	for _, r := range remote {
+		if r.src.Addr != "" {
+			return r
+		}
+	}
+	return remote[0]
+}
+
+func chainPartsTx(ctx context.Context, tx *sql.Tx, me executorInfo, executorID string, byID map[string]machine.Store, headID, storeID, expires string) ([]FetchPart, bool, error) {
+	chain, listed, err := snapshotChainTx(ctx, tx, headID)
+	if err != nil || !listed || len(chain) == 0 {
+		return nil, err == nil, err
+	}
+	parts := make([]FetchPart, 0, len(chain))
+	for _, p := range chain {
+		part := FetchPart{ObjectID: p.ObjectID, PackBytes: p.PackBytes, ContentBytes: p.ContentBytes}
+		var packStore, packRoot, sourceState string
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(pack_sha256,''),COALESCE(manifest_sha256,''),store_id,root,source_state FROM data_objects WHERE id=$1`, p.ObjectID).
+			Scan(&part.PackSHA256, &part.ManifestSHA256, &packStore, &packRoot, &sourceState); err != nil {
+			return nil, false, err
+		}
+		local, remote, err := fetchSourcesTx(ctx, tx, me, executorID, byID, p.ObjectID, packStore, packRoot, sourceState)
+		if err != nil {
+			return nil, false, err
+		}
+		switch {
+		case len(local) > 0:
+			part.Source = local[0].src
+		case len(remote) > 0:
+			chosen := chooseRemote(remote)
+			part.Source = chosen.src
+			if part.Source.Addr != "" {
+				token, hash, err := dbtx.NewSecret("kairo_fetch_")
+				if err != nil {
+					return nil, false, err
+				}
+				if _, err = tx.ExecContext(ctx, `INSERT INTO placement_parts(object_id,store_id,part_id,token_hash,token_expires_at,source_store_id,source_root,source_month,source_node_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
+					ON CONFLICT(object_id,store_id,part_id) DO UPDATE SET token_hash=excluded.token_hash,token_expires_at=excluded.token_expires_at,source_store_id=excluded.source_store_id,
+					source_root=excluded.source_root,source_month=excluded.source_month,source_node_id=excluded.source_node_id`,
+					headID, storeID, p.ObjectID, hash, expires, part.Source.StoreID, part.Source.Root, dbtx.Nullable(part.Source.Month), chosen.node); err != nil {
+					return nil, false, err
+				}
+				part.Source.Token = token
+			}
+		default:
+			return nil, false, nil
+		}
+		parts = append(parts, part)
+	}
+	return parts, true, nil
 }
 
 type FetchMade struct {
@@ -485,10 +598,6 @@ func (s *Store) FetchesToMake(ctx context.Context, executorID string) ([]FetchOr
 	if err != nil {
 		return nil, err
 	}
-	type source struct {
-		src  CopySource
-		node string
-	}
 	expires := time.Now().UTC().Add(fetchTokenLife).Format(time.RFC3339Nano)
 	out := []FetchOrder{}
 	leave := map[string]int64{}
@@ -507,48 +616,22 @@ func (s *Store) FetchesToMake(ctx context.Context, executorID string) ([]FetchOr
 			out = append(out, x.order)
 			continue
 		}
-		var local, remote []source
-		type copyRow struct{ storeID, root, month, copier string }
-		var copyRows []copyRow
-		err = dbtx.EachRow(ctx, tx, `SELECT c.store_id,c.root,c.month,c.executor_id FROM object_copies c WHERE c.object_id=$1 AND c.state='verified' AND c.check_problem IS NULL ORDER BY c.store_id`,
-			[]any{x.order.ObjectID}, func(r *sql.Rows) error {
-				var c copyRow
-				if err := r.Scan(&c.storeID, &c.root, &c.month, &c.copier); err != nil {
-					return err
-				}
-				copyRows = append(copyRows, c)
-				return nil
-			})
+		local, remote, err := fetchSourcesTx(ctx, tx, me, executorID, byID, x.order.ObjectID, x.packStore, x.packRoot, x.sourceState)
 		if err != nil {
 			return nil, err
 		}
-		for _, c := range copyRows {
-			d, ok := byID[c.storeID]
-			if !ok || d.Class != machine.StoreDurable || d.Root != c.root {
-				continue
-			}
-			if me.Serves(d, executorID) {
-				local = append(local, source{src: CopySource{Local: true, StoreID: c.storeID, Root: c.root, Month: c.month}})
-				continue
-			}
-			info, found, err := storeServerTx(ctx, tx, d)
-			if err != nil {
-				return nil, err
-			}
-			if found {
-				remote = append(remote, source{src: CopySource{StoreID: c.storeID, Root: c.root, Month: c.month, Addr: info.attrs["pack_addr"]}, node: info.nodeID})
-			}
-		}
-		if d, ok := byID[x.packStore]; ok && d.Root == x.packRoot && (x.sourceState == "present" || x.sourceState == SourceDeleting) {
-			if me.Serves(d, executorID) {
-				local = append(local, source{src: CopySource{Local: true, StoreID: x.packStore, Root: x.packRoot}})
-			} else if info, found, err := storeServerTx(ctx, tx, d); err != nil {
-				return nil, err
-			} else if found {
-				remote = append(remote, source{src: CopySource{StoreID: x.packStore, Root: x.packRoot, Addr: info.attrs["pack_addr"]}, node: info.nodeID})
-			}
+		if len(local) == 0 && len(remote) == 0 {
+			continue
 		}
 		o := x.order
+		chain, ok, err := chainPartsTx(ctx, tx, me, executorID, byID, o.ObjectID, o.StoreID, expires)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			continue
+		}
+		o.Chain = chain
 		switch {
 		case len(local) > 0:
 			o.Source = local[0].src
@@ -557,13 +640,7 @@ func (s *Store) FetchesToMake(ctx context.Context, executorID string) ([]FetchOr
 				return nil, err
 			}
 		case len(remote) > 0:
-			chosen := remote[0]
-			for _, r := range remote {
-				if r.src.Addr != "" {
-					chosen = r
-					break
-				}
-			}
+			chosen := chooseRemote(remote)
 			o.Source = chosen.src
 			if o.Source.Addr != "" {
 				token, hash, err := dbtx.NewSecret("kairo_fetch_")
@@ -640,6 +717,9 @@ func (s *Store) RecordFetch(ctx context.Context, made FetchMade) error {
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE object_placements SET state='ready',bytes=$1,token_hash=NULL,token_expires_at=NULL,ready_at=$2,updated_at=$3 WHERE object_id=$4 AND store_id=$5`,
 		made.Bytes, t, t, made.ObjectID, made.StoreID); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM placement_parts WHERE object_id=$1 AND store_id=$2`, made.ObjectID, made.StoreID); err != nil {
 		return err
 	}
 	var project *string
