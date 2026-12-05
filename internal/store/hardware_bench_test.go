@@ -18,6 +18,7 @@ func benchNode(t *testing.T, store *Store, node string) {
 	if err := store.UpsertExecutor(context.Background(), Executor{ID: "exec-" + node, NodeID: node, Kind: "incus", Attributes: json.RawMessage(`{"site":"` + node + `","runtime":"incus"}`), Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
+	usableScratch(t, store, node, "exec-"+node)
 }
 
 func cpuPoll(t *testing.T, store *Store, node string, millis int64) {

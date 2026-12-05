@@ -146,6 +146,14 @@ func TestAStreamReadsTheFilesOfAProjectsDataObject(t *testing.T) {
 	if err := store.ReconcileProjectTasks(ctx); err != nil {
 		t.Fatal(err)
 	}
+	diskTotal, diskFree := int64(1000<<30), int64(500<<30)
+	seen := time.Now().UTC()
+	if err := store.RecordObservation(ctx, Observation{ResourceID: "node-disk-D:", ObservedAt: seen.Format(time.RFC3339Nano), ValidUntil: seen.Add(time.Hour).Format(time.RFC3339Nano), TotalBytes: &diskTotal, FreeBytes: &diskFree}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: "d-scratch", ExecutorID: "ctr", Root: "D:/kairo", Usable: true, TotalBytes: &diskTotal, FreeBytes: &diskFree}); err != nil {
+		t.Fatal(err)
+	}
 	reservation, err := store.ReserveNext(ctx, "ctr")
 	if err != nil || reservation == nil {
 		var why string

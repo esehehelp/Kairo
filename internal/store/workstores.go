@@ -139,7 +139,7 @@ func (m *planModel) chooseStore(f *planFit, node string, demand planDemand, ov p
 		}
 		stores = home
 	}
-	required := need > 0
+	required := need > 0 || demand.container
 	if len(stores) == 0 {
 		if required || demand.homeNode == node && demand.homeStore != "" {
 			f.fail("insufficient_disk", fmt.Sprintf("%s: no usable volatile store to hold its scratch and output", node), false)

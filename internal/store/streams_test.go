@@ -21,6 +21,7 @@ func TestATaskIsLaunchedWithItsStreams(t *testing.T) {
 	if err := store.UpsertExecutor(ctx, Executor{ID: "ctr", NodeID: "node", Kind: "incus", Attributes: json.RawMessage(`{"environment":"wsl2","runtime":"incus"}`), Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
+	usableScratch(t, store, "node", "ctr")
 	if err := store.UpsertResourceInstance(ctx, ResourceInstance{ID: "ram", NodeID: "node", ProviderID: "gpu-provider", Kind: "ram", StableIdentity: "physical-memory", Binding: json.RawMessage(`{}`), AdminState: "enabled"}); err != nil {
 		t.Fatal(err)
 	}

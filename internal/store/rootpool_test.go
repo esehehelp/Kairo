@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"kairo/internal/machine"
+	"kairo/internal/store/data"
 )
 
 func TestAContainersRootDiskTakesItsReserveOfTheThinPool(t *testing.T) {
@@ -17,6 +18,7 @@ func TestAContainersRootDiskTakesItsReserveOfTheThinPool(t *testing.T) {
 	if err := store.UpsertExecutor(ctx, Executor{ID: "ctr", NodeID: "node", Kind: "incus", Attributes: json.RawMessage(`{"environment":"wsl2","runtime":"incus","root_pool":"lvm-thin:pve/data","root_reserve_bytes":"2147483648"}`), Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
+	usableScratch(t, store, "node", "ctr")
 	observe := func(id, kind, identity string, total, free int64) {
 		t.Helper()
 		if err := store.UpsertResourceInstance(ctx, ResourceInstance{ID: id, NodeID: "node", ProviderID: "gpu-provider", Kind: kind, StableIdentity: identity, Binding: json.RawMessage(`{}`), AdminState: "enabled"}); err != nil {
@@ -95,24 +97,26 @@ func TestAWslcContainerTakesItsReserveOfTheStoreThatHoldsTheNodesContainers(t *t
 		return e.ID
 	}
 	first := submit("first")
+	if r, err := store.ReserveNext(ctx, "win"); err != nil || r != nil {
+		t.Fatalf("a container placed with no volatile store for its scratch and output: %+v %v", r, err)
+	}
+	if reason, detail := waitOf(t, store, first); reason != "insufficient_disk" || !strings.Contains(detail, "no usable volatile store") {
+		t.Fatalf("first waits for %s %s", reason, detail)
+	}
+	declareTestStore(t, store, machine.Store{ID: "f-volatile", Class: machine.StoreVolatile, Node: "node", Root: "F:/_kairo-volatile", Filesystem: "F:", Containers: true})
+	storeTotal, storeFree := int64(50<<30), int64(6<<30)
+	if err := store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: "f-volatile", ExecutorID: "win", Root: "F:/_kairo-volatile", Usable: true, TotalBytes: &storeTotal, FreeBytes: &storeFree}); err != nil {
+		t.Fatal(err)
+	}
 	reservation, err := store.ReserveNext(ctx, "win")
 	if err != nil || reservation == nil || reservation.Execution.ID != first {
 		t.Fatalf("first not reserved: %+v %v", reservation, err)
 	}
 	var reserved int64
-	if err := store.db.QueryRow(`SELECT COALESCE(SUM(quantity),0) FROM lease_items WHERE lease_id=$1 AND kind='disk' AND filesystem='F:'`, reservation.Lease.ID).Scan(&reserved); err != nil || reserved != 0 {
-		t.Fatalf("reserved on F: with no store holding the containers: %d %v", reserved, err)
-	}
-	declareTestStore(t, store, machine.Store{ID: "f-volatile", Class: machine.StoreVolatile, Node: "node", Root: "F:/_kairo-volatile", Filesystem: "F:", Containers: true})
-	second := submit("second")
-	reservation, err = store.ReserveNext(ctx, "win")
-	if err != nil || reservation == nil || reservation.Execution.ID != second {
-		t.Fatalf("second not reserved: %+v %v", reservation, err)
-	}
 	if err := store.db.QueryRow(`SELECT COALESCE(SUM(quantity),0) FROM lease_items WHERE lease_id=$1 AND kind='disk' AND filesystem='F:'`, reservation.Lease.ID).Scan(&reserved); err != nil || reserved != 2<<30 {
 		t.Fatalf("the container's reserve of the store's disk: %d %v", reserved, err)
 	}
-	third := submit("third")
+	third := submit("second")
 	if r, err := store.ReserveNext(ctx, "win"); err != nil || r != nil {
 		t.Fatalf("third placed with F: at its floor: %+v %v", r, err)
 	}

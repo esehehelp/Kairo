@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -18,6 +19,29 @@ func (c *planCluster) volatileStore(node, id, root, filesystem string) {
 	total, free := int64(1000*gib), int64(500*gib)
 	if err := c.store.RecordStoreObservation(c.ctx, data.StoreObservation{StoreID: id, ExecutorID: "exec-" + node, Root: root, Usable: true, TotalBytes: &total, FreeBytes: &free}); err != nil {
 		c.t.Fatal(err)
+	}
+}
+
+func usableScratch(t *testing.T, store *Store, node, executorID string) {
+	t.Helper()
+	ctx := context.Background()
+	filesystem := "/scratch-" + node
+	addTestDisk(t, store, node, filesystem)
+	total, free := int64(1000*gib), int64(500*gib)
+	at := time.Now().UTC()
+	if err := store.RecordObservation(ctx, Observation{ResourceID: node + "-disk-" + filesystem, ObservedAt: at.Format(time.RFC3339Nano), ValidUntil: at.Add(time.Hour).Format(time.RFC3339Nano), TotalBytes: &total, FreeBytes: &free}); err != nil {
+		t.Fatal(err)
+	}
+	d := machine.Store{ID: node + "-scratch", Class: machine.StoreVolatile, Node: node, Root: filesystem + "/kairo", Filesystem: filesystem}
+	body, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`INSERT INTO machine_stores(id,node_id,class,declaration_json,declared_at) VALUES($1,$2,'volatile',$3,$4) ON CONFLICT(id) DO NOTHING`, d.ID, node, string(body), now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: d.ID, ExecutorID: executorID, Root: d.Root, Usable: true, TotalBytes: &total, FreeBytes: &free}); err != nil {
+		t.Fatal(err)
 	}
 }
 

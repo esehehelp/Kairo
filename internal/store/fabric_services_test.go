@@ -16,6 +16,7 @@ func TestAContainerAttemptIsOnTheServiceSegmentAndReachedAtItsAddress(t *testing
 			Attributes: json.RawMessage(`{"site":"` + node + `","pool":"all","runtime":"incus","pack_addr":"192.0.2.` + string(rune('1'+i)) + `:7475"}`)}); err != nil {
 			t.Fatal(err)
 		}
+		usableScratch(t, c.store, node, "exec-"+node)
 		view, err := c.store.SyncFabric(c.ctx, node, plan, FabricSelf{PublicKey: fabricKey(byte('a' + i)), ListenPort: 51820, Routing: true})
 		if err != nil {
 			t.Fatal(err)
@@ -70,6 +71,7 @@ func TestAContainerAttemptIsOnTheServiceSegmentAndReachedAtItsAddress(t *testing
 		Attributes: json.RawMessage(`{"site":"w","pool":"all","runtime":"wslc","pack_addr":"192.0.2.9:7475"}`)}); err != nil {
 		t.Fatal(err)
 	}
+	usableScratch(t, c.store, "w", "exec-w")
 	if _, err := c.store.SyncFabric(c.ctx, "w", plan, FabricSelf{PublicKey: fabricKey('w'), ListenPort: 51820, Routing: true}); err != nil {
 		t.Fatal(err)
 	}

@@ -679,6 +679,7 @@ func TestAPublishedHostPortIsTheNodes(t *testing.T) {
 		if err := c.store.UpsertExecutor(c.ctx, Executor{ID: "exec-" + id, NodeID: id, Kind: "linux", Attributes: json.RawMessage(`{"site":"` + id + `","pool":"all","runtime":"incus"}`), Enabled: true}); err != nil {
 			t.Fatal(err)
 		}
+		usableScratch(t, c.store, id, "exec-"+id)
 	}
 	service := func(name, node string) ExecutionSpec {
 		spec := planSpec(name, "p1", 0, 1000, 1)

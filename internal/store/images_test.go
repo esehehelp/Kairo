@@ -61,6 +61,7 @@ func TestATaskRunsInItsImage(t *testing.T) {
 	if err := store.UpsertExecutor(ctx, Executor{ID: "ctr", NodeID: "node", Kind: "incus", Attributes: json.RawMessage(`{"environment":"wsl2","runtime":"incus"}`), Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
+	usableScratch(t, store, "node", "ctr")
 	body := "schema_version = 1\n[project]\nname = \"boxed\"\n[images.py]\nref = \"python:3.12\"\n" +
 		"[[tasks]]\nname = \"train\"\nqueue = \"q\"\ndepends_on = []\npolicy = \"RunToCompletion@v1\"\n[tasks.execution]\nschema_version = 2\nargv = [\"python\", \"-V\"]\ncwd = \"/\"\nimage = \"py\"\n[tasks.execution.executor]\nlabels = { environment = \"wsl2\" }\n"
 	v := projectSpec(t, body)

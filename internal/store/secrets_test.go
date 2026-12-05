@@ -50,6 +50,7 @@ func TestATaskNeedingASecretRunsWhereItIs(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	usableScratch(t, store, "node", "keyed")
 	body := "schema_version = 1\n[project]\nname = \"keyed\"\n[images.py]\nref = \"python:3.12\"\n" +
 		"[[tasks]]\nname = \"router\"\nqueue = \"q\"\ndepends_on = []\npolicy = \"RunToCompletion@v1\"\n[tasks.execution]\nschema_version = 2\nargv = [\"python\", \"-V\"]\ncwd = \"/\"\nimage = \"py\"\nsecrets = [\"kinf-router\"]\n"
 	v := projectSpec(t, body)
