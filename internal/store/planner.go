@@ -377,22 +377,16 @@ func loadPlanModel(ctx context.Context, tx *sql.Tx, policy SchedulingPolicy, cal
 }
 
 func (m *planModel) loadStored(ctx context.Context, tx *sql.Tx) error {
-	return eachRow(ctx, tx, `WITH l AS (SELECT l.id,l.attempt_id,l.store_id,`+data.ExecutionRunID+` AS run_id
-			FROM leases l JOIN execution_requests e ON e.id=l.execution_id`+data.ExecutionRunJoins+`
-			WHERE l.state IN `+liveLeaseStates+` AND l.store_id IS NOT NULL)
-		SELECT l.id,s.bytes,r.bytes FROM l
-		LEFT JOIN attempt_scratch s ON s.attempt_id=l.attempt_id AND s.store_id=l.store_id
-		LEFT JOIN run_outputs r ON r.run_id=l.run_id AND r.store_id=l.store_id AND r.state='active'`, nil, func(rows *sql.Rows) error {
-		var id string
-		var scratch, output sql.NullInt64
-		if err := rows.Scan(&id, &scratch, &output); err != nil {
-			return err
+	held, err := data.AttemptStoreBytesTx(ctx, tx, m.stamp)
+	if err != nil {
+		return err
+	}
+	for _, l := range m.leases {
+		if bytes, ok := held[l.attemptID][l.storeID]; ok && l.attemptID != "" && l.storeID != "" {
+			l.stored = sql.NullInt64{Int64: bytes, Valid: true}
 		}
-		if l := m.leases[id]; l != nil && (scratch.Valid || output.Valid) {
-			l.stored = sql.NullInt64{Int64: scratch.Int64 + output.Int64, Valid: true}
-		}
-		return nil
-	})
+	}
+	return nil
 }
 
 func (m *planModel) findMovingStores(ctx context.Context, tx *sql.Tx) error {
