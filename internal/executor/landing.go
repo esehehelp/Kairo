@@ -53,6 +53,10 @@ func (e *storeWorker) landOne(ctx context.Context, s servedStore, o store.FetchO
 	needed := fetchBytesNeeded(dir, packName, o)
 	release, err := e.claimRoom(ctx, s, needed, o.LeaveFree)
 	if err != nil {
+		var short *roomShort
+		if errors.As(err, &short) {
+			return made, &fetchNoRoom{store: short.store, free: short.free - short.held, need: short.need, leave: short.leave}
+		}
 		return made, err
 	}
 	defer release()

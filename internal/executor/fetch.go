@@ -84,6 +84,9 @@ func (e *storeWorker) fetchDue(ctx context.Context) {
 		}
 		if err != nil {
 			e.roundProblem(&e.fetches, key, what+" not brought here", err)
+			if noRoom != nil {
+				e.retryWithin(&e.fetches, key, roomRetryMost)
+			}
 			continue
 		}
 		e.roundProblem(&e.fetches, key, "", nil)

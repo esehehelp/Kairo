@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"kairo/internal/machine"
 )
@@ -46,5 +47,20 @@ func TestWritersOnOneFilesystemShareItsRoom(t *testing.T) {
 	second()
 	if held := e.claimed[roomKey(a)]; held != 0 {
 		t.Fatalf("%d bytes still held", held)
+	}
+}
+
+func TestAWriterRefusedForRoomIsTriedAgainSoon(t *testing.T) {
+	var logs bytes.Buffer
+	e := storesExecutor(t, &fakeHealth{}, &logs).storeWork()
+	for i := 0; i < 12; i++ {
+		e.roundProblem(&e.fetches, "obj_1", "input not brought here", errors.New("no room"))
+	}
+	if at := e.fetches.retryAt["obj_1"]; time.Until(at) < 10*time.Minute {
+		t.Fatalf("backed off only %s after many failures", time.Until(at))
+	}
+	e.retryWithin(&e.fetches, "obj_1", roomRetryMost)
+	if at := e.fetches.retryAt["obj_1"]; time.Until(at) > roomRetryMost {
+		t.Fatalf("a refusal for room waits %s", time.Until(at))
 	}
 }

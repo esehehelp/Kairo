@@ -671,6 +671,7 @@ func (e *storeWorker) packDue(ctx context.Context) {
 		release, err := e.claimRoom(ctx, s, need, o.LeaveFree)
 		if err != nil {
 			e.packProblem(o.ObjectID, "not packed", err)
+			e.retryWithin(&e.packs, o.ObjectID, roomRetryMost)
 			continue
 		}
 		started := time.Now()
@@ -781,6 +782,7 @@ func (e *storeWorker) packRunSnapshot(ctx context.Context, o store.PackOrder, s 
 	release, err := e.claimRoom(ctx, s, need, o.LeaveFree)
 	if err != nil {
 		e.packProblem(o.ObjectID, "run snapshot not packed", err)
+		e.retryWithin(&e.packs, o.ObjectID, roomRetryMost)
 		return
 	}
 	started := time.Now()

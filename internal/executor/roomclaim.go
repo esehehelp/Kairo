@@ -3,9 +3,21 @@ package executor
 import (
 	"context"
 	"fmt"
+	"time"
 )
 
-const sourceUnpackFactor = 4
+const (
+	sourceUnpackFactor = 4
+	roomRetryMost      = 2 * time.Minute
+)
+
+func (e *storeWorker) retryWithin(r *round, objectID string, most time.Duration) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if at, ok := r.retryAt[objectID]; ok && at.After(time.Now().Add(most)) {
+		r.retryAt[objectID] = time.Now().Add(most)
+	}
+}
 
 type roomShort struct {
 	store            string
