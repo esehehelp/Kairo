@@ -27,6 +27,7 @@ type (
 	FetchMade         = data.FetchMade
 	FetchRefused      = data.FetchRefused
 	FetchOrder        = data.FetchOrder
+	FetchPart         = data.FetchPart
 	FetchRequest      = data.FetchRequest
 	FetchedObject     = data.FetchedObject
 	ImportRequest     = data.ImportRequest

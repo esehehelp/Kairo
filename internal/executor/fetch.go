@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -124,7 +125,7 @@ func (e *storeWorker) fetchOne(ctx context.Context, s servedStore, o store.Fetch
 		return made, nil
 	}
 	packName := o.ObjectID + packSuffix
-	needed := fetchBytesNeeded(dir, packName, o)
+	needed := fetchBytesNeeded(dir, packName, o) + chainBytesNeeded(dir, o)
 	if free := freeOn(ctx, s); free >= 0 && free-needed < headroom(s, o.LeaveFree) {
 		return made, &fetchNoRoom{store: s.decl.ID, free: free, need: needed, leave: headroom(s, o.LeaveFree)}
 	}
@@ -157,6 +158,11 @@ func (e *storeWorker) fetchOne(ctx context.Context, s servedStore, o store.Fetch
 		return made, fmt.Errorf("%w: %d bytes, sha256 %s (list %s); the pack has %d bytes, sha256 %s (list %s)",
 			errCopyMismatch, packBytes, packSHA, listSHA, o.PackBytes, o.PackSHA256, o.ManifestSHA256)
 	}
+	chained := o.PresentListed || len(o.Chain) != 0
+	parts, err := e.fetchChain(ctx, o, served, dir, dirPath)
+	if err != nil {
+		return made, err
+	}
 	unpacking := o.ObjectID + partialSuffix
 	if err = dir.RemoveAll(unpacking); err != nil {
 		return made, err
@@ -169,7 +175,11 @@ func (e *storeWorker) fetchOne(ctx context.Context, s servedStore, o store.Fetch
 		return made, err
 	}
 	var skipped []string
-	made.Bytes, err = unpackChecked(ctx, dir, packName+partialSuffix, listName+partialSuffix, into, false, false, &skipped)
+	if chained {
+		err = e.unpackChain(ctx, dir, parts, packName+partialSuffix, listName+partialSuffix, into, &skipped)
+	} else {
+		made.Bytes, err = unpackChecked(ctx, dir, packName+partialSuffix, listName+partialSuffix, into, false, false, &skipped)
+	}
 	into.Close()
 	if err != nil {
 		_ = dir.RemoveAll(unpacking)
@@ -178,8 +188,14 @@ func (e *storeWorker) fetchOne(ctx context.Context, s servedStore, o store.Fetch
 	if err = renameSettled(ctx, dir, unpacking, o.ObjectID, nil); err != nil {
 		return made, err
 	}
+	if chained {
+		if made.Bytes, err = s.fs.Size(ctx, made.Path); err != nil {
+			return made, err
+		}
+	}
 	_ = dir.Remove(packName + partialSuffix)
 	_ = dir.Remove(listName + partialSuffix)
+	removeChainParts(dir, o)
 	if len(skipped) != 0 {
 		e.Logger.Warn("input entries not made: symbolic links, reserved Windows names", "object_id", o.ObjectID, "paths", skipped)
 	}
@@ -201,7 +217,35 @@ func freeOn(ctx context.Context, s servedStore) int64 {
 	return -1
 }
 
+type unpackOpts struct {
+	execBits, links, overwrite bool
+	skipped                    *[]string
+	present                    *[]byte
+}
+
 func unpackChecked(ctx context.Context, dir *os.Root, packName, listName string, into *os.Root, execBits, links bool, skipped *[]string) (int64, error) {
+	return unpackWith(ctx, dir, packName, listName, into, unpackOpts{execBits: execBits, links: links, skipped: skipped})
+}
+
+func clearFor(into *os.Root, local string, dir bool) error {
+	fi, err := into.Lstat(local)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if fi.IsDir() && !isLink(fi) {
+		if dir {
+			return nil
+		}
+		return into.RemoveAll(local)
+	}
+	return into.Remove(local)
+}
+
+func unpackWith(ctx context.Context, dir *os.Root, packName, listName string, into *os.Root, opts unpackOpts) (int64, error) {
+	execBits, links, skipped := opts.execBits, opts.links, opts.skipped
 	listFile, err := dir.Open(listName)
 	if err != nil {
 		return 0, err
@@ -280,6 +324,11 @@ func unpackChecked(ctx context.Context, dir *os.Root, packName, listName string,
 				*skipped = append(*skipped, name)
 				continue
 			}
+			if opts.overwrite {
+				if err := clearFor(into, local, true); err != nil {
+					return total, err
+				}
+			}
 			if err := into.MkdirAll(local, 0o755); err != nil {
 				return total, err
 			}
@@ -293,7 +342,16 @@ func unpackChecked(ctx context.Context, dir *os.Root, packName, listName string,
 			if skip && seen[name] {
 				return total, fmt.Errorf("%w: %s is in the pack twice", errInputMismatch, name)
 			}
-			if !skip {
+			var held *bytes.Buffer
+			if opts.present != nil && name == presentListName {
+				held = &bytes.Buffer{}
+				dst = held
+			} else if !skip {
+				if opts.overwrite {
+					if err := clearFor(into, local, false); err != nil {
+						return total, err
+					}
+				}
 				if parent := filepath.Dir(local); parent != "." {
 					if err := into.MkdirAll(parent, 0o755); err != nil {
 						return total, err
@@ -322,6 +380,10 @@ func unpackChecked(ctx context.Context, dir *os.Root, packName, listName string,
 				return total, fmt.Errorf("%w: %s unpacked as %d bytes, sha256 %s; listed %d bytes, sha256 %s", errInputMismatch, name, n, hex.EncodeToString(hash.Sum(nil)), w.size, w.sha)
 			}
 			seen[name] = true
+			if held != nil {
+				*opts.present = held.Bytes()
+				continue
+			}
 			if skip {
 				*skipped = append(*skipped, name)
 				continue
@@ -358,6 +420,11 @@ func unpackChecked(ctx context.Context, dir *os.Root, packName, listName string,
 	for _, link := range made {
 		if parent := filepath.Dir(link[0]); parent != "." {
 			if err := into.MkdirAll(parent, 0o755); err != nil {
+				return total, err
+			}
+		}
+		if opts.overwrite {
+			if err := clearFor(into, link[0], false); err != nil {
 				return total, err
 			}
 		}
