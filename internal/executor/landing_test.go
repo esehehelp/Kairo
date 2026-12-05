@@ -141,3 +141,55 @@ func TestAMovedDirectoryIsRemovedWithItsPack(t *testing.T) {
 		t.Fatalf("made %+v", fake.made)
 	}
 }
+
+func TestALandingTriedAgainIsNotHinderedByWhatTheFirstTryLeft(t *testing.T) {
+	ctx := context.Background()
+	base := t.TempDir()
+	from, to := filepath.Join(base, "from"), filepath.Join(base, "to")
+	for _, d := range []string{from, filepath.Join(to, inputsDirName, landingPrefix+"exe_run"+partialSuffix, "ckpt")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	outputTree(t, from, "exe_run")
+	res, err := (localStoreFS{}).Pack(ctx, from, kindOutput, "exe_run", "obj_move")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pack, err := os.ReadFile(res.packPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	left := map[string][]byte{
+		filepath.Join(inputsDirName, landingPrefix+"exe_run"+partialSuffix, "ckpt", "step-50.pt"): []byte("half"),
+		filepath.Join(inputsDirName, landingPrefix+"exe_run"+packSuffix+partialSuffix):            pack[:len(pack)/2],
+	}
+	for name, body := range left {
+		if err := os.WriteFile(filepath.Join(to, name), body, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fake := &fakeFetches{}
+	var logs bytes.Buffer
+	e := storesExecutor(t, fake, &logs)
+	e.storeWork().stores = []servedStore{
+		{decl: machine.Store{ID: "from", Class: machine.StoreVolatile, Root: from}, fs: localStoreFS{}, usable: true},
+		{decl: machine.Store{ID: "to", Class: machine.StoreVolatile, Root: to}, fs: localStoreFS{}, usable: true},
+	}
+	fake.orders = []store.FetchOrder{{ObjectID: "obj_move", StoreID: "to", Root: to, PackBytes: res.packBytes, ContentBytes: res.contentBytes,
+		PackSHA256: res.packSHA256, ManifestSHA256: res.manifestHash, Source: store.CopySource{Local: true, StoreID: "from", Root: from}, RunID: "exe_run"}}
+	e.storeWork().fetchDue(ctx)
+	landed := filepath.Join(to, outputDirName, "exe_run")
+	if len(fake.made) != 1 || fake.made[0].Path != landed || fake.made[0].Bytes != res.contentBytes {
+		t.Fatalf("made %+v\n%s", fake.made, logs.String())
+	}
+	if _, err := os.Stat(filepath.Join(landed, "ckpt", "step-50.pt")); !os.IsNotExist(err) {
+		t.Fatalf("the first try's half unpacked file landed: %v", err)
+	}
+	if body, err := os.ReadFile(filepath.Join(landed, "ckpt", "step-100.pt")); err != nil || len(body) != 4096 {
+		t.Fatalf("checkpoint %d bytes, %v", len(body), err)
+	}
+	if entries, err := os.ReadDir(filepath.Join(to, inputsDirName)); err != nil || len(entries) != 0 {
+		t.Fatalf("left in inputs: %v %v", entries, err)
+	}
+}

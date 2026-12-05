@@ -348,7 +348,8 @@ func TestAContinuationStaysWhereItsRunsOutputIsWhenItFits(t *testing.T) {
 	}
 }
 
-func TestARerunFromACheckpointStartsWithTheOutputHoldingIt(t *testing.T) {
+func checkpointRerun(t *testing.T) (*Store, string, string) {
+	t.Helper()
 	store := landingFixture(t)
 	ctx := context.Background()
 	first := reserveOn(t, store, "executor")
@@ -412,6 +413,12 @@ func TestARerunFromACheckpointStartsWithTheOutputHoldingIt(t *testing.T) {
 	if err = store.db.QueryRow(`SELECT id FROM execution_requests WHERE state='waiting' AND input_continuation_ref='/kairo/output/ckpt/step-7'`).Scan(&rerun); err != nil {
 		t.Fatal(err)
 	}
+	return store, rerun, output
+}
+
+func TestARerunFromACheckpointStartsWithTheOutputHoldingIt(t *testing.T) {
+	store, rerun, output := checkpointRerun(t)
+	ctx := context.Background()
 	detail, err := store.GetTaskDetail(ctx, "moves", "train")
 	if err != nil {
 		t.Fatal(err)
@@ -498,5 +505,61 @@ func TestTransferTimeUsesTheMeasuredPath(t *testing.T) {
 	}
 	if got := m.transferTime(1e9, "a", "c"); got != time.Duration((1e9/defaultLinkBytesPerSecond*1.25+30)*float64(time.Second)) {
 		t.Fatalf("unmeasured: %s", got)
+	}
+}
+
+func TestACheckpointLandingThatFailedBringingIsBroughtTheSecondTime(t *testing.T) {
+	store, rerun, output := checkpointRerun(t)
+	ctx := context.Background()
+	if state, _, _, objectID := landingState(t, store, rerun); state != data.LandingBringing || objectID != output {
+		t.Fatalf("landing %s %s", state, objectID)
+	}
+	if err := store.RefuseFetch(ctx, data.FetchRefused{ObjectID: output, StoreID: "a-scratch", ExecutorID: "executor", FreeBytes: 10, NeedBytes: 900, LeaveBytes: 100}); err != nil {
+		t.Fatal(err)
+	}
+	past := func(column string, ago time.Duration) {
+		t.Helper()
+		if _, err := store.testExec(`UPDATE output_landings SET `+column+`=$1 WHERE execution_id=$2`, time.Now().UTC().Add(-ago).Format(time.RFC3339Nano), rerun); err != nil {
+			t.Fatal(err)
+		}
+	}
+	past("problem_at", 20*time.Minute)
+	if err := store.ReconcileOutputLandings(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if state, _, _, _ := landingState(t, store, rerun); state != data.LandingFailed {
+		t.Fatalf("first try: landing %s", state)
+	}
+	if got := reserveOn(t, store, "executor"); got != nil {
+		t.Fatal("the rerun launched without the output holding its checkpoint")
+	}
+	if reason, detail := waitOf(t, store, rerun); reason != "output_unavailable" || !strings.Contains(detail, "no room on a-scratch") {
+		t.Fatalf("wait after the first try %s %s", reason, detail)
+	}
+	past("retry_at", time.Minute)
+	if err := store.ReconcileOutputLandings(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var problem, problemAt string
+	var tries int
+	if err := store.db.QueryRow(`SELECT COALESCE(problem,''),COALESCE(problem_at,''),tries FROM output_landings WHERE execution_id=$1`, rerun).Scan(&problem, &problemAt, &tries); err != nil {
+		t.Fatal(err)
+	}
+	if state, node, storeID, objectID := landingState(t, store, rerun); state != data.LandingBringing || node != "node" || storeID != "a-scratch" || objectID != output || problem != "" || problemAt != "" || tries != 1 {
+		t.Fatalf("second try: landing %s %s %s %s, problem %q at %q, tries %d", state, node, storeID, objectID, problem, problemAt, tries)
+	}
+	fetches, err := store.FetchesToMake(ctx, "executor")
+	if err != nil || len(fetches) != 1 || fetches[0].RunID != rerun || fetches[0].ObjectID != output {
+		t.Fatalf("fetches %+v %v", fetches, err)
+	}
+	if err = store.RecordFetch(ctx, data.FetchMade{ObjectID: output, StoreID: "a-scratch", ExecutorID: "executor", Path: "D:/kairo/outputs/" + rerun, Bytes: 20, RunID: rerun}); err != nil {
+		t.Fatal(err)
+	}
+	if state, _, _, _ := landingState(t, store, rerun); state != data.LandingDone {
+		t.Fatalf("landing %s", state)
+	}
+	observeGPU(t, store, "gpu-0")
+	if next := reserveOn(t, store, "executor"); next == nil || next.Execution.ID != rerun || next.Store != "a-scratch" {
+		t.Fatalf("rerun launch %+v", next)
 	}
 }
