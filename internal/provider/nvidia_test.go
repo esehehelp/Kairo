@@ -196,3 +196,35 @@ func TestNVIDIADesktopGraphicsExplainVRAMOnlyWhereAsked(t *testing.T) {
 		})
 	}
 }
+
+func TestPreparingGPUsJustObservedAsksNvidiaSMINothingMore(t *testing.T) {
+	var calls []string
+	p := &NVIDIA{ProviderID: "p", NodeID: "n", KairoVRAM: func() (map[string]int64, error) { return nil, nil }, Command: func(_ context.Context, args ...string) ([]byte, error) {
+		calls = append(calls, args[0])
+		if args[0] == "pmon" {
+			return []byte("# gpu pid type fb command\n"), nil
+		}
+		return queryAnswer(args, inventory("GPU-a, 0, 12288, 12287, 0, 40"), inventory("GPU-b, 1, 12288, 12287, 0, 40")), nil
+	}}
+	if _, err := p.Observe(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	observed := len(calls)
+	for _, uuid := range []string{"GPU-a", "GPU-b"} {
+		if err := p.Prepare(context.Background(), store.ResourceInstance{ID: uuid, StableIdentity: uuid, NodeID: "n", ProviderID: "p", Kind: "gpu"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(calls) != observed {
+		t.Fatalf("nvidia-smi asked %v to prepare GPUs observed just before", calls[observed:])
+	}
+	p.seen.mu.Lock()
+	p.seen.at = time.Now().Add(-time.Minute)
+	p.seen.mu.Unlock()
+	if err := p.Prepare(context.Background(), store.ResourceInstance{ID: "x", StableIdentity: "GPU-a", NodeID: "n", ProviderID: "p", Kind: "gpu"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := calls[observed:]; len(got) != 1 || got[0] == "pmon" {
+		t.Fatalf("an older GPU list not read again with one query: %v", got)
+	}
+}

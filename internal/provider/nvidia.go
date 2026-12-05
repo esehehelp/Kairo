@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -37,6 +38,31 @@ type NVIDIA struct {
 	query atomic.Int32
 	vm    wslcVRAM
 	owned gpuOwnerReadings
+	seen  seenGPUs
+}
+
+const seenGPUsFresh = 5 * time.Second
+
+type seenGPUs struct {
+	mu    sync.Mutex
+	at    time.Time
+	uuids map[string]bool
+}
+
+func (s *seenGPUs) note(gpus []map[string]string) {
+	uuids := map[string]bool{}
+	for _, gpu := range gpus {
+		uuids[gpu["uuid"]] = true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.at, s.uuids = time.Now(), uuids
+}
+
+func (s *seenGPUs) freshly(uuid string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return time.Since(s.at) < seenGPUsFresh && s.uuids[uuid]
 }
 
 func (p *NVIDIA) ID() string { return p.ProviderID }
@@ -200,6 +226,7 @@ func (p *NVIDIA) Observe(ctx context.Context) (Snapshot, error) {
 	if err != nil {
 		return Snapshot{}, err
 	}
+	p.seen.note(gpus)
 	t := time.Now().UTC()
 	ttl := p.TTL
 	if ttl == 0 {
@@ -416,19 +443,19 @@ func isComputeProcess(processType, name string, framebufferMiB int) bool {
 	return false
 }
 func (p *NVIDIA) Prepare(ctx context.Context, r store.ResourceInstance) error {
-	snap, err := p.Observe(ctx)
+	if r.NodeID != p.NodeID || r.ProviderID != p.ProviderID || r.Kind != "gpu" {
+		return errors.New("GPU disappeared during prepare")
+	}
+	if p.seen.freshly(r.StableIdentity) {
+		return nil
+	}
+	gpus, err := p.queryGPUs(ctx)
 	if err != nil {
 		return err
 	}
-	for i, item := range snap.Resources {
-		if item.StableIdentity == r.StableIdentity && item.NodeID == r.NodeID &&
-			item.ProviderID == r.ProviderID && item.Kind == r.Kind {
-			obs := snap.Observations[i]
-			deadline, _ := time.Parse(time.RFC3339Nano, obs.ValidUntil)
-			if deadline.After(time.Now().UTC()) {
-				return nil
-			}
-		}
+	p.seen.note(gpus)
+	if p.seen.freshly(r.StableIdentity) {
+		return nil
 	}
 	return errors.New("GPU disappeared during prepare")
 }
