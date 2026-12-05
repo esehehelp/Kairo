@@ -1,8 +1,10 @@
 package executor
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -84,7 +86,26 @@ func TestADirectoryThatKeepsNoOwnerIsFoundWithOneChange(t *testing.T) {
 	if err != nil || st.Sys().(*syscall.Stat_t).Uid != containerUID {
 		t.Fatalf("not handed over: %v", err)
 	}
-	if kept, why := ownerKept(filepath.Join(dir, "missing")); kept || why == "" {
-		t.Fatalf("a directory that is not there: %v %q", kept, why)
+}
+
+func TestOnlyAnOwnerGivenButNotKeptIsTakenAsADirectoryKeepingNone(t *testing.T) {
+	dir := t.TempDir()
+	failed := errors.New("operation not permitted")
+	for _, c := range []struct {
+		name  string
+		give  error
+		stat  error
+		owner uint32
+		kept  bool
+	}{
+		{"the owner not given", failed, nil, 0, true},
+		{"the owner not read back", nil, failed, 0, true},
+		{"the owner given and kept", nil, nil, containerUID, true},
+		{"the owner given and not kept", nil, nil, 0, false},
+	} {
+		kept, why := ownerKeptBy(dir, func(string) error { return c.give }, func(string) (uint32, uint32, error) { return c.owner, c.owner, c.stat })
+		if kept != c.kept || !kept && !strings.Contains(why, "still 0:0") {
+			t.Errorf("%s: kept %v (%s), want %v", c.name, kept, why, c.kept)
+		}
 	}
 }

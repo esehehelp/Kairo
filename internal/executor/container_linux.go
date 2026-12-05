@@ -317,17 +317,24 @@ func instanceIDMap(ctx context.Context, instance string) (idMap, error) {
 }
 
 func ownerKept(p string) (bool, string) {
-	if err := unix.Fchownat(unix.AT_FDCWD, p, containerUID, containerGID, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-		return false, err.Error()
+	return ownerKeptBy(p, func(p string) error {
+		return unix.Fchownat(unix.AT_FDCWD, p, containerUID, containerGID, unix.AT_SYMLINK_NOFOLLOW)
+	}, func(p string) (uint32, uint32, error) {
+		var st unix.Stat_t
+		err := unix.Stat(p, &st)
+		return st.Uid, st.Gid, err
+	})
+}
+
+func ownerKeptBy(p string, give func(string) error, owner func(string) (uint32, uint32, error)) (bool, string) {
+	if give(p) != nil {
+		return true, ""
 	}
-	var st unix.Stat_t
-	if err := unix.Stat(p, &st); err != nil {
-		return false, err.Error()
+	uid, gid, err := owner(p)
+	if err != nil || uid == containerUID && gid == containerGID {
+		return true, ""
 	}
-	if st.Uid != containerUID || st.Gid != containerGID {
-		return false, fmt.Sprintf("still %d:%d", st.Uid, st.Gid)
-	}
-	return true, ""
+	return false, fmt.Sprintf("still %d:%d after it was given", uid, gid)
 }
 
 func chownTree(root string, to ownerFor) error {
