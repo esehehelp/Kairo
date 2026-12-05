@@ -68,6 +68,8 @@ func planPersistentTask(ctx context.Context, tx *sql.Tx, task orchestrationTaskR
 		}
 		if lost {
 			origin = "attempt_lost"
+		} else if ramExceeded(current) {
+			return updateTaskState(ctx, tx, task.taskScopeID, "failed", ramExceededState(current))
 		}
 		var yielded, quarantined bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM yield_terminations WHERE attempt_id=$1),EXISTS(SELECT 1 FROM quarantine_terminations WHERE attempt_id=$1)`, *current.AttemptID).Scan(&yielded, &quarantined); err != nil {

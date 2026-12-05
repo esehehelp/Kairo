@@ -158,15 +158,16 @@ func runInstance(ctx context.Context, spec containerSpec, logf func(string, ...a
 	if spec.CPUMillis > 0 && !nested && cgroupController("cpu") {
 		rawLXC += "\nlxc.cgroup2.cpu.weight = " + strconv.FormatInt(cpuWeight(spec.CPUMillis), 10)
 	}
-	body, err := json.Marshal(map[string]any{
-		"config": map[string]string{
-			"security.privileged": strconv.FormatBool(nested),
-			"oci.entrypoint":      containerRoot + "/bin/kairo " + containerInitArg + " " + containerSpecIn,
-			"raw.lxc":             rawLXC,
-			"boot.autostart":      "false",
-		},
-		"devices": devices,
-	})
+	config := map[string]string{
+		"security.privileged": strconv.FormatBool(nested),
+		"oci.entrypoint":      containerRoot + "/bin/kairo " + containerInitArg + " " + containerSpecIn,
+		"raw.lxc":             rawLXC,
+		"boot.autostart":      "false",
+	}
+	if spec.RAMBytes > 0 && cgroupController("memory") {
+		config["limits.memory"] = fmt.Sprintf("%dMiB", ramMiB(spec.RAMBytes))
+	}
+	body, err := json.Marshal(map[string]any{"config": config, "devices": devices})
 	if err != nil {
 		return shimNotStarted, err
 	}
@@ -711,6 +712,10 @@ func containerInit(specPath string) int {
 		fmt.Fprintln(stderr, "kairo container: start:", err)
 		return finish(shimNotStarted)
 	}
+	ramDone := make(chan struct{})
+	if spec.RAMBytes > 0 {
+		go watchRAM(cgroupRoot, containerRunDir, spec.RAMBytes, cmd.Process.Pid, stderr, ramDone)
+	}
 	var stopping atomic.Bool
 	go func() {
 		for sig := range sigs {
@@ -723,10 +728,37 @@ func containerInit(specPath string) int {
 		}
 	}()
 	exit, sig := reapUntil(cmd.Process.Pid, func(pid int) { loaders.ended(pid, !stopping.Load()) })
+	close(ramDone)
 	if sig != 0 {
 		fmt.Fprintf(stderr, "kairo container: %s ended by signal %d (%v)\n", spec.Argv[0], int(sig), sig)
 	}
+	if spec.RAMBytes > 0 && (exit != 0 || sig != 0) && !ramMarked(containerRunDir) && cgroupOOMKilled(cgroupRoot) {
+		why := fmt.Sprintf("a process was killed when the container reached the %s of RAM it declared", formatBytes(spec.RAMBytes))
+		markRAMExceeded(containerRunDir, why)
+		fmt.Fprintln(stderr, "kairo container:", why)
+	}
 	return finish(exit)
+}
+
+func watchRAM(cgroup, runDir string, declared int64, pgid int, logs io.Writer, done <-chan struct{}) {
+	tick := time.NewTicker(ramWatchEvery)
+	defer tick.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-tick.C:
+		}
+		used, err := cgroupRAM(cgroup)
+		if err != nil || used <= declared {
+			continue
+		}
+		why := fmt.Sprintf("used %s of RAM (anonymous, shared and swapped), more than the %s it declared: stopped", formatBytes(used), formatBytes(declared))
+		markRAMExceeded(runDir, why)
+		fmt.Fprintln(logs, "kairo container:", why)
+		_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		return
+	}
 }
 
 func attemptCredential() *syscall.Credential {

@@ -590,6 +590,9 @@ func planProjectTask(ctx context.Context, tx *sql.Tx, task orchestrationTaskRow)
 		}
 		return nil
 	}
+	if ramExceeded(current) {
+		return updateTaskState(ctx, tx, task.taskScopeID, "failed", ramExceededState(current))
+	}
 	if !gang.gang {
 		restarted, err := restartNotStartedTx(ctx, tx, task, current)
 		if err != nil || restarted {

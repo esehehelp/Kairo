@@ -868,6 +868,12 @@ func (e *Local) finishAttempt(r AttemptRecord, exit int, closeLogs func()) {
 			e.engineCheckSoon()
 		}
 	}
+	if signal == "" && exit != 0 {
+		if why, ok := readRAMExceeded(e.containerDir(r.AttemptID)); ok {
+			signal = store.RAMExceededSignal
+			e.Logger.Warn("the attempt used more RAM than it declared", "attempt_id", r.AttemptID, "detail", why)
+		}
+	}
 	for delay := time.Second; ; delay = min(2*delay, time.Minute) {
 		err := e.Store.RecordTerminal(context.Background(), r.AttemptID, r.LeaseID, r.Epoch, exit, signal)
 		if err == nil {

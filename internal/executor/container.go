@@ -43,6 +43,7 @@ type containerSpec struct {
 	RunDir     string           `json:"run_dir"`
 	Ports      []store.Port     `json:"ports,omitempty"`
 	CPUMillis  int64            `json:"cpu_millis,omitempty"`
+	RAMBytes   int64            `json:"ram_bytes,omitempty"`
 
 	Argv         []string             `json:"argv"`
 	CWD          string               `json:"cwd"`
@@ -256,6 +257,7 @@ func (e *Local) containerCommand(launch *store.Launch, opts containerOptions) (*
 		Streams:   launch.Streams,
 		Ports:     launch.Ports,
 		CPUMillis: launch.CPUMillis,
+		RAMBytes:  launch.RAMBytes,
 	}
 	spec.Runtime = opts.runtime
 	if e.APIProxy != "" && opts.runtime == "incus" {

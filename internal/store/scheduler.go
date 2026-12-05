@@ -51,12 +51,13 @@ type Launch struct {
 	Streams              []data.LaunchStream `json:"streams,omitempty"`
 	BenchDisk            string              `json:"bench_disk,omitempty"`
 	CPUMillis            int64               `json:"cpu_millis,omitempty"`
+	RAMBytes             int64               `json:"ram_bytes,omitempty"`
 }
 
-func launchCPUTx(ctx context.Context, tx *sql.Tx, leaseID string) (int64, error) {
-	var millis int64
-	err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(quantity),0) FROM lease_items WHERE lease_id=$1 AND kind='cpu'`, leaseID).Scan(&millis)
-	return millis, err
+func leaseQuantityTx(ctx context.Context, tx *sql.Tx, leaseID, kind string) (int64, error) {
+	var quantity int64
+	err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(quantity),0) FROM lease_items WHERE lease_id=$1 AND kind=$2`, leaseID, kind).Scan(&quantity)
+	return quantity, err
 }
 
 type gpuConstraints struct {
@@ -652,7 +653,10 @@ func (s *Store) AuthorizeLaunch(ctx context.Context, reservation *Reservation) (
 		if launch.BenchDisk, err = launchBenchDiskTx(ctx, tx, executionID); err != nil {
 			return nil, err
 		}
-		if launch.CPUMillis, err = launchCPUTx(ctx, tx, launch.Lease.ID); err != nil {
+		if launch.CPUMillis, err = leaseQuantityTx(ctx, tx, launch.Lease.ID, "cpu"); err != nil {
+			return nil, err
+		}
+		if launch.RAMBytes, err = leaseQuantityTx(ctx, tx, launch.Lease.ID, "ram"); err != nil {
 			return nil, err
 		}
 		return launch, tx.Commit()
@@ -745,7 +749,11 @@ func (s *Store) AuthorizeLaunch(ctx context.Context, reservation *Reservation) (
 	if err != nil {
 		return nil, err
 	}
-	cpuMillis, err := launchCPUTx(ctx, tx, reservation.Lease.ID)
+	cpuMillis, err := leaseQuantityTx(ctx, tx, reservation.Lease.ID, "cpu")
+	if err != nil {
+		return nil, err
+	}
+	ramBytes, err := leaseQuantityTx(ctx, tx, reservation.Lease.ID, "ram")
 	if err != nil {
 		return nil, err
 	}
@@ -787,6 +795,7 @@ func (s *Store) AuthorizeLaunch(ctx context.Context, reservation *Reservation) (
 		Streams:              streams,
 		BenchDisk:            benchDisk,
 		CPUMillis:            cpuMillis,
+		RAMBytes:             ramBytes,
 	}
 	launch.Execution.State = "authorized"
 	launch.Execution.AuthorizedAt = &stamp
