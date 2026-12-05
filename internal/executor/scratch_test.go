@@ -84,14 +84,17 @@ func TestRemoveScratchRefusesWhatIsNotItsOwn(t *testing.T) {
 		t.Fatal("a refused removal deleted the scratch")
 	}
 
-	if err := os.WriteFile(filepath.Join(dir, scratchMarkerName), []byte("att_9\n"), 0o644); err != nil {
+	outer := filepath.Join(root, scratchDirName, outerMarkerName(kindScratch, "att_1"))
+	if err := os.WriteFile(outer, []byte("att_9\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := fs.Remove(ctx, root, dir, "att_1", false); !errors.Is(err, errScratchMarker) || !exists(data) {
 		t.Fatalf("a foreign marker: %v", err)
 	}
-	if err := os.Remove(filepath.Join(dir, scratchMarkerName)); err != nil {
-		t.Fatal(err)
+	for _, p := range []string{outer, filepath.Join(dir, scratchMarkerName)} {
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := fs.Remove(ctx, root, dir, "att_1", false); !errors.Is(err, errScratchMarker) || !exists(data) {
 		t.Fatalf("no marker: %v", err)
@@ -140,6 +143,12 @@ func TestRemoveScratchRefusesWhatIsNotItsOwn(t *testing.T) {
 		t.Fatalf("made again: %q %v", again, err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, scratchMarkerName), []byte("att_9\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := fs.Create(ctx, root, "att_4"); err != nil || again != dir {
+		t.Fatalf("the work's own marker changed, the outer one kept: %q %v", again, err)
+	}
+	if err := os.WriteFile(filepath.Join(root, scratchDirName, outerMarkerName(kindScratch, "att_4")), []byte("att_9\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := fs.Create(ctx, root, "att_4"); err == nil {
@@ -341,7 +350,7 @@ func TestDueScratchIsSettled(t *testing.T) {
 	lost := makeTestScratch(t, root, "att_lost", -1)
 	left := makeTestScratch(t, root, "att_left", 100)
 	foreign := makeTestScratch(t, root, "att_foreign", 100)
-	if err := os.WriteFile(filepath.Join(foreign, scratchMarkerName), []byte("att_other\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(root, scratchDirName, outerMarkerName(kindScratch, "att_foreign")), []byte("att_other\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	outside, files := outsideTree(t)

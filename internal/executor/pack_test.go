@@ -170,7 +170,7 @@ func TestPackPacksADirectoryWithItsFileList(t *testing.T) {
 		t.Fatalf("packed over a partial: %v", err)
 	}
 
-	if err := os.WriteFile(filepath.Join(dir, outputMarkerName), []byte("exe_2\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(root, outputDirName, outerMarkerName(kindOutput, "exe_1")), []byte("exe_2\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := fs.Pack(ctx, root, kindOutput, "exe_1", "obj_2"); !errors.Is(err, errScratchMarker) {
@@ -457,15 +457,24 @@ func TestAMarkerTheWorkRemovedIsWrittenBackWhenItsDirectoryIsPacked(t *testing.T
 		if err := os.WriteFile(filepath.Join(dir, "corpus.sh"), []byte("echo\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
+		outer := filepath.Join(root, c.kind.dir, outerMarkerName(c.kind, c.id))
 		if err := os.Remove(filepath.Join(dir, c.kind.marker)); err != nil {
+			t.Fatal(err)
+		}
+		if res, err := fs.Pack(ctx, root, c.kind, c.id, "obj_inner_"+c.id); err != nil || res.markerRestored || res.files != 1 {
+			t.Fatalf("%s: the inner marker removed, the outer kept: %+v %v", c.id, res, err)
+		}
+		if err := os.Remove(outer); err != nil {
 			t.Fatal(err)
 		}
 		res, err := fs.Pack(ctx, root, c.kind, c.id, "obj_"+c.id)
 		if err != nil || !res.markerRestored || res.files != 1 {
 			t.Fatalf("%s: %+v %v", c.id, res, err)
 		}
-		if body, err := os.ReadFile(filepath.Join(dir, c.kind.marker)); err != nil || strings.TrimSpace(string(body)) != c.id {
-			t.Fatalf("%s: marker %q %v", c.id, body, err)
+		for _, p := range []string{filepath.Join(dir, c.kind.marker), outer} {
+			if body, err := os.ReadFile(p); err != nil || strings.TrimSpace(string(body)) != c.id {
+				t.Fatalf("%s: marker %s %q %v", c.id, p, body, err)
+			}
 		}
 		if made := packMade("exec", store.PackOrder{ObjectID: "obj_" + c.id}, res); !made.MarkerRestored {
 			t.Fatalf("%s: not told the daemon", c.id)
@@ -473,10 +482,10 @@ func TestAMarkerTheWorkRemovedIsWrittenBackWhenItsDirectoryIsPacked(t *testing.T
 		if res, err := fs.Pack(ctx, root, c.kind, c.id, "obj_again_"+c.id); err != nil || res.markerRestored {
 			t.Fatalf("%s: written back again: %+v %v", c.id, res, err)
 		}
-		if err := os.Remove(filepath.Join(dir, c.kind.marker)); err != nil {
+		if err := os.Remove(outer); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Mkdir(filepath.Join(dir, c.kind.marker), 0o755); err != nil {
+		if err := os.Mkdir(outer, 0o755); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := fs.Pack(ctx, root, c.kind, c.id, "obj_dir_"+c.id); !errors.Is(err, errScratchMarker) {

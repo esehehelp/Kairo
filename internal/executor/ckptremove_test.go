@@ -64,7 +64,7 @@ func TestADroppedCheckpointIsRemovedFromItsRunsOutputOnly(t *testing.T) {
 		t.Fatalf("a run id that is a path: %v", err)
 	}
 	other := runWithFiles(t, root, "exe_2", map[string]int{"log.txt": 5})
-	if err := os.WriteFile(filepath.Join(other, outputMarkerName), []byte("exe_3\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(filepath.Dir(other), outerMarkerName(kindOutput, "exe_2")), []byte("exe_3\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := removeRunFile(ctx, root, "exe_2", "log.txt"); !errors.Is(err, errScratchMarker) {

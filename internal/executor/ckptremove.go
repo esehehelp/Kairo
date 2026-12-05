@@ -111,7 +111,7 @@ func removeRunFile(ctx context.Context, root, runID, file string) (int64, error)
 		return 0, err
 	}
 	defer rr.Close()
-	if named, err := readMarkerOf(rr, kindOutput.marker); err != nil || named != runID {
+	if named, err := readKindMarker(kr, kindOutput, runID); err != nil || named != runID {
 		return 0, fmt.Errorf("%w: %s (%v)", errScratchMarker, runDir, err)
 	}
 	dir := rr

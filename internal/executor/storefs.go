@@ -188,11 +188,13 @@ func (localStoreFS) ListKind(ctx context.Context, root string, kind dirKind) ([]
 		return nil, nil, err
 	}
 	var ids, unread []string
+	now := time.Now()
 	for _, name := range names {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
 		if !validScratchID(name) {
+			removeOrphanMarker(sr, kind, name, now)
 			continue
 		}
 		ar, err := openPlainDir(sr, name)
@@ -202,8 +204,8 @@ func (localStoreFS) ListKind(ctx context.Context, root string, kind dirKind) ([]
 			}
 			continue
 		}
-		id, err := readMarkerOf(ar, kind.marker)
 		ar.Close()
+		id, err := readKindMarker(sr, kind, name)
 		switch {
 		case err == nil:
 			if id == name {
@@ -247,12 +249,7 @@ func (localStoreFS) CreateKind(_ context.Context, root string, kind dirKind, att
 	}
 	dir := filepath.Join(root, kind.dir, attemptID)
 	if err = sr.Mkdir(attemptID, 0o755); errors.Is(err, fs.ErrExist) {
-		ar, openErr := openPlainDir(sr, attemptID)
-		if openErr != nil {
-			return "", openErr
-		}
-		id, markerErr := readMarkerOf(ar, kind.marker)
-		ar.Close()
+		id, markerErr := readKindMarker(sr, kind, attemptID)
 		if markerErr == nil && id == attemptID {
 			return dir, nil
 		}
@@ -265,7 +262,7 @@ func (localStoreFS) CreateKind(_ context.Context, root string, kind dirKind, att
 		_ = sr.Remove(attemptID)
 		return "", err
 	}
-	if err = writeMarkerOf(ar, kind.marker, attemptID); err != nil {
+	if err = writeKindMarkers(sr, ar, kind, attemptID); err != nil {
 		_ = ar.Remove(kind.marker)
 		ar.Close()
 		_ = sr.Remove(attemptID)
@@ -508,7 +505,7 @@ func removeKindDir(ctx context.Context, root string, kind dirKind, dir, attemptI
 	}
 	ar, err := openPlainDir(sr, attemptID)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return removeOuterMarker(sr, kind, attemptID)
 	}
 	if err != nil {
 		return err
@@ -521,7 +518,7 @@ func removeKindDir(ctx context.Context, root string, kind dirKind, dir, attemptI
 		}
 	}
 	defer closeAttempt()
-	id, markerErr := readMarkerOf(ar, kind.marker)
+	id, markerErr := readKindMarker(sr, kind, attemptID)
 	if markerErr != nil {
 		if errors.Is(markerErr, fs.ErrNotExist) {
 			names, err := readNames(ctx, ar)
@@ -556,7 +553,10 @@ func removeKindDir(ctx context.Context, root string, kind dirKind, dir, attemptI
 		if err = renameSettled(ctx, sr, attemptID, aside, nil); err != nil {
 			return err
 		}
-		return removeAside(ctx, sr, aside)
+		if err = removeAside(ctx, sr, aside); err != nil {
+			return err
+		}
+		return removeOuterMarker(sr, kind, attemptID)
 	}
 	if err = ar.Remove(kind.marker); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
@@ -565,7 +565,7 @@ func removeKindDir(ctx context.Context, root string, kind dirKind, dir, attemptI
 	if err = sr.Remove(attemptID); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	return nil
+	return removeOuterMarker(sr, kind, attemptID)
 }
 
 const deletingSuffix = ".kairo-deleting"

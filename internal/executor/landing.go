@@ -110,6 +110,15 @@ func (e *storeWorker) landOne(ctx context.Context, s servedStore, o store.FetchO
 	if err = renameSettled(ctx, r, filepath.Join(inputsDirName, unpacking), filepath.Join(kindOutput.dir, o.RunID), nil); err != nil {
 		return made, err
 	}
+	outs, err = openPlainDir(r, kindOutput.dir)
+	if err != nil {
+		return made, err
+	}
+	err = writeOuterMarker(outs, kindOutput, o.RunID)
+	outs.Close()
+	if err != nil {
+		return made, err
+	}
 	_ = dir.Remove(packName + partialSuffix)
 	_ = dir.Remove(listName + partialSuffix)
 	e.forgetOutputSize(o.RunID)
@@ -127,12 +136,7 @@ func landedThere(outs *os.Root, runID string) (bool, error) {
 	if !fi.IsDir() || isLink(fi) {
 		return false, errors.New("something other than a directory is there")
 	}
-	ar, err := openPlainDir(outs, runID)
-	if err != nil {
-		return false, err
-	}
-	defer ar.Close()
-	if named, err := readMarkerOf(ar, kindOutput.marker); err != nil || named != runID {
+	if named, err := readKindMarker(outs, kindOutput, runID); err != nil || named != runID {
 		return false, fmt.Errorf("%w: a directory not the run's is there (%v)", errScratchMarker, err)
 	}
 	return true, nil

@@ -102,9 +102,9 @@ func packKindOpts(ctx context.Context, root string, kind dirKind, id, objectID s
 		return res, err
 	}
 	defer sr.Close()
-	named, err := readMarkerOf(sr, kind.marker)
+	named, err := readKindMarker(kr, kind, id)
 	if errors.Is(err, fs.ErrNotExist) {
-		if err = writeMarkerOf(sr, kind.marker, id); err == nil {
+		if err = writeKindMarkers(kr, sr, kind, id); err == nil {
 			named, res.markerRestored = id, true
 		}
 	}

@@ -71,6 +71,9 @@ func TestARunsOutputDirectoryIsBroughtInPlace(t *testing.T) {
 	if err != nil || named != "exe_run" {
 		t.Fatalf("marker %q %v", named, err)
 	}
+	if !exists(filepath.Join(to, outputDirName, outerMarkerName(kindOutput, "exe_run"))) {
+		t.Fatal("no marker beside the landed directory")
+	}
 	if dir, err := (localStoreFS{}).CreateKind(ctx, to, kindOutput, "exe_run"); err != nil || dir != landed {
 		t.Fatalf("found %q %v", dir, err)
 	}
