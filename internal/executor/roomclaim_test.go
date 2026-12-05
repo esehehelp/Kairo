@@ -90,3 +90,38 @@ func TestARunSnapshotNeedsRoomOnlyForWhatChangedSinceTheLast(t *testing.T) {
 		t.Fatalf("bytes of a first snapshot %d, want 9300", got)
 	}
 }
+
+func TestTheRawCacheAndTheOtherWritersShareTheirStoresRoom(t *testing.T) {
+	var logs bytes.Buffer
+	e := storesExecutor(t, &fakeHealth{}, &logs)
+	root := t.TempDir()
+	s := servedStore{decl: machine.Store{ID: "v", Class: machine.StoreVolatile, Node: "n", Filesystem: "/srv", Root: root}, fs: fixedFree{free: 10 << 30}, usable: true}
+	e.storeWork().stores = []servedStore{s}
+	cache, err := e.storeWork().rawCacheFor(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cache.close()
+	cache.floor = func() int64 { return 1 << 30 }
+	ctx := context.Background()
+	pack, err := e.storeWork().claimRoom(ctx, s, 6<<30, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cache.reserve(ctx, 4<<30); ok {
+		t.Fatal("a raw file let past a pack's bytes")
+	}
+	release, ok := cache.reserve(ctx, 2<<30)
+	if !ok {
+		t.Fatal("a raw file within the room refused")
+	}
+	var short *roomShort
+	if _, err := e.storeWork().claimRoom(ctx, s, 2<<30, 0); !errors.As(err, &short) || short.held != 8<<30 {
+		t.Fatalf("a fetch let past the raw file's bytes: %v", err)
+	}
+	release()
+	pack()
+	if held := e.storeWork().claimed[roomKey(s)]; held != 0 {
+		t.Fatalf("%d bytes still held", held)
+	}
+}

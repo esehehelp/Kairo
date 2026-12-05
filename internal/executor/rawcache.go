@@ -503,10 +503,11 @@ func (c *rawCache) buildUnits(identity loader.File, name string, reading loader.
 	raw := filepath.Join(c.dir, identity.SHA256)
 	pinRaw(raw)
 	defer unpinRaw(raw)
-	if !c.reserve(identity.Size) {
+	release, ok := c.reserve(context.Background(), identity.Size)
+	if !ok {
 		return 0, errNoUnitsRoom
 	}
-	defer c.release(identity.Size)
+	defer release()
 	partial := filepath.Join(c.dir, ".partial", units)
 	n, err := loader.BuildUnitsFile(raw, name, reading.Format, reading.Field, partial)
 	if errors.Is(err, syscall.ENOSPC) {
@@ -710,11 +711,15 @@ func (c *rawCache) make(ctx context.Context, declared loader.File) (loader.File,
 		size = c.contentLength(ctx, declared)
 		known = size > 0
 	}
-	if !known || !c.reserve(size) {
+	release := func() {}
+	if known {
+		release, known = c.reserve(ctx, size)
+	}
+	if !known {
 		identity, kept, err := c.notKept(ctx, declared, canonical, found)
 		return identity, kept, "", err
 	}
-	defer c.release(size)
+	defer release()
 	identity, partial, err := c.fetchInto(ctx, declared, canonical, found, size)
 	if errors.Is(err, syscall.ENOSPC) || errors.Is(err, errPastReserved) {
 		identity, kept, err := c.notKept(ctx, declared, canonical, found)
@@ -984,24 +989,28 @@ func (c *rawCache) retryDaemon(ctx context.Context, call func() error) error {
 	}
 }
 
-func (c *rawCache) reserve(size int64) bool {
+func (c *rawCache) reserve(ctx context.Context, size int64) (func(), bool) {
+	for _, s := range c.w.servedStores() {
+		if s.decl.ID == c.storeID && s.decl.Root == c.root {
+			release, err := c.w.claimRoom(ctx, s, max(size, 0), c.floor())
+			return release, err == nil
+		}
+	}
 	_, free, err := diskUsage(c.root)
 	if err != nil {
-		return false
+		return func() {}, false
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if size > 0 && size > free-c.floor()-c.reserved {
-		return false
+		return func() {}, false
 	}
 	c.reserved += size
-	return true
-}
-
-func (c *rawCache) release(size int64) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.reserved -= size
+	return func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.reserved -= size
+	}, true
 }
 
 func (c *rawCache) count(v *rawView, identity loader.File, reading rawWantReading) {
