@@ -6,6 +6,7 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path"
 	"sort"
 	"strconv"
@@ -41,6 +42,8 @@ var LockStatement = dbtx.LockStatement
 const maxConns = 16
 
 const lockConns = 8
+
+const migrationLimit = 30 * time.Minute
 
 type dataStore = data.Store
 
@@ -83,7 +86,7 @@ func open(dsn string, create bool, tracer pgx.QueryTracer) (*Store, error) {
 	db.SetMaxOpenConns(maxConns)
 	db.SetMaxIdleConns(maxConns)
 	db.SetConnMaxIdleTime(5 * time.Minute)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), migrationLimit)
 	defer cancel()
 	if err := migrate(ctx, db, create); err != nil {
 		db.Close()
@@ -195,9 +198,13 @@ func migrateTo(ctx context.Context, tx *sql.Tx, create bool, target int) error {
 		return fmt.Errorf("the database schema is version %d, newer than this Kairo knows (%d)", version, len(steps))
 	}
 	for v := version + 1; v <= len(steps); v++ {
+		started := time.Now()
+		slog.Default().Info("schema migration started", "version", v)
 		if _, err := tx.ExecContext(ctx, steps[v-1]); err != nil {
+			slog.Default().Error("schema migration failed", "version", v, "took", time.Since(started).Round(time.Millisecond).String(), "error", err)
 			return fmt.Errorf("apply schema migration %d: %w", v, err)
 		}
+		slog.Default().Info("schema migration applied", "version", v, "took", time.Since(started).Round(time.Millisecond).String())
 		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_version(version,applied_at) VALUES($1,$2)`, v, now()); err != nil {
 			return err
 		}
