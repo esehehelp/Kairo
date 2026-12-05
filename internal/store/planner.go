@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strconv"
@@ -168,13 +169,28 @@ type planModel struct {
 	engineNodes   map[string]int64
 	engineFailing map[string]string
 
-	roomMade map[string]time.Time
-	waiters  map[string]string
+	roomMade  map[string]time.Time
+	roomKills map[[2]string]roomKills
+	waiters   map[string]string
+}
+
+type roomKills struct {
+	times int
+	last  time.Time
+}
+
+func (k roomKills) until() time.Time {
+	if k.times == 0 {
+		return time.Time{}
+	}
+	return k.last.Add(min(roomGrace<<min(k.times, 7), roomKillsMaxPause))
 }
 
 const (
-	roomGrace = 2 * time.Minute
-	roomFor   = "room for "
+	roomGrace         = 2 * time.Minute
+	roomKillsWindow   = 6 * time.Hour
+	roomKillsMaxPause = 2 * time.Hour
+	roomFor           = "room for "
 )
 
 type rootPool struct {
@@ -754,6 +770,21 @@ func (m *planModel) loadLeases(ctx context.Context, tx *sql.Tx) error {
 		m.roomMade[node] = at
 	}
 	if err = made.Err(); err != nil {
+		return err
+	}
+	m.roomKills = map[[2]string]roomKills{}
+	err = eachRow(ctx, tx, `SELECT substring(y.reason FROM '^`+roomFor+`(\S+)'),y.node_id,COUNT(DISTINCT date_trunc('minute',y.requested_at::timestamptz)),MAX(y.requested_at::timestamptz)
+		FROM yield_terminations y WHERE y.reason LIKE '`+roomFor+`%' AND y.requested_at::timestamptz>$1::timestamptz GROUP BY 1,2`,
+		[]any{m.stamp.Add(-roomKillsWindow).Format(time.RFC3339Nano)}, func(rows *sql.Rows) error {
+			var waiter, node string
+			var k roomKills
+			if err := rows.Scan(&waiter, &node, &k.times, &k.last); err != nil {
+				return err
+			}
+			m.roomKills[[2]string{waiter, node}] = k
+			return nil
+		})
+	if err != nil {
 		return err
 	}
 	for l := range refused {
@@ -1494,6 +1525,13 @@ func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 			used[slot.fit.node] = true
 		}
 		wait.message += p.passedOver(ranks[0].demand, options[0], used)
+		for _, node := range slices.Sorted(maps.Keys(used)) {
+			k := p.m.roomKills[[2]string{c.execution.ID, node}]
+			if until := k.until(); p.m.stamp.Before(until) {
+				wait.message += fmt.Sprintf("; persistent work on %s was killed for it %d time(s) in the last %s, the last at %s, and is not killed for it again before %s",
+					node, k.times, formatAbout(roomKillsWindow), formatInstant(k.last, time.UTC), formatInstant(until, time.UTC))
+			}
+		}
 	}
 	if start.After(p.m.stamp) {
 		wait.message += "; expected to start in about " + formatAbout(start.Sub(p.m.stamp)) +
@@ -2024,6 +2062,9 @@ func (p *planner) victimPool(c *planCandidate, target []planSlot) []*planLease {
 	for _, id := range p.m.leaseIDs {
 		l := p.m.leases[id]
 		if p.victims[id] || !(l.persistent || l.bench) || l.bench && c.bench || !(l.victim || l.suspending || l.terminating) || !p.reaches(l, nodes) {
+			continue
+		}
+		if l.persistent && !l.terminating && p.m.stamp.Before(p.m.roomKills[[2]string{c.execution.ID, l.nodeID}].until()) {
 			continue
 		}
 		pool = append(pool, l)

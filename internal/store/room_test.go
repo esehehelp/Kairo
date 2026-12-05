@@ -398,6 +398,41 @@ func TestRoomIsNotMadeInVain(t *testing.T) {
 	})
 }
 
+func TestRoomIsNotMadeAgainForTheSameWaiterUntilAPauseThatGrows(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	ctx := context.Background()
+	_, launch := startRoomVictim(t, store, "executor", persistentVictim, "wait")
+	waiter := submitRoomWaiter(t, store, false)
+	if asked, err := store.EnsureRoom(ctx, "executor"); err != nil || len(asked) != 1 {
+		t.Fatalf("room: %v %v", asked, err)
+	}
+	if err := store.MarkQuarantineTerminated(ctx, launch.Attempt.ID); err != nil {
+		t.Fatal(err)
+	}
+	killedAgo := func(d time.Duration) {
+		t.Helper()
+		if _, err := store.testExec(`UPDATE yield_terminations SET requested_at=$1 WHERE attempt_id=$2`, time.Now().UTC().Add(-d).Format(time.RFC3339Nano), launch.Attempt.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	killedAgo(3 * time.Minute)
+	if asked, err := store.EnsureRoom(ctx, "executor"); err != nil || len(asked) != 0 {
+		t.Fatalf("killed again 3 minutes after the first: %v %v", asked, err)
+	}
+	c := &planCluster{t: t, store: store, ctx: ctx}
+	if r := c.reserve("executor"); r != nil {
+		t.Fatalf("reserved %s", r.Execution.ClientRequestID)
+	}
+	if w := c.wait(waiter.ID); !strings.Contains(w.Message, "persistent work on node was killed for it 1 time(s)") || !strings.Contains(w.Message, "not killed for it again before") {
+		t.Fatalf("waiter: %+v", w)
+	}
+	killedAgo(5 * time.Minute)
+	if asked, err := store.EnsureRoom(ctx, "executor"); err != nil || len(asked) != 1 || asked[0] != launch.Attempt.ID {
+		t.Fatalf("not killed after the pause: %v %v", asked, err)
+	}
+}
+
 func TestRoomIsMadeFromTheWorkHoldingMostOfWhatIsShortNotTheNewest(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
