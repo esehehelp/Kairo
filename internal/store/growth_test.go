@@ -66,7 +66,7 @@ func TestPlannerKeepsTheRoomWhatRunsWritesInto(t *testing.T) {
 	if r := c.reserve("exec-a"); r != nil {
 		t.Fatalf("reserved %s into the room a run writes into", r.Execution.ClientRequestID)
 	}
-	if w := c.wait(job.ID); w.Reason != "insufficient_disk" || !strings.Contains(w.Message, "8.0 GiB kept free for what runs there") {
+	if w := c.wait(job.ID); w.Reason != "insufficient_disk" || !strings.Contains(w.Message, "8.0 GiB kept free for what runs there") || !strings.Contains(w.Message, "expected to start in about 1h00m") {
 		t.Fatalf("waits for %+v", w)
 	}
 	c.observe("a-disk", 100*gib, 40*gib)

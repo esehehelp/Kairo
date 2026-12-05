@@ -171,6 +171,7 @@ type planModel struct {
 	metered     map[string]bool
 
 	storeFilesystems map[[2]string]bool
+	growthGone       bool
 
 	rootPools     map[string]rootPool
 	engineNodes   map[string]int64
@@ -885,6 +886,15 @@ func sortedCapKeys(capacity map[capKey]int64) []capKey {
 	return keys
 }
 
+const growthSettles = time.Hour
+
+func (m *planModel) growthOf(c planCapacity) int64 {
+	if m.growthGone {
+		return 0
+	}
+	return c.growth
+}
+
 func (m *planModel) watermark(c planCapacity) int64 {
 	if m.policy.DiskMinFreeBytes <= 0 || !c.total.Valid || c.thinPool != "" {
 		return 0
@@ -1181,7 +1191,7 @@ func (m *planModel) fit(node string, demand planDemand, ov planOverlay, freed fu
 		}
 		floor := int64(0)
 		if c.kind == "disk" {
-			floor = max(c.minFreeAfter, m.watermark(row)) + row.growth
+			floor = max(c.minFreeAfter, m.watermark(row)) + m.growthOf(row)
 		}
 		if available-c.quantity >= floor {
 			f.capacity = append(f.capacity, planCapacityChoice{resourceID: row.resourceID, key: key, quantity: c.quantity})
@@ -1522,7 +1532,9 @@ func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 		}
 	}
 	p.missing = map[[2]string]bool{}
+	p.m.growthGone = true
 	target, transient := p.assign(ranks, options, newOverlay(), allFreed)
+	p.m.growthGone = false
 	if !transient && len(ranks) > 1 && p.want != nil {
 		missing, want := p.missing, p.want
 		p.want = nil
@@ -1669,7 +1681,9 @@ func (p *planner) byEarliestStart(c *planCandidate, ranks []planRank, slots []pl
 			continue
 		}
 		seen[e.nodeID] = true
+		p.m.growthGone = true
 		f := p.m.fit(e.nodeID, ranks[0].demand, newOverlay(), allFreed)
+		p.m.growthGone = false
 		if !f.ok {
 			continue
 		}
@@ -1931,10 +1945,13 @@ func (p *planner) startFreeing(c *planCandidate, ranks []planRank, target []plan
 		})
 		gone := map[string]bool{}
 		freed := func(id string) bool { return gone[id] }
+		settled := p.m.stamp.Add(growthSettles)
 		fitsAt := func(at time.Time) bool {
 			if at.Before(p.m.stamp) {
 				at = p.m.stamp
 			}
+			p.m.growthGone = !at.Before(settled)
+			defer func() { p.m.growthGone = false }()
 			return p.m.fit(slot.fit.node, ranks[i].demand, p.overlayAt(c, at), freed).ok
 		}
 		settle := func(at time.Time) time.Time {
@@ -1955,6 +1972,12 @@ func (p *planner) startFreeing(c *planCandidate, ranks []planRank, target []plan
 				break
 			}
 			end, known := p.givesBackFor(id, run)
+			if (!known || end.After(settled)) && at.Before(settled) {
+				if t := settle(settled); fitsAt(t) {
+					at, fits = t, true
+					break
+				}
+			}
 			if !known {
 				break
 			}
@@ -1964,6 +1987,11 @@ func (p *planner) startFreeing(c *planCandidate, ranks []planRank, target []plan
 			}
 			at = settle(at)
 			fits = fitsAt(at)
+		}
+		if !fits && at.Before(settled) {
+			if t := settle(settled); fitsAt(t) {
+				at, fits = t, true
+			}
 		}
 		if !fits {
 			return time.Time{}, nil, false

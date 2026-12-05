@@ -161,7 +161,7 @@ func (m *planModel) chooseStore(f *planFit, node string, demand planDemand, ov p
 		}
 		room, kept := int64(-1), int64(0)
 		if known {
-			kept = max(minFree, m.watermark(row)) + row.growth
+			kept = max(minFree, m.watermark(row)) + m.growthOf(row)
 			room = available - ov.capacity[key] - f.chosen(key) - kept
 		} else if required {
 			short = append(short, fmt.Sprintf("%s: its filesystem %s is not observed", s.id, s.filesystem))
@@ -178,7 +178,7 @@ func (m *planModel) chooseStore(f *planFit, node string, demand planDemand, ov p
 				short = append(short, fmt.Sprintf("%s: the thin pool %s under %s is not observed", s.id, poolKey.filesystem, s.filesystem))
 				continue
 			}
-			poolKept := minFree + poolRow.growth
+			poolKept := minFree + m.growthOf(poolRow)
 			poolRoom := poolAvailable - ov.capacity[poolKey] - f.chosen(poolKey) - poolKept
 			if poolRoom < need {
 				short = append(short, fmt.Sprintf("%s: %s free in the thin pool %s under %s after the %s kept free there, %s needed", s.id, formatBytes(max(0, poolRoom)), poolKey.filesystem, s.filesystem, formatBytes(poolKept), formatBytes(need)))
