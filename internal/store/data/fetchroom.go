@@ -185,8 +185,8 @@ func (s *Store) RefuseFetch(ctx context.Context, refused FetchRefused) error {
 		WHERE p.object_id=$1 AND p.store_id=$2 AND p.executor_id=$3 AND p.state='fetching' FOR UPDATE OF p`, refused.ObjectID, refused.StoreID, refused.ExecutorID).Scan(&projectID)
 	if errors.Is(err, sql.ErrNoRows) {
 		problem := fmt.Sprintf("no room on %s: %d bytes free, %d to bring, %d to leave free", refused.StoreID, refused.FreeBytes, refused.NeedBytes, refused.LeaveBytes)
-		if _, err = tx.ExecContext(ctx, `UPDATE output_landings SET problem=$4 WHERE object_id=$1 AND store_id=$2 AND executor_id=$3 AND state='bringing'`,
-			refused.ObjectID, refused.StoreID, refused.ExecutorID, problem); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE output_landings SET problem=$4,problem_at=COALESCE(problem_at,$5) WHERE object_id=$1 AND store_id=$2 AND executor_id=$3 AND state='bringing'`,
+			refused.ObjectID, refused.StoreID, refused.ExecutorID, problem, dbtx.Now()); err != nil {
 			return err
 		}
 		return tx.Commit()

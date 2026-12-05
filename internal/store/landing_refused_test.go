@@ -92,3 +92,65 @@ func TestALandingThatCanNeverBeBroughtFails(t *testing.T) {
 	}
 	landingIs(stale, "bringing", "")
 }
+
+func TestAFailedCheckpointLandingIsTriedAgainAndAMoveShortOfRoomGivesUp(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	addTestDisk(t, store, "node", "D:")
+	declareTestStore(t, store, machine.Store{ID: "d-scratch", Class: machine.StoreVolatile, Node: "node", Root: "D:/kairo", Filesystem: "D:"})
+	ctx := context.Background()
+	landing := func(name, reason, problem, problemAt string) string {
+		t.Helper()
+		execution, _, err := store.SubmitExecution(ctx, schedulerExecutionSpec(name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		at := time.Now().UTC().Add(-2 * time.Hour).Format(time.RFC3339Nano)
+		if _, err := store.testExec(`INSERT INTO output_landings(execution_id,run_id,reason,from_run_id,node_id,store_id,executor_id,state,problem,problem_at,created_at,updated_at)
+			VALUES($1,$1,$2,'exe_from','node','d-scratch','executor','bringing',NULLIF($3,''),NULLIF($4,''),$5,$5)`, execution.ID, reason, problem, problemAt, at); err != nil {
+			t.Fatal(err)
+		}
+		return execution.ID
+	}
+	state := func(id string) (string, string, int, bool) {
+		t.Helper()
+		var st, problem string
+		var tries int
+		var retry bool
+		if err := store.db.QueryRow(`SELECT state,COALESCE(problem,''),tries,retry_at IS NOT NULL FROM output_landings WHERE execution_id=$1`, id).Scan(&st, &problem, &tries, &retry); err != nil {
+			t.Fatal(err)
+		}
+		return st, problem, tries, retry
+	}
+	checkpoint := landing("checkpoint", "checkpoint", "", "")
+	move := landing("move", "move", "no room on d-scratch: 10 bytes free, 900 to bring, 100 to leave free", time.Now().UTC().Add(-20*time.Minute).Format(time.RFC3339Nano))
+	if err := store.ReconcileOutputLandings(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if st, problem, _, retry := state(checkpoint); st != "failed" || !retry || !strings.Contains(problem, "not brought within") {
+		t.Fatalf("checkpoint landing %s %q retry %v", st, problem, retry)
+	}
+	if st, problem, _, retry := state(move); st != "failed" || retry || !strings.Contains(problem, "no room on d-scratch") || !strings.Contains(problem, "for 15 min") {
+		t.Fatalf("move landing %s %q retry %v", st, problem, retry)
+	}
+	for try := 1; try <= 3; try++ {
+		if _, err := store.testExec(`UPDATE output_landings SET retry_at=$1 WHERE execution_id=$2`, time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano), checkpoint); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.ReconcileOutputLandings(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if st, problem, tries, _ := state(checkpoint); st != "waiting" || problem != "" || tries != try {
+			t.Fatalf("try %d: %s %q %d", try, st, problem, tries)
+		}
+		if _, err := store.testExec(`UPDATE output_landings SET state='bringing',created_at=$1 WHERE execution_id=$2`, time.Now().UTC().Add(-2*time.Hour).Format(time.RFC3339Nano), checkpoint); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.ReconcileOutputLandings(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if st, problem, _, retry := state(checkpoint); st != "failed" || retry || !strings.Contains(problem, "given up after 4 tries") {
+		t.Fatalf("after its last try %s %q retry %v", st, problem, retry)
+	}
+}

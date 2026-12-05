@@ -38,7 +38,37 @@ func runOfMove(sourceID string) string {
 	return run
 }
 
-const landingWaitMost = 6 * time.Hour
+const (
+	landingWaitMost   = 6 * time.Hour
+	landingNoRoomMost = 15 * time.Minute
+	landingRetryAfter = 10 * time.Minute
+	landingRetries    = 3
+)
+
+func retryLandingsTx(ctx context.Context, tx *sql.Tx, t string) error {
+	type again struct{ executionID, projectID string }
+	var due []again
+	err := dbtx.EachRow(ctx, tx, `UPDATE output_landings l SET state=$1,problem=NULL,problem_at=NULL,object_id=NULL,store_id=NULL,executor_id=NULL,bytes=NULL,
+		token_hash=NULL,token_expires_at=NULL,retry_at=NULL,tries=l.tries+1,created_at=$2,updated_at=$2
+		FROM execution_requests e WHERE e.id=l.execution_id AND e.state='waiting' AND l.state=$3 AND l.retry_at IS NOT NULL AND l.retry_at::timestamptz<=$4::text::timestamptz
+		RETURNING l.execution_id,e.project_scope_id`, []any{LandingWaiting, t, LandingFailed, t}, func(rows *sql.Rows) error {
+		var a again
+		if err := rows.Scan(&a.executionID, &a.projectID); err != nil {
+			return err
+		}
+		due = append(due, a)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, a := range due {
+		if err := dbtx.AppendEvent(ctx, tx, "output_landing_retried", &a.projectID, "execution", a.executionID, nil, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 func landingDeadline(bytes int64) time.Duration {
 	return max(time.Hour, 4*time.Duration(float64(max(bytes, 0))/50e6*float64(time.Second)))
@@ -390,6 +420,9 @@ func (s *Store) ReconcileOutputLandings(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if err = retryLandingsTx(ctx, tx, dbtx.Now()); err != nil {
+		return err
+	}
 	type rerun struct{ executionID, projectID, selector, commandID string }
 	var reruns []rerun
 	err = dbtx.EachRow(ctx, tx, `SELECT e.id,e.project_scope_id,e.executor_selector_json,e.input_checkpoint_command_id FROM execution_requests e
@@ -471,22 +504,25 @@ func (s *Store) ReconcileOutputLandings(ctx context.Context) error {
 		if !ok {
 			continue
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE output_landings SET object_id=$1,store_id=$2,executor_id=$3,bytes=$4,state=$5,updated_at=$6,problem=NULL WHERE execution_id=$7 AND state=$8`,
+		if _, err = tx.ExecContext(ctx, `UPDATE output_landings SET object_id=$1,store_id=$2,executor_id=$3,bytes=$4,state=$5,updated_at=$6,problem=NULL,problem_at=NULL WHERE execution_id=$7 AND state=$8`,
 			objectID, target.ID, executorID, bytes, LandingBringing, t, w.executionID, LandingWaiting); err != nil {
 			return err
 		}
 	}
 	type live struct {
 		executionID, projectID, state, executionState, created, fromRun string
+		reason, problem, problemAt                                      string
 		bytes                                                           int64
+		tries                                                           int
 	}
 	var lives []live
 	err = dbtx.EachRow(ctx, tx, `SELECT l.execution_id,e.project_scope_id,l.state,e.state,
-		CASE WHEN d.packed_at IS NOT NULL AND d.packed_at::timestamptz>l.created_at::timestamptz THEN d.packed_at ELSE l.created_at END,COALESCE(l.bytes,0),l.from_run_id
+		CASE WHEN d.packed_at IS NOT NULL AND d.packed_at::timestamptz>l.created_at::timestamptz THEN d.packed_at ELSE l.created_at END,COALESCE(l.bytes,0),l.from_run_id,
+		l.reason,COALESCE(l.problem,''),COALESCE(l.problem_at,''),l.tries
 		FROM output_landings l JOIN execution_requests e ON e.id=l.execution_id LEFT JOIN data_objects d ON d.id=l.object_id
 		WHERE l.state IN `+landingLive, nil, func(rows *sql.Rows) error {
 		var l live
-		if err := rows.Scan(&l.executionID, &l.projectID, &l.state, &l.executionState, &l.created, &l.bytes, &l.fromRun); err != nil {
+		if err := rows.Scan(&l.executionID, &l.projectID, &l.state, &l.executionState, &l.created, &l.bytes, &l.fromRun, &l.reason, &l.problem, &l.problemAt, &l.tries); err != nil {
 			return err
 		}
 		lives = append(lives, l)
@@ -496,13 +532,16 @@ func (s *Store) ReconcileOutputLandings(ctx context.Context) error {
 		return err
 	}
 	for _, l := range lives {
-		problem := ""
+		problem, retry := "", false
 		created, err := time.Parse(time.RFC3339Nano, l.created)
+		problemAt, atErr := time.Parse(time.RFC3339Nano, l.problemAt)
 		switch {
 		case l.executionState != "waiting":
 			problem = "its execution is " + l.executionState + ": not brought for it"
+		case l.state == LandingBringing && strings.HasPrefix(l.problem, "no room on ") && atErr == nil && time.Since(problemAt) > landingNoRoomMost:
+			problem, retry = fmt.Sprintf("%s, for %s", l.problem, dbtx.FormatAbout(landingNoRoomMost)), true
 		case err == nil && l.state != LandingWaiting && time.Since(created) > landingDeadline(l.bytes):
-			problem = fmt.Sprintf("not brought within %s of when it was ordered", dbtx.FormatAbout(landingDeadline(l.bytes)))
+			problem, retry = fmt.Sprintf("not brought within %s of when it was ordered", dbtx.FormatAbout(landingDeadline(l.bytes))), true
 		case l.state == LandingWaiting:
 			var durable, kept bool
 			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM data_objects WHERE kind='output' AND source_id=$1 AND lifecycle='durable' AND state IN('packing','packed') AND dropped_at IS NULL),
@@ -522,8 +561,15 @@ func (s *Store) ReconcileOutputLandings(ctx context.Context) error {
 		if problem == "" {
 			continue
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE output_landings SET state=$1,problem=$2,token_hash=NULL,token_expires_at=NULL,updated_at=$3 WHERE execution_id=$4 AND state=$5`,
-			LandingFailed, problem, t, l.executionID, l.state); err != nil {
+		var retryAt any
+		switch {
+		case retry && l.reason == LandingCheckpoint && l.tries < landingRetries:
+			retryAt = time.Now().UTC().Add(landingRetryAfter).Format(time.RFC3339Nano)
+		case retry && l.reason == LandingCheckpoint:
+			problem = fmt.Sprintf("%s (given up after %d tries)", problem, l.tries+1)
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE output_landings SET state=$1,problem=$2,token_hash=NULL,token_expires_at=NULL,updated_at=$3,retry_at=$6 WHERE execution_id=$4 AND state=$5`,
+			LandingFailed, problem, t, l.executionID, l.state, retryAt); err != nil {
 			return err
 		}
 		if err = dbtx.AppendEvent(ctx, tx, "output_landing_failed", &l.projectID, "execution", l.executionID, nil, map[string]any{"problem": problem, "state": l.state}); err != nil {
