@@ -281,3 +281,14 @@ func TestANodeWhoseStoreCannotTakeTheInputIsNotWhereItIsBrought(t *testing.T) {
 		t.Fatalf("not moved to where the input is: %q %v", to, ok)
 	}
 }
+
+func TestAWaitSaysWhichCopyOfAnInputMadeAgainIsRead(t *testing.T) {
+	c := &planCandidate{executionCandidate: executionCandidate{selectorJSON: `{"node":"windows-host-1"}`},
+		inputCosts: []data.InputCost{
+			{Name: "weights", Copies: []data.InputCopy{{Node: "pve0", Object: "obj_22cf"}, {Node: "windows-host-1", Object: "obj_32ee"}}},
+			{Name: "tokens", Copies: []data.InputCopy{{Node: "windows-host-1", Object: "obj_tok"}}},
+		}}
+	if got, want := copiesNote(c), "; input weights is read on windows-host-1 from obj_32ee (the same files are also obj_22cf on pve0)"; got != want {
+		t.Fatalf("%q, want %q", got, want)
+	}
+}

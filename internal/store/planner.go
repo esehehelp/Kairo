@@ -1456,10 +1456,39 @@ func (p *planner) place(c *planCandidate) planPlacement {
 	if len(placement.slots) == 0 && placement.terminal == "" {
 		placement.wait.message += p.deadlineNote(c, start)
 		if c.nodeFromInputs && placement.replan == nil {
-			placement.wait.message += p.pinNote(c)
+			placement.wait.message += p.pinNote(c) + copiesNote(c)
 		}
 	}
 	return placement
+}
+
+func copiesNote(c *planCandidate) string {
+	here := selectors.Node(c.selectorJSON)
+	var notes []string
+	for _, in := range c.inputCosts {
+		objects := map[string]bool{}
+		read := ""
+		var elsewhere []string
+		for _, cp := range in.Copies {
+			objects[cp.Object] = true
+			if cp.Node == here && read == "" {
+				read = cp.Object
+			}
+		}
+		if len(objects) < 2 || read == "" {
+			continue
+		}
+		for _, cp := range in.Copies {
+			if cp.Object != read {
+				elsewhere = append(elsewhere, cp.Object+" on "+cp.Node)
+			}
+		}
+		notes = append(notes, fmt.Sprintf("input %s is read on %s from %s (the same files are also %s)", in.Name, here, read, strings.Join(elsewhere, ", ")))
+	}
+	if len(notes) == 0 {
+		return ""
+	}
+	return "; " + strings.Join(notes, "; ")
 }
 
 func (p *planner) pinNote(c *planCandidate) string {

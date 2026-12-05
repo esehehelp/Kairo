@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -423,6 +424,11 @@ type InputCost struct {
 	Movable  bool
 	ObjectID string
 	Name     string
+	Copies   []InputCopy
+}
+
+type InputCopy struct {
+	Node, Object string
 }
 
 func InputCostsTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, projectScopeID, inputsJSON string) ([]InputCost, bool, error) {
@@ -442,6 +448,9 @@ func InputCostsTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store,
 		c := InputCost{Nodes: map[string]bool{}, Movable: src.objectID != "" && (src.packed || src.temporal && len(src.Places) > 0), ObjectID: src.objectID, Name: in.Name}
 		for _, p := range src.Places {
 			c.Nodes[p.node] = true
+			if p.Object != "" && !slices.Contains(c.Copies, InputCopy{Node: p.node, Object: p.Object}) {
+				c.Copies = append(c.Copies, InputCopy{Node: p.node, Object: p.Object})
+			}
 		}
 		if src.objectID != "" {
 			var content, pack sql.NullInt64
