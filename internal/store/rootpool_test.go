@@ -28,7 +28,7 @@ func TestAContainersRootDiskTakesItsReserveOfTheThinPool(t *testing.T) {
 		}
 	}
 	observe("ram", "ram", "physical-memory", 64<<30, 40<<30)
-	observe("pool", "disk", "lvm-thin:pve/data", 50<<30, 6<<30)
+	observe("pool", "disk", "lvm-thin:pve/data", 50<<30, 3<<30)
 	submit := func(name string) string {
 		t.Helper()
 		spec := schedulerExecutionSpec(name)

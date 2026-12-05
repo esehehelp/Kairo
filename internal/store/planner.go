@@ -64,7 +64,10 @@ type planCapacity struct {
 	total, free sql.NullInt64
 	floor       int64
 	growth      int64
+	thinPool    string
 }
+
+const thinPoolPrefix = "lvm-thin:"
 
 type planLease struct {
 	id, executionID, attemptID, executorID, nodeID, projectID, label string
@@ -84,6 +87,8 @@ type planLease struct {
 	argvJSON                                                         string
 	attemptStarted                                                   string
 	attemptExited                                                    bool
+	storeID                                                          string
+	written                                                          sql.NullInt64
 }
 
 type gpuDemand struct {
@@ -164,6 +169,8 @@ type planModel struct {
 	reach       map[[2]string]bool
 	links       map[[2]string]linkEvidence
 	metered     map[string]bool
+
+	storeFilesystems map[[2]string]bool
 
 	rootPools     map[string]rootPool
 	engineNodes   map[string]int64
@@ -362,6 +369,7 @@ func loadPlanModel(ctx context.Context, tx *sql.Tx, policy SchedulingPolicy, cal
 	if err := m.loadWorkStores(ctx, tx); err != nil {
 		return nil, err
 	}
+	m.countWritten()
 	return m, nil
 }
 
@@ -503,7 +511,7 @@ func (m *planModel) loadResources(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT ri.id,ri.node_id,ri.kind,ri.stable_identity,o.valid_until,o.total_bytes,o.free_bytes,
-		ri.kind<>'gpu' OR `+declaredGPUFilter+`,CASE WHEN ri.kind='ram' THEN o.evidence_json END
+		ri.kind<>'gpu' OR `+declaredGPUFilter+`,CASE WHEN ri.kind IN('ram','disk') THEN o.evidence_json END
 		FROM resource_instances ri
 		LEFT JOIN resource_observations o ON o.id=(SELECT id FROM resource_observations WHERE resource_id=ri.id ORDER BY id DESC LIMIT 1)
 		WHERE ri.admin_state='enabled' AND ri.kind IN('gpu','cpu','ram','disk') ORDER BY ri.id`)
@@ -545,11 +553,20 @@ func (m *planModel) loadResources(ctx context.Context, tx *sql.Tx) error {
 		row := planCapacity{resourceID: resourceID, total: total, free: free, growth: growths[resourceID]}
 		if evidence.Valid {
 			var e struct {
-				FloorBytes int64 `json:"floor_bytes"`
+				FloorBytes int64  `json:"floor_bytes"`
+				ThinPool   string `json:"thin_pool"`
 			}
-			if json.Unmarshal([]byte(evidence.String), &e) == nil && e.FloorBytes > 0 {
-				row.floor = e.FloorBytes
+			if json.Unmarshal([]byte(evidence.String), &e) == nil {
+				if kind == "ram" && e.FloorBytes > 0 {
+					row.floor = e.FloorBytes
+				}
+				if kind == "disk" {
+					row.thinPool = e.ThinPool
+				}
 			}
+		}
+		if kind == "disk" && strings.HasPrefix(filesystem, thinPoolPrefix) {
+			row.thinPool = strings.TrimPrefix(filesystem, thinPoolPrefix)
 		}
 		m.capacity[key] = row
 	}
@@ -606,7 +623,7 @@ func (m *planModel) loadLeases(ctx context.Context, tx *sql.Tx) error {
 			FROM resource_requests rr WHERE rr.execution_id=e.id AND rr.request_type='exclusive' AND rr.kind='gpu'),0),
 		COALESCE(u.ram_held_bytes,u.ram_bytes),u.disk_written_bytes,u.cpu_millis,u.observed_at,
 		COALESCE((SELECT (rr.constraints_json::jsonb->>'min_quantity')::bigint FROM resource_requests rr WHERE rr.execution_id=e.id AND rr.request_type='capacity' AND rr.kind='cpu' AND rr.constraints_json::jsonb->>'min_quantity' IS NOT NULL),-1),
-		e.queue_scope_id,e.task_scope_id,e.argv_json,COALESCE(a.started_at,''),a.exited_at IS NOT NULL,e.ports_json
+		e.queue_scope_id,e.task_scope_id,e.argv_json,COALESCE(a.started_at,''),a.exited_at IS NOT NULL,e.ports_json,COALESCE(l.store_id,'')
 		FROM leases l JOIN executors x ON x.id=l.executor_id JOIN execution_requests e ON e.id=l.execution_id
 		LEFT JOIN attempts a ON a.id=l.attempt_id LEFT JOIN attempt_usage u ON u.attempt_id=l.attempt_id
 		WHERE l.state IN `+liveLeaseStates+` ORDER BY l.id`)
@@ -627,7 +644,7 @@ func (m *planModel) loadLeases(ctx context.Context, tx *sql.Tx) error {
 		var portsRaw sql.NullString
 		if err = rows.Scan(&l.id, &l.executionID, &l.attemptID, &l.executorID, &l.nodeID, &executorEnabled, &leaseState, &l.epoch, &attemptState,
 			&l.persistent, &checkpointable, &preemptible, &executionState, &l.projectID, &l.label, &started, &l.gang, &l.allowsUnattributed,
-			&u.ram, &u.disk, &u.cpu, &u.at, &l.cpuMin, &l.queueID, &l.taskID, &l.argvJSON, &l.attemptStarted, &l.attemptExited, &portsRaw); err != nil {
+			&u.ram, &u.disk, &u.cpu, &u.at, &l.cpuMin, &l.queueID, &l.taskID, &l.argvJSON, &l.attemptStarted, &l.attemptExited, &portsRaw, &l.storeID); err != nil {
 			rows.Close()
 			return err
 		}
@@ -691,6 +708,7 @@ func (m *planModel) loadLeases(ctx context.Context, tx *sql.Tx) error {
 		if !running[l.id] || !u.at.Valid || parseErr != nil || m.stamp.Sub(at) > usageFreshness {
 			continue
 		}
+		l.written = u.disk
 		for _, key := range sortedCapKeys(l.capacity) {
 			switch {
 			case key.kind == "ram" && u.ram.Valid:
@@ -835,7 +853,7 @@ func sortedCapKeys(capacity map[capKey]int64) []capKey {
 }
 
 func (m *planModel) watermark(c planCapacity) int64 {
-	if m.policy.DiskMinFreeBytes <= 0 || !c.total.Valid {
+	if m.policy.DiskMinFreeBytes <= 0 || !c.total.Valid || c.thinPool != "" {
 		return 0
 	}
 	return min(m.policy.DiskMinFreeBytes, c.total.Int64/20)
@@ -851,6 +869,59 @@ func (m *planModel) findLowDisk() {
 			m.lowDisk[key.node] = append(m.lowDisk[key.node], fmt.Sprintf("%s has %s free, under the %s watermark", key.filesystem, formatBytes(c.free.Int64), formatBytes(mark)))
 		}
 	}
+}
+
+func (m *planModel) countWritten() {
+	written := map[capKey]int64{}
+	for _, id := range m.leaseIDs {
+		l := m.leases[id]
+		if !l.written.Valid || l.storeID == "" {
+			continue
+		}
+		var key capKey
+		for _, s := range m.workStores[l.nodeID] {
+			if s.id != l.storeID {
+				continue
+			}
+			key = capKey{l.nodeID, "disk", s.filesystem}
+			if _, held := l.capacity[key]; !held {
+				if poolKey, _, pooled := m.thinPoolOf(key, m.capacity[key]); pooled {
+					key = poolKey
+				}
+			}
+		}
+		quantity, held := l.capacity[key]
+		if !held || quantity <= 0 {
+			continue
+		}
+		l.used[key] = min(max(l.written.Int64, 0), quantity)
+		written[key] += l.used[key]
+		if poolKey, _, pooled := m.thinPoolOf(key, m.capacity[key]); pooled {
+			written[poolKey] += l.used[key]
+		}
+	}
+	for key, bytes := range written {
+		if row, ok := m.capacity[key]; ok && row.growth > 0 {
+			row.growth = max(0, row.growth-bytes)
+			m.capacity[key] = row
+		}
+	}
+}
+
+func (m *planModel) nodeWideLow(node string, demand planDemand) []string {
+	var low []string
+	for _, message := range m.lowDisk[node] {
+		filesystem, _, _ := strings.Cut(message, " has ")
+		volatile := slices.ContainsFunc(m.workStores[node], func(s planStore) bool { return s.filesystem == filesystem })
+		switch {
+		case m.rootPools[node].filesystem == filesystem:
+		case volatile && demand.chooseStore:
+		case !volatile && m.storeFilesystems[[2]string{node, filesystem}]:
+		default:
+			low = append(low, message)
+		}
+	}
+	return low
 }
 
 func sortedPlanKeys(capacity map[capKey]planCapacity) []capKey {
@@ -933,7 +1004,7 @@ func allFreed(string) bool  { return true }
 
 func (m *planModel) fit(node string, demand planDemand, ov planOverlay, freed func(string) bool) planFit {
 	f := planFit{ok: true, node: node}
-	if low := m.lowDisk[node]; len(low) != 0 {
+	if low := m.nodeWideLow(node, demand); len(low) != 0 {
 		f.fail("disk_low_watermark", node+": "+strings.Join(low, "; "), false)
 		return f
 	}

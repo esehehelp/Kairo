@@ -24,7 +24,9 @@ func (m *planModel) loadWorkStores(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 	durable := map[[2]string]bool{}
+	m.storeFilesystems = map[[2]string]bool{}
 	for _, d := range declared {
+		m.storeFilesystems[[2]string{d.Node, d.Filesystem}] = true
 		if d.Class == machine.StoreDurable {
 			durable[[2]string{d.Node, d.Filesystem}] = true
 		}
@@ -107,6 +109,18 @@ func (a storeOption) before(b storeOption) bool {
 	return a.store.id < b.store.id
 }
 
+func (m *planModel) thinPoolOf(key capKey, row planCapacity) (capKey, planCapacity, bool) {
+	if row.thinPool == "" {
+		return capKey{}, planCapacity{}, false
+	}
+	poolKey := capKey{key.node, "disk", thinPoolPrefix + row.thinPool}
+	if poolKey == key {
+		return capKey{}, planCapacity{}, false
+	}
+	poolRow, ok := m.capacity[poolKey]
+	return poolKey, poolRow, ok
+}
+
 func (m *planModel) chooseStore(f *planFit, node string, demand planDemand, ov planOverlay, freed func(string) bool) {
 	var need, minFree int64
 	for _, c := range demand.capacity {
@@ -125,8 +139,9 @@ func (m *planModel) chooseStore(f *planFit, node string, demand planDemand, ov p
 		}
 		stores = home
 	}
+	required := need > 0
 	if len(stores) == 0 {
-		if need > 0 || demand.homeNode == node && demand.homeStore != "" {
+		if required || demand.homeNode == node && demand.homeStore != "" {
 			f.fail("insufficient_disk", fmt.Sprintf("%s: no usable volatile store to hold its scratch and output", node), false)
 		}
 		return
@@ -140,7 +155,7 @@ func (m *planModel) chooseStore(f *planFit, node string, demand planDemand, ov p
 		if registered {
 			available, known = m.available(key, row, freed, demand.persistent)
 		}
-		if !s.usable && need > 0 {
+		if !s.usable && required {
 			short = append(short, fmt.Sprintf("%s: not reported usable by its executor", s.id))
 			continue
 		}
@@ -148,7 +163,7 @@ func (m *planModel) chooseStore(f *planFit, node string, demand planDemand, ov p
 		if known {
 			kept = max(minFree, m.watermark(row)) + row.growth
 			room = available - ov.capacity[key] - f.chosen(key) - kept
-		} else if need > 0 {
+		} else if required {
 			short = append(short, fmt.Sprintf("%s: its filesystem %s is not observed", s.id, s.filesystem))
 			continue
 		}
@@ -156,7 +171,23 @@ func (m *planModel) chooseStore(f *planFit, node string, demand planDemand, ov p
 			short = append(short, fmt.Sprintf("%s: %s free on %s after the %s kept free there (%s of it for the last hour's writes), %s needed", s.id, formatBytes(max(0, room)), s.filesystem, formatBytes(kept), formatBytes(row.growth), formatBytes(need)))
 			continue
 		}
-		o := storeOption{store: s, key: key, row: row, room: room, home: s.id == demand.homeStore && node == demand.homeNode, cache: m.caches[demand.project][s.id], need: need}
+		reserveKey, reserveRow := key, row
+		if poolKey, poolRow, pooled := m.thinPoolOf(key, row); pooled {
+			poolAvailable, poolKnown := m.available(poolKey, poolRow, freed, demand.persistent)
+			if !poolKnown {
+				short = append(short, fmt.Sprintf("%s: the thin pool %s under %s is not observed", s.id, poolKey.filesystem, s.filesystem))
+				continue
+			}
+			poolKept := minFree + poolRow.growth
+			poolRoom := poolAvailable - ov.capacity[poolKey] - f.chosen(poolKey) - poolKept
+			if poolRoom < need {
+				short = append(short, fmt.Sprintf("%s: %s free in the thin pool %s under %s after the %s kept free there, %s needed", s.id, formatBytes(max(0, poolRoom)), poolKey.filesystem, s.filesystem, formatBytes(poolKept), formatBytes(need)))
+				continue
+			}
+			room = min(room, poolRoom)
+			reserveKey, reserveRow = poolKey, poolRow
+		}
+		o := storeOption{store: s, key: reserveKey, row: reserveRow, room: room, home: s.id == demand.homeStore && node == demand.homeNode, cache: m.caches[demand.project][s.id], need: need}
 		if best == nil || o.before(*best) {
 			best = &o
 		}
