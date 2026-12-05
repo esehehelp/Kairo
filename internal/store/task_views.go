@@ -353,6 +353,12 @@ type AttemptDetail struct {
 	StoppedBy      string               `json:"stopped_by,omitempty"`
 	Checkpoints    []CheckpointView     `json:"checkpoints,omitempty"`
 	Streams        []data.AttemptStream `json:"streams,omitempty"`
+	Inputs         []AttemptInput       `json:"inputs,omitempty"`
+}
+
+type AttemptInput struct {
+	data.LaunchInput
+	MadeAgainAs string `json:"made_again_as,omitempty"`
 }
 
 type TaskGangRank struct {
@@ -570,21 +576,59 @@ func (s *Store) taskRefs(ctx context.Context, query, taskScopeID string) ([]Task
 
 func (s *Store) taskAttemptDetails(ctx context.Context, taskScopeID string) (map[string][]AttemptDetail, error) {
 	out := map[string][]AttemptDetail{}
-	err := eachRow(ctx, s.db, `SELECT x.node_id,COALESCE(u.ram_peak_bytes,u.ram_bytes),u.ram_held_peak_bytes,COALESCE(sa.address,''),COALESCE((SELECT 'Kairo, '||y.reason FROM yield_terminations y WHERE y.attempt_id=a.id),
+	objects := map[string]bool{}
+	err := eachRow(ctx, s.db, `SELECT x.node_id,COALESCE(u.ram_peak_bytes,u.ram_bytes),u.ram_held_peak_bytes,COALESCE(sa.address,''),COALESCE(a.inputs_json,''),COALESCE((SELECT 'Kairo, '||y.reason FROM yield_terminations y WHERE y.attempt_id=a.id),
 			(SELECT 'Kairo, for its gang: '||g.reason FROM gang_terminations g WHERE g.attempt_id=a.id),(SELECT 'Kairo, quarantining its node' FROM quarantine_terminations q WHERE q.attempt_id=a.id),''),`+attemptColumns+` FROM orchestration_task_executions te JOIN attempts a ON a.execution_id=te.execution_id LEFT JOIN executors x ON x.id=a.executor_id
 		LEFT JOIN attempt_usage u ON u.attempt_id=a.id LEFT JOIN fabric_service_addresses sa ON sa.kind='attempt' AND sa.owner=a.id
 		WHERE te.task_scope_id=$1 ORDER BY COALESCE(a.authorized_at,a.started_at) NULLS FIRST,a.id`, []any{taskScopeID}, func(rows *sql.Rows) error {
 		var nodeID *string
 		var ram, held *int64
-		var address, stopped string
-		v, err := scanAttempt(rows, &nodeID, &ram, &held, &address, &stopped)
+		var address, inputs, stopped string
+		v, err := scanAttempt(rows, &nodeID, &ram, &held, &address, &inputs, &stopped)
 		if err != nil {
 			return err
 		}
-		out[v.ExecutionID] = append(out[v.ExecutionID], AttemptDetail{AttemptView: v, NodeID: nodeID, RAMPeakBytes: ram, RAMHeldPeak: held, ServiceAddress: address, StoppedBy: stopped})
+		detail := AttemptDetail{AttemptView: v, NodeID: nodeID, RAMPeakBytes: ram, RAMHeldPeak: held, ServiceAddress: address, StoppedBy: stopped}
+		if inputs != "" {
+			var read []data.LaunchInput
+			if err := json.Unmarshal([]byte(inputs), &read); err == nil {
+				for _, in := range read {
+					detail.Inputs = append(detail.Inputs, AttemptInput{LaunchInput: in})
+					if in.Object != "" {
+						objects[in.Object] = true
+					}
+				}
+			}
+		}
+		out[v.ExecutionID] = append(out[v.ExecutionID], detail)
 		return nil
 	})
-	return out, err
+	if err != nil || len(objects) == 0 {
+		return out, err
+	}
+	ids := make([]string, 0, len(objects))
+	for id := range objects {
+		ids = append(ids, id)
+	}
+	again := map[string]string{}
+	if err = eachRow(ctx, s.db, `SELECT id,regenerated_as FROM data_objects WHERE id=ANY($1::text[]) AND regenerated_as IS NOT NULL`, []any{ids}, func(rows *sql.Rows) error {
+		var id, as string
+		if err := rows.Scan(&id, &as); err != nil {
+			return err
+		}
+		again[id] = as
+		return nil
+	}); err != nil {
+		return out, err
+	}
+	for _, details := range out {
+		for i := range details {
+			for j := range details[i].Inputs {
+				details[i].Inputs[j].MadeAgainAs = again[details[i].Inputs[j].Object]
+			}
+		}
+	}
+	return out, nil
 }
 
 func (s *Store) taskGangRanks(ctx context.Context, taskScopeID string) (map[string][]TaskGangRank, error) {

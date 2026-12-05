@@ -90,6 +90,7 @@ type attemptInfo struct {
 	StoppedBy       string                 `json:"stopped_by"`
 	Checkpoints     []store.CheckpointView `json:"checkpoints"`
 	Streams         []store.AttemptStream  `json:"streams"`
+	Inputs          []store.AttemptInput   `json:"inputs"`
 }
 
 func (a attemptInfo) ended() bool {

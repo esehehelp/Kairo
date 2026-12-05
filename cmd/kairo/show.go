@@ -256,6 +256,9 @@ func renderAttempt(w io.Writer, a attemptInfo) {
 		}
 		line("checkpoint", "%s", text)
 	}
+	for _, in := range a.Inputs {
+		line("input", "%s", inputText(in))
+	}
 	for _, st := range a.Streams {
 		for _, text := range streamText(st) {
 			line("stream", "%s", text)
@@ -587,4 +590,21 @@ func resourceSummary(e orchestration.Execution) string {
 		parts = append(parts, "disk "+d.Filesystem+" "+byteSize(d.ReserveBytes))
 	}
 	return strings.Join(parts, "; ")
+}
+
+func inputText(in store.AttemptInput) string {
+	text := in.Name + ":"
+	if in.Object != "" {
+		text += " " + in.Object
+	}
+	if in.Path != "" {
+		text += " at " + in.Path
+	}
+	if in.MadeAgainAs != "" {
+		text += " (the copy from before it was made again as " + in.MadeAgainAs + ")"
+	}
+	if in.Problem != "" {
+		text += " (" + in.Problem + ")"
+	}
+	return text
 }

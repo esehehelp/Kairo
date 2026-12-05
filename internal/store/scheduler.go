@@ -820,6 +820,15 @@ func (s *Store) AuthorizeLaunch(ctx context.Context, reservation *Reservation) (
 	if err != nil {
 		return nil, err
 	}
+	if len(inputs) > 0 {
+		read, err := json.Marshal(inputs)
+		if err != nil {
+			return nil, err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE attempts SET inputs_json=$1 WHERE id=$2 AND inputs_json IS NULL`, string(read), attemptID); err != nil {
+			return nil, err
+		}
+	}
 	source, err := launchSourceTx(ctx, tx, executionID)
 	if err != nil {
 		return nil, err

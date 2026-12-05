@@ -7,6 +7,7 @@ import (
 
 	"kairo/internal/loader"
 	"kairo/internal/store"
+	"kairo/internal/store/data"
 )
 
 func TestCheckpointTextShowsWhereStreamsStood(t *testing.T) {
@@ -43,5 +44,12 @@ func TestStreamTextShowsEachRank(t *testing.T) {
 	}
 	if got := streamText(store.AttemptStream{Stream: "wiki", Status: loader.Status{Error: "raw changed"}}); len(got) != 1 || !strings.Contains(got[0], "no rank came yet; failed: raw changed") {
 		t.Fatalf("failed before a rank: %q", got)
+	}
+}
+
+func TestAnInputLineSaysWhenTheCopyReadWasMadeAgainSince(t *testing.T) {
+	in := store.AttemptInput{LaunchInput: data.LaunchInput{Name: "weights", Object: "obj_32ee", Path: "D:/kairo/outputs/exe_eb24"}, MadeAgainAs: "obj_22cf"}
+	if got, want := inputText(in), "weights: obj_32ee at D:/kairo/outputs/exe_eb24 (the copy from before it was made again as obj_22cf)"; got != want {
+		t.Fatalf("%q, want %q", got, want)
 	}
 }

@@ -90,6 +90,21 @@ task = "train"
 	if len(decay.Inputs) != 1 || decay.Inputs[0].Name != "init" || decay.Inputs[0].Path != out.Path || decay.Inputs[0].Problem != "" {
 		t.Fatalf("decay's inputs: %+v", decay.Inputs)
 	}
+	detail, err := store.GetTaskDetail(ctx, "chain", "decay")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var read []AttemptInput
+	for _, e := range detail.Executions {
+		for _, a := range e.Attempts {
+			if a.ID == decay.Attempt.ID {
+				read = a.Inputs
+			}
+		}
+	}
+	if len(read) != 1 || read[0].Name != "init" || read[0].Path != out.Path {
+		t.Fatalf("decay's attempt shows it read %+v", read)
+	}
 	var selector map[string]any
 	if err := json.Unmarshal(decay.Execution.ExecutorSelector, &selector); err != nil || selector["node"] != "node" {
 		t.Fatalf("decay is planned onto the node its input is on: %s %v", decay.Execution.ExecutorSelector, err)
