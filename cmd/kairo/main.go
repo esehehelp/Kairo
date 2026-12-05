@@ -185,6 +185,7 @@ func serve(args []string) error {
 		Addr:              daemonConfig.Listen,
 		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       2 * time.Minute,
 		ErrorLog:          tlsutil.ServerErrorLog(),
 	}
 	if daemonConfig.TLS() {
