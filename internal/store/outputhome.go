@@ -256,7 +256,7 @@ func (p *planner) expectedStart(c *planCandidate, ranks []planRank, e planExecut
 	if !f.ok {
 		return time.Time{}, false, false
 	}
-	start, known = p.startAt(ranks, []planSlot{{executor: e, rank: ranks[0].rank, fit: f}}, p.overlayFor(nil))
+	start, known = p.startAt(c, ranks, []planSlot{{executor: e, rank: ranks[0].rank, fit: f}})
 	return start, known, true
 }
 

@@ -117,6 +117,31 @@ func TestPlannerBackfillsWorkThatEndsBeforeAHeldExecutionStarts(t *testing.T) {
 	c.expectReserved("exec-a", eval)
 }
 
+func TestAShortRunIsExpectedToStartWhenWorkEndsBeforeALaterHoldBegins(t *testing.T) {
+	c := newPlanCluster(t)
+	c.node("a", 3, 16000, 64, 500)
+	c.ran(planSpec("train-1", "p1", 0, 1000, 1), 10*time.Minute)
+	c.ran(planSpec("long-1", "p3", 0, 1000, 1), 7*time.Hour)
+	c.ran(planSpec("big-1", "p2", 0, 1000, 1), 5*time.Minute)
+	c.ran(planSpec("calib-1", "p4", 0, 1000, 1), 7*time.Minute)
+
+	c.submit(planSpec("train-2", "p1", 1, 1000, 1))
+	c.started(c.start("exec-a"), 2*time.Minute)
+	c.submit(planSpec("long-2", "p3", 1, 1000, 1))
+	c.started(c.start("exec-a"), 0)
+	big := c.submit(planSpec("big-2", "p2", 3, 1000, 1))
+	calib := c.submit(planSpec("calib-2", "p4", 2, 1000, 1))
+	if r := c.reserve("exec-a"); r != nil {
+		t.Fatalf("reserved %s", r.Execution.ClientRequestID)
+	}
+	if w := c.wait(big.ID); !strings.Contains(w.Message, "expected to start in about 7h") {
+		t.Fatalf("big waits for %+v", w)
+	}
+	if w := c.wait(calib.ID); !strings.Contains(w.Message, "expected to start in about 8 min") {
+		t.Fatalf("calib, which ends hours before big's hold begins, waits for %+v", w)
+	}
+}
+
 func TestPlannerExpectsAnOverrunningRunToTakeAsLongAgain(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 2, 16000, 64, 500)

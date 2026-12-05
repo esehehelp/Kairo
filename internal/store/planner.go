@@ -1177,7 +1177,7 @@ type planner struct {
 	missing  map[[2]string]bool
 	measure  map[[2]string]bool
 
-	claimed map[string]time.Time
+	claimed map[string][]planClaim
 }
 
 func (p *planner) reachesAll(node string, others map[string]bool) bool {
@@ -1210,7 +1210,7 @@ func fabricPair(a, b string) [2]string {
 }
 
 func newPlanner(m *planModel, room bool) *planner {
-	return &planner{m: m, ov: newOverlay(), room: room, victims: map[string]bool{}, measure: map[[2]string]bool{}, claimed: map[string]time.Time{}}
+	return &planner{m: m, ov: newOverlay(), room: room, victims: map[string]bool{}, measure: map[[2]string]bool{}, claimed: map[string][]planClaim{}}
 }
 
 const unknownRunTime = time.Hour
@@ -1463,11 +1463,11 @@ func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 			return planPlacement{victims: victims, wait: planWait{reason: "making_room", node: slots[0].fit.node, message: strings.Join(doing, "; ") + " to make room"}}, time.Time{}
 		}
 	}
-	all := p.overlayFor(nil)
-	start, gone, known := p.startFreeing(ranks, target, all)
+	start, gone, known := p.startFreeing(c, ranks, target)
 	if !known {
 		start = p.m.stamp
 	}
+	all := p.overlayAt(c, start)
 	var wait planWait
 	for i, slot := range target {
 		f := p.m.fit(slot.fit.node, ranks[i].demand, all, noneFreed)
@@ -1558,7 +1558,7 @@ func (p *planner) notYet(c *planCandidate, ranks []planRank, options [][]planExe
 		wait.message += "; nothing is held for it before " + formatInstant(notBefore.Add(-notBeforeHold), zone)
 		return planPlacement{wait: wait}, notBefore
 	}
-	all := p.overlayFor(nil)
+	all := p.overlayAt(c, notBefore)
 	endsBy := func(id string) bool {
 		end, known := p.m.leaseEnds[id]
 		return known && !end.After(notBefore)
@@ -1570,10 +1570,11 @@ func (p *planner) notYet(c *planCandidate, ranks []planRank, options [][]planExe
 			return planPlacement{wait: wait}, time.Time{}
 		}
 	}
-	start, known := p.startAt(ranks, target, all)
+	start, known := p.startAt(c, ranks, target)
 	if !known || start.Before(notBefore) {
 		start = notBefore
 	}
+	all = p.overlayAt(c, start)
 	whole := true
 	for i, slot := range target {
 		f := p.m.fit(slot.fit.node, ranks[i].demand, all, noneFreed)
@@ -1674,12 +1675,20 @@ func (p *planner) overlayFor(c *planCandidate) planOverlay {
 }
 
 func (p *planner) overlayHolding(c *planCandidate, keep func(planHold) bool) planOverlay {
+	return p.overlayHoldingFrom(c, p.m.stamp, keep)
+}
+
+func (p *planner) overlayAt(c *planCandidate, start time.Time) planOverlay {
+	return p.overlayHoldingFrom(c, start, func(planHold) bool { return true })
+}
+
+func (p *planner) overlayHoldingFrom(c *planCandidate, start time.Time, keep func(planHold) bool) planOverlay {
 	if len(p.holds) == 0 || c != nil && c.execution.Persistent {
 		return p.ov
 	}
 	var end time.Time
 	if c != nil && c.endsIn > 0 {
-		end = p.m.stamp.Add(c.endsIn)
+		end = start.Add(c.endsIn)
 	}
 	ov := p.ov.clone()
 	for _, h := range p.holds {
@@ -1703,12 +1712,12 @@ func (p *planner) onlyNotBeforeInTheWay(c *planCandidate, ranks []planRank, opti
 	return ok
 }
 
-func (p *planner) startAt(ranks []planRank, target []planSlot, ov planOverlay) (time.Time, bool) {
-	start, _, known := p.startFreeing(ranks, target, ov)
+func (p *planner) startAt(c *planCandidate, ranks []planRank, target []planSlot) (time.Time, bool) {
+	start, _, known := p.startFreeing(c, ranks, target)
 	return start, known
 }
 
-func (p *planner) startFreeing(ranks []planRank, target []planSlot, ov planOverlay) (time.Time, []map[string]bool, bool) {
+func (p *planner) startFreeing(c *planCandidate, ranks []planRank, target []planSlot) (time.Time, []map[string]bool, bool) {
 	start := p.m.stamp
 	gones := make([]map[string]bool, len(target))
 	for i, slot := range target {
@@ -1719,9 +1728,10 @@ func (p *planner) startFreeing(ranks []planRank, target []planSlot, ov planOverl
 				inTheWay = append(inTheWay, id)
 			}
 		}
+		run := c.finiteRun()
 		sort.SliceStable(inTheWay, func(a, b int) bool {
-			ea, ka := p.givesBack(inTheWay[a])
-			eb, kb := p.givesBack(inTheWay[b])
+			ea, ka := p.givesBackFor(inTheWay[a], run)
+			eb, kb := p.givesBackFor(inTheWay[b], run)
 			if ka != kb {
 				return ka
 			}
@@ -1729,18 +1739,39 @@ func (p *planner) startFreeing(ranks []planRank, target []planSlot, ov planOverl
 		})
 		gone := map[string]bool{}
 		freed := func(id string) bool { return gone[id] }
-		at, fits := p.m.stamp, p.m.fit(slot.fit.node, ranks[i].demand, ov, freed).ok
+		fitsAt := func(at time.Time) bool {
+			if at.Before(p.m.stamp) {
+				at = p.m.stamp
+			}
+			return p.m.fit(slot.fit.node, ranks[i].demand, p.overlayAt(c, at), freed).ok
+		}
+		settle := func(at time.Time) time.Time {
+			for moved := true; moved; {
+				moved = false
+				for id := range gone {
+					if t, _ := p.freeFrom(id, at, run); t.After(at) {
+						at, moved = t, true
+					}
+				}
+			}
+			return at
+		}
+		at := p.m.stamp
+		fits := fitsAt(at)
 		for _, id := range inTheWay {
 			if fits {
 				break
 			}
-			end, known := p.givesBack(id)
+			end, known := p.givesBackFor(id, run)
 			if !known {
 				break
 			}
 			gone[id] = true
-			at = end
-			fits = p.m.fit(slot.fit.node, ranks[i].demand, ov, freed).ok
+			if end.After(at) {
+				at = end
+			}
+			at = settle(at)
+			fits = fitsAt(at)
 		}
 		if !fits {
 			return time.Time{}, nil, false
@@ -1754,11 +1785,46 @@ func (p *planner) startFreeing(ranks []planRank, target []planSlot, ov planOverl
 }
 
 func (p *planner) givesBack(id string) (time.Time, bool) {
-	if at, claimed := p.claimed[id]; claimed {
-		return at, !at.IsZero()
-	}
+	return p.givesBackFor(id, 0)
+}
+
+func (p *planner) givesBackFor(id string, run time.Duration) (time.Time, bool) {
+	return p.freeFrom(id, time.Time{}, run)
+}
+
+func (p *planner) freeFrom(id string, from time.Time, run time.Duration) (time.Time, bool) {
 	end, known := p.m.leaseEnds[id]
-	return end, known
+	claims := p.claimed[id]
+	if len(claims) == 0 && from.IsZero() {
+		return end, known
+	}
+	if !known {
+		return time.Time{}, false
+	}
+	at := end
+	if at.Before(from) {
+		at = from
+	}
+	if len(claims) != 0 && at.Before(p.m.stamp) {
+		at = p.m.stamp
+	}
+	for _, w := range claims {
+		if !w.until.After(at) {
+			continue
+		}
+		if run > 0 && !at.Add(run).After(w.from) {
+			return at, true
+		}
+		at = w.until
+	}
+	return at, true
+}
+
+func (c *planCandidate) finiteRun() time.Duration {
+	if c == nil || c.execution.Persistent {
+		return 0
+	}
+	return c.endsIn
 }
 
 func (p *planner) claim(c *planCandidate, start time.Time, gone map[string]bool) {
@@ -1766,10 +1832,15 @@ func (p *planner) claim(c *planCandidate, start time.Time, gone map[string]bool)
 	if run <= 0 {
 		run = unknownRunTime
 	}
-	end := start.Add(run)
+	w := planClaim{from: start, until: start.Add(run)}
 	for id := range gone {
-		p.claimed[id] = end
+		at, _ := slices.BinarySearchFunc(p.claimed[id], w, func(a, b planClaim) int { return a.from.Compare(b.from) })
+		p.claimed[id] = slices.Insert(p.claimed[id], at, w)
 	}
+}
+
+type planClaim struct {
+	from, until time.Time
 }
 
 func (p *planner) heldPart(f planFit, demand planDemand, ov planOverlay, gone map[string]bool) planFit {
