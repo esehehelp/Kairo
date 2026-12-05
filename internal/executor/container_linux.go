@@ -27,6 +27,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"kairo/internal/imageref"
+	"kairo/internal/thinpool"
 )
 
 func runContainerHelpers(args []string) {
@@ -66,8 +67,9 @@ func (incusRuntime) run(ctx context.Context, spec containerSpec, logf func(strin
 }
 
 func (incusRuntime) probe(ctx context.Context) error {
-	_, err := incusCommand(ctx, nil, "query", "/1.0")
-	return err
+	return incusProbe(ctx, func(ctx context.Context, path string) ([]byte, error) {
+		return incusCommand(ctx, nil, "query", path)
+	}, thinpool.Health)
 }
 
 func (incusRuntime) stop(ctx context.Context, name string) error {

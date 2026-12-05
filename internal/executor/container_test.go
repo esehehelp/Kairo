@@ -1,6 +1,8 @@
 package executor
 
 import (
+	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"slices"
@@ -101,6 +103,57 @@ func TestFindOCIRemote(t *testing.T) {
 		if got, err := findOCIRemote([]byte(list), addr); err != nil || got != want {
 			t.Errorf("findOCIRemote(%s) = %q, %v; want %q", addr, got, err, want)
 		}
+	}
+}
+
+func TestAnIncusProbeFindsTheRootDisksPoolFullOrBroken(t *testing.T) {
+	answers := map[string]string{
+		"/1.0/profiles/default":                `{"devices":{"eth0":{"type":"nic"},"root":{"type":"disk","path":"/","pool":"default"}}}`,
+		"/1.0/storage-pools/default":           `{"driver":"lvm","config":{"lvm.vg_name":"pve","lvm.thinpool_name":"data"}}`,
+		"/1.0/storage-pools/default/resources": `{"space":{"used":600,"total":1000}}`,
+	}
+	query := func(_ context.Context, path string) ([]byte, error) {
+		body, ok := answers[path]
+		if !ok {
+			return nil, errors.New("incus query: not found: " + path)
+		}
+		return []byte(body), nil
+	}
+	state, stateErr, asked := "", error(nil), ""
+	health := func(_ context.Context, thin string) (string, error) {
+		asked = thin
+		return state, stateErr
+	}
+	ctx := context.Background()
+	if err := incusProbe(ctx, query, health); err != nil || asked != "pve/data" {
+		t.Fatalf("a healthy pool: %v (thin pool asked %q)", err, asked)
+	}
+	state = "out_of_data"
+	if err := incusProbe(ctx, query, health); err == nil || !strings.Contains(err.Error(), "pve/data") || !strings.Contains(err.Error(), "out_of_data") {
+		t.Fatalf("a thin pool out of data: %v", err)
+	}
+	state, stateErr = "", errors.New("lvs: not found")
+	if err := incusProbe(ctx, query, health); err != nil {
+		t.Fatalf("a thin pool whose health is not read is not taken as failing: %v", err)
+	}
+	stateErr = nil
+	answers["/1.0/storage-pools/default/resources"] = `{"space":{"used":1000,"total":1000}}`
+	if err := incusProbe(ctx, query, health); err == nil || !strings.Contains(err.Error(), "is full") {
+		t.Fatalf("a full pool: %v", err)
+	}
+	answers["/1.0/storage-pools/default/resources"] = `{"space":{"used":10,"total":1000}}`
+	answers["/1.0/storage-pools/default"] = `{"driver":"dir","config":{"source":"/var/lib/incus/storage-pools/default"}}`
+	asked = ""
+	if err := incusProbe(ctx, query, health); err != nil || asked != "" {
+		t.Fatalf("a dir pool: %v (thin pool asked %q)", err, asked)
+	}
+	answers["/1.0/profiles/default"] = `{"devices":{"eth0":{"type":"nic"}}}`
+	if err := incusProbe(ctx, query, health); err == nil || !strings.Contains(err.Error(), "no root disk") {
+		t.Fatalf("a profile without a root disk: %v", err)
+	}
+	delete(answers, "/1.0/profiles/default")
+	if err := incusProbe(ctx, query, health); err == nil {
+		t.Fatal("an incus that does not answer is taken as working")
 	}
 }
 

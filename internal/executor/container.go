@@ -582,6 +582,94 @@ func incusUsage(out []byte) (usageSample, error) {
 	return u, nil
 }
 
+func incusProbe(ctx context.Context, query func(ctx context.Context, path string) ([]byte, error), health func(ctx context.Context, thin string) (string, error)) error {
+	profile, err := query(ctx, "/1.0/profiles/default")
+	if err != nil {
+		return err
+	}
+	pool, err := incusRootPool(profile)
+	if err != nil {
+		return err
+	}
+	resources, err := query(ctx, "/1.0/storage-pools/"+pool+"/resources")
+	if err != nil {
+		return err
+	}
+	if err := incusPoolFull(pool, resources); err != nil {
+		return err
+	}
+	described, err := query(ctx, "/1.0/storage-pools/"+pool)
+	if err != nil {
+		return err
+	}
+	thin := incusThinPool(described)
+	if thin == "" {
+		return nil
+	}
+	state, err := health(ctx, thin)
+	if err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("thin pool %s of incus storage pool %s: %w", thin, pool, ctx.Err())
+		}
+		return nil
+	}
+	if state != "" {
+		return fmt.Errorf("thin pool %s of incus storage pool %s, where the containers' root disks are, is %s", thin, pool, state)
+	}
+	return nil
+}
+
+func incusRootPool(profile []byte) (string, error) {
+	var p struct {
+		Devices map[string]map[string]string `json:"devices"`
+	}
+	if err := json.Unmarshal(profile, &p); err != nil {
+		return "", fmt.Errorf("incus default profile: %w", err)
+	}
+	names := make([]string, 0, len(p.Devices))
+	for name := range p.Devices {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if d := p.Devices[name]; d["type"] == "disk" && d["path"] == "/" && d["pool"] != "" {
+			return d["pool"], nil
+		}
+	}
+	return "", fmt.Errorf("incus default profile gives containers no root disk on a storage pool")
+}
+
+func incusPoolFull(pool string, resources []byte) error {
+	var r struct {
+		Space struct {
+			Used  int64 `json:"used"`
+			Total int64 `json:"total"`
+		} `json:"space"`
+	}
+	if err := json.Unmarshal(resources, &r); err != nil {
+		return fmt.Errorf("incus storage pool %s: %w", pool, err)
+	}
+	if total := r.Space.Total; total > 0 && r.Space.Used >= total-total/1000 {
+		return fmt.Errorf("incus storage pool %s, where the containers' root disks are, is full (%s of %s used)", pool, formatBytes(r.Space.Used), formatBytes(total))
+	}
+	return nil
+}
+
+func incusThinPool(described []byte) string {
+	var p struct {
+		Driver string            `json:"driver"`
+		Config map[string]string `json:"config"`
+	}
+	if json.Unmarshal(described, &p) != nil || p.Driver != "lvm" || p.Config["lvm.use_thinpool"] == "false" {
+		return ""
+	}
+	vg, thin := p.Config["lvm.vg_name"], p.Config["lvm.thinpool_name"]
+	if vg == "" || thin == "" {
+		return ""
+	}
+	return vg + "/" + thin
+}
+
 func secretMounts(held map[string]string, selector json.RawMessage, node string) ([]containerMount, error) {
 	var mounts []containerMount
 	for _, name := range selectors.Secrets(selector) {

@@ -1,8 +1,10 @@
 package thinpool
 
 import (
+	"context"
 	"fmt"
 	"os/exec"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -16,6 +18,14 @@ func Read(pool string) (Usage, error) {
 		return Usage{}, fmt.Errorf("thin pool %s: %w", pool, err)
 	}
 	return Parse(pool, string(out))
+}
+
+func Health(ctx context.Context, pool string) (string, error) {
+	out, err := exec.CommandContext(ctx, "lvs", "--noheadings", "-o", "lv_health_status", pool).Output()
+	if err != nil {
+		return "", fmt.Errorf("thin pool %s: %w", pool, err)
+	}
+	return strings.TrimSpace(string(out)), nil
 }
 
 type backing struct {
