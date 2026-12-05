@@ -139,13 +139,18 @@ func TestInputsFitCountsWhatMustBeBrought(t *testing.T) {
 			"blind": {StoreID: "b"},
 		},
 	}
-	for node, want := range map[string]bool{"home": true, "near": true, "small": false, "blind": true, "storeless": false} {
-		if got := inputsFit(c, node); got != want {
-			t.Errorf("%s: %v, want %v", node, got, want)
+	for node, want := range map[string]bool{"home": true, "near": true, "small": false, "blind": false, "storeless": false} {
+		if got, why := inputsFit(c, node); got != want || got != (why == "") {
+			t.Errorf("%s: %v %q, want %v", node, got, why, want)
 		}
 	}
+	c.inputRefusals = map[string]map[string]string{"obj_big": {"near": "a fetch of it to n was refused"}}
+	c.inputCosts[0].ObjectID, c.inputCosts[0].Name = "obj_big", "model"
+	if got, why := inputsFit(c, "near"); got || !strings.Contains(why, "input model: a fetch of it to n was refused") {
+		t.Errorf("near after a refused fetch: %v %q", got, why)
+	}
 	c.inputRooms = nil
-	if !inputsFit(c, "small") {
+	if got, _ := inputsFit(c, "small"); !got {
 		t.Fatal("rooms not read: every node fits")
 	}
 }
@@ -258,5 +263,21 @@ func TestAnExecutionIsPinnedToAnInputsNodeThatCanHoldIt(t *testing.T) {
 		if got := pinChoice(c.best, c.matching, match, c.may); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
+	}
+}
+
+func TestANodeWhoseStoreCannotTakeTheInputIsNotWhereItIsBrought(t *testing.T) {
+	c := &planCandidate{
+		inputCosts: []data.InputCost{{Nodes: map[string]bool{"windows-host-1": true}, Bytes: 113_700_000_000, Bring: 227_400_000_000, Movable: true, ObjectID: "obj_42b2", Name: "model"}},
+		inputRooms: map[string]data.StoreRoom{"pve0": {StoreID: "pve0-volatile", Free: 127_383_024_308, Evictable: 73_430_920_281, Known: true}},
+	}
+	if fits, why := inputsFit(c, "pve0"); fits || !strings.Contains(why, "pve0 cannot hold its inputs: 227400000000 bytes to bring") || !strings.Contains(why, "73430920281 it could evict") {
+		t.Fatalf("pve0: %v %q", fits, why)
+	}
+	if fits, _ := inputsFit(c, "windows-host-1"); !fits {
+		t.Fatal("the node the input is on does not take it")
+	}
+	if to, ok := inputsMove([]nodeEstimate{{Node: "windows-host-1"}}, "pve0", time.Now(), time.Now().Add(-time.Minute)); !ok || to != "windows-host-1" {
+		t.Fatalf("not moved to where the input is: %q %v", to, ok)
 	}
 }

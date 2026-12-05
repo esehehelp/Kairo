@@ -133,6 +133,7 @@ func loadInputsWaits(ctx context.Context, tx *sql.Tx, candidates []*planCandidat
 		}
 	}
 	var rooms map[string]data.StoreRoom
+	var refusals map[string]map[string]string
 	for _, c := range candidates {
 		if !c.nodeFromInputs || !bringsInputs(c.inputCosts) {
 			continue
@@ -141,8 +142,11 @@ func loadInputsWaits(ctx context.Context, tx *sql.Tx, candidates []*planCandidat
 			if rooms, err = inputRoomsTx(ctx, tx, declared); err != nil {
 				return err
 			}
+			if refusals, err = data.FetchRefusalsTx(ctx, tx, declared, time.Now().Add(-data.RefusalMemory)); err != nil {
+				return err
+			}
 		}
-		c.inputRooms = rooms
+		c.inputRooms, c.inputRefusals = rooms, refusals
 	}
 	return nil
 }

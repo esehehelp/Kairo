@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"time"
 
 	"kairo/internal/machine"
 	"kairo/internal/store/dbtx"
@@ -34,6 +35,9 @@ func bringTemporalTx(ctx context.Context, tx *sql.Tx, declared []machine.Store, 
 	}
 	switch transfer.String {
 	case "":
+		if ok, err := nodeCanTakeTx(ctx, tx, declared, objectID, node); err != nil || !ok {
+			return true, err
+		}
 		if err := checkTransition(recTransfer, transfer.String, transferPacking); err != nil {
 			return false, err
 		}
@@ -199,4 +203,16 @@ func transferWaitTx(ctx context.Context, q dbtx.Queryer, declared []machine.Stor
 		return "temporal data, to be packed again on " + from.String + " and brought to " + node, true, nil
 	}
 	return "temporal data, being packed on " + from.String + " to be brought to " + node, true, nil
+}
+
+func nodeCanTakeTx(ctx context.Context, tx *sql.Tx, declared []machine.Store, objectID, node string) (bool, error) {
+	_, _, room, fits, err := fetchStoreTx(ctx, tx, declared, node, objectID)
+	if err != nil || !fits || !room.Known {
+		return false, err
+	}
+	refusals, err := FetchRefusalsTx(ctx, tx, declared, time.Now().Add(-RefusalMemory))
+	if err != nil {
+		return false, err
+	}
+	return refusals[objectID][node] == "", nil
 }

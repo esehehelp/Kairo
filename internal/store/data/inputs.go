@@ -417,10 +417,12 @@ func InputsNodesTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store
 }
 
 type InputCost struct {
-	Nodes   map[string]bool
-	Bytes   int64
-	Bring   int64
-	Movable bool
+	Nodes    map[string]bool
+	Bytes    int64
+	Bring    int64
+	Movable  bool
+	ObjectID string
+	Name     string
 }
 
 func InputCostsTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, projectScopeID, inputsJSON string) ([]InputCost, bool, error) {
@@ -437,7 +439,7 @@ func InputCostsTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store,
 		if src.problem != "" {
 			return nil, false, nil
 		}
-		c := InputCost{Nodes: map[string]bool{}, Movable: src.objectID != "" && (src.packed || src.temporal && len(src.Places) > 0)}
+		c := InputCost{Nodes: map[string]bool{}, Movable: src.objectID != "" && (src.packed || src.temporal && len(src.Places) > 0), ObjectID: src.objectID, Name: in.Name}
 		for _, p := range src.Places {
 			c.Nodes[p.node] = true
 		}

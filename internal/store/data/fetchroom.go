@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"kairo/internal/machine"
 	"kairo/internal/store/dbtx"
@@ -37,7 +38,7 @@ func (r StoreRoom) String() string {
 }
 
 func bringBytes(content, pack sql.NullInt64) int64 {
-	if !pack.Valid {
+	if !pack.Valid || pack.Int64 <= 0 {
 		return 2 * content.Int64
 	}
 	return content.Int64 + pack.Int64
@@ -219,4 +220,32 @@ func (s *Store) RefuseFetch(ctx context.Context, refused FetchRefused) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+const RefusalMemory = time.Hour
+
+func FetchRefusalsTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, since time.Time) (map[string]map[string]string, error) {
+	nodeOf := map[string]string{}
+	for _, d := range declared {
+		nodeOf[d.ID] = d.Node
+	}
+	out := map[string]map[string]string{}
+	err := dbtx.EachRow(ctx, q, `SELECT aggregate_id,COALESCE(payload_json::jsonb->>'store_id',''),COALESCE(payload_json::jsonb->>'reason',''),created_at FROM coordination_events
+		WHERE event_type='fetch_dropped' AND payload_json::jsonb->>'reason' LIKE 'the store cannot hold it%' AND created_at::timestamptz>$1::timestamptz ORDER BY sequence`,
+		[]any{since.UTC().Format(time.RFC3339Nano)}, func(rows *sql.Rows) error {
+			var objectID, storeID, reason, at string
+			if err := rows.Scan(&objectID, &storeID, &reason, &at); err != nil {
+				return err
+			}
+			node := nodeOf[storeID]
+			if node == "" {
+				return nil
+			}
+			if out[objectID] == nil {
+				out[objectID] = map[string]string{}
+			}
+			out[objectID][node] = fmt.Sprintf("a fetch of it to %s was refused at %s: %s", storeID, at, reason)
+			return nil
+		})
+	return out, err
 }

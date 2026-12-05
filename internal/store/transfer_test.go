@@ -42,6 +42,12 @@ func temporalFixture(t *testing.T) temporalSetup {
 	if _, err := store.ApplyMachines(ctx, spec, false); err != nil {
 		t.Fatal(err)
 	}
+	{
+		total, free := int64(1<<40), int64(1<<39)
+		if err := store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: "n2-scratch", ExecutorID: "exec2", Root: "/srv/kairo-store", Usable: true, TotalBytes: &total, FreeBytes: &free}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, err := store.ApplyProject(ctx, projectSpec(t, `schema_version = 1
 [project]
 name = "imp"
@@ -214,5 +220,57 @@ func TestTemporalDataIsBroughtFromWhereItIs(t *testing.T) {
 	}
 	if orders, err = store.PacksToMake(ctx, "win-exec"); err != nil || len(orders) != 0 {
 		t.Fatalf("orders %+v %v", orders, err)
+	}
+}
+
+func TestTemporalDataIsNotPackedToBeBroughtWhereItCannotBeHeld(t *testing.T) {
+	fx := temporalFixture(t)
+	store, object, ctx := fx.store, fx.object, context.Background()
+	temporalIdentity(t, store, object)
+	content := int64(113_700_000_000)
+	if _, err := store.testExec(`UPDATE data_objects SET content_bytes=$1 WHERE id=$2`, content, object); err != nil {
+		t.Fatal(err)
+	}
+	observe := func(free int64) {
+		t.Helper()
+		total := int64(1 << 40)
+		if err := store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: "n2-scratch", ExecutorID: "exec2", Root: "/srv/kairo-store", Usable: true, TotalBytes: &total, FreeBytes: &free}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	transfers := func() int {
+		t.Helper()
+		if err := store.ReconcileProjectTasks(ctx); err != nil {
+			t.Fatal(err)
+		}
+		orders, err := store.PacksToMake(ctx, "win-exec")
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, o := range orders {
+			if o.Transfer {
+				n++
+			}
+		}
+		return n
+	}
+	observe(200_800_000_000)
+	if n := transfers(); n != 0 {
+		t.Fatalf("a %d byte object packed to be brought to a store with 200.8 GB of room", content)
+	}
+	observe(400_000_000_000)
+	if n := transfers(); n != 1 {
+		t.Fatalf("not packed to be brought once there is room: %d", n)
+	}
+	if _, err := store.testExec(`UPDATE data_objects SET transfer_state=NULL WHERE id=$1`, object); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`INSERT INTO coordination_events(event_type,aggregate_type,aggregate_id,payload_json,created_at) VALUES('fetch_dropped','object',$1,$2,$3)`,
+		object, `{"store_id":"n2-scratch","reason":"the store cannot hold it: 202452218936 bytes to bring; store n2-scratch: 127383024308 bytes free after what it leaves free and its other fetches, 73430920281 it could evict"}`, now()); err != nil {
+		t.Fatal(err)
+	}
+	if n := transfers(); n != 0 {
+		t.Fatalf("packed again to be brought where its fetch was refused within the hour")
 	}
 }

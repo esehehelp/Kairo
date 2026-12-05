@@ -36,6 +36,12 @@ func TestARetiredExecutorsDataWorkGoesToItsStoresServer(t *testing.T) {
 	if _, err := store.ApplyMachines(ctx, spec, false); err != nil {
 		t.Fatal(err)
 	}
+	{
+		total, free := int64(1<<40), int64(1<<39)
+		if err := store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: "n2-scratch", ExecutorID: "exec2", Root: "/srv/kairo-store", Usable: true, TotalBytes: &total, FreeBytes: &free}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, err := store.ApplyProject(ctx, projectSpec(t, `schema_version = 1
 [project]
 name = "imp"

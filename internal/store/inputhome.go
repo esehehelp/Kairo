@@ -35,9 +35,16 @@ func (p *planner) planInputsNode(c *planCandidate, ranks []planRank) (planPlacem
 	est := inputsReplan{From: here, RemainingSeconds: c.endsIn.Seconds()}
 	hereSpeed := p.m.speed(here, ranks[0].demand)
 	slots := p.slotsFor(string(free), false)
+	var homeShort string
 	for _, e := range slots {
 		transfer, ok := p.inputsTransfer(c.inputCosts, e.nodeID)
-		if !ok || !inputsFit(c, e.nodeID) {
+		if !ok {
+			continue
+		}
+		if fits, why := inputsFit(c, e.nodeID); !fits {
+			if e.nodeID == here {
+				homeShort = why
+			}
 			continue
 		}
 		start, known, possible := p.expectedStart(c, ranks, e)
@@ -61,6 +68,9 @@ func (p *planner) planInputsNode(c *planCandidate, ranks []planRank) (planPlacem
 	}
 	to, ok := inputsMove(est.Nodes, here, p.m.stamp, c.replannedAt)
 	if !ok {
+		if c.inputsWait != "" && homeShort != "" {
+			c.inputsWait += "; " + homeShort + ", and no other node can take it now"
+		}
 		if c.inputsWait != "" {
 			p.holdForInputs(c, ranks, here, est.Nodes)
 		}
@@ -132,18 +142,30 @@ func nearestPossible(nodes []nodeEstimate) string {
 	return best.Node
 }
 
-func inputsFit(c *planCandidate, node string) bool {
+func inputsFit(c *planCandidate, node string) (bool, string) {
 	var need int64
 	for _, in := range c.inputCosts {
-		if !in.Nodes[node] {
-			need += in.Bring
+		if in.Nodes[node] {
+			continue
+		}
+		need += in.Bring
+		if refused := c.inputRefusals[in.ObjectID][node]; refused != "" {
+			return false, fmt.Sprintf("%s cannot take input %s: %s", node, in.Name, refused)
 		}
 	}
 	if need == 0 || c.inputRooms == nil {
-		return true
+		return true, ""
 	}
 	room, ok := c.inputRooms[node]
-	return ok && room.Holds(need)
+	switch {
+	case !ok:
+		return false, node + " has no volatile store to bring its inputs to"
+	case !room.Known:
+		return false, fmt.Sprintf("%s cannot be known to hold its inputs (%d bytes to bring): its %s", node, need, room)
+	case !room.Holds(need):
+		return false, fmt.Sprintf("%s cannot hold its inputs: %d bytes to bring; its %s", node, need, room)
+	}
+	return true, ""
 }
 
 func (p *planner) inputsTransfer(costs []data.InputCost, node string) (time.Duration, bool) {

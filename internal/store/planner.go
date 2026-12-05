@@ -137,6 +137,7 @@ type planCandidate struct {
 	nodeFromInputs bool
 	inputCosts     []data.InputCost
 	inputRooms     map[string]data.StoreRoom
+	inputRefusals  map[string]map[string]string
 	replannedAt    time.Time
 
 	pending      bool

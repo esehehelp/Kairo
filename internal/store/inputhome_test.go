@@ -101,6 +101,12 @@ func applyInputsMachines(t *testing.T, store *Store, node2GPU bool) {
 	if _, err := store.ApplyMachines(context.Background(), spec, false); err != nil {
 		t.Fatal(err)
 	}
+	{
+		total, free := int64(1<<40), int64(1<<39)
+		if err := store.RecordStoreObservation(context.Background(), data.StoreObservation{StoreID: "b-scratch", ExecutorID: "exec2", Root: "/srv/kairo-store", Usable: true, TotalBytes: &total, FreeBytes: &free}); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func TestAnExecutionPlannedWhereItsInputsAreGoesWhereItEndsSooner(t *testing.T) {
