@@ -93,6 +93,24 @@ type storeOption struct {
 	need  int64
 }
 
+const (
+	cacheRoomShare  = 0.1
+	cacheRoomFactor = 2
+)
+
+func (a storeOption) roomComparable(b storeOption) bool {
+	if a.room <= 0 || b.room <= 0 {
+		return a.room == b.room
+	}
+	tighter, roomier := a, b
+	if b.room < a.room {
+		tighter, roomier = b, a
+	}
+	takes := float64(tighter.need) / float64(tighter.room)
+	elsewhere := float64(roomier.need) / float64(roomier.room)
+	return takes < cacheRoomShare || takes < cacheRoomFactor*elsewhere
+}
+
 func (a storeOption) before(b storeOption) bool {
 	switch {
 	case a.home != b.home:
@@ -101,7 +119,7 @@ func (a storeOption) before(b storeOption) bool {
 		return a.store.usable
 	case a.store.lastResort != b.store.lastResort:
 		return !a.store.lastResort
-	case a.cache != b.cache && max(a.cache, b.cache) >= a.need:
+	case a.cache != b.cache && max(a.cache, b.cache) >= a.need && a.roomComparable(b):
 		return a.cache > b.cache
 	case a.room != b.room:
 		return a.room > b.room
