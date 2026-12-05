@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -348,7 +349,7 @@ func TestGangRankFailureTerminatesTheOthersAndFailsTheTask(t *testing.T) {
 }
 
 func TestGangAbortNamesEachRankExecutorDeliveryAndLastPoll(t *testing.T) {
-	var logs bytes.Buffer
+	var logs lockedBuffer
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(previous) })
@@ -487,4 +488,21 @@ func TestAGangWithNoSegmentToBeHadWaits(t *testing.T) {
 			t.Fatalf("%s: %+v %v", executor, r, err)
 		}
 	}
+}
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
