@@ -38,6 +38,8 @@ func runOfMove(sourceID string) string {
 	return run
 }
 
+const landingWaitMost = 6 * time.Hour
+
 func landingDeadline(bytes int64) time.Duration {
 	return max(time.Hour, 4*time.Duration(float64(max(bytes, 0))/50e6*float64(time.Second)))
 }
@@ -475,14 +477,14 @@ func (s *Store) ReconcileOutputLandings(ctx context.Context) error {
 		}
 	}
 	type live struct {
-		executionID, projectID, state, executionState, created string
-		bytes                                                  int64
+		executionID, projectID, state, executionState, created, fromRun string
+		bytes                                                           int64
 	}
 	var lives []live
-	err = dbtx.EachRow(ctx, tx, `SELECT l.execution_id,e.project_scope_id,l.state,e.state,l.created_at,COALESCE(l.bytes,0) FROM output_landings l JOIN execution_requests e ON e.id=l.execution_id
+	err = dbtx.EachRow(ctx, tx, `SELECT l.execution_id,e.project_scope_id,l.state,e.state,l.created_at,COALESCE(l.bytes,0),l.from_run_id FROM output_landings l JOIN execution_requests e ON e.id=l.execution_id
 		WHERE l.state IN `+landingLive, nil, func(rows *sql.Rows) error {
 		var l live
-		if err := rows.Scan(&l.executionID, &l.projectID, &l.state, &l.executionState, &l.created, &l.bytes); err != nil {
+		if err := rows.Scan(&l.executionID, &l.projectID, &l.state, &l.executionState, &l.created, &l.bytes, &l.fromRun); err != nil {
 			return err
 		}
 		lives = append(lives, l)
@@ -499,6 +501,18 @@ func (s *Store) ReconcileOutputLandings(ctx context.Context) error {
 			problem = "its execution is " + l.executionState + ": not brought for it"
 		case err == nil && l.state != LandingWaiting && time.Since(created) > landingDeadline(l.bytes):
 			problem = fmt.Sprintf("not brought within %s of when it was ordered", dbtx.FormatAbout(landingDeadline(l.bytes)))
+		case l.state == LandingWaiting:
+			var durable, kept bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM data_objects WHERE kind='output' AND source_id=$1 AND lifecycle='durable' AND state IN('packing','packed') AND dropped_at IS NULL),
+				EXISTS(SELECT 1 FROM data_objects WHERE kind='output' AND source_id=$1 AND (lifecycle<>'durable' OR dropped_at IS NOT NULL))`, l.fromRun).Scan(&durable, &kept); err != nil {
+				return err
+			}
+			switch {
+			case !durable && kept:
+				problem = "the output of run " + l.fromRun + " is not kept durable (temporal or dropped): it cannot be brought"
+			case !durable && time.Since(created) > landingWaitMost:
+				problem = fmt.Sprintf("the output of run %s was not packed within %s of when it was ordered", l.fromRun, dbtx.FormatAbout(landingWaitMost))
+			}
 		}
 		if problem == "" {
 			continue
