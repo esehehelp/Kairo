@@ -23,9 +23,21 @@ const nvidiaNotSupported = 3
 type NVIDIA struct {
 	Command func(ctx context.Context, args ...string) ([]byte, error)
 	Timeout time.Duration
+	Fans    gpuFans
 
-	mu   sync.Mutex
-	caps map[string]store.DeviceCapabilities
+	mu     sync.Mutex
+	caps   map[string]store.DeviceCapabilities
+	raised map[string]bool
+}
+
+func (n *NVIDIA) fans() gpuFans {
+	switch {
+	case n.Fans != nil:
+		return n.Fans
+	case n.Command != nil:
+		return noFans{}
+	}
+	return nvmlFans{}
 }
 
 func (n *NVIDIA) run(ctx context.Context, args ...string) ([]byte, error) {
@@ -64,6 +76,12 @@ func (n *NVIDIA) Capabilities(ctx context.Context, uuid string) (store.DeviceCap
 	}
 	if caps.PowerLimitMinW != nil && caps.PowerLimitMaxW != nil && caps.PowerLimitDefaultW != nil {
 		caps.Settings = append(caps.Settings, store.SettingPowerLimit)
+	}
+	if count, low, high, err := n.fans().Fans(uuid); err != nil {
+		caps.FanNotControllable = err.Error()
+	} else {
+		caps.Settings = append(caps.Settings, store.SettingFanSpeed)
+		caps.Fans, caps.FanSpeedMinPct, caps.FanSpeedMaxPct = &count, &low, &high
 	}
 	n.mu.Lock()
 	if n.caps == nil {
@@ -148,7 +166,69 @@ func (n *NVIDIA) Apply(ctx context.Context, uuid string, s store.DeviceSettings)
 	case caps.PowerLimitDefaultW != nil:
 		step(true, "-pl", strconv.FormatFloat(*caps.PowerLimitDefaultW, 'f', -1, 64))
 	}
+	if slices.Contains(caps.Settings, store.SettingFanSpeed) {
+		n.mu.Lock()
+		raised := n.raised[uuid]
+		if s.IsDefault() {
+			delete(n.raised, uuid)
+			raised = false
+		}
+		n.mu.Unlock()
+		switch {
+		case s.FanSpeedPct != nil && raised:
+			errs = append(errs, n.fans().Set(uuid, 100))
+		case s.FanSpeedPct != nil:
+			errs = append(errs, n.fans().Set(uuid, *s.FanSpeedPct))
+		case raised:
+		default:
+			if err := n.fans().Reset(uuid); err != nil && !errors.Is(err, errNVMLNotSupported) {
+				errs = append(errs, err)
+			}
+		}
+	}
 	return errors.Join(errs...)
+}
+
+func (n *NVIDIA) Guard(ctx context.Context, uuid string, want store.DeviceSettings) (string, error) {
+	n.mu.Lock()
+	caps, known := n.caps[uuid]
+	raised := n.raised[uuid]
+	n.mu.Unlock()
+	if !known || !slices.Contains(caps.Settings, store.SettingFanSpeed) || want.FanSpeedPct == nil || *want.FanSpeedPct >= 100 {
+		return "", nil
+	}
+	temp, slowdown, err := n.fans().Heat(uuid)
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case !raised && temp >= slowdown-fanGuardMargin:
+		if err := n.fans().Set(uuid, 100); err != nil {
+			return "", err
+		}
+		n.setRaised(uuid, true)
+		return fmt.Sprintf("fan raised to 100%% from %d%%: %d °C, %d °C from its slowdown at %d °C", *want.FanSpeedPct, temp, slowdown-temp, slowdown), nil
+	case raised && temp <= slowdown-fanGuardRelease:
+		if err := n.fans().Set(uuid, *want.FanSpeedPct); err != nil {
+			return "", err
+		}
+		n.setRaised(uuid, false)
+		return fmt.Sprintf("fan back to %d%%: %d °C", *want.FanSpeedPct, temp), nil
+	}
+	return "", nil
+}
+
+func (n *NVIDIA) setRaised(uuid string, on bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.raised == nil {
+		n.raised = map[string]bool{}
+	}
+	if on {
+		n.raised[uuid] = true
+	} else {
+		delete(n.raised, uuid)
+	}
 }
 
 func exitCode(err error) int {

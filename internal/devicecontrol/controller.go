@@ -30,6 +30,10 @@ type Actuator interface {
 	Apply(ctx context.Context, device string, s store.DeviceSettings) error
 }
 
+type guardian interface {
+	Guard(ctx context.Context, device string, want store.DeviceSettings) (string, error)
+}
+
 func HostActuators(state *State) map[string]Actuator {
 	var cpu Actuator = &Sysfs{}
 	if runtime.GOOS == "windows" {
@@ -165,6 +169,7 @@ func (c *Controller) Step(ctx context.Context) {
 	for _, key := range c.keys() {
 		if d := c.devices[key]; d.listed {
 			c.reconcile(ctx, key, d)
+			c.guard(ctx, key, d)
 		}
 	}
 	c.flush(ctx)
@@ -319,6 +324,20 @@ func (c *Controller) reconcile(ctx context.Context, key deviceKey, d *device) {
 	}
 	c.logger().Info("device settings applied", "device", key.String(), "generation", generation, "settings", want.String())
 	c.applied(key, d, "")
+}
+
+func (c *Controller) guard(ctx context.Context, key deviceKey, d *device) {
+	g, ok := c.Actuators[d.kind].(guardian)
+	if !ok || d.inPlace == nil {
+		return
+	}
+	note, err := g.Guard(ctx, key.id, *d.inPlace)
+	switch {
+	case err != nil:
+		c.logger().Debug("device not guarded", "device", key.String(), "error", err)
+	case note != "":
+		c.logger().Warn("device guard: "+note, "device", key.String())
+	}
 }
 
 func (c *Controller) reset(ctx context.Context, key deviceKey, d *device, note string, force bool) bool {

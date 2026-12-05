@@ -123,7 +123,7 @@ type DeviceCapabilities struct {
 	FanSpeedMinPct     *int     `json:"fan_speed_min_pct,omitempty"`
 	FanSpeedMaxPct     *int     `json:"fan_speed_max_pct,omitempty"`
 	Fans               *int     `json:"fans,omitempty"`
-	NotControllable    string   `json:"not_controllable,omitempty"`
+	FanNotControllable string   `json:"fan_not_controllable,omitempty"`
 }
 
 func (c DeviceCapabilities) Check(s DeviceSettings) error {
