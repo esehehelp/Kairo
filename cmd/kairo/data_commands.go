@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -395,6 +396,10 @@ func dataFetch(args []string) error {
 }
 
 func waitForFetches(client *apiClient, node string, timeout time.Duration, pending []store.FetchedObject) error {
+	return waitForFetchesTo(client, os.Stdout, os.Stderr, node, timeout, pending)
+}
+
+func waitForFetchesTo(client *apiClient, out, notes io.Writer, node string, timeout time.Duration, pending []store.FetchedObject) error {
 	ctx := client.ctx
 	if timeout > 0 {
 		var cancel context.CancelFunc
@@ -409,6 +414,7 @@ func waitForFetches(client *apiClient, node string, timeout time.Duration, pendi
 		return exitWith(130)
 	}
 	query := url.Values{"node": {node}}
+	told := map[string]string{}
 	for len(pending) != 0 {
 		still := pending[:0]
 		for _, o := range pending {
@@ -425,8 +431,12 @@ func waitForFetches(client *apiClient, node string, timeout time.Duration, pendi
 			}
 			switch status.State {
 			case "ready":
-				fmt.Println(o.ObjectID + ": " + status.Path)
+				fmt.Fprintln(out, o.ObjectID+": "+status.Path)
 			case "fetching":
+				if status.Detail != "" && told[o.ObjectID] != status.Detail {
+					told[o.ObjectID] = status.Detail
+					fmt.Fprintln(notes, o.ObjectID+": "+status.Detail)
+				}
 				still = append(still, o)
 			default:
 				problem := status.Problem
