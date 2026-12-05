@@ -515,6 +515,29 @@ func InputsWaitTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store,
 }
 
 func PinnedSourceTx(ctx context.Context, q dbtx.Queryer, objectID string) (string, error) {
+	return pinnedSourceTx(ctx, q, objectID, "")
+}
+
+func PinnedSourceOnNodeTx(ctx context.Context, q dbtx.Queryer, objectID, nodeID string) (string, error) {
+	return pinnedSourceTx(ctx, q, objectID, nodeID)
+}
+
+const readerOnNode = ` AND ($3='' OR COALESCE(executor_selector_json::jsonb->>'node','') IN('',$3)
+	AND NOT EXISTS(SELECT 1 FROM leases l JOIN executors x ON x.id=l.executor_id WHERE l.execution_id=execution_requests.id AND l.state IN('reserved','prepared','active','releasing') AND x.node_id<>$3))`
+
+func RawPinnedOnNodeTx(ctx context.Context, q dbtx.Queryer, sha256, nodeID string) (string, error) {
+	var who string
+	err := q.QueryRowContext(ctx, `SELECT id FROM execution_requests WHERE state<>'terminal' AND streams_json IS NOT NULL AND strpos(streams_json,$1)>0`+strings.ReplaceAll(readerOnNode, "$3", "$2")+` LIMIT 1`, sha256, nodeID).Scan(&who)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return "execution " + who + " streams it", nil
+}
+
+func pinnedSourceTx(ctx context.Context, q dbtx.Queryer, objectID, nodeID string) (string, error) {
 	var kind, sourceID string
 	var projectID, name sql.NullString
 	if err := q.QueryRowContext(ctx, `SELECT kind,source_id,project_scope_id,name FROM data_objects WHERE id=$1`, objectID).Scan(&kind, &sourceID, &projectID, &name); err != nil {
@@ -567,7 +590,7 @@ func PinnedSourceTx(ctx context.Context, q dbtx.Queryer, objectID string) (strin
 			return "", err
 		}
 		err = q.QueryRowContext(ctx, `SELECT id FROM execution_requests WHERE project_scope_id=$1 AND state<>'terminal' AND inputs_json IS NOT NULL
-			AND inputs_json::jsonb @> $2::jsonb LIMIT 1`, projectID.String, string(probe)).Scan(&who)
+			AND inputs_json::jsonb @> $2::jsonb`+readerOnNode+` LIMIT 1`, projectID.String, string(probe), nodeID).Scan(&who)
 		if err == nil {
 			return "execution " + who + " reads it", nil
 		}

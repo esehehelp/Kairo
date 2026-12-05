@@ -47,6 +47,12 @@ func evictionFloor(s machine.Store, total int64) int64 {
 	return total / 10
 }
 
+func later(a, b string) bool {
+	at, err1 := time.Parse(time.RFC3339Nano, a)
+	bt, err2 := time.Parse(time.RFC3339Nano, b)
+	return err1 == nil && (err2 != nil || at.After(bt))
+}
+
 func (s *Store) EvictionsToMake(ctx context.Context, executorID string) ([]EvictionOrder, error) {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
@@ -92,6 +98,16 @@ func (s *Store) EvictionsToMake(ctx context.Context, executorID string) ([]Evict
 		if err != nil {
 			return nil, err
 		}
+		var live sql.NullInt64
+		var liveAt string
+		err = tx.QueryRowContext(ctx, `SELECT o.free_bytes,o.observed_at FROM resource_instances ri JOIN resource_observations o ON o.id=(SELECT id FROM resource_observations WHERE resource_id=ri.id ORDER BY id DESC LIMIT 1)
+			WHERE ri.node_id=$1 AND ri.kind='disk' AND ri.stable_identity=$2 AND o.free_bytes IS NOT NULL AND o.valid_until::timestamptz>now() ORDER BY ri.id LIMIT 1`, d.Node, d.Filesystem).Scan(&live, &liveAt)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		if err == nil && live.Valid && later(liveAt, observed) {
+			free, observed = live, liveAt
+		}
 		growth, err := StoreGrowthTx(ctx, tx, d, time.Now())
 		if err != nil {
 			return nil, err
@@ -100,7 +116,18 @@ func (s *Store) EvictionsToMake(ctx context.Context, executorID string) ([]Evict
 		if err != nil {
 			return nil, err
 		}
-		need := evictionFloor(d, total.Int64) + growth + fetching - free.Int64
+		var packing, bringing int64
+		if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(COALESCE(ro.bytes,k.bytes,0)),0)::bigint FROM data_objects o
+			LEFT JOIN run_outputs ro ON o.kind='output' AND ro.run_id=o.source_id AND ro.store_id=o.store_id
+			LEFT JOIN attempt_scratch k ON o.kind='scratch' AND k.attempt_id=o.source_id
+			WHERE o.store_id=$1 AND o.state='packing' AND o.lifecycle='durable'`, d.ID).Scan(&packing); err != nil {
+			return nil, err
+		}
+		if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(COALESCE(o.pack_bytes,0)+COALESCE(o.content_bytes,0)),0)::bigint FROM output_landings l JOIN data_objects o ON o.id=l.object_id
+			WHERE l.store_id=$1 AND l.state='bringing'`, d.ID).Scan(&bringing); err != nil {
+			return nil, err
+		}
+		need := evictionFloor(d, total.Int64) + growth + fetching + packing + bringing - free.Int64
 		for _, o := range claimed {
 			need -= o.Bytes
 		}
@@ -141,6 +168,13 @@ func (s *Store) EvictionsToMake(ctx context.Context, executorID string) ([]Evict
 				continue
 			}
 			if o.Kind == EvictRaw {
+				pinned, err := RawPinnedOnNodeTx(ctx, tx, o.ObjectID, me.nodeID)
+				if err != nil {
+					return nil, err
+				}
+				if pinned != "" {
+					continue
+				}
 				claim, err = tx.ExecContext(ctx, `UPDATE raw_placements SET state='evicting' WHERE store_id=$1 AND sha256=$2 AND state='ready'`, d.ID, o.ObjectID)
 				if err != nil {
 					return nil, err
@@ -155,7 +189,7 @@ func (s *Store) EvictionsToMake(ctx context.Context, executorID string) ([]Evict
 				out = append(out, o)
 				continue
 			}
-			pinned, err := PinnedSourceTx(ctx, tx, o.ObjectID)
+			pinned, err := PinnedSourceOnNodeTx(ctx, tx, o.ObjectID, me.nodeID)
 			if err != nil {
 				return nil, err
 			}

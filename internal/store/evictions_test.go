@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -12,7 +13,8 @@ import (
 	"kairo/internal/store/data"
 )
 
-func TestAStoreShortOfRoomEvictsWhatCanBeHadAgain(t *testing.T) {
+func evictionFixture(t *testing.T, readerNode string) (*Store, context.Context, map[string]string, func() []string, func(int64)) {
+	t.Helper()
 	store := importFixture(t)
 	ctx := context.Background()
 	if _, err := store.ApplyProject(ctx, projectSpec(t, `schema_version = 1
@@ -86,6 +88,9 @@ regenerable = true
 	reader.Scope.Project = "imp"
 	reader.Exclusive, reader.Checkpointable, reader.Preemptible = []ExclusiveRequest{}, false, false
 	reader.Inputs = []datainput.Input{{Name: "data", Data: "t2"}}
+	if readerNode != "" {
+		reader.ExecutorSelector = json.RawMessage(`{"labels":{"environment":"wsl2"},"node":"` + readerNode + `"}`)
+	}
 	if _, _, err := store.SubmitExecution(ctx, reader); err != nil {
 		t.Fatal(err)
 	}
@@ -117,6 +122,11 @@ regenerable = true
 			t.Fatal(err)
 		}
 	}
+	return store, ctx, ids, evictions, observe
+}
+
+func TestAStoreShortOfRoomEvictsWhatCanBeHadAgain(t *testing.T) {
+	store, ctx, ids, evictions, observe := evictionFixture(t, "")
 	if got := evictions(); len(got) != 0 {
 		t.Fatalf("evicted with no report of the store: %v", got)
 	}
@@ -237,5 +247,77 @@ regenerable = true
 	}
 	if err := store.SettleEviction(ctx, data.EvictionSettled{ObjectID: "obj_x", Kind: "other", StoreID: "d-scratch", ExecutorID: "win-exec"}); err == nil {
 		t.Fatal("an eviction of no kind settled")
+	}
+}
+
+func TestEvictionReadsTheLiveFreeSpaceAndCountsWhatIsBeingPacked(t *testing.T) {
+	store, ctx, _, evictions, observe := evictionFixture(t, "")
+	observe(9000)
+	if got := evictions(); len(got) != 0 {
+		t.Fatalf("evicted with room: %v", got)
+	}
+	at := time.Now().UTC()
+	total, free := int64(10000), int64(10)
+	if err := store.ApplyObservationBatch(ctx, "node-fs", nil, []Observation{{ResourceID: "node-disk-D:", ObservedAt: at.Format(time.RFC3339Nano), ValidUntil: at.Add(time.Minute).Format(time.RFC3339Nano), TotalBytes: &total, FreeBytes: &free}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	got := evictions()
+	if len(got) == 0 {
+		t.Fatal("not evicted though the filesystem's live free space is short")
+	}
+	for _, o := range got {
+		if o == "temporal:t2" {
+			t.Fatalf("evicted what a waiting execution reads: %v", got)
+		}
+	}
+	if _, err := store.testExec(`DELETE FROM resource_observations WHERE resource_id='node-disk-D:'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`UPDATE object_placements SET state='ready' WHERE state='evicting'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`UPDATE data_objects SET source_state='present' WHERE source_state='evicting'`); err != nil {
+		t.Fatal(err)
+	}
+	observe(9000)
+	if got := evictions(); len(got) != 0 {
+		t.Fatalf("evicted with room again: %v", got)
+	}
+	insertPacked(t, store, "obj_out", "win-exec", "d-scratch", "D:/kairo", strings.Repeat("ef", 32))
+	if _, err := store.testExec(`UPDATE data_objects SET state='packing',kind='output',source_id='exe_big',lifecycle='durable' WHERE id='obj_out'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`INSERT INTO run_outputs(run_id,store_id,executor_id,root,path,state,bytes,created_at,updated_at) VALUES('exe_big','d-scratch','win-exec','D:/kairo','D:/kairo/outputs/exe_big','active',9000,$1,$1)`, now()); err != nil {
+		t.Fatal(err)
+	}
+	if got := evictions(); len(got) == 0 {
+		t.Fatal("not evicted for an output being packed")
+	}
+}
+
+func TestAnInputPinsItsCopiesOnlyOnTheNodeItsReaderRunsOn(t *testing.T) {
+	for node, pinned := range map[string]bool{"": true, "node": true, "other": false} {
+		t.Run("reader on "+node, func(t *testing.T) {
+			store, ctx, _, evictions, observe := evictionFixture(t, node)
+			observe(1)
+			evicted := false
+			for _, o := range evictions() {
+				evicted = evicted || o == "temporal:t2"
+			}
+			if evicted == pinned {
+				t.Fatalf("t2 evicted %v with its reader on %q", evicted, node)
+			}
+			sha := strings.Repeat("9a", 32)
+			if _, err := store.testExec(`UPDATE execution_requests SET streams_json=$1 WHERE inputs_json IS NOT NULL`, `[{"files":{"r":[{"url":"https://x/r","sha256":"`+sha+`"}]}}]`); err != nil {
+				t.Fatal(err)
+			}
+			why, err := data.RawPinnedOnNodeTx(ctx, store.db, sha, "node")
+			if err != nil || (why != "") != pinned {
+				t.Fatalf("raw pinned %q %v", why, err)
+			}
+			if why, err := data.RawPinnedOnNodeTx(ctx, store.db, strings.Repeat("00", 32), "node"); err != nil || why != "" {
+				t.Fatalf("another raw pinned %q %v", why, err)
+			}
+		})
 	}
 }
