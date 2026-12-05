@@ -80,6 +80,7 @@ type Local struct {
 	cacheUsers    map[string]map[string]bool
 	cacheUnsure   map[string]bool
 	observeApart  bool
+	panics        panicLog
 	unowned       map[string]map[string]bool
 	attemptStores map[string]string
 	cacheMu       sync.Mutex
@@ -133,16 +134,18 @@ func (e *Local) Run(ctx context.Context) error {
 	if err := os.MkdirAll(e.LogDir, 0o755); err != nil {
 		return err
 	}
-	go e.watchSteps(ctx)
-	go e.maintainEngine(ctx)
+	go e.guarded(ctx, "watch-steps", e.watchSteps)
+	go e.guarded(ctx, "engine", e.maintainEngine)
 	e.observeApart = len(e.Providers) != 0
 	for providerID, p := range e.Providers {
-		go e.observeLoop(ctx, providerID, p)
+		go e.guarded(ctx, "observe:"+providerID, func(ctx context.Context) { e.observeLoop(ctx, providerID, p) })
 	}
 	ticker := time.NewTicker(e.Interval)
 	defer ticker.Stop()
 	for {
-		if err := e.tick(ctx); err != nil && ctx.Err() == nil {
+		var err error
+		e.runGuarded(ctx, "tick", func(ctx context.Context) { err = e.tick(ctx) })
+		if err != nil && ctx.Err() == nil {
 			e.Logger.Error("executor tick failed", "error", err)
 		}
 		select {
