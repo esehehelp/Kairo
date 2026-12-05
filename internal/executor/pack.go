@@ -50,6 +50,7 @@ type packResult struct {
 	listBody                 string
 	file                     bool
 	markerRestored           bool
+	presentListed            bool
 }
 
 func kindOf(objectKind string) (dirKind, bool) {
@@ -71,7 +72,7 @@ func (localStoreFS) Identify(ctx context.Context, root string, kind dirKind, id,
 }
 
 func (localStoreFS) PackSince(ctx context.Context, root string, kind dirKind, id, objectID string, since time.Time) (packResult, error) {
-	return packKindOpts(ctx, root, kind, id, objectID, false, packOpts{marker: kind.marker, live: true, since: since})
+	return packKindOpts(ctx, root, kind, id, objectID, false, packOpts{marker: kind.marker, live: true, since: since, present: true})
 }
 
 func packKind(ctx context.Context, root string, kind dirKind, id, objectID string, identity bool) (packResult, error) {
@@ -219,6 +220,29 @@ type packOpts struct {
 	marker, only string
 	live         bool
 	since        time.Time
+	present      bool
+}
+
+const (
+	presentListName   = ".kairo-present.tsv"
+	presentListHeader = "type\tpath"
+)
+
+func writePresentList(tw *tar.Writer, entries []string) (string, error) {
+	sort.Slice(entries, func(i, j int) bool { return entries[i][2:] < entries[j][2:] })
+	body := []byte(presentListHeader + "\n" + strings.Join(entries, "\n"))
+	if len(entries) != 0 {
+		body = append(body, '\n')
+	}
+	at := time.Now()
+	if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: presentListName, Size: int64(len(body)), Mode: 0o644, ModTime: at, Format: tar.FormatPAX}); err != nil {
+		return "", err
+	}
+	if _, err := tw.Write(body); err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(body)
+	return fmt.Sprintf("%s\t%d\t%s\t%d", escapeListPath(presentListName), len(body), hex.EncodeToString(sum[:]), at.Round(0).UnixNano()), nil
 }
 
 func packInto(ctx context.Context, r *os.Root, root string, sr *os.Root, src string, mounts []string, opts packOpts, objectID string, identity bool) (packResult, error) {
@@ -327,6 +351,7 @@ func writePack(ctx context.Context, src *os.Root, srcPath string, mounts []strin
 	}
 	type listLine struct{ path, line string }
 	var lines []listLine
+	var present []string
 	pending := []string{"."}
 	for len(pending) != 0 {
 		dir := pending[len(pending)-1]
@@ -350,12 +375,14 @@ func writePack(ctx context.Context, src *os.Root, srcPath string, mounts []strin
 			}
 			switch {
 			case dir == "." && info.Name() == marker:
+			case opts.present && dir == "." && info.Name() == presentListName:
 			case isLink(info):
 				target, ok := symlinkTarget(src, rel, info)
 				if !ok {
 					res.skipped++
 					continue
 				}
+				present = append(present, "l\t"+escapeListPath(rel))
 				if !opts.since.IsZero() && !info.ModTime().After(opts.since) {
 					continue
 				}
@@ -371,9 +398,11 @@ func writePack(ctx context.Context, src *os.Root, srcPath string, mounts []strin
 				if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeDir, Name: rel + "/", Mode: int64(info.Mode().Perm()), ModTime: info.ModTime(), Format: tar.FormatPAX}); err != nil {
 					return res, err
 				}
+				present = append(present, "d\t"+escapeListPath(rel))
 				subdirs = append(subdirs, rel)
 			case info.Mode().IsRegular():
 				if !opts.since.IsZero() && !info.ModTime().After(opts.since) {
+					present = append(present, "f\t"+escapeListPath(rel))
 					continue
 				}
 				var line string
@@ -391,6 +420,7 @@ func writePack(ctx context.Context, src *os.Root, srcPath string, mounts []strin
 				if err != nil {
 					return res, err
 				}
+				present = append(present, "f\t"+escapeListPath(rel))
 				lines = append(lines, listLine{rel, line})
 				res.files++
 				res.contentBytes += size
@@ -404,6 +434,14 @@ func writePack(ctx context.Context, src *os.Root, srcPath string, mounts []strin
 	}
 	if only != "" && res.files != 1 {
 		return res, fmt.Errorf("%w: %s", errSourceGone, filepath.Join(srcPath, only))
+	}
+	if opts.present {
+		line, err := writePresentList(tw, present)
+		if err != nil {
+			return res, err
+		}
+		lines = append(lines, listLine{presentListName, line})
+		res.presentListed = true
 	}
 	if err := tw.Close(); err != nil {
 		return res, err
@@ -813,6 +851,7 @@ func packMade(executorID string, o store.PackOrder, res packResult) store.PackMa
 	made.Transfer = o.Transfer
 	made.File = res.file
 	made.MarkerRestored = res.markerRestored
+	made.PresentListed = res.presentListed
 	return made
 }
 

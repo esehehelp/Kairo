@@ -65,11 +65,15 @@ func TestARunningRunsOutputIsSnapshotted(t *testing.T) {
 	recordPack := func(o data.PackOrder) {
 		t.Helper()
 		if err := store.RecordPack(ctx, data.PackMade{ObjectID: o.ObjectID, ExecutorID: "executor", PackPath: "D:/kairo/packs/" + o.ObjectID + ".tar.zst",
-			ManifestPath: "D:/kairo/packs/" + o.ObjectID + ".tar.zst.files.tsv", PackBytes: 100, ContentBytes: 50, Files: 1, PackSHA256: sha, ManifestSHA256: sha}); err != nil {
+			ManifestPath: "D:/kairo/packs/" + o.ObjectID + ".tar.zst.files.tsv", PackBytes: 100, ContentBytes: 50, Files: 1, PackSHA256: sha, ManifestSHA256: sha, PresentListed: true}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	recordPack(first)
+	var listed bool
+	if err := store.db.QueryRow(`SELECT present_listed FROM data_objects WHERE id=$1`, first.ObjectID).Scan(&listed); err != nil || !listed {
+		t.Fatalf("a snapshot's present list not recorded: %v %v", listed, err)
+	}
 	if got = snapshots(); len(got) != 0 {
 		t.Fatalf("snapshotted again within the interval: %+v", got)
 	}

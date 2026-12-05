@@ -57,6 +57,7 @@ type PackMade struct {
 	SourceRemoved  bool   `json:"source_removed,omitempty"`
 	File           bool   `json:"file,omitempty"`
 	MarkerRestored bool   `json:"marker_restored,omitempty"`
+	PresentListed  bool   `json:"present_listed,omitempty"`
 }
 
 const maxManifestBytes = 256 << 20
@@ -370,8 +371,8 @@ func (s *Store) RecordPack(ctx context.Context, made PackMade) error {
 	if err := checkTransition(recObject, state, "packed"); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE data_objects SET state='packed',pack_path=$1,manifest_path=$2,content_bytes=$3,files=$4,skipped=$5,pack_bytes=$6,pack_sha256=$7,manifest_sha256=$8,packed_at=$9,updated_at=$10 WHERE id=$11`,
-		made.PackPath, made.ManifestPath, made.ContentBytes, made.Files, made.Skipped, made.PackBytes, made.PackSHA256, made.ManifestSHA256, t, t, made.ObjectID); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE data_objects SET state='packed',pack_path=$1,manifest_path=$2,content_bytes=$3,files=$4,skipped=$5,pack_bytes=$6,pack_sha256=$7,manifest_sha256=$8,packed_at=$9,updated_at=$10,present_listed=$12 WHERE id=$11`,
+		made.PackPath, made.ManifestPath, made.ContentBytes, made.Files, made.Skipped, made.PackBytes, made.PackSHA256, made.ManifestSHA256, t, t, made.ObjectID, made.PresentListed); err != nil {
 		return err
 	}
 	var project *string
