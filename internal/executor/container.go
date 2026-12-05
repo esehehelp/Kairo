@@ -61,6 +61,7 @@ type containerSpec struct {
 	Service      *containerService    `json:"service,omitempty"`
 	APIProxy     string               `json:"api_proxy,omitempty"`
 	Pool         string               `json:"pool,omitempty"`
+	Unowned      []string             `json:"unowned,omitempty"`
 }
 
 type containerGang struct {
@@ -383,6 +384,7 @@ func (e *Local) containerCommand(launch *store.Launch, opts containerOptions) (*
 	if len(spec.GPUs) > 0 && !opts.vm {
 		spec.DriverRoot = filepath.Join(e.LogDir, "containers", "nvidia")
 	}
+	spec.Unowned = e.unownedFor(launch, spec.Writable)
 	body, err := json.Marshal(spec)
 	if err != nil {
 		return nil, err

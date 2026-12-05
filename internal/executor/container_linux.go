@@ -316,6 +316,20 @@ func instanceIDMap(ctx context.Context, instance string) (idMap, error) {
 	return m, nil
 }
 
+func ownerKept(p string) (bool, string) {
+	if err := unix.Fchownat(unix.AT_FDCWD, p, containerUID, containerGID, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return false, err.Error()
+	}
+	var st unix.Stat_t
+	if err := unix.Stat(p, &st); err != nil {
+		return false, err.Error()
+	}
+	if st.Uid != containerUID || st.Gid != containerGID {
+		return false, fmt.Sprintf("still %d:%d", st.Uid, st.Gid)
+	}
+	return true, ""
+}
+
 func chownTree(root string, to ownerFor) error {
 	var lst unix.Stat_t
 	if err := unix.Lstat(root, &lst); err != nil {
@@ -672,7 +686,11 @@ func containerInit(specPath string) int {
 			return writeShimExit(containerExitIn, shimNotConfined)
 		}
 	}
+	var unowned []string
 	for _, p := range spec.Writable {
+		if slices.Contains(spec.Unowned, p) {
+			continue
+		}
 		if p == containerRunDir {
 			if err := chownTree(p, toRootHere); err == nil {
 				err = os.Chmod(p, 0o755)
@@ -685,9 +703,17 @@ func containerInit(specPath string) int {
 		if unix.Stat(p, &st) == nil && st.Uid == containerUID && st.Gid == containerGID {
 			continue
 		}
+		if kept, why := ownerKept(p); !kept {
+			fmt.Fprintf(stderr, "kairo container: %s does not keep an owner given (%s): not handed to the attempt's user file by file\n", p, why)
+			unowned = append(unowned, p)
+			continue
+		}
 		if err := chownTree(p, toAttemptUserHere); err != nil {
 			fmt.Fprintf(stderr, "kairo container: hand %s to the attempt's user: %v\n", p, err)
 		}
+	}
+	if len(unowned) != 0 {
+		_ = writeRunFile(containerRunDir, unownedName, []byte(strings.Join(unowned, "\n")+"\n"))
 	}
 	if !waitForNetwork("/sys/class/net", "/proc/net/route", "/proc/net/ipv6_route", networkWait) {
 		fmt.Fprintln(stderr, "kairo container: no default route after", networkWait, "(starting without one)")

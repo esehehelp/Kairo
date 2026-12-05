@@ -71,3 +71,20 @@ func TestChownTreeHandsTheAttemptUserAllOfTheTree(t *testing.T) {
 		t.Fatalf("handed here: uid %d", got)
 	}
 }
+
+func TestADirectoryThatKeepsNoOwnerIsFoundWithOneChange(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root to change owners")
+	}
+	dir := t.TempDir()
+	if kept, why := ownerKept(dir); !kept {
+		t.Fatalf("a local directory said to keep no owner: %s", why)
+	}
+	st, err := os.Stat(dir)
+	if err != nil || st.Sys().(*syscall.Stat_t).Uid != containerUID {
+		t.Fatalf("not handed over: %v", err)
+	}
+	if kept, why := ownerKept(filepath.Join(dir, "missing")); kept || why == "" {
+		t.Fatalf("a directory that is not there: %v %q", kept, why)
+	}
+}

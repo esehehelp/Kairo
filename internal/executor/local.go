@@ -73,13 +73,15 @@ type Local struct {
 	leftReported    map[string]time.Time
 	exitedLeftovers map[string]leftover
 
-	scratch     map[string]string
-	outputs     map[string]string
-	outputRuns  map[string]string
-	caches      map[string]string
-	cacheUsers  map[string]map[string]bool
-	cacheUnsure map[string]bool
-	cacheMu     sync.Mutex
+	scratch       map[string]string
+	outputs       map[string]string
+	outputRuns    map[string]string
+	caches        map[string]string
+	cacheUsers    map[string]map[string]bool
+	cacheUnsure   map[string]bool
+	unowned       map[string]map[string]bool
+	attemptStores map[string]string
+	cacheMu       sync.Mutex
 
 	PackClient *http.Client
 
@@ -946,6 +948,7 @@ func (e *Local) finishAttempt(r AttemptRecord, exit int, closeLogs func()) {
 			e.engineCheckSoon()
 		}
 	}
+	e.learnUnowned(r.AttemptID)
 	if signal == "" && exit != 0 {
 		if why, ok := readRAMExceeded(e.containerDir(r.AttemptID)); ok {
 			signal = store.RAMExceededSignal
