@@ -244,6 +244,9 @@ func agentCommand(args []string) error {
 			if err := executor.SetImageCacheDays(ctx, configured.ImageCache()); err != nil {
 				logger.Warn("incus image cache expiry not set", "executor", configured.ID, "error", err)
 			}
+			if err := executor.SetPoolVolumeSize(ctx, configured.VolumeSize()); err != nil {
+				logger.Warn("incus pool's volume size not set", "executor", configured.ID, "error", err)
+			}
 		}
 		if u, err := url.Parse(cfg.AttemptAPIURL); err == nil && fab != nil && fabric.HostOnFabric() && fab.OnFabric(u.Hostname()) {
 			port := u.Port()

@@ -30,6 +30,23 @@ func TestAnIncusExecutorsRootPoolIsAnAttribute(t *testing.T) {
 	}
 }
 
+func TestAnIncusExecutorsVolumeSize(t *testing.T) {
+	if got := (Executor{ID: "ctr", Kind: KindIncus}).VolumeSize(); got != 40 {
+		t.Fatalf("default %d", got)
+	}
+	if got := (Executor{ID: "ctr", Kind: KindIncus, VolumeSizeGiB: 80}).VolumeSize(); got != 80 {
+		t.Fatalf("declared %d", got)
+	}
+	if _, err := (Executor{ID: "ctr", Kind: KindIncus, VolumeSizeGiB: 80}).Attributes(); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []Executor{{ID: "w", Kind: KindWSLC, VolumeSizeGiB: 30}, {ID: "n", Kind: KindIncus, VolumeSizeGiB: -1}} {
+		if _, err := bad.Attributes(); err == nil {
+			t.Fatalf("%+v taken", bad)
+		}
+	}
+}
+
 func TestAnIncusExecutorsImageCacheDays(t *testing.T) {
 	if got := (Executor{ID: "ctr", Kind: KindIncus}).ImageCache(); got != 2 {
 		t.Fatalf("default %d", got)

@@ -181,7 +181,7 @@ func runInstance(ctx context.Context, spec containerSpec, logf func(string, ...a
 	}
 	logf("instance %s of %s", spec.Instance, spec.Image)
 	if _, err := incusCommand(ctx, body, "init", remote+":"+ref.Repository+"@"+ref.Digest, spec.Instance, "--quiet"); err != nil {
-		return shimNotStarted, err
+		return shimNotStarted, poolTooSmall(err)
 	}
 	made()
 	for _, m := range spec.Mounts {
@@ -446,6 +446,14 @@ func instanceState(ctx context.Context, instance string) (incusState, error) {
 		return st, err
 	}
 	return st, json.Unmarshal(out, &st)
+}
+
+func SetPoolVolumeSize(ctx context.Context, gib int) error {
+	ctx, cancel := context.WithTimeout(ctx, imageCacheSetTimeout)
+	defer cancel()
+	return setPoolVolumeSize(ctx, gib, func(ctx context.Context, args ...string) ([]byte, error) {
+		return incusCommand(ctx, nil, args...)
+	})
 }
 
 func SetImageCacheDays(ctx context.Context, days int) error {

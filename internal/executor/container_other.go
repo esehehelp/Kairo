@@ -15,3 +15,5 @@ const (
 )
 
 func SetImageCacheDays(context.Context, int) error { return nil }
+
+func SetPoolVolumeSize(context.Context, int) error { return nil }
