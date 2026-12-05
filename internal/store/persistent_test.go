@@ -166,6 +166,21 @@ func TestPersistentRestartDelayGrows(t *testing.T) {
 	if d := delay(); d != 0 {
 		t.Fatalf("after a kill: %s", d)
 	}
+	persistentExecutions(t, store)
+	launch = startNextPersistent(t, store)
+	if err := store.killPersistent(ctx, launch.Attempt.ID, launch.Execution.ID, roomFor+"exe_waiter (p/w)"); err != nil {
+		t.Fatal(err)
+	}
+	endPersistent(t, store, launch, 143)
+	if d := delay(); d != roomGrace {
+		t.Fatalf("after a kill for room seconds after it started: %s, want %s", d, roomGrace)
+	}
+	if _, err := store.testExec(`UPDATE attempts SET started_at=$1 WHERE id=$2`, time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano), launch.Attempt.ID); err != nil {
+		t.Fatal(err)
+	}
+	if d := delay(); d != 0 {
+		t.Fatalf("after a kill for room an hour after it started: %s", d)
+	}
 }
 
 func TestAPauseKillsAPersistentExecution(t *testing.T) {

@@ -636,7 +636,8 @@ func (s *Store) ReleaseReservation(ctx context.Context, leaseID string, epoch in
 		if _, err = tx.ExecContext(ctx, `UPDATE launch_authorizations SET state='revoked',revoked_at=$1 WHERE attempt_id=$2 AND state='issued'`, stamp, attemptID.String); err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE attempts SET state='quiesced',exited_at=COALESCE(exited_at,$1),quiesced_at=$2 WHERE id=$3 AND state='authorized'`, stamp, stamp, attemptID.String); err != nil {
+		notStarted := sql.NullString{String: NotStartedSignal, Valid: !revokedByPause}
+		if _, err = tx.ExecContext(ctx, `UPDATE attempts SET state='quiesced',exited_at=COALESCE(exited_at,$1),quiesced_at=$2,exit_signal=COALESCE(exit_signal,$4) WHERE id=$3 AND state='authorized'`, stamp, stamp, attemptID.String, notStarted); err != nil {
 			return err
 		}
 		cause := "launch_aborted"

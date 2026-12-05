@@ -66,11 +66,6 @@ func planPersistentTask(ctx context.Context, tx *sql.Tx, task orchestrationTaskR
 		if !lost && (current.AttemptState == nil || *current.AttemptState != "quiesced" || !released) {
 			return nil
 		}
-		if lost {
-			origin = "attempt_lost"
-		} else if ramExceeded(current) {
-			return updateTaskState(ctx, tx, task.taskScopeID, "failed", ramExceededState(current))
-		}
 		var yielded, quarantined bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM yield_terminations WHERE attempt_id=$1),EXISTS(SELECT 1 FROM quarantine_terminations WHERE attempt_id=$1)`, *current.AttemptID).Scan(&yielded, &quarantined); err != nil {
 			return err
@@ -80,6 +75,10 @@ func planPersistentTask(ctx context.Context, tx *sql.Tx, task orchestrationTaskR
 			origin = "yield"
 		case quarantined:
 			origin = "node_quarantine"
+		case lost:
+			origin = "attempt_lost"
+		case ramExceeded(current):
+			return updateTaskState(ctx, tx, task.taskScopeID, "failed", ramExceededState(current))
 		}
 	}
 	delay, ended, err := persistentRestartDelayTx(ctx, tx, task.taskScopeID)
@@ -98,7 +97,8 @@ func planPersistentTask(ctx context.Context, tx *sql.Tx, task orchestrationTaskR
 
 func persistentRestartDelayTx(ctx context.Context, tx *sql.Tx, taskScopeID string) (time.Duration, time.Time, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT COALESCE(a.started_at,''),COALESCE(e.terminal_at,''),
-		a.id IS NOT NULL AND (EXISTS(SELECT 1 FROM yield_terminations y WHERE y.attempt_id=a.id) OR EXISTS(SELECT 1 FROM quarantine_terminations q WHERE q.attempt_id=a.id))
+		a.id IS NOT NULL AND (EXISTS(SELECT 1 FROM yield_terminations y WHERE y.attempt_id=a.id) OR EXISTS(SELECT 1 FROM quarantine_terminations q WHERE q.attempt_id=a.id)),
+		a.id IS NOT NULL AND EXISTS(SELECT 1 FROM yield_terminations y WHERE y.attempt_id=a.id AND y.reason LIKE '`+roomFor+`%')
 		FROM orchestration_task_executions te JOIN execution_requests e ON e.id=te.execution_id LEFT JOIN attempts a ON a.execution_id=e.id
 		WHERE te.task_scope_id=$1 AND e.state='terminal' ORDER BY te.execution_ordinal DESC LIMIT 12`, taskScopeID)
 	if err != nil {
@@ -106,11 +106,11 @@ func persistentRestartDelayTx(ctx context.Context, tx *sql.Tx, taskScopeID strin
 	}
 	defer rows.Close()
 	var latest time.Time
-	short := 0
+	short, killedSoon := 0, 0
 	for first := true; rows.Next(); first = false {
 		var started, ended string
-		var killed bool
-		if err := rows.Scan(&started, &ended, &killed); err != nil {
+		var killed, forRoom bool
+		if err := rows.Scan(&started, &ended, &killed, &forRoom); err != nil {
 			return 0, time.Time{}, err
 		}
 		end, _ := time.Parse(time.RFC3339Nano, ended)
@@ -118,7 +118,12 @@ func persistentRestartDelayTx(ctx context.Context, tx *sql.Tx, taskScopeID strin
 			latest = end
 		}
 		start, err := time.Parse(time.RFC3339Nano, started)
-		if killed || err == nil && end.Sub(start) >= persistentShortRun {
+		ranLong := err == nil && end.Sub(start) >= persistentShortRun
+		if forRoom && !ranLong && short == 0 {
+			killedSoon++
+			continue
+		}
+		if killed || ranLong || killedSoon > 0 {
 			break
 		}
 		short++
@@ -126,12 +131,15 @@ func persistentRestartDelayTx(ctx context.Context, tx *sql.Tx, taskScopeID strin
 	if err := rows.Err(); err != nil {
 		return 0, time.Time{}, err
 	}
-	if short == 0 {
-		return 0, latest, nil
+	return max(doubled(persistentFirstDelay, short), doubled(roomGrace, killedSoon)), latest, nil
+}
+
+func doubled(delay time.Duration, times int) time.Duration {
+	if times == 0 {
+		return 0
 	}
-	delay := persistentFirstDelay
-	for i := 1; i < short && delay < persistentMaxDelay; i++ {
+	for i := 1; i < times && delay < persistentMaxDelay; i++ {
 		delay *= 2
 	}
-	return min(delay, persistentMaxDelay), latest, nil
+	return min(delay, persistentMaxDelay)
 }

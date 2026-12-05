@@ -584,13 +584,8 @@ func planProjectTask(ctx context.Context, tx *sql.Tx, task orchestrationTaskRow)
 		}
 		return nil
 	}
-	if err == nil {
-		if err := updateTaskState(ctx, tx, task.taskScopeID, "failed", map[string]any{"reason": "suspend did not publish a continuation", "execution_id": current.ExecutionID, "attempt_id": *current.AttemptID, "command_id": commandID, "origin": commandOrigin, "command_state": commandState}); err != nil {
-			return err
-		}
-		return nil
-	}
-	if ramExceeded(current) {
+	suspended := err == nil
+	if !suspended && ramExceeded(current) {
 		return updateTaskState(ctx, tx, task.taskScopeID, "failed", ramExceededState(current))
 	}
 	if !gang.gang {
@@ -602,6 +597,9 @@ func planProjectTask(ctx context.Context, tx *sql.Tx, task orchestrationTaskRow)
 		if err != nil || continued {
 			return err
 		}
+	}
+	if suspended {
+		return updateTaskState(ctx, tx, task.taskScopeID, "failed", map[string]any{"reason": "suspend did not publish a continuation", "execution_id": current.ExecutionID, "attempt_id": *current.AttemptID, "command_id": commandID, "origin": commandOrigin, "command_state": commandState})
 	}
 	if err := updateTaskState(ctx, tx, task.taskScopeID, "failed", map[string]any{"reason": "nonzero or signaled exit", "execution_id": current.ExecutionID, "attempt_id": *current.AttemptID, "exit_code": current.ExitCode, "exit_signal": current.ExitSignal}); err != nil {
 		return err

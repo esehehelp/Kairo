@@ -1,0 +1,91 @@
+package store
+
+import (
+	"context"
+	"strings"
+	"testing"
+)
+
+func TestAReservationAbortedBeforeItsLaunchIsPlannedAgainNotFailed(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	ctx := context.Background()
+	if _, err := store.ApplyProject(ctx, projectSpec(t, orchestrationManifest())); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReconcileProjectTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	finishLaunch(t, store, launchNext(t, store), 0)
+	projectTasks(t, store, "orchestrated")
+	reservation, err := store.ReserveNext(ctx, "executor")
+	if err != nil || reservation == nil {
+		t.Fatalf("reserve: %+v %v", reservation, err)
+	}
+	if err = store.MarkLeasePrepared(ctx, reservation.Lease.ID, reservation.Lease.CoordinationEpoch); err != nil {
+		t.Fatal(err)
+	}
+	launch, err := store.AuthorizeLaunch(ctx, reservation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refreshSchedulerGPU(t, store)
+	if err = store.ReleaseReservation(ctx, reservation.Lease.ID, reservation.Lease.CoordinationEpoch, "a container needs a scratch and an output directory (no usable volatile store)"); err != nil {
+		t.Fatal(err)
+	}
+	var signal string
+	if err = store.db.QueryRow(`SELECT COALESCE(exit_signal,'') FROM attempts WHERE id=$1`, launch.Attempt.ID).Scan(&signal); err != nil || signal != NotStartedSignal {
+		t.Fatalf("aborted attempt's signal %q %v", signal, err)
+	}
+	if state := projectTasks(t, store, "orchestrated")["train"].State; state == "failed" {
+		t.Fatal("a task failed for a launch aborted on its node before it started")
+	}
+	if got := trainExecutions(t, store); got[0].reason != "launch_restart" {
+		t.Fatalf("executions %+v", got)
+	}
+}
+
+func TestASuspendThatPublishedNoContinuationGoesOnFromTheLastCheckpoint(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	train := failureProject(t, store, "1")
+	publishCheckpoint(t, store, train, "/srv/ckpt/step-100")
+	if _, err := store.testExec(`INSERT INTO commands(id,execution_id,attempt_id,lease_id,coordination_epoch,kind,origin,reason,state,created_at,updated_at)
+		VALUES('cmd_owner',$1,$2,$3,$4,'suspend','owner_use','owner came back','pending',$5,$5)`,
+		train.Execution.ID, train.Attempt.ID, train.Lease.ID, train.Lease.CoordinationEpoch, now()); err != nil {
+		t.Fatal(err)
+	}
+	finishLaunch(t, store, train, 1)
+	if state := projectTasks(t, store, "orchestrated")["train"].State; state == "failed" {
+		t.Fatal("failed although continue_after_failure allows going on from its checkpoint")
+	}
+	if got := trainExecutions(t, store); got[0].reason != "failure_continuation" || got[0].continuation != "/srv/ckpt/step-100" {
+		t.Fatalf("executions %+v", got)
+	}
+}
+
+func TestAPersistentTaskKilledByKairoIsStartedAgainEvenIfItsAttemptSaysRAMExceeded(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	ctx := context.Background()
+	if _, err := store.ApplyProject(ctx, projectSpec(t, persistentManifest)); err != nil {
+		t.Fatal(err)
+	}
+	persistentExecutions(t, store)
+	launch := startNextPersistent(t, store)
+	if err := store.killPersistent(ctx, launch.Attempt.ID, launch.Execution.ID, "test"); err != nil {
+		t.Fatal(err)
+	}
+	epoch := launch.Lease.CoordinationEpoch
+	if err := store.RecordTerminal(ctx, launch.Attempt.ID, launch.Lease.ID, epoch, 137, RAMExceededSignal); err != nil {
+		t.Fatal(err)
+	}
+	refreshSchedulerGPU(t, store)
+	if err := store.FinalizeQuiescence(ctx, launch.Attempt.ID, launch.Lease.ID, epoch); err != nil {
+		t.Fatal(err)
+	}
+	reasons, _, _ := persistentExecutions(t, store)
+	if strings.Join(reasons, " ") != "initial persistent_restart" {
+		t.Fatalf("after a kill whose attempt said ram_exceeded: %v", reasons)
+	}
+}
