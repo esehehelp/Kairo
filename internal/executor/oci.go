@@ -216,7 +216,8 @@ func ociRun(specPath string) int {
 	if runtime.GOOS != "windows" && os.Getenv("HOME") == "" {
 		_ = os.Setenv("HOME", "/root")
 	}
-	ctx := context.Background()
+	ctx, cancelStart := context.WithCancel(context.Background())
+	defer cancelStart()
 	var mu sync.Mutex
 	current, stopAsked := "", false
 	done := make(chan struct{})
@@ -228,6 +229,9 @@ func ociRun(specPath string) int {
 			first, handle := !stopAsked, current
 			stopAsked = true
 			mu.Unlock()
+			if first && handle == "" {
+				cancelStart()
+			}
 			if !first || handle == "" {
 				continue
 			}
@@ -242,6 +246,13 @@ func ociRun(specPath string) int {
 	})
 	close(done)
 	signal.Stop(sigs)
+	mu.Lock()
+	asked := stopAsked
+	mu.Unlock()
+	if asked && exit == shimNotStarted && handle == "" {
+		logf("asked to stop while it was being made: not started (%v)", err)
+		exit, err = exitStoppedBeforeStart, nil
+	}
 	if err != nil {
 		logf("%v", err)
 		if exit == shimNotStarted {

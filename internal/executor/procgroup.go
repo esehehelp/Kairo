@@ -34,6 +34,7 @@ const (
 	incusCallTimeout     = 10 * time.Minute
 	incusInitTimeout     = time.Hour
 	imageCacheSetTimeout = time.Minute
+	instanceUnreadLimit  = 1800
 )
 
 func commandError(name string, err error, out []byte) error {

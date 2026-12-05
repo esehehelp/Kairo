@@ -795,15 +795,14 @@ func (e *Local) start(launch *store.Launch) error {
 	if err := e.storeWork().checkStore(launch); err != nil {
 		return err
 	}
+	e.beginLaunch(launch.Attempt.ID)
 	e.makeScratch(launch)
 	e.makeOutput(launch)
 	e.makeCache(launch)
 	launched := false
 	defer func() {
 		if !launched {
-			e.mu.Lock()
-			delete(e.outputRuns, launch.Attempt.ID)
-			e.mu.Unlock()
+			e.endFailedLaunch(launch.Attempt.ID)
 		}
 	}()
 	cmd, err := e.backend().launcher(launch)
@@ -906,6 +905,24 @@ func (e *Local) start(launch *store.Launch) error {
 	return nil
 }
 
+func (e *Local) beginLaunch(id string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if _, there := e.running[id]; !there {
+		e.running[id] = 0
+	}
+}
+
+func (e *Local) endFailedLaunch(id string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	delete(e.outputRuns, id)
+	if e.running[id] == 0 {
+		delete(e.running, id)
+	}
+	e.endCacheUseLocked(id)
+}
+
 func (e *Local) finishAttempt(r AttemptRecord, exit int, closeLogs func()) {
 	last := e.lastUsage(r.AttemptID)
 	e.untrackUsage(r.AttemptID)
@@ -935,6 +952,9 @@ func (e *Local) finishAttempt(r AttemptRecord, exit int, closeLogs func()) {
 			e.Logger.Warn("the attempt used more RAM than it declared", "attempt_id", r.AttemptID, "detail", why)
 		}
 	}
+	e.mu.Lock()
+	delete(e.running, r.AttemptID)
+	e.mu.Unlock()
 	for delay := time.Second; ; delay = min(2*delay, time.Minute) {
 		err := e.Store.RecordTerminal(context.Background(), r.AttemptID, r.LeaseID, r.Epoch, exit, signal)
 		if err == nil {

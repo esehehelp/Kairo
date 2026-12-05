@@ -242,6 +242,10 @@ func runInstance(ctx context.Context, spec containerSpec, logf func(string, ...a
 			logf("state of %s not read: %v", spec.Instance, err)
 			warned = true
 		}
+		if failures >= instanceUnreadLimit {
+			logf("state of %s not read for %d tries: taken as gone", spec.Instance, failures)
+			return -1, fmt.Errorf("state of %s not read: %w", spec.Instance, err)
+		}
 		if err == nil && st.Status == "Stopped" {
 			break
 		}
@@ -330,6 +334,13 @@ func chownTree(root string, to ownerFor) error {
 	if err := hand(st, to, func(uid, gid int) error { return unix.Fchown(fd, uid, gid) }); err != nil {
 		_ = unix.Close(fd)
 		return &os.PathError{Op: "chown", Path: root, Err: err}
+	}
+	if uid, gid := to(st); uid != -1 || gid != -1 {
+		var after unix.Stat_t
+		if err := unix.Fstat(fd, &after); err == nil && after.Uid == st.Uid && after.Gid == st.Gid {
+			_ = unix.Close(fd)
+			return nil
+		}
 	}
 	return chownDir(fd, root, to)
 }
