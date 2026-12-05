@@ -193,10 +193,10 @@ count = 1
 		filter data.DataObjectFilter
 		want   string
 	}{
-		{data.DataObjectFilter{Project: "runs", Task: "train"}, "obj_rerun,obj_first"},
-		{data.DataObjectFilter{Project: "runs", Task: "train", Limit: 1}, "obj_rerun"},
-		{data.DataObjectFilter{Project: "runs", Task: "train", Execution: continued.Execution.ID}, "obj_first"},
-		{data.DataObjectFilter{Project: "runs", Task: "train", Kind: "run-snapshot"}, ""},
+		{data.DataObjectFilter{Project: "runs", Task: "train"}, "obj_snapshot,obj_rerun,obj_first"},
+		{data.DataObjectFilter{Project: "runs", Task: "train", Limit: 1}, "obj_snapshot"},
+		{data.DataObjectFilter{Project: "runs", Task: "train", Execution: continued.Execution.ID}, "obj_snapshot,obj_first"},
+		{data.DataObjectFilter{Project: "runs", Task: "train", Kind: "run-snapshot"}, "obj_snapshot"},
 		{data.DataObjectFilter{Project: "elsewhere", Task: "train"}, ""},
 		{data.DataObjectFilter{Task: "missing", Execution: continued.Execution.ID}, ""},
 		{data.DataObjectFilter{Execution: direct.ID}, "obj_direct"},

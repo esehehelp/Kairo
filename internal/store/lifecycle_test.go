@@ -2,9 +2,12 @@ package store
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"kairo/internal/store/data"
 )
 
 func TestAReservationAbortedBeforeItsLaunchIsPlannedAgainNotFailed(t *testing.T) {
@@ -200,5 +203,36 @@ func TestACheckpointOvertakenBeforeTheNextSnapshotSaysWhoseSnapshotHoldsIt(t *te
 	cp := seen[older]
 	if cp.Snapshot != nil || cp.InSnapshotOf == nil || cp.InSnapshotOf.CommandID != newer || cp.InSnapshotOf.ObjectID != "obj_snap" || !strings.Contains(cp.SnapshotNote, "is not kept") {
 		t.Fatalf("the overtaken checkpoint: %+v", cp)
+	}
+}
+
+func TestTheRunSnapshotsOfATaskAreListedWithItsOutputsUnderItsName(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	ctx := context.Background()
+	train := failureProject(t, store, "")
+	stamp := now()
+	for _, o := range []struct{ id, source string }{{"obj_snap_train", train.RunID + "~1"}, {"obj_snap_other", "exe_other~1"}} {
+		if _, err := store.testExec(`INSERT INTO data_objects(id,kind,source_id,store_id,executor_id,root,source_path,project_scope_id,state,lifecycle,name,created_at,updated_at)
+			VALUES($1,'run-snapshot',$2,'d-scratch','executor','D:/kairo','D:/kairo/outputs/x',$3,'packed','durable',$4,$5,$5)`,
+			o.id, o.source, train.Execution.ProjectScopeID, "run-snapshots/"+o.source, stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, filter := range []data.DataObjectFilter{{Project: "orchestrated", Task: "train"}, {Project: "orchestrated", Execution: train.Execution.ID}} {
+		objects, err := store.DataObjects(ctx, filter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, o := range objects {
+			ids = append(ids, o.ID)
+			if o.ID == "obj_snap_train" && (o.Task == nil || *o.Task != "train") {
+				t.Fatalf("%+v: the snapshot's task %v", filter, o.Task)
+			}
+		}
+		if !slices.Contains(ids, "obj_snap_train") || slices.Contains(ids, "obj_snap_other") {
+			t.Fatalf("%+v listed %v", filter, ids)
+		}
 	}
 }

@@ -243,8 +243,8 @@ func dataList(args []string) error {
 	api := apiFlag(fs)
 	project := fs.String("project", "", "only this project's objects")
 	kind := fs.String("kind", "", "only objects of this kind: output, scratch or import")
-	task := fs.String("task", "", "only outputs of tasks with this name")
-	execution := fs.String("execution", "", "only outputs of the run this execution belongs to")
+	task := fs.String("task", "", "only outputs and run snapshots of tasks with this name")
+	execution := fs.String("execution", "", "only outputs and run snapshots of the run this execution belongs to")
 	limit := fs.Int("limit", 200, "at most this many objects, newest first")
 	asJSON := fs.Bool("json", false, "print the daemon's response")
 	positional, err := parseFlags(fs, args)
@@ -298,7 +298,7 @@ func formatDataObjects(objects []store.DataObject) string {
 	}
 	var b strings.Builder
 	w := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "OBJECT\tKIND\tLIFECYCLE\tPROJECT\tNAME\tNODE\tSTATE\tFILES\tCONTENT\tPACK\tCOPIES\tSOURCE\tPATH")
+	fmt.Fprintln(w, "OBJECT\tKIND\tLIFECYCLE\tPROJECT\tTASK\tNAME\tNODE\tSTATE\tFILES\tCONTENT\tPACK\tCOPIES\tSOURCE\tPATH")
 	for _, o := range objects {
 		files := "-"
 		if o.Files != nil {
@@ -311,7 +311,7 @@ func formatDataObjects(objects []store.DataObject) string {
 		if o.RegeneratedAs != nil {
 			source += " (made again as " + *o.RegeneratedAs + ")"
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\n", o.ID, o.Kind, dash(o.Lifecycle), dash(valueOr(o.Project)), dash(valueOr(o.Name)), o.Node, o.State, files,
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\n", o.ID, o.Kind, dash(o.Lifecycle), dash(valueOr(o.Project)), dash(valueOr(o.Task)), dash(valueOr(o.Name)), o.Node, o.State, files,
 			optionalSize(o.ContentBytes), optionalSize(o.PackBytes), o.Copies, source, o.SourcePath)
 	}
 	w.Flush()

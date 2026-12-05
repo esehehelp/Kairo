@@ -261,6 +261,7 @@ type DataObject struct {
 	Kind                string  `json:"kind"`
 	Name                *string `json:"name,omitempty"`
 	Project             *string `json:"project,omitempty"`
+	Task                *string `json:"task,omitempty"`
 	Node                string  `json:"node"`
 	StoreID             string  `json:"store_id"`
 	SourceID            string  `json:"source_id"`
@@ -298,7 +299,7 @@ func (s *Store) DataObjects(ctx context.Context, filter DataObjectFilter) ([]Dat
 	where := `WHERE ($1='' OR p.external_key=$1) AND ($2='' AND d.kind<>'output-move' OR d.kind=$2)`
 	args := []any{filter.Project, filter.Kind, limit}
 	if filter.Task != "" || filter.Execution != "" {
-		where += ` AND d.kind='output' AND d.source_id IN (
+		where += ` AND d.kind IN('output','run-snapshot') AND regexp_replace(d.source_id,'~[0-9]+$','') IN (
 			SELECT ` + ExecutionRunID + ` FROM execution_requests e` + ExecutionRunJoins + `
 			LEFT JOIN orchestration_tasks t ON t.task_scope_id=o.task_scope_id
 			WHERE ($4='' OR t.name=$4) AND ($5='' OR e.id=$5 OR g.leader_execution_id=$5))`
@@ -308,17 +309,19 @@ func (s *Store) DataObjects(ctx context.Context, filter DataObjectFilter) ([]Dat
 	err := dbtx.EachRow(ctx, s.db, `SELECT d.id,d.kind,d.name,p.external_key,x.node_id,d.store_id,d.source_id,d.source_path,d.state,d.source_state,d.source_reason,d.delete_source,d.lifecycle,
 			d.regenerated_as,d.regeneration_problem,d.files,d.content_bytes,d.pack_bytes,d.created_at,d.packed_at,d.pack_problem,
 			(SELECT COUNT(*) FROM object_copies c WHERE c.object_id=d.id AND c.state='verified' AND c.check_problem IS NULL),
-			(SELECT c.path FROM object_copies c WHERE c.object_id=d.id AND c.state='verified' AND c.check_problem IS NULL ORDER BY c.store_id LIMIT 1)
+			(SELECT c.path FROM object_copies c WHERE c.object_id=d.id AND c.state='verified' AND c.check_problem IS NULL ORDER BY c.store_id LIMIT 1),
+			(SELECT t.name FROM orchestration_task_executions te JOIN orchestration_tasks t ON t.task_scope_id=te.task_scope_id
+				WHERE d.kind IN('output','run-snapshot') AND te.execution_id=regexp_replace(regexp_replace(d.source_id,'~[0-9]+$',''),'-rank[0-9]+$','') LIMIT 1)
 		FROM data_objects d JOIN executors x ON x.id=d.executor_id LEFT JOIN coordination_scopes p ON p.id=d.project_scope_id
 		`+where+` ORDER BY d.created_at DESC,d.id DESC LIMIT $3`, args, func(rows *sql.Rows) error {
 		var o DataObject
-		var name, project, reason, packedAt, copyPath, again, problem, packProblem sql.NullString
+		var name, project, reason, packedAt, copyPath, again, problem, packProblem, task sql.NullString
 		var files, content, pack sql.NullInt64
 		if err := rows.Scan(&o.ID, &o.Kind, &name, &project, &o.Node, &o.StoreID, &o.SourceID, &o.SourcePath, &o.State, &o.SourceState, &reason, &o.DeleteSource, &o.Lifecycle,
-			&again, &problem, &files, &content, &pack, &o.CreatedAt, &packedAt, &packProblem, &o.Copies, &copyPath); err != nil {
+			&again, &problem, &files, &content, &pack, &o.CreatedAt, &packedAt, &packProblem, &o.Copies, &copyPath, &task); err != nil {
 			return err
 		}
-		o.PackProblem = stringPtr(packProblem)
+		o.PackProblem, o.Task = stringPtr(packProblem), stringPtr(task)
 		o.Name, o.Project, o.SourceReason, o.PackedAt, o.CopyPath = stringPtr(name), stringPtr(project), stringPtr(reason), stringPtr(packedAt), stringPtr(copyPath)
 		o.Files, o.ContentBytes, o.PackBytes = int64Ptr(files), int64Ptr(content), int64Ptr(pack)
 		o.RegeneratedAs, o.RegenerationProblem = stringPtr(again), stringPtr(problem)
