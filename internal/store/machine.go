@@ -22,12 +22,6 @@ type MachineChange struct {
 	To   string `json:"to,omitempty"`
 }
 
-type HostChange struct {
-	Host string        `json:"host"`
-	From *machine.Host `json:"from,omitempty"`
-	To   *machine.Host `json:"to,omitempty"`
-}
-
 type MachineApplyResult struct {
 	Changes         []MachineChange    `json:"changes"`
 	Unchanged       int                `json:"unchanged"`

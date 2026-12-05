@@ -484,3 +484,5 @@ func TestAGPUsFanIsTheHighestAnyOwnerOrItsHostAsksFor(t *testing.T) {
 		t.Fatalf("fan_speed 101: %v", err)
 	}
 }
+
+func ptr[T any](v T) *T { return &v }

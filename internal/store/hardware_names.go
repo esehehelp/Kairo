@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"kairo/internal/machine"
 	"time"
 
 	"kairo/internal/store/hardware"
@@ -53,3 +54,114 @@ func (s *Store) deviceReadings(ctx context.Context) (map[string]DeviceReading, e
 func (s *Store) taskAttemptEnergy(ctx context.Context, taskScopeID string) (map[string]AttemptEnergy, error) {
 	return s.hardwareStore.TaskAttemptEnergy(ctx, taskScopeID)
 }
+
+func declaredSpec(ctx context.Context, q queryer) (machine.Spec, error) {
+	return hardware.DeclaredSpec(ctx, q)
+}
+
+func scanBenchRun(row interface{ Scan(...any) error }) (BenchRun, error) {
+	return hardware.ScanBenchRun(row)
+}
+
+const benchRunColumns = hardware.BenchRunColumns
+
+func applyHostsTx(ctx context.Context, tx *sql.Tx, changes []HostChange, t string) error {
+	return hardware.ApplyHostsTx(ctx, tx, changes, t)
+}
+
+func hostChangesTx(ctx context.Context, tx *sql.Tx, spec machine.Spec) ([]HostChange, int, error) {
+	return hardware.HostChangesTx(ctx, tx, spec)
+}
+
+func devicePolicyTx(ctx context.Context, q queryer, hostID, deviceID string) (machine.DevicePolicy, machine.Host, error) {
+	return hardware.DevicePolicyTx(ctx, q, hostID, deviceID)
+}
+
+func clearReleasedLeaseSettingsTx(ctx context.Context, tx *sql.Tx) error {
+	return hardware.ClearReleasedLeaseSettingsTx(ctx, tx)
+}
+
+func deleteDeviceSettingTx(ctx context.Context, tx *sql.Tx, setting DeviceSetting, reason string) error {
+	return hardware.DeleteDeviceSettingTx(ctx, tx, setting, reason)
+}
+
+func deviceSettingsTx(ctx context.Context, q queryer, hostID, deviceID string) ([]DeviceSetting, error) {
+	return hardware.DeviceSettingsTx(ctx, q, hostID, deviceID)
+}
+
+func hardwareDeviceTx(ctx context.Context, tx *sql.Tx, policy machine.DevicePolicy) (HardwareDevice, error) {
+	return hardware.HardwareDeviceTx(ctx, tx, policy)
+}
+
+func uncontrollableSettingsTx(ctx context.Context, tx *sql.Tx, policies []machine.DevicePolicy) ([]DeviceSetting, error) {
+	return hardware.UncontrollableSettingsTx(ctx, tx, policies)
+}
+
+func pruneDeviceStateTx(ctx context.Context, tx *sql.Tx, policies []machine.DevicePolicy) error {
+	return hardware.PruneDeviceStateTx(ctx, tx, policies)
+}
+
+func diskThermalTx(ctx context.Context, tx *sql.Tx, p ThermalPolicy, o Observation) error {
+	return hardware.DiskThermalTx(ctx, tx, p, o)
+}
+
+func hostThermalTx(ctx context.Context, tx *sql.Tx, p ThermalPolicy, nodeID string) error {
+	return hardware.HostThermalTx(ctx, tx, p, nodeID)
+}
+
+type (
+	DeviceOwner         = hardware.DeviceOwner
+	DeviceSettings      = hardware.DeviceSettings
+	DeviceCapabilities  = hardware.DeviceCapabilities
+	DeviceSetting       = hardware.DeviceSetting
+	DeviceSettingResult = hardware.DeviceSettingResult
+	ControlledDevice    = hardware.ControlledDevice
+	DeviceReport        = hardware.DeviceReport
+	HardwareHost        = hardware.HardwareHost
+	HardwareDevice      = hardware.HardwareDevice
+	PolicyExpectation   = hardware.PolicyExpectation
+	PolicyDecision      = hardware.PolicyDecision
+	PolicyLease         = hardware.PolicyLease
+	PolicyUsage         = hardware.PolicyUsage
+	PolicyDevice        = hardware.PolicyDevice
+	ThermalPolicy       = hardware.ThermalPolicy
+	Fingerprint         = hardware.Fingerprint
+	BenchRun            = hardware.BenchRun
+	BenchVersion        = hardware.BenchVersion
+	BenchReference      = hardware.BenchReference
+	BenchPoint          = hardware.BenchPoint
+	BenchMetrics        = hardware.BenchMetrics
+	HostChange          = hardware.HostChange
+)
+
+const (
+	OwnerThermal            = hardware.OwnerThermal
+	OwnerManual             = hardware.OwnerManual
+	OwnerBench              = hardware.OwnerBench
+	OwnerPolicy             = hardware.OwnerPolicy
+	SettingGraphicsClockMax = hardware.SettingGraphicsClockMax
+	SettingMemoryClock      = hardware.SettingMemoryClock
+	SettingPowerLimit       = hardware.SettingPowerLimit
+	SettingMaxFreq          = hardware.SettingMaxFreq
+	SettingMaxPerf          = hardware.SettingMaxPerf
+	SettingFanSpeed         = hardware.SettingFanSpeed
+	HostPolicyRef           = hardware.HostPolicyRef
+	BasisProfile            = hardware.BasisProfile
+	BasisFallback           = hardware.BasisFallback
+	BasisDefault            = hardware.BasisDefault
+	BasisThermal            = hardware.BasisThermal
+	DefaultDiskHotC         = hardware.DefaultDiskHotC
+	DefaultDiskCoolC        = hardware.DefaultDiskCoolC
+	DefaultGPUPowerPct      = hardware.DefaultGPUPowerPct
+)
+
+var ErrDeviceSettingConflict = hardware.ErrDeviceSettingConflict
+
+const (
+	BenchWaiting  = hardware.BenchWaiting
+	BenchRunning  = hardware.BenchRunning
+	BenchFinished = hardware.BenchFinished
+	BenchPartial  = hardware.BenchPartial
+	BenchInvalid  = hardware.BenchInvalid
+	BenchFailed   = hardware.BenchFailed
+)

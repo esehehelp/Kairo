@@ -162,7 +162,7 @@ func TestAGPUBenchIsPreemptedAndItsContinuationCarriesOnTheRun(t *testing.T) {
 		t.Fatalf("launched %s, want the continuation %s", second.Lease.ExecutionID, run.ExecutionID)
 	}
 	status, err := store.BenchStatusOf(ctx, second.Attempt.ID, second.Lease.ID)
-	if err != nil || status.Run.ID != plan.Run.ID || status.NextSeq != 2 || !slices.Equal(status.Run.doneKinds(), []string{"gemm"}) {
+	if err != nil || status.Run.ID != plan.Run.ID || status.NextSeq != 2 || !slices.Equal(status.Run.DoneKinds(), []string{"gemm"}) {
 		t.Fatalf("status of the continuation: %+v %v", status, err)
 	}
 	if err = store.StartBenchRun(ctx, second.Attempt.ID, BenchStart{DriverBuild: "test"}); err != nil {

@@ -1,4 +1,4 @@
-package store
+package hardware
 
 import (
 	"context"
@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"kairo/internal/store/dbtx"
 	"slices"
 	"strings"
 
@@ -298,7 +299,7 @@ func (s *Store) SetDeviceSetting(ctx context.Context, hostID, deviceID string, o
 		return DeviceSettingResult{}, err
 	}
 	defer tx.Rollback()
-	policy, host, err := devicePolicyTx(ctx, tx, hostID, deviceID)
+	policy, host, err := DevicePolicyTx(ctx, tx, hostID, deviceID)
 	if err != nil {
 		return DeviceSettingResult{}, err
 	}
@@ -357,7 +358,7 @@ func (s *Store) SetDeviceSetting(ctx context.Context, hostID, deviceID string, o
 	default:
 		return DeviceSettingResult{}, fmt.Errorf("owner kind %q is not %s, %s or %s", owner.Kind, OwnerManual, OwnerBench, OwnerPolicy)
 	}
-	before, err := deviceSettingsTx(ctx, tx, hostID, deviceID)
+	before, err := DeviceSettingsTx(ctx, tx, hostID, deviceID)
 	if err != nil {
 		return DeviceSettingResult{}, err
 	}
@@ -367,14 +368,14 @@ func (s *Store) SetDeviceSetting(ctx context.Context, hostID, deviceID string, o
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO device_settings(host_id,device_id,owner_kind,owner_ref,lease_id,settings_json,requested_by,requested_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)
 		ON CONFLICT(host_id,device_id,owner_kind) DO UPDATE SET owner_ref=excluded.owner_ref,lease_id=excluded.lease_id,settings_json=excluded.settings_json,requested_by=excluded.requested_by,requested_at=excluded.requested_at`,
-		hostID, deviceID, owner.Kind, owner.Ref, leaseID, string(body), actor, now()); err != nil {
+		hostID, deviceID, owner.Kind, owner.Ref, leaseID, string(body), actor, dbtx.Now()); err != nil {
 		return DeviceSettingResult{}, err
 	}
 	result, err := settingChangedTx(ctx, tx, hostID, deviceID, before)
 	if err != nil {
 		return DeviceSettingResult{}, err
 	}
-	if err = appendCoordinationEventTx(ctx, tx, "device_setting_requested", nil, "device", hostID+"/"+deviceID, nil, map[string]any{
+	if err = dbtx.AppendEvent(ctx, tx, "device_setting_requested", nil, "device", hostID+"/"+deviceID, nil, map[string]any{
 		"host_id": hostID, "device_id": deviceID, "owner": owner, "settings": settings, "actor": actor, "generation": result.Generation}); err != nil {
 		return DeviceSettingResult{}, err
 	}
@@ -387,10 +388,10 @@ func (s *Store) ClearDeviceSetting(ctx context.Context, hostID, deviceID string,
 		return DeviceSettingResult{}, err
 	}
 	defer tx.Rollback()
-	if _, _, err = devicePolicyTx(ctx, tx, hostID, deviceID); err != nil {
+	if _, _, err = DevicePolicyTx(ctx, tx, hostID, deviceID); err != nil {
 		return DeviceSettingResult{}, err
 	}
-	settings, err := deviceSettingsTx(ctx, tx, hostID, deviceID)
+	settings, err := DeviceSettingsTx(ctx, tx, hostID, deviceID)
 	if err != nil {
 		return DeviceSettingResult{}, err
 	}
@@ -401,7 +402,7 @@ func (s *Store) ClearDeviceSetting(ctx context.Context, hostID, deviceID string,
 		if owner.Kind != OwnerManual && owner.Ref != "" && owner.Ref != setting.Owner.Ref {
 			return DeviceSettingResult{}, fmt.Errorf("%w: device %s of host %s has a %s setting of lease %s", ErrDeviceSettingConflict, deviceID, hostID, owner.Kind, setting.Owner.Ref)
 		}
-		if err = deleteDeviceSettingTx(ctx, tx, setting, "cleared by "+actor); err != nil {
+		if err = DeleteDeviceSettingTx(ctx, tx, setting, "cleared by "+actor); err != nil {
 			return DeviceSettingResult{}, err
 		}
 		result, err := deviceResultTx(ctx, tx, hostID, deviceID)
@@ -422,7 +423,7 @@ func checkSettingLeaseTx(ctx context.Context, tx *sql.Tx, policy machine.DeviceP
 	var state, nodeID string
 	err := tx.QueryRowContext(ctx, `SELECT l.state,x.node_id FROM leases l JOIN executors x ON x.id=l.executor_id WHERE l.id=$1`, leaseID).Scan(&state, &nodeID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("%w: lease %s", ErrNotFound, leaseID)
+		return fmt.Errorf("%w: lease %s", dbtx.ErrNotFound, leaseID)
 	}
 	if err != nil {
 		return err
@@ -446,7 +447,7 @@ func checkSettingLeaseTx(ctx context.Context, tx *sql.Tx, policy machine.DeviceP
 	return nil
 }
 
-func deviceSettingsTx(ctx context.Context, q queryer, hostID, deviceID string) ([]DeviceSetting, error) {
+func DeviceSettingsTx(ctx context.Context, q dbtx.Queryer, hostID, deviceID string) ([]DeviceSetting, error) {
 	rows, err := q.QueryContext(ctx, `SELECT owner_kind,owner_ref,settings_json,requested_by,requested_at FROM device_settings WHERE host_id=$1 AND device_id=$2
 		ORDER BY CASE owner_kind WHEN 'thermal' THEN 0 WHEN 'manual' THEN 1 WHEN 'bench' THEN 2 ELSE 3 END`, hostID, deviceID)
 	if err != nil {
@@ -483,7 +484,7 @@ func sameEffective(a, b *DeviceSetting) bool {
 }
 
 func settingChangedTx(ctx context.Context, tx *sql.Tx, hostID, deviceID string, before []DeviceSetting) (DeviceSettingResult, error) {
-	after, err := deviceSettingsTx(ctx, tx, hostID, deviceID)
+	after, err := DeviceSettingsTx(ctx, tx, hostID, deviceID)
 	if err != nil {
 		return DeviceSettingResult{}, err
 	}
@@ -497,7 +498,7 @@ func settingChangedTx(ctx context.Context, tx *sql.Tx, hostID, deviceID string, 
 
 func deviceResultTx(ctx context.Context, tx *sql.Tx, hostID, deviceID string) (DeviceSettingResult, error) {
 	result := DeviceSettingResult{HostID: hostID, DeviceID: deviceID}
-	settings, err := deviceSettingsTx(ctx, tx, hostID, deviceID)
+	settings, err := DeviceSettingsTx(ctx, tx, hostID, deviceID)
 	if err != nil {
 		return result, err
 	}
@@ -508,8 +509,8 @@ func deviceResultTx(ctx context.Context, tx *sql.Tx, hostID, deviceID string) (D
 	return result, nil
 }
 
-func deleteDeviceSettingTx(ctx context.Context, tx *sql.Tx, setting DeviceSetting, reason string) error {
-	before, err := deviceSettingsTx(ctx, tx, setting.HostID, setting.DeviceID)
+func DeleteDeviceSettingTx(ctx context.Context, tx *sql.Tx, setting DeviceSetting, reason string) error {
+	before, err := DeviceSettingsTx(ctx, tx, setting.HostID, setting.DeviceID)
 	if err != nil {
 		return err
 	}
@@ -520,11 +521,11 @@ func deleteDeviceSettingTx(ctx context.Context, tx *sql.Tx, setting DeviceSettin
 	if err != nil {
 		return err
 	}
-	return appendCoordinationEventTx(ctx, tx, "device_setting_cleared", nil, "device", setting.HostID+"/"+setting.DeviceID, nil, map[string]any{
+	return dbtx.AppendEvent(ctx, tx, "device_setting_cleared", nil, "device", setting.HostID+"/"+setting.DeviceID, nil, map[string]any{
 		"host_id": setting.HostID, "device_id": setting.DeviceID, "owner": setting.Owner, "settings": setting.Settings, "reason": reason, "generation": result.Generation})
 }
 
-func clearReleasedLeaseSettingsTx(ctx context.Context, tx *sql.Tx) error {
+func ClearReleasedLeaseSettingsTx(ctx context.Context, tx *sql.Tx) error {
 	rows, err := tx.QueryContext(ctx, `SELECT s.host_id,s.device_id,s.owner_kind,s.owner_ref,s.settings_json FROM device_settings s JOIN leases l ON l.id=s.lease_id WHERE l.state='released'`)
 	if err != nil {
 		return err
@@ -547,14 +548,14 @@ func clearReleasedLeaseSettingsTx(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 	for _, setting := range released {
-		if err = deleteDeviceSettingTx(ctx, tx, setting, "lease "+setting.Owner.Ref+" released"); err != nil {
+		if err = DeleteDeviceSettingTx(ctx, tx, setting, "lease "+setting.Owner.Ref+" released"); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func uncontrollableSettingsTx(ctx context.Context, tx *sql.Tx, policies []machine.DevicePolicy) ([]DeviceSetting, error) {
+func UncontrollableSettingsTx(ctx context.Context, tx *sql.Tx, policies []machine.DevicePolicy) ([]DeviceSetting, error) {
 	controllable := map[[2]string]bool{}
 	noSlowdown := map[[2]string]bool{}
 	for _, policy := range policies {
@@ -563,7 +564,7 @@ func uncontrollableSettingsTx(ctx context.Context, tx *sql.Tx, policies []machin
 	}
 	out := []DeviceSetting{}
 	var slowdownZero [][2]string
-	if err := eachRow(ctx, tx, `SELECT host_id,device_id FROM device_settings WHERE owner_kind='policy' ORDER BY host_id,device_id`, nil, func(rows *sql.Rows) error {
+	if err := dbtx.EachRow(ctx, tx, `SELECT host_id,device_id FROM device_settings WHERE owner_kind='policy' ORDER BY host_id,device_id`, nil, func(rows *sql.Rows) error {
 		var device [2]string
 		if err := rows.Scan(&device[0], &device[1]); err != nil {
 			return err
@@ -576,7 +577,7 @@ func uncontrollableSettingsTx(ctx context.Context, tx *sql.Tx, policies []machin
 		return nil, err
 	}
 	for _, device := range slowdownZero {
-		settings, err := deviceSettingsTx(ctx, tx, device[0], device[1])
+		settings, err := DeviceSettingsTx(ctx, tx, device[0], device[1])
 		if err != nil {
 			return nil, err
 		}
@@ -606,7 +607,7 @@ func uncontrollableSettingsTx(ctx context.Context, tx *sql.Tx, policies []machin
 		return nil, err
 	}
 	for _, device := range devices {
-		settings, err := deviceSettingsTx(ctx, tx, device[0], device[1])
+		settings, err := DeviceSettingsTx(ctx, tx, device[0], device[1])
 		if err != nil {
 			return nil, err
 		}
@@ -615,7 +616,7 @@ func uncontrollableSettingsTx(ctx context.Context, tx *sql.Tx, policies []machin
 	return out, nil
 }
 
-func pruneDeviceStateTx(ctx context.Context, tx *sql.Tx, policies []machine.DevicePolicy) error {
+func PruneDeviceStateTx(ctx context.Context, tx *sql.Tx, policies []machine.DevicePolicy) error {
 	declared := map[[2]string]bool{}
 	for _, policy := range policies {
 		declared[[2]string{policy.HostID, policy.DeviceID}] = true
@@ -647,41 +648,20 @@ func pruneDeviceStateTx(ctx context.Context, tx *sql.Tx, policies []machine.Devi
 	return nil
 }
 
-func (s *Store) RegisterDeviceController(ctx context.Context, node Node, version string) error {
-	if node.ID == "" || node.Name == "" || node.OS == "" || node.Architecture == "" {
-		return errors.New("node id, name, os, and architecture are required")
-	}
-	t := now()
-	tx, err := s.beginWrite(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, `INSERT INTO nodes(id,name,os,architecture,attributes_json,enabled,created_at,updated_at) VALUES($1,$2,$3,$4,$5,TRUE,$6,$7) ON CONFLICT(id) DO NOTHING`,
-		node.ID, node.Name, node.OS, node.Architecture, validJSON(node.Attributes), t, t); err != nil {
-		return err
-	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO device_controllers(node_id,version,started_at,last_seen_at) VALUES($1,$2,$3,$4) ON CONFLICT(node_id) DO UPDATE SET version=excluded.version,started_at=excluded.started_at,last_seen_at=excluded.last_seen_at`,
-		node.ID, version, t, t); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
 func (s *Store) PollDeviceSettings(ctx context.Context, nodeID string) ([]ControlledDevice, error) {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	if err = clearReleasedLeaseSettingsTx(ctx, tx); err != nil {
+	if err = ClearReleasedLeaseSettingsTx(ctx, tx); err != nil {
 		return nil, err
 	}
-	t := now()
+	t := dbtx.Now()
 	if _, err = tx.ExecContext(ctx, `INSERT INTO device_controllers(node_id,started_at,last_seen_at) VALUES($1,$2,$3) ON CONFLICT(node_id) DO UPDATE SET last_seen_at=excluded.last_seen_at`, nodeID, t, t); err != nil {
 		return nil, err
 	}
-	spec, err := declaredSpec(ctx, tx)
+	spec, err := DeclaredSpec(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
@@ -698,7 +678,7 @@ func (s *Store) PollDeviceSettings(ctx context.Context, nodeID string) ([]Contro
 		if result.Effective != nil {
 			device.Owner = &result.Effective.Owner
 		}
-		all, err := deviceSettingsTx(ctx, tx, policy.HostID, policy.DeviceID)
+		all, err := DeviceSettingsTx(ctx, tx, policy.HostID, policy.DeviceID)
 		if err != nil {
 			return nil, err
 		}
@@ -714,7 +694,7 @@ func (s *Store) ReportDevices(ctx context.Context, nodeID string, reports []Devi
 		return nil, err
 	}
 	defer tx.Rollback()
-	spec, err := declaredSpec(ctx, tx)
+	spec, err := DeclaredSpec(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
@@ -723,7 +703,7 @@ func (s *Store) ReportDevices(ctx context.Context, nodeID string, reports []Devi
 		controlled[[2]string{policy.HostID, policy.DeviceID}] = policy.Controllable() && *policy.Controller == nodeID
 	}
 	skipped := []string{}
-	t := now()
+	t := dbtx.Now()
 	for _, report := range reports {
 		if !controlled[[2]string{report.HostID, report.DeviceID}] {
 			skipped = append(skipped, report.HostID+"/"+report.DeviceID)
@@ -768,14 +748,14 @@ func recordDeviceReportTx(ctx context.Context, tx *sql.Tx, report DeviceReport, 
 		changed := !appliedJSON.Valid || appliedJSON.String != string(body) || appliedGeneration.Valid != (report.AppliedGeneration != nil) ||
 			report.AppliedGeneration != nil && appliedGeneration.Int64 != *report.AppliedGeneration
 		if _, err = tx.ExecContext(ctx, `UPDATE device_state SET applied_generation=$1,applied_json=$2,applied_note=$3 WHERE host_id=$4 AND device_id=$5`,
-			generation, string(body), nullable(report.Note), report.HostID, report.DeviceID); err != nil {
+			generation, string(body), dbtx.Nullable(report.Note), report.HostID, report.DeviceID); err != nil {
 			return err
 		}
 		if changed {
 			if _, err = tx.ExecContext(ctx, `UPDATE device_state SET applied_at=$1 WHERE host_id=$2 AND device_id=$3`, t, report.HostID, report.DeviceID); err != nil {
 				return err
 			}
-			if err = appendCoordinationEventTx(ctx, tx, "device_setting_applied", nil, "device", aggregate, nil, map[string]any{
+			if err = dbtx.AppendEvent(ctx, tx, "device_setting_applied", nil, "device", aggregate, nil, map[string]any{
 				"host_id": report.HostID, "device_id": report.DeviceID, "generation": report.AppliedGeneration, "settings": report.Applied, "note": report.Note}); err != nil {
 				return err
 			}
@@ -784,7 +764,7 @@ func recordDeviceReportTx(ctx context.Context, tx *sql.Tx, report DeviceReport, 
 	switch {
 	case report.Error != "":
 		if !lastError.Valid || lastError.String != report.Error {
-			if err := appendCoordinationEventTx(ctx, tx, "device_setting_failed", nil, "device", aggregate, nil, map[string]any{
+			if err := dbtx.AppendEvent(ctx, tx, "device_setting_failed", nil, "device", aggregate, nil, map[string]any{
 				"host_id": report.HostID, "device_id": report.DeviceID, "error": report.Error}); err != nil {
 				return err
 			}
@@ -807,7 +787,7 @@ func (s *Store) ListHardware(ctx context.Context, hostID string) ([]HardwareHost
 		return nil, err
 	}
 	defer tx.Rollback()
-	spec, err := declaredSpec(ctx, tx)
+	spec, err := DeclaredSpec(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
@@ -830,7 +810,7 @@ func (s *Store) ListHardware(ctx context.Context, hostID string) ([]HardwareHost
 			if policy.HostID != host.ID {
 				continue
 			}
-			device, err := hardwareDeviceTx(ctx, tx, policy)
+			device, err := HardwareDeviceTx(ctx, tx, policy)
 			if err != nil {
 				return nil, err
 			}
@@ -839,15 +819,15 @@ func (s *Store) ListHardware(ctx context.Context, hostID string) ([]HardwareHost
 		out = append(out, entry)
 	}
 	if hostID != "" && len(out) == 0 {
-		return nil, fmt.Errorf("%w: host %s is not declared", ErrNotFound, hostID)
+		return nil, fmt.Errorf("%w: host %s is not declared", dbtx.ErrNotFound, hostID)
 	}
 	return out, nil
 }
 
-func hardwareDeviceTx(ctx context.Context, tx *sql.Tx, policy machine.DevicePolicy) (HardwareDevice, error) {
+func HardwareDeviceTx(ctx context.Context, tx *sql.Tx, policy machine.DevicePolicy) (HardwareDevice, error) {
 	device := HardwareDevice{DevicePolicy: policy}
 	var err error
-	if device.Settings, err = deviceSettingsTx(ctx, tx, policy.HostID, policy.DeviceID); err != nil {
+	if device.Settings, err = DeviceSettingsTx(ctx, tx, policy.HostID, policy.DeviceID); err != nil {
 		return device, err
 	}
 	if device.Policy, err = devicePolicyDecisionTx(ctx, tx, policy.HostID, policy.DeviceID); err != nil {

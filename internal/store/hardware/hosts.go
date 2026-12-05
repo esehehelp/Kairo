@@ -1,4 +1,4 @@
-package store
+package hardware
 
 import (
 	"bytes"
@@ -6,18 +6,14 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"kairo/internal/store/hardware"
+	"kairo/internal/store/dbtx"
 	"sort"
 
 	"kairo/internal/machine"
 )
 
-func declaredSpec(ctx context.Context, q queryer) (machine.Spec, error) {
-	return hardware.DeclaredSpec(ctx, q)
-}
-
-func hostChangesTx(ctx context.Context, tx *sql.Tx, spec machine.Spec) ([]HostChange, int, error) {
-	current, err := declaredSpec(ctx, tx)
+func HostChangesTx(ctx context.Context, tx *sql.Tx, spec machine.Spec) ([]HostChange, int, error) {
+	current, err := DeclaredSpec(ctx, tx)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -53,7 +49,7 @@ func sameHost(a, b machine.Host) bool {
 	return bytes.Equal(x, y)
 }
 
-func applyHostsTx(ctx context.Context, tx *sql.Tx, changes []HostChange, t string) error {
+func ApplyHostsTx(ctx context.Context, tx *sql.Tx, changes []HostChange, t string) error {
 	for _, change := range changes {
 		if change.To == nil {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM machine_hosts WHERE id=$1`, change.Host); err != nil {
@@ -68,7 +64,7 @@ func applyHostsTx(ctx context.Context, tx *sql.Tx, changes []HostChange, t strin
 				return err
 			}
 		}
-		if err := appendCoordinationEventTx(ctx, tx, "host_declaration_changed", nil, "host", change.Host, nil, change); err != nil {
+		if err := dbtx.AppendEvent(ctx, tx, "host_declaration_changed", nil, "host", change.Host, nil, change); err != nil {
 			return err
 		}
 	}
@@ -76,15 +72,15 @@ func applyHostsTx(ctx context.Context, tx *sql.Tx, changes []HostChange, t strin
 }
 
 func (s *Store) DevicePolicies(ctx context.Context) ([]machine.DevicePolicy, error) {
-	spec, err := declaredSpec(ctx, s.db)
+	spec, err := DeclaredSpec(ctx, s.db)
 	if err != nil {
 		return nil, err
 	}
 	return spec.DevicePolicies(), nil
 }
 
-func devicePolicyTx(ctx context.Context, q queryer, hostID, deviceID string) (machine.DevicePolicy, machine.Host, error) {
-	spec, err := declaredSpec(ctx, q)
+func DevicePolicyTx(ctx context.Context, q dbtx.Queryer, hostID, deviceID string) (machine.DevicePolicy, machine.Host, error) {
+	spec, err := DeclaredSpec(ctx, q)
 	if err != nil {
 		return machine.DevicePolicy{}, machine.Host{}, err
 	}
@@ -99,10 +95,10 @@ func devicePolicyTx(ctx context.Context, q queryer, hostID, deviceID string) (ma
 	}
 	for _, host := range spec.Hosts {
 		if host.ID == hostID {
-			return machine.DevicePolicy{}, host, fmt.Errorf("%w: host %s has no device %s (its devices are %q and the GPUs declared for its nodes)", ErrNotFound, hostID, deviceID, machine.CPU)
+			return machine.DevicePolicy{}, host, fmt.Errorf("%w: host %s has no device %s (its devices are %q and the GPUs declared for its nodes)", dbtx.ErrNotFound, hostID, deviceID, machine.CPU)
 		}
 	}
-	return machine.DevicePolicy{}, machine.Host{}, fmt.Errorf("%w: host %s is not declared", ErrNotFound, hostID)
+	return machine.DevicePolicy{}, machine.Host{}, fmt.Errorf("%w: host %s is not declared", dbtx.ErrNotFound, hostID)
 }
 
 func errNotControllable(policy machine.DevicePolicy) error {
