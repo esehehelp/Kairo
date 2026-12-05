@@ -234,15 +234,7 @@ type placementStore struct {
 }
 
 func placementStoresTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, nodeID string) ([]placementStore, error) {
-	var executorIDs []string
-	err := dbtx.EachRow(ctx, q, `SELECT id FROM executors WHERE node_id=$1 ORDER BY id`, []any{nodeID}, func(rows *sql.Rows) error {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return err
-		}
-		executorIDs = append(executorIDs, id)
-		return nil
-	})
+	executors, err := nodeExecutorsTx(ctx, q, nodeID, false)
 	if err != nil {
 		return nil, err
 	}
@@ -255,13 +247,9 @@ func placementStoresTx(ctx context.Context, q dbtx.Queryer, declared []machine.S
 	sort.Slice(stores, func(i, j int) bool { return stores[i].ID < stores[j].ID })
 	var out []placementStore
 	for _, d := range stores {
-		for _, executorID := range executorIDs {
-			info, err := ExecutorInfoTx(ctx, q, executorID)
-			if err != nil {
-				return nil, err
-			}
-			if info.Serves(d, executorID) {
-				out = append(out, placementStore{d, executorID})
+		for _, info := range executors {
+			if info.Serves(d, info.id) {
+				out = append(out, placementStore{d, info.id})
 				break
 			}
 		}

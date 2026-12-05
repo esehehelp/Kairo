@@ -70,17 +70,37 @@ type executorInfo struct {
 	chains  bool
 }
 
-func ExecutorInfoTx(ctx context.Context, q dbtx.Queryer, executorID string) (executorInfo, error) {
+const executorInfoColumns = `id,node_id,enabled,attributes_json,snapshot_chains`
+
+func scanExecutorInfo(row interface{ Scan(...any) error }) (executorInfo, error) {
 	var info executorInfo
 	var attrs string
-	if err := q.QueryRowContext(ctx, `SELECT node_id,enabled,attributes_json,snapshot_chains FROM executors WHERE id=$1`, executorID).Scan(&info.nodeID, &info.Enabled, &attrs, &info.chains); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return info, dbtx.ErrNotFound
-		}
+	if err := row.Scan(&info.id, &info.nodeID, &info.Enabled, &attrs, &info.chains); err != nil {
 		return info, err
 	}
 	_ = json.Unmarshal([]byte(attrs), &info.attrs)
 	return info, nil
+}
+
+func ExecutorInfoTx(ctx context.Context, q dbtx.Queryer, executorID string) (executorInfo, error) {
+	info, err := scanExecutorInfo(q.QueryRowContext(ctx, `SELECT `+executorInfoColumns+` FROM executors WHERE id=$1`, executorID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return info, dbtx.ErrNotFound
+	}
+	return info, err
+}
+
+func nodeExecutorsTx(ctx context.Context, q dbtx.Queryer, nodeID string, enabledOnly bool) ([]executorInfo, error) {
+	var out []executorInfo
+	err := dbtx.EachRow(ctx, q, `SELECT `+executorInfoColumns+` FROM executors WHERE node_id=$1 AND (enabled OR NOT $2) ORDER BY id`, []any{nodeID, enabledOnly}, func(rows *sql.Rows) error {
+		info, err := scanExecutorInfo(rows)
+		if err != nil {
+			return err
+		}
+		out = append(out, info)
+		return nil
+	})
+	return out, err
 }
 
 func (info executorInfo) Serves(s machine.Store, executorID string) bool {
@@ -88,25 +108,12 @@ func (info executorInfo) Serves(s machine.Store, executorID string) bool {
 }
 
 func storeServerTx(ctx context.Context, q dbtx.Queryer, s machine.Store) (executorInfo, bool, error) {
-	var ids []string
-	err := dbtx.EachRow(ctx, q, `SELECT id FROM executors WHERE node_id=$1 AND enabled ORDER BY id`, []any{s.Node}, func(rows *sql.Rows) error {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return err
-		}
-		ids = append(ids, id)
-		return nil
-	})
+	executors, err := nodeExecutorsTx(ctx, q, s.Node, true)
 	if err != nil {
 		return executorInfo{}, false, err
 	}
-	for _, id := range ids {
-		x, err := ExecutorInfoTx(ctx, q, id)
-		if err != nil {
-			return executorInfo{}, false, err
-		}
-		if x.Serves(s, id) && x.attrs["pack_addr"] != "" {
-			x.id = id
+	for _, x := range executors {
+		if x.Serves(s, x.id) && x.attrs["pack_addr"] != "" {
 			return x, true, nil
 		}
 	}
