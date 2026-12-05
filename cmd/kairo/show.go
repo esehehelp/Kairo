@@ -335,6 +335,9 @@ func checkpointText(cp store.CheckpointView) string {
 	if t, err := time.Parse(time.RFC3339Nano, cp.At); err == nil {
 		text += " " + longTime(t)
 	}
+	if cp.Snapshot != nil {
+		text += fmt.Sprintf("  snapshot %s (%s, %s)", cp.Snapshot.ObjectID, cp.Snapshot.Name, cp.Snapshot.State)
+	}
 	if cp.DroppedAt != "" {
 		text += "  dropped"
 		if t, err := time.Parse(time.RFC3339Nano, cp.DroppedAt); err == nil {

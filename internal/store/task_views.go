@@ -309,7 +309,17 @@ type CheckpointView struct {
 	At              string          `json:"at"`
 	DroppedAt       string          `json:"dropped_at,omitempty"`
 	DropReason      string          `json:"drop_reason,omitempty"`
+	Snapshot        *CheckpointSnap `json:"snapshot,omitempty"`
+	SnapshotNote    string          `json:"snapshot_note,omitempty"`
 }
+
+type CheckpointSnap struct {
+	ObjectID string `json:"object_id"`
+	Name     string `json:"name"`
+	State    string `json:"state"`
+}
+
+const snapshotUnlinked = "no run snapshot is known to be this checkpoint's (it was made before snapshots named their checkpoint, or none is ordered yet)"
 
 type TaskOutput struct {
 	ID          string       `json:"id"`
@@ -463,12 +473,21 @@ func (s *Store) GetTaskDetail(ctx context.Context, project, name string) (TaskDe
 
 func (s *Store) taskCheckpoints(ctx context.Context, taskScopeID string) (map[string][]CheckpointView, map[string]CheckpointView, map[string]string, error) {
 	byAttempt, byCommand, startsFrom := map[string][]CheckpointView{}, map[string]CheckpointView{}, map[string]string{}
-	err := eachRow(ctx, s.db, `SELECT c.id,c.kind,c.origin,c.attempt_id,c.payload_json,c.updated_at,COALESCE(c.dropped_at,''),COALESCE(c.drop_reason,'') FROM commands c JOIN execution_requests e ON e.id=c.execution_id
+	err := eachRow(ctx, s.db, `SELECT c.id,c.kind,c.origin,c.attempt_id,c.payload_json,c.updated_at,COALESCE(c.dropped_at,''),COALESCE(c.drop_reason,''),
+		COALESCE(d.id,''),COALESCE(d.name,''),COALESCE(d.state,'')
+		FROM commands c JOIN execution_requests e ON e.id=c.execution_id
+		LEFT JOIN LATERAL (SELECT d.id,d.name,d.state FROM data_objects d WHERE d.kind='run-snapshot' AND d.checkpoint_command_id=c.id ORDER BY d.created_at,d.id LIMIT 1) d ON TRUE
 		WHERE e.task_scope_id=$1 AND c.state='checkpointed' ORDER BY c.updated_at,c.id`, []any{taskScopeID}, func(rows *sql.Rows) error {
 		var cp CheckpointView
 		var attemptID, payload string
-		if err := rows.Scan(&cp.CommandID, &cp.Kind, &cp.Origin, &attemptID, &payload, &cp.At, &cp.DroppedAt, &cp.DropReason); err != nil {
+		var snap CheckpointSnap
+		if err := rows.Scan(&cp.CommandID, &cp.Kind, &cp.Origin, &attemptID, &payload, &cp.At, &cp.DroppedAt, &cp.DropReason, &snap.ObjectID, &snap.Name, &snap.State); err != nil {
 			return err
+		}
+		if snap.ObjectID != "" {
+			cp.Snapshot = &snap
+		} else {
+			cp.SnapshotNote = snapshotUnlinked
 		}
 		var body struct {
 			ContinuationRef string          `json:"continuation_ref"`

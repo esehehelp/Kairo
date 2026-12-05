@@ -117,3 +117,45 @@ func TestAStaleLeaseWhoseProcessItsExecutorFoundGoneReleasesItself(t *testing.T)
 		t.Fatalf("lease %s %v", state, err)
 	}
 }
+
+func TestTaskDetailGivesEachCheckpointItsRunSnapshot(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	ctx := context.Background()
+	train := failureProject(t, store, "")
+	publishCheckpoint(t, store, train, "/kairo/output/checkpoints/step-100.pt")
+	var commandID string
+	if err := store.db.QueryRow(`SELECT id FROM commands WHERE attempt_id=$1 AND state='checkpointed'`, train.Attempt.ID).Scan(&commandID); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := func() *CheckpointView {
+		t.Helper()
+		detail, err := store.GetTaskDetail(ctx, "orchestrated", "train")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range detail.Executions {
+			for _, a := range e.Attempts {
+				for i := range a.Checkpoints {
+					if a.Checkpoints[i].CommandID == commandID {
+						return &a.Checkpoints[i]
+					}
+				}
+			}
+		}
+		t.Fatalf("checkpoint %s not shown", commandID)
+		return nil
+	}
+	if cp := snapshot(); cp.Snapshot != nil || !strings.Contains(cp.SnapshotNote, "no run snapshot is known") {
+		t.Fatalf("before any snapshot: %+v", cp)
+	}
+	stamp := now()
+	if _, err := store.testExec(`INSERT INTO data_objects(id,kind,source_id,store_id,executor_id,root,source_path,project_scope_id,state,lifecycle,name,created_at,updated_at,checkpoint_command_id)
+		VALUES('obj_snap','run-snapshot',$1,'d-scratch','executor','D:/kairo','D:/kairo/outputs/x',$2,'packed','durable',$3,$4,$4,$5)`,
+		train.RunID+"~3", train.Execution.ProjectScopeID, "run-snapshots/"+train.RunID+"~3", stamp, commandID); err != nil {
+		t.Fatal(err)
+	}
+	if cp := snapshot(); cp.Snapshot == nil || cp.Snapshot.ObjectID != "obj_snap" || cp.Snapshot.Name != "run-snapshots/"+train.RunID+"~3" || cp.Snapshot.State != "packed" || cp.SnapshotNote != "" {
+		t.Fatalf("with its snapshot: %+v", cp)
+	}
+}
