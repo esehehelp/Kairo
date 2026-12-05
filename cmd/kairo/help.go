@@ -288,7 +288,7 @@ func init() {
 			},
 		}},
 		{name: "controller", summary: "run this host's device controller (--config CONTROLLER.toml)", run: controllerCommand,
-			args: "--config CONTROLLER.toml", help: "keep this host's controlled devices at their desired settings (elevated / root)"},
+			args: "[reset] --config CONTROLLER.toml", help: "keep this host's controlled devices at their desired settings (elevated / root); reset returns the devices it last controlled to their defaults (run after it stops, as by systemd's ExecStopPost)"},
 		{name: "token", summary: "create, list or revoke API tokens (direct database access)", group: &commandGroup{
 			subs: []command{
 				{"create", "(--config DAEMON.toml | --database-url URL) --name NAME --role admin|read|node [--node NODE_ID] [--save | --out FILE] [--force]", "create a token", bind(tokenAction, "create")},

@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -98,5 +101,23 @@ func TestAGPUWhoseFansCannotBeSetSaysWhyAndIgnoresAFanSetting(t *testing.T) {
 	}
 	if caps, _ := (&NVIDIA{Command: smi.run}).Capabilities(ctx, "GPU-1"); caps.FanNotControllable == "" {
 		t.Fatal("a controller given only nvidia-smi said it reaches the fans")
+	}
+}
+
+func TestAResetReturnsTheDevicesTheControllerLastHeldToTheirDefaults(t *testing.T) {
+	state, err := OpenState(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state.SetDevices([]StateDevice{{HostID: "h", DeviceID: "GPU-1", Kind: "gpu"}, {HostID: "h", DeviceID: "cpu", Kind: "cpu"}, {HostID: "h", DeviceID: "odd", Kind: "tape"}}); err != nil {
+		t.Fatal(err)
+	}
+	gpu, cpu := &fakeActuator{}, &fakeActuator{}
+	err = ResetFromState(context.Background(), state, map[string]Actuator{"gpu": gpu, "cpu": cpu}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err == nil || !strings.Contains(err.Error(), `"tape"`) {
+		t.Fatalf("an unknown kind not said: %v", err)
+	}
+	if !slices.Equal(gpu.calls, []string{"GPU-1 defaults"}) || !slices.Equal(cpu.calls, []string{"cpu defaults"}) {
+		t.Fatalf("reset %v %v", gpu.calls, cpu.calls)
 	}
 }

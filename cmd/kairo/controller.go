@@ -19,6 +19,9 @@ import (
 )
 
 func controllerCommand(args []string) error {
+	if len(args) > 0 && args[0] == "reset" {
+		return controllerReset(args[1:])
+	}
 	fs := newFlags("controller")
 	configPath := fs.String("config", "", "controller TOML configuration")
 	positional, err := parseFlags(fs, leafArgs(args))
@@ -66,4 +69,28 @@ func controllerCommand(args []string) error {
 	}
 	logger.Info("controller starting", "node_id", cfg.Node.ID, "server", cfg.ServerURL, "state_file", cfg.StateFile)
 	return controller.Run(ctx)
+}
+
+func controllerReset(args []string) error {
+	fs := newFlags("controller reset")
+	configPath := fs.String("config", "", "controller TOML configuration")
+	positional, err := parseFlags(fs, leafArgs(args))
+	if err != nil {
+		return err
+	}
+	if *configPath == "" || len(positional) != 0 {
+		return usageError("controller reset requires --config CONTROLLER.toml and no arguments")
+	}
+	cfg, err := config.LoadController(*configPath)
+	if err != nil {
+		return fmt.Errorf("load controller config: %w", err)
+	}
+	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	state, err := devicecontrol.OpenState(cfg.StateFile)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	return devicecontrol.ResetFromState(ctx, state, devicecontrol.HostActuators(state), logger)
 }

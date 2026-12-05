@@ -1,15 +1,19 @@
 package devicecontrol
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
 	"sync"
+
+	"kairo/internal/store"
 )
 
 type State struct {
@@ -122,4 +126,21 @@ func (s *State) save() error {
 		return fmt.Errorf("write controller state %s: %w", s.path, err)
 	}
 	return nil
+}
+
+func ResetFromState(ctx context.Context, state *State, actuators map[string]Actuator, logger *slog.Logger) error {
+	var errs []error
+	for _, d := range state.Devices() {
+		actuator := actuators[d.Kind]
+		if actuator == nil {
+			errs = append(errs, fmt.Errorf("%s/%s: no actuator for a %q device", d.HostID, d.DeviceID, d.Kind))
+			continue
+		}
+		if err := actuator.Apply(ctx, d.DeviceID, store.DeviceSettings{}); err != nil {
+			errs = append(errs, fmt.Errorf("%s/%s: %w", d.HostID, d.DeviceID, err))
+			continue
+		}
+		logger.Info("device returned to its defaults", "device", d.HostID+"/"+d.DeviceID, "reason", "controller reset")
+	}
+	return errors.Join(errs...)
 }
