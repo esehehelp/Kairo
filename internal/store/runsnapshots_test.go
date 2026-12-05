@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"strings"
 	"testing"
 	"time"
@@ -78,9 +79,10 @@ func TestARunningRunsOutputIsSnapshotted(t *testing.T) {
 		t.Fatal(err)
 	}
 	stamp := firstAt.Add(500 * time.Millisecond).Format(time.RFC3339Nano)
+	commandID := id.New("cmd")
 	if _, err := store.testExec(`INSERT INTO commands(id,execution_id,attempt_id,lease_id,coordination_epoch,kind,origin,reason,state,created_at,updated_at)
 		VALUES($1,$2,$3,$4,$5,'checkpoint','operator_checkpoint','test','checkpointed',$6,$6)`,
-		id.New("cmd"), launch.Execution.ID, launch.Attempt.ID, launch.Lease.ID, launch.Lease.CoordinationEpoch, stamp); err != nil {
+		commandID, launch.Execution.ID, launch.Attempt.ID, launch.Lease.ID, launch.Lease.CoordinationEpoch, stamp); err != nil {
 		t.Fatal(err)
 	}
 	got = snapshots()
@@ -91,6 +93,20 @@ func TestARunningRunsOutputIsSnapshotted(t *testing.T) {
 		t.Fatalf("run of %s", got[0].SourceID)
 	}
 	second := got[0]
+	checkpointOf := func(objectID string) string {
+		t.Helper()
+		var command sql.NullString
+		if err := store.db.QueryRow(`SELECT checkpoint_command_id FROM data_objects WHERE id=$1`, objectID).Scan(&command); err != nil {
+			t.Fatal(err)
+		}
+		return command.String
+	}
+	if got, want := checkpointOf(second.ObjectID), commandID; got != want {
+		t.Fatalf("the checkpoint's snapshot names command %q, want %q", got, want)
+	}
+	if got := checkpointOf(first.ObjectID); got != "" {
+		t.Fatalf("a periodic snapshot names command %q", got)
+	}
 	recordPack(second)
 	if _, err := store.testExec(`UPDATE data_objects SET created_at=$1 WHERE id=$2`, firstAt.Add(750*time.Millisecond).Format(time.RFC3339Nano), second.ObjectID); err != nil {
 		t.Fatal(err)

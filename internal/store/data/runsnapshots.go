@@ -3,6 +3,7 @@ package data
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -76,11 +77,13 @@ func (s *Store) orderRunSnapshotsTx(ctx context.Context, tx *sql.Tx, declared []
 		if err = tx.QueryRowContext(ctx, `SELECT state FROM attempts WHERE id=$1`, r.attemptID).Scan(&state); err != nil {
 			return err
 		}
-		var checkpointed bool
-		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM commands c WHERE c.attempt_id=$1 AND c.state='checkpointed' AND c.updated_at::timestamptz>$2::text::timestamptz)`,
-			r.attemptID, since).Scan(&checkpointed); err != nil {
+		var checkpoint sql.NullString
+		err = tx.QueryRowContext(ctx, `SELECT c.id FROM commands c WHERE c.attempt_id=$1 AND c.state='checkpointed' AND c.updated_at::timestamptz>$2::text::timestamptz
+			ORDER BY c.updated_at::timestamptz DESC,c.id DESC LIMIT 1`, r.attemptID, since).Scan(&checkpoint)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
+		checkpointed := checkpoint.Valid
 		periodic := (state == "running" || state == "quiescing") && sinceTime.Before(cutoff)
 		if !periodic && !checkpointed {
 			continue
@@ -94,9 +97,9 @@ func (s *Store) orderRunSnapshotsTx(ctx context.Context, tx *sql.Tx, declared []
 		if err := checkMade(recObject, "packing"); err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO data_objects(id,kind,source_id,store_id,executor_id,root,source_path,project_scope_id,state,lifecycle,snapshot_since,name,created_at,updated_at)
-			VALUES($1,'run-snapshot',$2,$3,$4,$5,$6,$7,'packing','durable',$8,$9,$10,$11) ON CONFLICT DO NOTHING`,
-			objectID, sourceID, r.storeID, executorID, r.root, r.path, r.projectID, sinceAt, "run-snapshots/"+sourceID, t, t); err != nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO data_objects(id,kind,source_id,store_id,executor_id,root,source_path,project_scope_id,state,lifecycle,snapshot_since,name,created_at,updated_at,checkpoint_command_id)
+			VALUES($1,'run-snapshot',$2,$3,$4,$5,$6,$7,'packing','durable',$8,$9,$10,$11,$12) ON CONFLICT DO NOTHING`,
+			objectID, sourceID, r.storeID, executorID, r.root, r.path, r.projectID, sinceAt, "run-snapshots/"+sourceID, t, t, checkpoint); err != nil {
 			return err
 		}
 		reason := "periodic"
