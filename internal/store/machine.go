@@ -145,6 +145,9 @@ func (s *Store) ApplyMachines(ctx context.Context, spec machine.Spec, dryRun boo
 		if err = data.CheckScratchBeingDeletedTx(ctx, tx, spec.Stores); err != nil {
 			return MachineApplyResult{}, err
 		}
+		if err = data.CheckStoresInUseTx(ctx, tx, result.StoreChanges, spec.Stores); err != nil {
+			return MachineApplyResult{}, err
+		}
 	}
 	policies := spec.DevicePolicies()
 	if result.ClearedSettings, err = uncontrollableSettingsTx(ctx, tx, policies); err != nil {
