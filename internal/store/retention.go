@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"time"
 )
 
@@ -106,6 +107,17 @@ func (s *Store) Compact(ctx context.Context) (int, error) {
 	if err != nil {
 		return removed, err
 	}
-	_, err = s.db.ExecContext(ctx, `VACUUM (ANALYZE) resource_observations, device_samples, resource_history, device_history`)
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return removed, err
+	}
+	defer conn.Close()
+	if _, err = conn.ExecContext(ctx, `SET statement_timeout=0`); err != nil {
+		return removed, err
+	}
+	_, err = conn.ExecContext(ctx, `VACUUM (ANALYZE) resource_observations, device_samples, resource_history, device_history`)
+	if _, resetErr := conn.ExecContext(context.Background(), `RESET statement_timeout`); resetErr != nil {
+		conn.Raw(func(any) error { return driver.ErrBadConn })
+	}
 	return removed, err
 }

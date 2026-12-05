@@ -125,7 +125,7 @@ func Migrations() ([]string, error) {
 }
 
 func migrate(ctx context.Context, db *sql.DB, create bool) error {
-	tx, err := beginWriteDB(ctx, db)
+	tx, err := dbtx.BeginUnboundedWrite(ctx, db)
 	if err != nil {
 		return fmt.Errorf("connect to the database: %w", err)
 	}

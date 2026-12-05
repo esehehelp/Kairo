@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"kairo/internal/machine"
 	"kairo/internal/store/data"
+	"kairo/internal/store/dbtx"
 )
 
 func observeNodeResource(t *testing.T, store *Store, node, id, kind, identity string, total, free int64) {
@@ -224,5 +226,43 @@ func TestWritersUnderTheDecisionLockUseTheirOwnPool(t *testing.T) {
 	var one int
 	if err := store.db.QueryRowContext(ctx, `SELECT 1`).Scan(&one); err != nil || one != 1 {
 		t.Fatalf("a read beside a held decision lock: %d %v", one, err)
+	}
+}
+
+func TestMigrationsRunWithoutTheConnectionsTimeLimits(t *testing.T) {
+	store := openCoordinationStore(t)
+	ctx := context.Background()
+	conn, err := store.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	setting := func(q interface {
+		QueryRowContext(context.Context, string, ...any) *sql.Row
+	}, name string) string {
+		t.Helper()
+		var got string
+		if err := q.QueryRowContext(ctx, `SELECT current_setting($1)`, name).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tx.ExecContext(ctx, dbtx.UnboundedLockStatement); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"statement_timeout", "lock_timeout", "idle_in_transaction_session_timeout"} {
+		if got := setting(tx, name); got != "0" {
+			t.Fatalf("%s in a migration: %s", name, got)
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if got := setting(conn, "statement_timeout"); got != "10min" {
+		t.Fatalf("statement_timeout after the migration: %s", got)
 	}
 }

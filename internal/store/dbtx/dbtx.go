@@ -30,6 +30,20 @@ const decisionLock int64 = 0x4b4149524f
 
 var LockStatement = "SET TRANSACTION READ WRITE; SELECT pg_advisory_xact_lock(" + strconv.FormatInt(decisionLock, 10) + ")"
 
+var UnboundedLockStatement = "SET TRANSACTION READ WRITE; SET LOCAL statement_timeout=0; SET LOCAL lock_timeout=0; SET LOCAL idle_in_transaction_session_timeout=0; SELECT pg_advisory_xact_lock(" + strconv.FormatInt(decisionLock, 10) + ")"
+
+func BeginUnboundedWrite(ctx context.Context, db *sql.DB) (*sql.Tx, error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	if _, err = tx.ExecContext(ctx, UnboundedLockStatement); err != nil {
+		tx.Rollback()
+		return nil, err
+	}
+	return tx, nil
+}
+
 var lockPools sync.Map
 
 func SetLockPool(db, pool *sql.DB) { lockPools.Store(db, pool) }
