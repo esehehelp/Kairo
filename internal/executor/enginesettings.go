@@ -14,10 +14,9 @@ import (
 )
 
 const (
-	enginePlaceFile   = "kairo-place"
-	engineOwnerFile   = "owner-settings.json"
-	engineOwnerBackup = ".before-230a0a6"
-	engineSeenFresh   = 10 * time.Second
+	enginePlaceFile = "kairo-place"
+	engineOwnerFile = "owner-settings.json"
+	engineSeenFresh = 10 * time.Second
 )
 
 var engineSettingKeys = []string{engineSettingsKey, engineMaxKey}
@@ -71,13 +70,8 @@ func (g *wslcEngine) ownerSettings(base string) (ownerSettings, error) {
 	if err != nil {
 		return nil, err
 	}
-	if v := owner[engineSettingsKey]; v != nil && enginePlace(*v, base) {
+	if v := owner[engineSettingsKey]; v != nil && g.agentsPlace(*v, base) {
 		owner = ownerSettings{}
-		if _, err := os.Stat(g.settings + engineOwnerBackup); err == nil {
-			if owner, err = readSettingValues(g.settings + engineOwnerBackup); err != nil {
-				return nil, err
-			}
-		}
 	}
 	body, err := json.Marshal(owner)
 	if err != nil {
@@ -170,6 +164,32 @@ func (g *wslcEngine) settled(base string, total int64) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.base, g.total = base, total
+}
+
+func (g *wslcEngine) servedBases(bases []string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.bases = bases
+}
+
+func (g *wslcEngine) agentsPlace(p, base string) bool {
+	g.mu.Lock()
+	bases := append([]string{base}, g.bases...)
+	g.mu.Unlock()
+	for _, b := range bases {
+		if b != "" && within(p, b) {
+			return true
+		}
+	}
+	return false
+}
+
+func within(p, dir string) bool {
+	cp, cd := filepath.Clean(p), filepath.Clean(dir)
+	if filepath.Separator == '\\' {
+		cp, cd = strings.ToLower(cp), strings.ToLower(cd)
+	}
+	return cp == cd || strings.HasPrefix(cp, strings.TrimSuffix(cd, string(filepath.Separator))+string(filepath.Separator))
 }
 
 func guardWslc(ctx context.Context, args []string) error {

@@ -55,34 +55,34 @@ func TestACallWithItsSessionGoneStartsItUnderTheStoreAndGivesTheSettingsBack(t *
 	}
 }
 
-func TestSettingsAnOlderAgentLeftAreGivenBackFromTheOwnersCopy(t *testing.T) {
+func TestSettingsPointingAtAStoresEngineAreTheAgentsAndGiveTheOwnerTheDefault(t *testing.T) {
 	ctx := context.Background()
 	home := filepath.Join(t.TempDir(), "home")
 	base := filepath.Join(t.TempDir(), "store", engineDirName)
+	old := filepath.Join(t.TempDir(), "old-store", engineDirName)
 	settings := filepath.Join(home, "wslc", "settings.yaml")
-	if err := writeEngineSettings(settings, map[string]string{engineSettingsKey: base, engineMaxKey: "1000GB"}); err != nil {
+	if err := writeEngineSettings(settings, map[string]string{engineSettingsKey: filepath.Join(old, "r1"), engineMaxKey: "1000GB"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeEngineSettings(settings+engineOwnerBackup, map[string]string{engineMaxKey: "64GB"}); err != nil {
+	if err := writeEngineSettings(settings+".before-230a0a6", map[string]string{engineSettingsKey: old, engineMaxKey: "1000GB"}); err != nil {
 		t.Fatal(err)
 	}
 	f := &fakeWslc{t: t, base: base, ours: "s", next: 1, running: map[string]string{"1": "s"}, settings: settings}
 	g := &wslcEngine{settings: settings, home: home, run: f.run}
-	done, err := g.keep(ctx, base, 0, func() bool { return false })
-	if err != nil || len(done) == 0 || !strings.Contains(done[0], "given back to their owner") {
-		t.Fatalf("%v %v", done, err)
+	g.servedBases([]string{base, old})
+	if _, err := g.keep(ctx, base, 0, func() bool { return false }); err != nil {
+		t.Fatal(err)
 	}
-	if v, _ := readEngineSetting(settings, engineSettingsKey); v != "" {
-		t.Fatalf("storagePath %q left", v)
-	}
-	if v, _ := readEngineSetting(settings, engineMaxKey); v != "64GB" {
-		t.Fatalf("maxStorageSize %q, the owner's copy says 64GB", v)
-	}
-	if !samePlace(g.placeOf(base), base) || readEnginePlace(base) == "" {
-		t.Fatalf("its own place not kept: %q", readEnginePlace(base))
+	for _, key := range engineSettingKeys {
+		if v, _ := readEngineSetting(settings, key); v != "" {
+			t.Fatalf("%s %q left: an agent's engine taken as the owner's", key, v)
+		}
 	}
 	owner, err := g.ownerSettings(base)
-	if err != nil || owner[engineMaxKey] == nil || *owner[engineMaxKey] != "64GB" || owner[engineSettingsKey] != nil {
-		t.Fatalf("owner %v %v", owner, err)
+	if err != nil || len(owner) != 0 {
+		t.Fatalf("owner %v %v, want wslc's default", owner, err)
+	}
+	if !within(filepath.Join(old, "agent-g3", "x"), old) || within(filepath.Join(filepath.Dir(old), "engine2"), old) {
+		t.Fatal("within")
 	}
 }

@@ -53,6 +53,7 @@ type wslcEngine struct {
 	mu     sync.Mutex
 	making sync.Mutex
 	base   string
+	bases  []string
 	total  int64
 	seenAt time.Time
 }
@@ -110,6 +111,11 @@ func (e *Local) keepEngine(ctx context.Context) {
 	if !ok {
 		return
 	}
+	var bases []string
+	for _, served := range e.storeWork().servedStores() {
+		bases = append(bases, engineBase(served.decl.Root))
+	}
+	g.servedBases(bases)
 	ctx, cancel := context.WithTimeout(ctx, engineRoundTimeout)
 	defer cancel()
 	var total int64
@@ -191,8 +197,8 @@ func (g *wslcEngine) keep(ctx context.Context, base string, total int64, idle fu
 			olds = append(olds, p)
 		}
 	}
-	if current != "" && enginePlace(current, base) {
-		if readEnginePlace(base) == "" {
+	if current != "" && g.agentsPlace(current, base) {
+		if readEnginePlace(base) == "" && enginePlace(current, base) {
 			if err := writeEnginePlace(base, filepath.Clean(current)); err != nil {
 				return nil, err
 			}
