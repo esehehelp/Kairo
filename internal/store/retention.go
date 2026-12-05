@@ -13,23 +13,33 @@ const pruneBatch = 2000
 func (s *Store) PruneObservations(ctx context.Context, olderThan time.Duration) (int, error) {
 	cutoff := time.Now().UTC().Add(-olderThan).Format(time.RFC3339Nano)
 	removed := 0
+	var after int64
 	for {
-		result, err := s.exec(ctx, `DELETE FROM resource_observations WHERE id IN (
-		 SELECT o.id FROM resource_observations o
-		 WHERE (o.observed_at)::timestamptz < ($1)::timestamptz
-		 AND o.id < (SELECT MAX(x.id) FROM resource_observations x WHERE x.resource_id=o.resource_id)
-		 LIMIT $2)`, cutoff, pruneBatch)
+		var gone, old int
+		var last sql.NullInt64
+		var recent bool
+		tx, err := s.beginUnlockedWrite(ctx)
 		if err != nil {
 			return removed, err
 		}
-		n, err := result.RowsAffected()
+		err = tx.QueryRowContext(ctx, `WITH batch AS (SELECT id,resource_id,observed_at FROM resource_observations WHERE id>$1 ORDER BY id LIMIT $2),
+			gone AS (DELETE FROM resource_observations o USING batch b WHERE o.id=b.id AND (b.observed_at)::timestamptz<($3)::timestamptz
+				AND b.id<(SELECT MAX(x.id) FROM resource_observations x WHERE x.resource_id=b.resource_id) RETURNING o.id)
+			SELECT (SELECT COUNT(*) FROM gone),(SELECT COUNT(*) FROM batch WHERE (observed_at)::timestamptz<($3)::timestamptz),(SELECT MAX(id) FROM batch),
+				COALESCE((SELECT MIN((observed_at)::timestamptz) FROM batch)>($3)::timestamptz+interval '10 minutes',TRUE)`,
+			after, pruneBatch, cutoff).Scan(&gone, &old, &last, &recent)
+		if err == nil {
+			err = tx.Commit()
+		}
+		tx.Rollback()
 		if err != nil {
 			return removed, err
 		}
-		removed += int(n)
-		if n < pruneBatch {
+		removed += gone
+		if old == 0 && recent || !last.Valid {
 			return removed, nil
 		}
+		after = last.Int64
 		select {
 		case <-ctx.Done():
 			return removed, ctx.Err()
@@ -59,7 +69,7 @@ func (s *Store) PruneDeviceSamples(ctx context.Context, olderThan time.Duration)
 	removed := 0
 	for _, b := range bounds {
 		for {
-			result, err := s.exec(ctx, `DELETE FROM device_samples WHERE id IN (SELECT id FROM device_samples WHERE device=$1 AND observed_at<$2 LIMIT $3)`, b.device, b.before, pruneBatch)
+			result, err := s.execUnlocked(ctx, `DELETE FROM device_samples WHERE id IN (SELECT id FROM device_samples WHERE device=$1 AND observed_at<$2 LIMIT $3)`, b.device, b.before, pruneBatch)
 			if err != nil {
 				return removed, err
 			}

@@ -42,12 +42,22 @@ func (s *Store) PruneHistory(ctx context.Context, olderThan time.Duration) (int,
 	cutoff := time.Now().Add(-olderThan).UTC().Format(time.RFC3339Nano)
 	removed := 0
 	for _, table := range []string{"resource_history", "device_history"} {
-		result, err := s.exec(ctx, `DELETE FROM `+table+` WHERE sampled_at<$1::timestamptz`, cutoff)
-		if err != nil {
-			return removed, err
+		for {
+			result, err := s.execUnlocked(ctx, `DELETE FROM `+table+` WHERE ctid IN (SELECT ctid FROM `+table+` WHERE sampled_at<$1::timestamptz LIMIT $2)`, cutoff, pruneBatch)
+			if err != nil {
+				return removed, err
+			}
+			n, _ := result.RowsAffected()
+			removed += int(n)
+			if n < pruneBatch {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return removed, ctx.Err()
+			case <-time.After(50 * time.Millisecond):
+			}
 		}
-		n, _ := result.RowsAffected()
-		removed += int(n)
 	}
 	return removed, nil
 }

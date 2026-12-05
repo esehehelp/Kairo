@@ -214,6 +214,19 @@ func (s *Store) exec(ctx context.Context, query string, args ...any) (sql.Result
 	return dbtx.Exec(ctx, s.db, query, args...)
 }
 
+func (s *Store) execUnlocked(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	tx, err := s.beginUnlockedWrite(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	return result, tx.Commit()
+}
+
 func (s *Store) Close() error { return s.db.Close() }
 
 func now() string                    { return dbtx.Now() }
