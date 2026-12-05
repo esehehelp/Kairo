@@ -151,6 +151,7 @@ type Host struct {
 	Nodes       []string       `toml:"nodes" json:"nodes"`
 	Controller  string         `toml:"controller" json:"controller,omitempty"`
 	MaxSlowdown float64        `toml:"max_slowdown" json:"max_slowdown,omitempty"`
+	FanSpeed    int            `toml:"fan_speed" json:"fan_speed,omitempty"`
 	Devices     []Device       `toml:"devices" json:"devices,omitempty"`
 	Containers  map[string]int `toml:"containers" json:"containers,omitempty"`
 }
@@ -235,6 +236,9 @@ func (s Spec) validateHosts() error {
 		}
 		if err := checkSlowdown(host.MaxSlowdown); err != nil {
 			return fmt.Errorf("host %s: %w", host.ID, err)
+		}
+		if host.FanSpeed < 0 || host.FanSpeed > 100 {
+			return fmt.Errorf("host %s: fan_speed %d is not a percentage (1-100, or leave it out for the drivers' own control)", host.ID, host.FanSpeed)
 		}
 		vmids := map[int]string{}
 		for _, node := range slices.Sorted(maps.Keys(host.Containers)) {
@@ -341,6 +345,7 @@ type DevicePolicy struct {
 	MaxSlowdown float64 `json:"max_slowdown"`
 	Control     bool    `json:"control"`
 	Controller  *string `json:"controller,omitempty"`
+	FanSpeed    int     `json:"fan_speed,omitempty"`
 }
 
 func (p DevicePolicy) Controllable() bool { return p.Control && p.Controller != nil }
@@ -372,6 +377,8 @@ func (s Spec) DevicePolicies() []DevicePolicy {
 			policy := DevicePolicy{HostID: host.ID, DeviceID: id, Kind: "gpu", MaxSlowdown: host.MaxSlowdown, Control: true, Controller: controller}
 			if id == CPU {
 				policy.Kind = "cpu"
+			} else {
+				policy.FanSpeed = host.FanSpeed
 			}
 			if o, ok := overrides[id]; ok {
 				if o.MaxSlowdown != nil {

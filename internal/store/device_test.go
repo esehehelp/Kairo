@@ -440,3 +440,43 @@ func TestRegisteringAControllerKeepsAKnownNode(t *testing.T) {
 		t.Fatalf("node clobbered: %s %s %v", name, attrs, err)
 	}
 }
+
+func TestAGPUsFanIsTheHighestAnyOwnerOrItsHostAsksFor(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupHost(t, store)
+	ctx := context.Background()
+	fanMin, fanMax, fans := 30, 100, 2
+	if skipped, err := store.ReportDevices(ctx, "ctl", []DeviceReport{{HostID: "h", DeviceID: "GPU-S", Capabilities: &DeviceCapabilities{
+		Settings: []string{SettingPowerLimit, SettingFanSpeed}, PowerLimitMinW: ptr(100.0), PowerLimitMaxW: ptr(350.0), PowerLimitDefaultW: ptr(320.0),
+		FanSpeedMinPct: &fanMin, FanSpeedMaxPct: &fanMax, Fans: &fans}}}); err != nil || len(skipped) != 0 {
+		t.Fatalf("report: %v %v", skipped, err)
+	}
+	if got := polled(t, store, "GPU-S"); got.Settings.FanSpeedPct != nil {
+		t.Fatalf("a fan set with nothing asked: %+v", got.Settings)
+	}
+	if _, err := store.SetDeviceSetting(ctx, "h", "GPU-S", DeviceOwner{Kind: OwnerManual}, DeviceSettings{FanSpeedPct: intp(20)}, "alice"); err == nil || !strings.Contains(err.Error(), "outside the device's range 30-100%") {
+		t.Fatalf("a fan below its minimum: %v", err)
+	}
+	if _, err := store.SetDeviceSetting(ctx, "h", "GPU-S", DeviceOwner{Kind: OwnerManual}, DeviceSettings{FanSpeedPct: intp(70)}, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if got := polled(t, store, "GPU-S"); got.Settings.FanSpeedPct == nil || *got.Settings.FanSpeedPct != 70 {
+		t.Fatalf("manual fan: %+v", got.Settings)
+	}
+	host := testHost
+	host.FanSpeed = 100
+	if _, err := store.ApplyMachines(ctx, hostSpec(host), false); err != nil {
+		t.Fatal(err)
+	}
+	got := polled(t, store, "GPU-S")
+	if got.Settings.FanSpeedPct == nil || *got.Settings.FanSpeedPct != 100 || got.Owner == nil || got.Owner.Kind != OwnerManual {
+		t.Fatalf("the host's fan_speed under a lower manual one: %+v %+v", got.Settings, got.Owner)
+	}
+	if cpu := polled(t, store, "cpu"); cpu.Settings.FanSpeedPct != nil {
+		t.Fatalf("a cpu given a fan: %+v", cpu.Settings)
+	}
+	host.FanSpeed = 101
+	if _, err := store.ApplyMachines(ctx, hostSpec(host), false); err == nil || !strings.Contains(err.Error(), "fan_speed 101") {
+		t.Fatalf("fan_speed 101: %v", err)
+	}
+}

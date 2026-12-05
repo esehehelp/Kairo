@@ -41,10 +41,11 @@ const (
 	SettingPowerLimit       = "power_limit_w"
 	SettingMaxFreq          = "max_freq_mhz"
 	SettingMaxPerf          = "max_perf_pct"
+	SettingFanSpeed         = "fan_speed_pct"
 )
 
 var kindSettings = map[string][]string{
-	"gpu": {SettingGraphicsClockMax, SettingMemoryClock, SettingPowerLimit},
+	"gpu": {SettingGraphicsClockMax, SettingMemoryClock, SettingPowerLimit, SettingFanSpeed},
 	"cpu": {SettingMaxFreq, SettingMaxPerf},
 }
 
@@ -54,6 +55,7 @@ type DeviceSettings struct {
 	PowerLimitW         *int `json:"power_limit_w,omitempty"`
 	MaxFreqMHz          *int `json:"max_freq_mhz,omitempty"`
 	MaxPerfPct          *int `json:"max_perf_pct,omitempty"`
+	FanSpeedPct         *int `json:"fan_speed_pct,omitempty"`
 }
 
 type namedSetting struct {
@@ -69,6 +71,7 @@ func (s DeviceSettings) named() []namedSetting {
 		{SettingPowerLimit, s.PowerLimitW, "W"},
 		{SettingMaxFreq, s.MaxFreqMHz, "MHz"},
 		{SettingMaxPerf, s.MaxPerfPct, "%"},
+		{SettingFanSpeed, s.FanSpeedPct, "%"},
 	}
 }
 
@@ -117,6 +120,10 @@ type DeviceCapabilities struct {
 	MaxFreqMinMHz      *int     `json:"max_freq_min_mhz,omitempty"`
 	MaxFreqMaxMHz      *int     `json:"max_freq_max_mhz,omitempty"`
 	MaxPerfPctMin      *int     `json:"max_perf_pct_min,omitempty"`
+	FanSpeedMinPct     *int     `json:"fan_speed_min_pct,omitempty"`
+	FanSpeedMaxPct     *int     `json:"fan_speed_max_pct,omitempty"`
+	Fans               *int     `json:"fans,omitempty"`
+	NotControllable    string   `json:"not_controllable,omitempty"`
 }
 
 func (c DeviceCapabilities) Check(s DeviceSettings) error {
@@ -149,6 +156,7 @@ func (c DeviceCapabilities) Check(s DeviceSettings) error {
 		{s.PowerLimitW, SettingPowerLimit, nil, c.PowerLimitMinW, c.PowerLimitMaxW, "W"},
 		{s.MaxFreqMHz, SettingMaxFreq, nil, intFloat(c.MaxFreqMinMHz), intFloat(c.MaxFreqMaxMHz), "MHz"},
 		{s.MaxPerfPct, SettingMaxPerf, nil, intFloat(c.MaxPerfPctMin), ptr(100.0), "%"},
+		{s.FanSpeedPct, SettingFanSpeed, nil, intFloat(c.FanSpeedMinPct), ptr(min(100.0, valueOr(intFloat(c.FanSpeedMaxPct), 100))), "%"},
 	}
 	for _, check := range checks {
 		if check.value == nil {
@@ -179,6 +187,26 @@ func intFloat(v *int) *float64 {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+func valueOr(v *float64, or float64) float64 {
+	if v == nil {
+		return or
+	}
+	return *v
+}
+
+func mergedFan(declared int, settings []DeviceSetting) *int {
+	fan := declared
+	for _, s := range settings {
+		if v := s.Settings.FanSpeedPct; v != nil && *v > fan {
+			fan = *v
+		}
+	}
+	if fan <= 0 {
+		return nil
+	}
+	return &fan
+}
 
 func orNone(names []string) string {
 	if len(names) == 0 {
@@ -658,6 +686,13 @@ func (s *Store) PollDeviceSettings(ctx context.Context, nodeID string) ([]Contro
 		if result.Effective != nil {
 			device.Owner = &result.Effective.Owner
 			device.Settings = result.Effective.Settings
+		}
+		if policy.Kind == "gpu" {
+			all, err := deviceSettingsTx(ctx, tx, policy.HostID, policy.DeviceID)
+			if err != nil {
+				return nil, err
+			}
+			device.Settings.FanSpeedPct = mergedFan(policy.FanSpeed, all)
 		}
 		out = append(out, device)
 	}
