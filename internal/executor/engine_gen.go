@@ -286,8 +286,9 @@ func (g *wslcEngine) sweep(base string) ([]string, int64) {
 		}
 	}
 	var left []string
+	ours := readEngineSession(base)
 	for _, dir := range readRetired(base) {
-		if !retirable(base, dir, current) {
+		if !retirable(base, dir, current, ours) {
 			continue
 		}
 		if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
@@ -301,7 +302,7 @@ func (g *wslcEngine) sweep(base string) ([]string, int64) {
 	return done, freed
 }
 
-func retirable(base, dir string, current int) bool {
+func retirable(base, dir string, current int, ours string) bool {
 	dir = filepath.Clean(dir)
 	if samePlace(dir, genDir(base, current)) {
 		return false
@@ -315,9 +316,9 @@ func retirable(base, dir string, current int) bool {
 	case len(parts) == 1:
 		return engineGenName.MatchString(parts[0]) || strings.HasPrefix(parts[0], "retired-")
 	case len(parts) == 3 && parts[0] == "wslc" && parts[1] == "sessions":
-		return validSessionName(parts[2])
+		return ours != "" && strings.EqualFold(parts[2], ours)
 	case len(parts) == 4 && engineRootName.MatchString(parts[0]) && parts[1] == "wslc" && parts[2] == "sessions":
-		return validSessionName(parts[3])
+		return ours != "" && strings.EqualFold(parts[3], ours)
 	}
 	return false
 }

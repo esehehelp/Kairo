@@ -29,6 +29,9 @@ func TestAHeldSessionDirectoryMovesWslcsSessionsToANewPlaceLinkingTheOthers(t *t
 	g, base := engineAt(t)
 	disk(t, sessionDir(base, "mine"), "storage.vhdx", 300)
 	disk(t, sessionDir(base, "theirs"), "storage.vhdx", 70)
+	if err := writeEngineSession(base, "mine"); err != nil {
+		t.Fatal(err)
+	}
 	held, err := os.Open(filepath.Join(sessionDir(base, "mine"), "storage.vhdx"))
 	if err != nil {
 		t.Fatal(err)

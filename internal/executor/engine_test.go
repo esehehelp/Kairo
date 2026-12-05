@@ -350,8 +350,39 @@ func TestAWedgedEngineIsToldByItsSharingViolation(t *testing.T) {
 		filepath.Join(filepath.Dir(base), "elsewhere"): false,
 		sessionDir(filepath.Join(base, "x"), "s"):      false,
 	} {
-		if got := retirable(base, dir, 2); got != want {
+		if got := retirable(base, dir, 2, "s"); got != want {
 			t.Errorf("%s retirable %v", dir, got)
 		}
+	}
+	for _, dir := range []string{sessionDir(base, "theirs"), sessionDir(filepath.Join(base, "r3"), "theirs")} {
+		if retirable(base, dir, 2, "s") || retirable(base, dir, 2, "") {
+			t.Errorf("another session's %s retirable", dir)
+		}
+	}
+	if retirable(base, sessionDir(base, "s"), 2, "") {
+		t.Error("a session directory retirable with its own session unknown")
+	}
+}
+
+func TestAnotherSessionsDirectoryIsNeverSweptEvenWhenRetired(t *testing.T) {
+	base := filepath.Join(t.TempDir(), engineDirName)
+	disk(t, sessionDir(base, "theirs"), "storage.vhdx", 40)
+	disk(t, sessionDir(filepath.Join(base, "r1"), "theirs"), "storage.vhdx", 40)
+	disk(t, sessionDir(base, "mine"), "storage.vhdx", 30)
+	if err := writeEngineSession(base, "mine"); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{sessionDir(base, "theirs"), sessionDir(filepath.Join(base, "r1"), "theirs"), sessionDir(base, "mine")} {
+		if err := retire(base, dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g := &wslcEngine{}
+	g.sweep(base)
+	if !exists(filepath.Join(sessionDir(base, "theirs"), "storage.vhdx")) || !exists(filepath.Join(sessionDir(filepath.Join(base, "r1"), "theirs"), "storage.vhdx")) {
+		t.Fatal("another session's disks swept")
+	}
+	if exists(sessionDir(base, "mine")) {
+		t.Fatal("its own retired directory not swept")
 	}
 }
