@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"kairo/internal/config"
 	"kairo/internal/machine"
 	"kairo/internal/store"
 )
@@ -223,5 +224,25 @@ func TestScanCountsOnlyKairosScratch(t *testing.T) {
 	}
 	if empty, err := (localStoreFS{}).Scan(context.Background(), t.TempDir()); err != nil || len(empty) != 0 {
 		t.Fatalf("a root without scratch: %v %v", empty, err)
+	}
+}
+
+func TestAContainersStoresEngineIsMeasuredForIncusAndWslcOnly(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(engineBase(root), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(engineBase(root), incusImageName), make([]byte, 64<<10), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := servedStore{decl: machine.Store{ID: "v", Class: machine.StoreVolatile, Root: root, Containers: true}, fs: localStoreFS{}, usable: true}
+	for kind, measured := range map[string]bool{config.KindIncus: true, config.KindWSLC: true, "process": false} {
+		var logs bytes.Buffer
+		e := storesExecutor(t, &fakeHealth{}, &logs)
+		e.Kind = kind
+		obs := e.storeWork().observeStore(context.Background(), s)
+		if (obs.EngineBytes > 0) != measured {
+			t.Fatalf("%s: engine bytes %d", kind, obs.EngineBytes)
+		}
 	}
 }

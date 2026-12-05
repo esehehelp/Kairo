@@ -141,7 +141,7 @@ func (e *storeWorker) observeStore(ctx context.Context, s servedStore) store.Sto
 	}
 	obs.RootIdentity, _ = dirIdentity(s.decl.Root)
 	e.scanStore(ctx, s, &obs)
-	if s.decl.Containers && e.Kind == config.KindWSLC {
+	if s.decl.Containers && (e.Kind == config.KindWSLC || e.Kind == config.KindIncus) {
 		obs.EngineBytes = engineBytes(engineBase(s.decl.Root))
 	}
 	if total, free, err := s.fs.Usage(ctx, s.decl.Root); err == nil {
