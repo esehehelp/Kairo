@@ -19,6 +19,7 @@ const (
 	ramMarkLimit    = 4 << 10
 	ramSlackMin     = 1 << 30
 	ramSlackMax     = 8 << 30
+	runFileTries    = 5
 )
 
 func ramMiB(bytes int64) int64 { return (bytes + 1<<20 - 1) >> 20 }
@@ -151,11 +152,17 @@ func writeRunFile(runDir, name string, body []byte) error {
 		_ = os.Remove(tmp.Name())
 		return err
 	}
-	if err := os.Rename(tmp.Name(), filepath.Join(runDir, name)); err != nil {
-		_ = os.Remove(tmp.Name())
-		return err
+	for try := 1; ; try++ {
+		err := os.Rename(tmp.Name(), filepath.Join(runDir, name))
+		if err == nil {
+			return nil
+		}
+		if try == runFileTries {
+			_ = os.Remove(tmp.Name())
+			return err
+		}
+		time.Sleep(time.Duration(try) * 20 * time.Millisecond)
 	}
-	return nil
 }
 
 func markRAMExceeded(runDir, why string) {
