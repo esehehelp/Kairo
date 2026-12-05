@@ -60,6 +60,7 @@ build_of() {
   case $2 in
   windows) printf '%s\n' "$kairo_state/builds/kairo-$1.exe" ;;
   linux) printf '%s\n' "$kairo_state/builds/kairo-$1-linux" ;;
+  linux-controller) printf '%s\n' "$kairo_state/builds/kairo-controller-$1-linux" ;;
   esac
 }
 

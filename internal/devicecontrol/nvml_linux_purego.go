@@ -1,3 +1,5 @@
+//go:build linux && nvml
+
 package devicecontrol
 
 import "github.com/ebitengine/purego"

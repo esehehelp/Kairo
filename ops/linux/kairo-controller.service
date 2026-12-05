@@ -4,8 +4,8 @@ After=network-online.target nvidia-persistenced.service
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/kairo controller --config /etc/kairo/kairo-controller.toml
-ExecStopPost=/usr/local/bin/kairo controller reset --config /etc/kairo/kairo-controller.toml
+ExecStart=/usr/local/bin/kairo-controller controller --config /etc/kairo/kairo-controller.toml
+ExecStopPost=/usr/local/bin/kairo-controller controller reset --config /etc/kairo/kairo-controller.toml
 Restart=on-failure
 RestartSec=10
 KillSignal=SIGTERM
