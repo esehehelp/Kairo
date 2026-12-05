@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"kairo/internal/store/hardware"
 	"time"
 
 	"kairo/internal/imageref"
@@ -90,7 +91,7 @@ func (s *Store) declareControlTask(ctx context.Context, name string) (string, er
 	return name, nil
 }
 
-const containerKairo = "/kairo/bin/kairo"
+const containerKairo = hardware.ContainerKairo
 
 func (s *Store) AttemptQueue(ctx context.Context, attemptID string) (project, queue string, err error) {
 	err = s.db.QueryRowContext(ctx, `SELECT p.external_key,COALESCE(q.external_key,'') FROM attempts a JOIN execution_requests e ON e.id=a.execution_id

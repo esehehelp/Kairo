@@ -33,3 +33,5 @@ func (s *Store) execUnlocked(ctx context.Context, query string, args ...any) (sq
 	}
 	return result, tx.Commit()
 }
+
+const ContainerKairo = "/kairo/bin/kairo"

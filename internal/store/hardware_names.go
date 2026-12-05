@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"kairo/internal/machine"
+	"kairo/internal/orchestration"
 	"time"
 
 	"kairo/internal/store/hardware"
@@ -165,3 +166,62 @@ const (
 	BenchInvalid  = hardware.BenchInvalid
 	BenchFailed   = hardware.BenchFailed
 )
+
+type (
+	BenchKind    = hardware.BenchKind
+	NodeBench    = hardware.NodeBench
+	BenchRequest = hardware.BenchRequest
+	NetBench     = hardware.NetBench
+	BenchStatus  = hardware.BenchStatus
+	BenchStart   = hardware.BenchStart
+	BenchFinish  = hardware.BenchFinish
+)
+
+const (
+	BenchGPU         = hardware.BenchGPU
+	BenchCPU         = hardware.BenchCPU
+	BenchStorage     = hardware.BenchStorage
+	BenchNetwork     = hardware.BenchNetwork
+	BenchDiskPrefix  = hardware.BenchDiskPrefix
+	BenchNetPrefix   = hardware.BenchNetPrefix
+	SweepClocks      = hardware.SweepClocks
+	SweepClocksPower = hardware.SweepClocksPower
+	SweepFrequency   = hardware.SweepFrequency
+	PhaseReference   = hardware.PhaseReference
+	PhaseSweep       = hardware.PhaseSweep
+	PhaseMeasure     = hardware.PhaseMeasure
+)
+
+var ErrBenchConflict = hardware.ErrBenchConflict
+
+func BenchKinds(class string) []BenchKind {
+	return hardware.BenchKinds(class)
+}
+
+func FindBenchKind(name string) (BenchKind, bool) {
+	return hardware.FindBenchKind(name)
+}
+
+func linkBenchExecutionsTx(ctx context.Context, tx *sql.Tx, runID, executionID string) error {
+	return hardware.LinkBenchExecutionsTx(ctx, tx, runID, executionID)
+}
+
+func benchTaskExecutionTx(ctx context.Context, tx *sql.Tx, taskScopeID, executionID, reason string) error {
+	return hardware.BenchTaskExecutionTx(ctx, tx, taskScopeID, executionID, reason)
+}
+
+func planBenchRunTx(ctx context.Context, tx *sql.Tx, req BenchRequest) (BenchRun, orchestration.Execution, error) {
+	return hardware.PlanBenchRunTx(ctx, tx, req)
+}
+
+func nodeBenchTx(ctx context.Context, q queryer, nodeID string) (NodeBench, error) {
+	return hardware.NodeBenchTx(ctx, q, nodeID)
+}
+
+func launchBenchDiskTx(ctx context.Context, q queryer, executionID string) (string, error) {
+	return hardware.LaunchBenchDiskTx(ctx, q, executionID)
+}
+
+func RelSpread(values []float64) float64 {
+	return hardware.RelSpread(values)
+}
