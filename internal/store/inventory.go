@@ -286,6 +286,9 @@ func (s *Store) ApplyObservationBatch(ctx context.Context, providerID string, re
 	}
 	observed := map[string]bool{}
 	for _, o := range observations {
+		if ProcessesUnknown(o.Evidence) {
+			continue
+		}
 		if stored, ok := alias[o.ResourceID]; ok {
 			observed[stored] = true
 			continue
@@ -438,6 +441,7 @@ func (s *Store) ListResourceStatus(ctx context.Context) ([]ResourceInstance, err
 	rows, err := s.db.QueryContext(ctx, `SELECT r.id,r.node_id,r.provider_id,r.kind,r.stable_identity,r.binding_json,r.attributes_json,r.admin_state,r.quarantine_reason,
 	 (SELECT observed_at FROM resource_observations o WHERE o.resource_id=r.id ORDER BY id DESC LIMIT 1),
 	 (SELECT valid_until FROM resource_observations o WHERE o.resource_id=r.id ORDER BY id DESC LIMIT 1),
+	 COALESCE((SELECT evidence_json FROM resource_observations o WHERE o.resource_id=r.id ORDER BY id DESC LIMIT 1),'{}'),
 	 EXISTS(SELECT 1 FROM lease_items li JOIN leases l ON l.id=li.lease_id WHERE li.resource_id IN `+sameDevice("r.id")+` AND l.state IN('reserved','prepared','active','releasing','stale','revocation_requested')),
 	 EXISTS(SELECT 1 FROM external_claims c WHERE c.resource_id IN `+sameDevice("r.id")+` AND c.cleared_at IS NULL),
 	 CASE WHEN r.kind='gpu' THEN COALESCE(
@@ -454,10 +458,12 @@ func (s *Store) ListResourceStatus(ctx context.Context) ([]ResourceInstance, err
 		var r ResourceInstance
 		var binding, attrs string
 		var observed, valid sql.NullString
+		var evidence string
 		var leased, claimed bool
-		if err := rows.Scan(&r.ID, &r.NodeID, &r.ProviderID, &r.Kind, &r.StableIdentity, &binding, &attrs, &r.AdminState, &r.QuarantineReason, &observed, &valid, &leased, &claimed, &r.DeclaredNodeID, &r.NodeDisabled); err != nil {
+		if err := rows.Scan(&r.ID, &r.NodeID, &r.ProviderID, &r.Kind, &r.StableIdentity, &binding, &attrs, &r.AdminState, &r.QuarantineReason, &observed, &valid, &evidence, &leased, &claimed, &r.DeclaredNodeID, &r.NodeDisabled); err != nil {
 			return nil, err
 		}
+		r.ProcessesUnknown = ProcessesUnknown(json.RawMessage(evidence))
 		r.Binding = json.RawMessage(binding)
 		r.Attributes = json.RawMessage(attrs)
 		r.DerivedState = "unknown"

@@ -214,6 +214,7 @@ func (p *NVIDIA) Observe(ctx context.Context) (Snapshot, error) {
 		readKairo = p.vm.read
 	}
 	kairoByAddress, _ := readKairo()
+	processes, processErr := p.run(ctx, "pmon", "-c", "1", "-s", "um")
 	for _, gpu := range gpus {
 		uuid, index := gpu["uuid"], gpu["index"]
 		total, err := strconv.ParseInt(gpu["memory.total"], 10, 64)
@@ -236,16 +237,19 @@ func (p *NVIDIA) Observe(ctx context.Context) (Snapshot, error) {
 		attrs, _ := json.Marshal(map[string]any{"uuid": uuid})
 		snap.Resources = append(snap.Resources, store.ResourceInstance{ID: resourceID, NodeID: p.NodeID, ProviderID: p.ProviderID, Kind: "gpu", StableIdentity: uuid, Binding: binding, Attributes: attrs, AdminState: "enabled"})
 		stamp, valid := t.Format(time.RFC3339Nano), t.Add(ttl).Format(time.RFC3339Nano)
-		evidence, _ := json.Marshal(map[string]string{"source": "nvidia-smi"})
+		facts := map[string]any{"source": "nvidia-smi"}
 		if kairo[uuid] > 0 {
-			evidence, _ = json.Marshal(map[string]any{"source": "nvidia-smi", "kairo_vm_bytes": kairo[uuid]})
+			facts["kairo_vm_bytes"] = kairo[uuid]
 		}
+		if processErr != nil {
+			facts["processes"], facts["processes_error"] = store.ProcessesNotRead, "nvidia-smi pmon: "+processErr.Error()
+		}
+		evidence, _ := json.Marshal(facts)
 		snap.Observations = append(snap.Observations, store.Observation{ResourceID: resourceID, ObservedAt: stamp, ValidUntil: valid, TotalBytes: &total, FreeBytes: &free,
 			Utilization: nvidiaFloat(gpu, "utilization.gpu"), TemperatureC: nvidiaFloat(gpu, "temperature.gpu"), Evidence: evidence, Device: deviceSample(gpu)})
 	}
-	processes, processErr := p.run(ctx, "pmon", "-c", "1", "-s", "um")
 	if processErr != nil {
-		return Snapshot{}, fmt.Errorf("nvidia-smi pmon: %w", processErr)
+		return snap, nil
 	}
 	seenProcess := map[string]bool{}
 	graphics := map[string]bool{}

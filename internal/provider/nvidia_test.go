@@ -33,7 +33,7 @@ func TestNVIDIAOnlyTreatsComputeProcessesAsClaims(t *testing.T) {
 }
 
 func TestNVIDIAHungCommandFailsTheObservationNamingIt(t *testing.T) {
-	for _, tc := range []struct{ hungArg, wantName string }{{"--query-gpu", "nvidia-smi inventory"}, {"pmon", "nvidia-smi pmon"}} {
+	for _, tc := range []struct{ hungArg, wantName string }{{"--query-gpu", "nvidia-smi inventory"}} {
 		t.Run(tc.hungArg, func(t *testing.T) {
 			p := &NVIDIA{ProviderID: "p", NodeID: "n", Timeout: 20 * time.Millisecond, Command: func(ctx context.Context, args ...string) ([]byte, error) {
 				if strings.HasPrefix(args[0], tc.hungArg) {
@@ -50,6 +50,27 @@ func TestNVIDIAHungCommandFailsTheObservationNamingIt(t *testing.T) {
 				t.Fatalf("hung %s must fail the observation naming %q: %v", tc.hungArg, tc.wantName, err)
 			}
 		})
+	}
+}
+
+func TestAFailedProcessListKeepsTheGPUsObservedWithTheirProcessesUnknown(t *testing.T) {
+	p := &NVIDIA{ProviderID: "p", NodeID: "n", Timeout: 20 * time.Millisecond, Command: func(ctx context.Context, args ...string) ([]byte, error) {
+		if args[0] == "pmon" {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return queryAnswer(args, inventory("GPU-a, 0, 8192, 600, 2, 40")), nil
+	}}
+	snap, err := p.Observe(context.Background())
+	if err != nil {
+		t.Fatalf("the GPUs' observation thrown away with the process list: %v", err)
+	}
+	if len(snap.Observations) != 1 || len(snap.Claims) != 0 {
+		t.Fatalf("observations %d, claims %+v: VRAM in use counted as external while its processes are unknown", len(snap.Observations), snap.Claims)
+	}
+	o := snap.Observations[0]
+	if !store.ProcessesUnknown(o.Evidence) || !strings.Contains(string(o.Evidence), "nvidia-smi pmon") || o.FreeBytes == nil || *o.FreeBytes != 600<<20 {
+		t.Fatalf("observation %+v %s", o, o.Evidence)
 	}
 }
 

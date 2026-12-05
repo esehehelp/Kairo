@@ -225,3 +225,46 @@ func TestAClaimIdOfAnotherResourceIsNotTakenOver(t *testing.T) {
 		t.Fatalf("claim now on %s, cleared %v: %v", resource, cleared, err)
 	}
 }
+
+func TestAnObservationWhoseProcessesWereNotReadLeavesTheClaimsAsTheyWere(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	ctx := context.Background()
+	processPoll(t, store, "gpu-provider", "node", "gpu-0", "GPU-0", processClaim("gpu-0", "pid:7:start:1", ""))
+	stamp := time.Now().UTC()
+	total, free := int64(24<<30), int64(2<<30)
+	resources := []ResourceInstance{{ID: "gpu-0", NodeID: "node", ProviderID: "gpu-provider", Kind: "gpu", StableIdentity: "GPU-0", Binding: json.RawMessage(`{}`)}}
+	unread := []Observation{{ResourceID: "gpu-0", ObservedAt: stamp.Format(time.RFC3339Nano), ValidUntil: stamp.Add(time.Minute).Format(time.RFC3339Nano), TotalBytes: &total, FreeBytes: &free,
+		Evidence: json.RawMessage(`{"source":"nvidia-smi","processes":"unknown","processes_error":"nvidia-smi pmon: exit status 9"}`)}}
+	if err := store.ApplyObservationBatch(ctx, "gpu-provider", resources, unread, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := openClaims(t, store); len(got) != 1 {
+		t.Fatalf("a claim cleared by an observation that did not read the processes: %+v", got)
+	}
+	status, err := store.ListResourceStatus(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shown bool
+	for _, r := range status {
+		if r.ID == "gpu-0" {
+			shown = r.ProcessesUnknown && r.DerivedState == "conflicted"
+		}
+	}
+	if !shown {
+		t.Fatalf("not shown as processes unknown: %+v", status)
+	}
+	processPoll(t, store, "gpu-provider", "node", "gpu-0", "GPU-0")
+	if got := openClaims(t, store); len(got) != 0 {
+		t.Fatalf("a claim kept once the processes were read again without it: %+v", got)
+	}
+	if status, err = store.ListResourceStatus(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range status {
+		if r.ID == "gpu-0" && r.ProcessesUnknown {
+			t.Fatal("still shown as processes unknown once read")
+		}
+	}
+}

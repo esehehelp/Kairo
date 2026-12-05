@@ -35,6 +35,16 @@ type ResourceInstance struct {
 	DerivedState          string          `json:"derived_state"`
 	ObservationAgeSeconds *float64        `json:"observation_age_seconds,omitempty"`
 	NodeDisabled          bool            `json:"node_disabled,omitempty"`
+	ProcessesUnknown      bool            `json:"processes_unknown,omitempty"`
+}
+
+const ProcessesNotRead = "unknown"
+
+func ProcessesUnknown(evidence json.RawMessage) bool {
+	var e struct {
+		Processes string `json:"processes"`
+	}
+	return json.Unmarshal(evidence, &e) == nil && e.Processes == ProcessesNotRead
 }
 
 type Observation struct {

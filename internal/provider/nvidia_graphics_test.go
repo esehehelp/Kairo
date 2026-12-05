@@ -111,7 +111,7 @@ func TestNVIDIAPCIAddressIsTheBusDeviceAndFunction(t *testing.T) {
 	}
 }
 
-func TestNVIDIAWithoutTheProcessListObservesNothing(t *testing.T) {
+func TestNVIDIAWithoutTheProcessListClaimsNothing(t *testing.T) {
 	p := &NVIDIA{ProviderID: "p", NodeID: "n",
 		KairoVRAM: func() (map[string]int64, error) { return nil, nil },
 		Command: func(_ context.Context, args ...string) ([]byte, error) {
@@ -120,7 +120,8 @@ func TestNVIDIAWithoutTheProcessListObservesNothing(t *testing.T) {
 			}
 			return queryAnswer(args, inventory("GPU-a, 0, 10240, 9000, 83, 70")), nil
 		}}
-	if _, err := p.Observe(context.Background()); err == nil {
-		t.Fatal("observed without the process list")
+	snap, err := p.Observe(context.Background())
+	if err != nil || len(snap.Claims) != 0 || len(snap.Observations) != 1 || !store.ProcessesUnknown(snap.Observations[0].Evidence) {
+		t.Fatalf("without the process list: %+v %v", snap, err)
 	}
 }

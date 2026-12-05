@@ -110,6 +110,9 @@ func renderResources(w io.Writer, s resourceStatus) error {
 			if r.QuarantineReason != nil && *r.QuarantineReason != "" {
 				state += " (" + *r.QuarantineReason + ")"
 			}
+			if r.ProcessesUnknown {
+				state += " (processes unknown)"
+			}
 			total, free, reserved := resourceAmounts(r)
 			power, clocks := deviceText(r.Device)
 			rows = append(rows, strings.Join([]string{r.NodeID, r.Kind, r.StableIdentity, state, total, free, reserved, temperatureText(r.TemperatureC, r.HotSince), power, clocks, dash(holdersText(r.Holders))}, "\t"))
