@@ -335,8 +335,11 @@ func checkpointText(cp store.CheckpointView) string {
 	if t, err := time.Parse(time.RFC3339Nano, cp.At); err == nil {
 		text += " " + longTime(t)
 	}
-	if cp.Snapshot != nil {
+	switch {
+	case cp.Snapshot != nil:
 		text += fmt.Sprintf("  snapshot %s (%s, %s)", cp.Snapshot.ObjectID, cp.Snapshot.Name, cp.Snapshot.State)
+	case cp.InSnapshotOf != nil:
+		text += fmt.Sprintf("  no snapshot of its own (in checkpoint %s's snapshot %s; the output as of this checkpoint is not kept)", cp.InSnapshotOf.CommandID, cp.InSnapshotOf.ObjectID)
 	}
 	if cp.DroppedAt != "" {
 		text += "  dropped"

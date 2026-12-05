@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestAReservationAbortedBeforeItsLaunchIsPlannedAgainNotFailed(t *testing.T) {
@@ -157,5 +158,47 @@ func TestTaskDetailGivesEachCheckpointItsRunSnapshot(t *testing.T) {
 	}
 	if cp := snapshot(); cp.Snapshot == nil || cp.Snapshot.ObjectID != "obj_snap" || cp.Snapshot.Name != "run-snapshots/"+train.RunID+"~3" || cp.Snapshot.State != "packed" || cp.SnapshotNote != "" {
 		t.Fatalf("with its snapshot: %+v", cp)
+	}
+}
+
+func TestACheckpointOvertakenBeforeTheNextSnapshotSaysWhoseSnapshotHoldsIt(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	ctx := context.Background()
+	train := failureProject(t, store, "")
+	publishCheckpoint(t, store, train, "/kairo/output/checkpoints/step-100.pt")
+	publishCheckpoint(t, store, train, "/kairo/output/checkpoints/step-200.pt")
+	var older, newer, olderAt string
+	if err := store.db.QueryRow(`SELECT (array_agg(id ORDER BY updated_at,id))[1],(array_agg(id ORDER BY updated_at,id))[2],(array_agg(updated_at ORDER BY updated_at,id))[1]
+		FROM commands WHERE attempt_id=$1 AND state='checkpointed'`, train.Attempt.ID).Scan(&older, &newer, &olderAt); err != nil {
+		t.Fatal(err)
+	}
+	at, err := time.Parse(time.RFC3339Nano, olderAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`INSERT INTO data_objects(id,kind,source_id,store_id,executor_id,root,source_path,project_scope_id,state,lifecycle,name,snapshot_since,created_at,updated_at,checkpoint_command_id)
+		VALUES('obj_snap','run-snapshot',$1,'d-scratch','executor','D:/kairo','D:/kairo/outputs/x',$2,'packed','durable',$3,$4,$5,$5,$6)`,
+		train.RunID+"~2", train.Execution.ProjectScopeID, "run-snapshots/"+train.RunID+"~2", at.Add(-time.Minute).Format(time.RFC3339Nano), now(), newer); err != nil {
+		t.Fatal(err)
+	}
+	detail, err := store.GetTaskDetail(ctx, "orchestrated", "train")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]CheckpointView{}
+	for _, e := range detail.Executions {
+		for _, a := range e.Attempts {
+			for _, cp := range a.Checkpoints {
+				seen[cp.CommandID] = cp
+			}
+		}
+	}
+	if cp := seen[newer]; cp.Snapshot == nil || cp.Snapshot.ObjectID != "obj_snap" {
+		t.Fatalf("the later checkpoint: %+v", cp)
+	}
+	cp := seen[older]
+	if cp.Snapshot != nil || cp.InSnapshotOf == nil || cp.InSnapshotOf.CommandID != newer || cp.InSnapshotOf.ObjectID != "obj_snap" || !strings.Contains(cp.SnapshotNote, "is not kept") {
+		t.Fatalf("the overtaken checkpoint: %+v", cp)
 	}
 }

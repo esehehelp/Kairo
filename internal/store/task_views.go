@@ -310,13 +310,15 @@ type CheckpointView struct {
 	DroppedAt       string          `json:"dropped_at,omitempty"`
 	DropReason      string          `json:"drop_reason,omitempty"`
 	Snapshot        *CheckpointSnap `json:"snapshot,omitempty"`
+	InSnapshotOf    *CheckpointSnap `json:"in_snapshot_of,omitempty"`
 	SnapshotNote    string          `json:"snapshot_note,omitempty"`
 }
 
 type CheckpointSnap struct {
-	ObjectID string `json:"object_id"`
-	Name     string `json:"name"`
-	State    string `json:"state"`
+	CommandID string `json:"command_id,omitempty"`
+	ObjectID  string `json:"object_id"`
+	Name      string `json:"name"`
+	State     string `json:"state"`
 }
 
 const snapshotUnlinked = "no run snapshot is known to be this checkpoint's (it was made before snapshots named their checkpoint, or none is ordered yet)"
@@ -474,19 +476,29 @@ func (s *Store) GetTaskDetail(ctx context.Context, project, name string) (TaskDe
 func (s *Store) taskCheckpoints(ctx context.Context, taskScopeID string) (map[string][]CheckpointView, map[string]CheckpointView, map[string]string, error) {
 	byAttempt, byCommand, startsFrom := map[string][]CheckpointView{}, map[string]CheckpointView{}, map[string]string{}
 	err := eachRow(ctx, s.db, `SELECT c.id,c.kind,c.origin,c.attempt_id,c.payload_json,c.updated_at,COALESCE(c.dropped_at,''),COALESCE(c.drop_reason,''),
-		COALESCE(d.id,''),COALESCE(d.name,''),COALESCE(d.state,'')
+		COALESCE(d.id,''),COALESCE(d.name,''),COALESCE(d.state,''),
+		COALESCE(l.checkpoint_command_id,''),COALESCE(l.id,''),COALESCE(l.name,''),COALESCE(l.state,'')
 		FROM commands c JOIN execution_requests e ON e.id=c.execution_id
 		LEFT JOIN LATERAL (SELECT d.id,d.name,d.state FROM data_objects d WHERE d.kind='run-snapshot' AND d.checkpoint_command_id=c.id ORDER BY d.created_at,d.id LIMIT 1) d ON TRUE
+		LEFT JOIN LATERAL (SELECT l.checkpoint_command_id,l.id,l.name,l.state FROM data_objects l JOIN commands later ON later.id=l.checkpoint_command_id
+			WHERE l.kind='run-snapshot' AND later.attempt_id=c.attempt_id AND later.id<>c.id AND later.updated_at::timestamptz>c.updated_at::timestamptz
+			AND (l.snapshot_since IS NULL OR l.snapshot_since::timestamptz<c.updated_at::timestamptz)
+			ORDER BY l.created_at,l.id LIMIT 1) l ON d.id IS NULL
 		WHERE e.task_scope_id=$1 AND c.state='checkpointed' ORDER BY c.updated_at,c.id`, []any{taskScopeID}, func(rows *sql.Rows) error {
 		var cp CheckpointView
 		var attemptID, payload string
-		var snap CheckpointSnap
-		if err := rows.Scan(&cp.CommandID, &cp.Kind, &cp.Origin, &attemptID, &payload, &cp.At, &cp.DroppedAt, &cp.DropReason, &snap.ObjectID, &snap.Name, &snap.State); err != nil {
+		var snap, later CheckpointSnap
+		if err := rows.Scan(&cp.CommandID, &cp.Kind, &cp.Origin, &attemptID, &payload, &cp.At, &cp.DroppedAt, &cp.DropReason, &snap.ObjectID, &snap.Name, &snap.State,
+			&later.CommandID, &later.ObjectID, &later.Name, &later.State); err != nil {
 			return err
 		}
-		if snap.ObjectID != "" {
+		switch {
+		case snap.ObjectID != "":
 			cp.Snapshot = &snap
-		} else {
+		case later.ObjectID != "":
+			cp.InSnapshotOf = &later
+			cp.SnapshotNote = "no snapshot of its own: checkpoint " + later.CommandID + " came before the next snapshot, which holds the output as of that checkpoint, so the output as of this one is not kept"
+		default:
 			cp.SnapshotNote = snapshotUnlinked
 		}
 		var body struct {
