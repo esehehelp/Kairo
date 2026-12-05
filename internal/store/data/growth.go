@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"kairo/internal/config"
 	"kairo/internal/machine"
 	"kairo/internal/store/dbtx"
 )
@@ -174,19 +175,38 @@ func ownWritesTx(ctx context.Context, q dbtx.Queryer, since time.Time) (map[stri
 	if len(written) == 0 {
 		return own, nil
 	}
-	err = dbtx.EachRow(ctx, q, `SELECT id,node_id,stable_identity FROM resource_instances WHERE kind='disk'`, nil, func(rows *sql.Rows) error {
-		var id string
+	ids := map[place]string{}
+	pools := map[place]string{}
+	err = dbtx.EachRow(ctx, q, `SELECT ri.id,ri.node_id,ri.stable_identity,COALESCE(o.evidence_json::jsonb->>'thin_pool','')
+		FROM resource_instances ri LEFT JOIN resource_observations o ON o.id=(SELECT id FROM resource_observations WHERE resource_id=ri.id ORDER BY id DESC LIMIT 1)
+		WHERE ri.kind='disk'`, nil, func(rows *sql.Rows) error {
+		var id, pool string
 		var p place
-		if err := rows.Scan(&id, &p.node, &p.filesystem); err != nil {
+		if err := rows.Scan(&id, &p.node, &p.filesystem, &pool); err != nil {
 			return err
 		}
-		if n, ok := written[p]; ok {
-			own[id] += n
-			delete(written, p)
+		if _, seen := ids[p]; !seen {
+			ids[p] = id
+			if pool != "" {
+				pools[p] = pool
+			}
 		}
 		return nil
 	})
-	return own, err
+	if err != nil {
+		return nil, err
+	}
+	for p, n := range written {
+		if id, ok := ids[p]; ok {
+			own[id] += n
+		}
+		if pool, ok := pools[p]; ok {
+			if id, ok := ids[place{p.node, config.ThinPoolPrefix + pool}]; ok {
+				own[id] += n
+			}
+		}
+	}
+	return own, nil
 }
 
 func LeaveFreeTx(ctx context.Context, q dbtx.Queryer, d machine.Store, at time.Time) (int64, error) {

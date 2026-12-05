@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -151,5 +152,31 @@ func TestAFilesystemsGrowthLeavesOutWhatKairoWroteThere(t *testing.T) {
 	}
 	if leave := data.PackLeaveFree(d); leave != data.MinFetchHeadroom {
 		t.Fatalf("a pack leaves %d free", leave)
+	}
+}
+
+func TestAThinPoolsGrowthLeavesOutWhatKairoWroteOnTheFilesystemsOnIt(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	addTestDisk(t, store, "node", "/srv/kairo-volatile")
+	addTestDisk(t, store, "node", "lvm-thin:pve/data")
+	declareTestStore(t, store, machine.Store{ID: "v", Class: machine.StoreVolatile, Node: "node", Root: "/srv/kairo-volatile/kairo", Filesystem: "/srv/kairo-volatile"})
+	ctx := context.Background()
+	at := time.Now().UTC()
+	total, free := int64(100_000), int64(50_000)
+	if err := store.ApplyObservationBatch(ctx, "node-fs", nil, []Observation{{ResourceID: "node-disk-/srv/kairo-volatile", ObservedAt: at.Format(time.RFC3339Nano), ValidUntil: at.Add(time.Minute).Format(time.RFC3339Nano),
+		TotalBytes: &total, FreeBytes: &free, Evidence: json.RawMessage(`{"thin_pool":"pve/data"}`)}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	pool := "node-disk-lvm-thin:pve/data"
+	history(t, store, pool, 50*time.Minute, 10_000)
+	history(t, store, pool, 10*time.Minute, 8_000)
+	insertPacked(t, store, "obj_pack", "executor", "v", "/srv/kairo-volatile/kairo", strings.Repeat("ab", 32))
+	if _, err := store.testExec(`UPDATE data_objects SET pack_bytes=1500,packed_at=$1 WHERE id='obj_pack'`, at.Add(-20*time.Minute).Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	growths, err := data.DiskGrowthsTx(ctx, store.db, time.Now())
+	if err != nil || growths[pool] != 500 {
+		t.Fatalf("the thin pool's growth %v %v, want 500", growths, err)
 	}
 }
