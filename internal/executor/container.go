@@ -16,6 +16,7 @@ import (
 
 	"kairo/internal/store"
 	"kairo/internal/store/selectors"
+	"kairo/internal/thinpool"
 )
 
 const (
@@ -588,7 +589,13 @@ func incusUsage(out []byte) (usageSample, error) {
 	return u, nil
 }
 
-func incusProbe(ctx context.Context, query func(ctx context.Context, path string) ([]byte, error), health func(ctx context.Context, thin string) (string, error)) error {
+const (
+	incusPoolFullPercent = 95
+	thinDataFullPercent  = 95
+	thinMetaFullPercent  = 90
+)
+
+func incusProbe(ctx context.Context, query func(ctx context.Context, path string) ([]byte, error), look func(ctx context.Context, thin string) (string, *thinpool.Usage, error)) error {
 	profile, err := query(ctx, "/1.0/profiles/default")
 	if err != nil {
 		return err
@@ -612,7 +619,7 @@ func incusProbe(ctx context.Context, query func(ctx context.Context, path string
 	if thin == "" {
 		return nil
 	}
-	state, err := health(ctx, thin)
+	state, usage, err := look(ctx, thin)
 	if err != nil {
 		if ctx.Err() != nil {
 			return fmt.Errorf("thin pool %s of incus storage pool %s: %w", thin, pool, ctx.Err())
@@ -621,6 +628,10 @@ func incusProbe(ctx context.Context, query func(ctx context.Context, path string
 	}
 	if state != "" {
 		return fmt.Errorf("thin pool %s of incus storage pool %s, where the containers' root disks are, is %s", thin, pool, state)
+	}
+	if usage != nil && (usage.Data >= thinDataFullPercent || usage.Metadata >= thinMetaFullPercent) {
+		return fmt.Errorf("thin pool %s of incus storage pool %s, where the containers' root disks are, is nearly full: data %.1f%%, metadata %.1f%% (no more than %d%% and %d%%)",
+			thin, pool, usage.Data, usage.Metadata, thinDataFullPercent, thinMetaFullPercent)
 	}
 	return nil
 }
@@ -655,7 +666,7 @@ func incusPoolFull(pool string, resources []byte) error {
 	if err := json.Unmarshal(resources, &r); err != nil {
 		return fmt.Errorf("incus storage pool %s: %w", pool, err)
 	}
-	if total := r.Space.Total; total > 0 && r.Space.Used >= total-total/1000 {
+	if total := r.Space.Total; total > 0 && float64(r.Space.Used) >= float64(total)*incusPoolFullPercent/100 {
 		return fmt.Errorf("incus storage pool %s, where the containers' root disks are, is full (%s of %s used)", pool, formatBytes(r.Space.Used), formatBytes(total))
 	}
 	return nil

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"kairo/internal/store"
+	"kairo/internal/thinpool"
 )
 
 func TestTranslatePaths(t *testing.T) {
@@ -120,9 +121,10 @@ func TestAnIncusProbeFindsTheRootDisksPoolFullOrBroken(t *testing.T) {
 		return []byte(body), nil
 	}
 	state, stateErr, asked := "", error(nil), ""
-	health := func(_ context.Context, thin string) (string, error) {
+	var usage *thinpool.Usage
+	health := func(_ context.Context, thin string) (string, *thinpool.Usage, error) {
 		asked = thin
-		return state, stateErr
+		return state, usage, stateErr
 	}
 	ctx := context.Background()
 	if err := incusProbe(ctx, query, health); err != nil || asked != "pve/data" {
@@ -137,7 +139,18 @@ func TestAnIncusProbeFindsTheRootDisksPoolFullOrBroken(t *testing.T) {
 		t.Fatalf("a thin pool whose health is not read is not taken as failing: %v", err)
 	}
 	stateErr = nil
-	answers["/1.0/storage-pools/default/resources"] = `{"space":{"used":1000,"total":1000}}`
+	usage = &thinpool.Usage{Size: 1000, Data: 94.9, Metadata: 3}
+	if err := incusProbe(ctx, query, health); err != nil {
+		t.Fatalf("a thin pool below its limits: %v", err)
+	}
+	for _, u := range []thinpool.Usage{{Size: 1000, Data: 96, Metadata: 3}, {Size: 1000, Data: 40, Metadata: 91}} {
+		usage = &u
+		if err := incusProbe(ctx, query, health); err == nil || !strings.Contains(err.Error(), "nearly full") || !strings.Contains(err.Error(), "pve/data") {
+			t.Fatalf("a thin pool at data %.0f%%, metadata %.0f%%: %v", u.Data, u.Metadata, err)
+		}
+	}
+	usage = nil
+	answers["/1.0/storage-pools/default/resources"] = `{"space":{"used":960,"total":1000}}`
 	if err := incusProbe(ctx, query, health); err == nil || !strings.Contains(err.Error(), "is full") {
 		t.Fatalf("a full pool: %v", err)
 	}

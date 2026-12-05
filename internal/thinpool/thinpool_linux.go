@@ -56,8 +56,18 @@ type backing struct {
 
 var backings sync.Map
 
+type read struct {
+	usage Usage
+	at    time.Time
+}
+
+var usages sync.Map
+
+const usageKept = 10 * time.Minute
+
 func Behind(ctx context.Context, path string) string {
-	if cached, ok := backings.Load(path); ok && time.Since(cached.(backing).at) < 10*time.Minute {
+	cached, known := backings.Load(path)
+	if known && time.Since(cached.(backing).at) < 10*time.Minute {
 		return cached.(backing).pool
 	}
 	var st syscall.Stat_t
@@ -67,6 +77,9 @@ func Behind(ctx context.Context, path string) string {
 	dev := uint64(st.Dev)
 	out, err := lvs(ctx, "--noheadings", "--separator", " ", "-o", "vg_name,pool_lv,lv_kernel_major,lv_kernel_minor")
 	if err != nil {
+		if known {
+			return cached.(backing).pool
+		}
 		return ""
 	}
 	pool := ParseBacking(string(out), int64(unix.Major(dev)), int64(unix.Minor(dev)))
@@ -80,7 +93,11 @@ func Cap(ctx context.Context, path string, free int64) int64 {
 		return free
 	}
 	u, err := Read(ctx, pool)
-	if err != nil {
+	if err == nil {
+		usages.Store(pool, read{usage: u, at: time.Now()})
+	} else if last, ok := usages.Load(pool); ok && time.Since(last.(read).at) < usageKept {
+		u = last.(read).usage
+	} else {
 		return free
 	}
 	if _, room := u.Room(); room < free {

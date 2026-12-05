@@ -77,7 +77,17 @@ func (incusRuntime) run(ctx context.Context, spec containerSpec, logf func(strin
 func (incusRuntime) probe(ctx context.Context) error {
 	return incusProbe(ctx, func(ctx context.Context, path string) ([]byte, error) {
 		return incusCommand(ctx, nil, "query", path)
-	}, thinpool.Health)
+	}, func(ctx context.Context, thin string) (string, *thinpool.Usage, error) {
+		state, err := thinpool.Health(ctx, thin)
+		if err != nil || state != "" {
+			return state, nil, err
+		}
+		u, err := thinpool.Read(ctx, thin)
+		if err != nil {
+			return "", nil, nil
+		}
+		return "", &u, nil
+	})
 }
 
 func (incusRuntime) stop(ctx context.Context, name string) error {
