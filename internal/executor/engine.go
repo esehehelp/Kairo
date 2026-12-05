@@ -95,7 +95,18 @@ func (e *Local) keepEngine(ctx context.Context) {
 	if t, _, err := s.fs.Usage(ctx, s.decl.Root); err == nil {
 		total = t
 	}
-	done, err := g.keep(ctx, engineBase(s.decl.Root), total, e.engineIdle)
+	locked := false
+	idle := func() bool {
+		if !locked {
+			e.engineMu.Lock()
+			locked = true
+		}
+		return e.engineIdle()
+	}
+	done, err := g.keep(ctx, engineBase(s.decl.Root), total, idle)
+	if locked {
+		e.engineMu.Unlock()
+	}
 	if err != nil {
 		g.at = time.Now().Add(engineRetryAfter - engineCheckInterval)
 	}

@@ -41,14 +41,22 @@ func runContainerHelpers(args []string) {
 }
 
 var incusCommand = func(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "incus", args...)
-	ownProcessGroup(cmd)
+	limit := incusCallTimeout
+	if args[0] == "init" {
+		limit = incusInitTimeout
+	}
+	ctx, cancel := withDefaultTimeout(ctx, limit)
+	defer cancel()
+	cmd := boundCommand(ctx, "incus", args...)
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
 	var out, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &stderr
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			err = fmt.Errorf("%w (%w)", err, context.Cause(ctx))
+		}
 		return out.Bytes(), fmt.Errorf("incus %s: %w: %s", strings.Join(args[:min(2, len(args))], " "), err, strings.TrimSpace(stderr.String()))
 	}
 	return out.Bytes(), nil
@@ -441,6 +449,8 @@ func instanceState(ctx context.Context, instance string) (incusState, error) {
 }
 
 func SetImageCacheDays(ctx context.Context, days int) error {
+	ctx, cancel := context.WithTimeout(ctx, imageCacheSetTimeout)
+	defer cancel()
 	want := strconv.Itoa(days)
 	if out, err := incusCommand(ctx, nil, "config", "get", "images.remote_cache_expiry"); err == nil && strings.TrimSpace(string(out)) == want {
 		return nil
@@ -629,6 +639,7 @@ func containerInit(specPath string) int {
 		fmt.Fprintln(os.Stderr, "kairo container:", err)
 		return writeShimExit(containerExitIn, shimNotStarted)
 	}
+	_ = writeRunFile(containerRunDir, initBeganName, nil)
 	stdout, stderr := openContainerLog(containerStdout, os.Stdout), openContainerLog(containerStderr, os.Stderr)
 	user := nameAttemptUser(stderr)
 	if spec.Runtime != "wslc" {

@@ -17,6 +17,7 @@ const (
 	ramHeldEvery    = 5
 	ramWatchEvery   = time.Second
 	ramMarkLimit    = 4 << 10
+	initBeganName   = "began"
 	ramSlackMin     = 1 << 30
 	ramSlackMax     = 8 << 30
 	runFileTries    = 5

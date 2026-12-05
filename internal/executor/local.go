@@ -55,10 +55,11 @@ type Local struct {
 	freeSpaceStuck   bool
 	logProblems      map[string]map[string]bool
 
-	mu      sync.Mutex
-	sw      *storeWorker
-	swOnce  sync.Once
-	running map[string]int
+	mu       sync.Mutex
+	engineMu sync.Mutex
+	sw       *storeWorker
+	swOnce   sync.Once
+	running  map[string]int
 
 	pendingGang map[string]pendingGangRank
 
@@ -119,6 +120,7 @@ func (e *Local) Run(ctx context.Context) error {
 		return err
 	}
 	go e.watchSteps(ctx)
+	go e.maintainEngine(ctx)
 	ticker := time.NewTicker(e.Interval)
 	defer ticker.Stop()
 	for {
@@ -170,16 +172,12 @@ func (e *Local) tick(ctx context.Context) error {
 	e.beginStep("log-space")
 	e.watchLogSpace(ctx)
 	e.endStep()
-	if err := e.inStep("gang-retry", func() error { return e.retryPendingGangRanks(ctx) }); err != nil {
-		return err
-	}
 	e.beginStep("cleanup-retry")
 	e.retryCleanups(ctx)
 	e.sweepUnlaunched(ctx)
 	e.endStep()
 	e.beginStep("stores")
 	e.storeWork().refreshStores(ctx)
-	e.keepEngine(ctx)
 	e.storeWork().keepRawCaches()
 	e.storeWork().reportStores()
 	e.storeWork().settleScratch()
@@ -195,9 +193,13 @@ func (e *Local) tick(ctx context.Context) error {
 		e.storeWork().startRound(&e.storeWork().containerSweeps, containerSweepInterval, containerSweepTimeout, s.sweep)
 	}
 	e.endStep()
-	e.beginStep("engine")
-	e.checkEngine(ctx)
-	e.endStep()
+	if !e.engineMu.TryLock() {
+		return nil
+	}
+	defer e.engineMu.Unlock()
+	if err := e.inStep("gang-retry", func() error { return e.retryPendingGangRanks(ctx) }); err != nil {
+		return err
+	}
 	if e.engineFails() {
 		return nil
 	}

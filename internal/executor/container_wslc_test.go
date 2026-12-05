@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -85,7 +86,9 @@ func TestAContainerOfAnotherInstallationIsNoneOfThisAgents(t *testing.T) {
 type fakeWSLC struct {
 	mu      sync.Mutex
 	runs    int
-	start   func(try int) error
+	lists   int
+	start   func(ctx context.Context, try int) error
+	pull    func(ctx context.Context) error
 	listing func() (string, error)
 }
 
@@ -93,25 +96,44 @@ func (f *fakeWSLC) install(t *testing.T) {
 	t.Helper()
 	command, start := wslcCommand, wslcStart
 	runPause, listPause, exitWait := wslcRunPause, wslcListPause, wslcExitWait
+	watchEvery, watchCall, wedgedAfter := wslcWatchEvery, wslcWatchCall, wslcWedgedAfter
 	t.Cleanup(func() {
 		wslcCommand, wslcStart = command, start
 		wslcRunPause, wslcListPause, wslcExitWait = runPause, listPause, exitWait
+		wslcWatchEvery, wslcWatchCall, wslcWedgedAfter = watchEvery, watchCall, wedgedAfter
 	})
 	wslcRunPause, wslcListPause, wslcExitWait = time.Millisecond, time.Millisecond, 5*time.Second
-	wslcCommand = func(_ context.Context, args ...string) ([]byte, error) {
-		if args[0] != "list" {
+	wslcWatchEvery, wslcWatchCall, wslcWedgedAfter = 10*time.Millisecond, time.Second, 100*time.Millisecond
+	wslcCommand = func(ctx context.Context, args ...string) ([]byte, error) {
+		switch args[0] {
+		case "pull":
+			if f.pull != nil {
+				return nil, f.pull(ctx)
+			}
 			return nil, nil
+		case "list":
+			f.mu.Lock()
+			f.lists++
+			f.mu.Unlock()
+			out, err := f.listing()
+			return []byte(out), err
 		}
-		out, err := f.listing()
-		return []byte(out), err
+		return nil, nil
 	}
-	wslcStart = func(_ []string, stderr io.Writer) error {
+	wslcStart = func(ctx context.Context, _ []string, stderr io.Writer) error {
 		f.mu.Lock()
 		f.runs++
 		try := f.runs
 		f.mu.Unlock()
 		fmt.Fprintf(stderr, "try %d said why\n", try)
-		return f.start(try)
+		return f.start(ctx, try)
+	}
+}
+
+func began(t *testing.T, runDir string) {
+	t.Helper()
+	if err := writeRunFile(runDir, initBeganName, nil); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -123,7 +145,7 @@ func TestAWSLCRunThatNeverStartedItsContainerIsNotStarted(t *testing.T) {
 		"nothing listed": "",
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := &fakeWSLC{start: func(int) error { return failed }, listing: func() (string, error) { return listing, nil }}
+			f := &fakeWSLC{start: func(context.Context, int) error { return failed }, listing: func() (string, error) { return listing, nil }}
 			f.install(t)
 			spec := containerSpec{Instance: "kairo-att-0123", AttemptID: "att_0123", Image: "img", RunDir: t.TempDir()}
 			handle, exit, err := wslcRuntime{}.run(context.Background(), spec, t.Logf, func(string) bool { return true })
@@ -140,7 +162,8 @@ func TestAWSLCRunThatNeverStartedItsContainerIsNotStarted(t *testing.T) {
 func TestAWSLCContainerThatRanIsNotTakenAsNotStarted(t *testing.T) {
 	failed := errors.New("exit status 3")
 	runDir := t.TempDir()
-	f := &fakeWSLC{start: func(int) error {
+	f := &fakeWSLC{start: func(context.Context, int) error {
+		began(t, runDir)
 		writeShimExit(filepath.Join(runDir, "exit"), 3)
 		return failed
 	}, listing: func() (string, error) { return `{"Names":"kairo-att-0123","State":"exited"}`, nil }}
@@ -151,10 +174,11 @@ func TestAWSLCContainerThatRanIsNotTakenAsNotStarted(t *testing.T) {
 	}
 
 	again := t.TempDir()
-	g := &fakeWSLC{start: func(try int) error {
+	g := &fakeWSLC{start: func(_ context.Context, try int) error {
 		if try == 1 {
 			return failed
 		}
+		began(t, again)
 		writeShimExit(filepath.Join(again, "exit"), 0)
 		return nil
 	}, listing: func() (string, error) { return "", nil }}
@@ -166,19 +190,78 @@ func TestAWSLCContainerThatRanIsNotTakenAsNotStarted(t *testing.T) {
 }
 
 func TestAWSLCListThatFailsIsNotTakenAsARunningContainer(t *testing.T) {
-	listed := 0
-	f := &fakeWSLC{start: func(int) error { return errors.New("exit status 1") }, listing: func() (string, error) {
-		listed++
-		return "", errors.New("the session is gone")
-	}}
+	runDir := t.TempDir()
+	f := &fakeWSLC{start: func(context.Context, int) error {
+		began(t, runDir)
+		return errors.New("exit status 1")
+	}, listing: func() (string, error) { return "", errors.New("the session is gone") }}
 	f.install(t)
-	spec := containerSpec{Instance: "kairo-att-0123", AttemptID: "att_0123", Image: "img", RunDir: t.TempDir()}
-	began := time.Now()
+	wslcWedgedAfter = time.Hour
+	spec := containerSpec{Instance: "kairo-att-0123", AttemptID: "att_0123", Image: "img", RunDir: runDir}
+	at := time.Now()
 	_, exit, err := wslcRuntime{}.run(context.Background(), spec, t.Logf, func(string) bool { return true })
-	if exit != -1 || err != nil || time.Since(began) > 3*time.Second {
-		t.Fatalf("exit %d %v after %s", exit, err, time.Since(began))
+	if exit != -1 || err != nil || time.Since(at) > 3*time.Second {
+		t.Fatalf("exit %d %v after %s", exit, err, time.Since(at))
 	}
-	if f.runs != wslcRunTries || listed > wslcRunTries+wslcListTries {
-		t.Fatalf("%d runs, %d lists", f.runs, listed)
+	if f.runs != 1 {
+		t.Fatalf("%d runs of a container that began", f.runs)
+	}
+}
+
+func TestAWSLCCallThatDoesNotReturnOnAWedgedSessionIsStopped(t *testing.T) {
+	hang := func(ctx context.Context) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	wedged := func() (string, error) { return "", errors.New("wslc list: exit status 1") }
+	spec := containerSpec{Instance: "kairo-att-0123", AttemptID: "att_0123", Image: "img"}
+
+	p := &fakeWSLC{pull: hang, start: func(context.Context, int) error { return nil }, listing: wedged}
+	p.install(t)
+	spec.RunDir = t.TempDir()
+	if _, exit, err := (wslcRuntime{}).run(context.Background(), spec, t.Logf, func(string) bool { return true }); exit != shimNotStarted || !errors.Is(err, errWSLCWedged) || p.runs != 0 {
+		t.Fatalf("pull: exit %d %v after %d runs", exit, err, p.runs)
+	}
+
+	f := &fakeWSLC{start: func(ctx context.Context, _ int) error { return hang(ctx) }, listing: wedged}
+	f.install(t)
+	spec.RunDir = t.TempDir()
+	if _, exit, err := (wslcRuntime{}).run(context.Background(), spec, t.Logf, func(string) bool { return true }); exit != shimNotStarted || !errors.Is(err, errWSLCWedged) || f.runs != 1 {
+		t.Fatalf("run before the init began: exit %d %v after %d runs", exit, err, f.runs)
+	}
+
+	runDir := t.TempDir()
+	g := &fakeWSLC{start: func(ctx context.Context, _ int) error {
+		began(t, runDir)
+		return hang(ctx)
+	}, listing: wedged}
+	g.install(t)
+	spec.RunDir = runDir
+	if _, exit, err := (wslcRuntime{}).run(context.Background(), spec, t.Logf, func(string) bool { return true }); exit != -1 || !errors.Is(err, errWSLCWedged) || g.runs != 1 {
+		t.Fatalf("run after the init began: exit %d %v after %d runs", exit, err, g.runs)
+	}
+
+	var listed atomic.Int32
+	h := &fakeWSLC{start: func(ctx context.Context, _ int) error {
+		began(t, runDir)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(300 * time.Millisecond):
+			writeShimExit(filepath.Join(runDir, "exit"), 0)
+			return nil
+		}
+	}, listing: func() (string, error) {
+		n := listed.Add(1)
+		if n%2 == 0 {
+			return "", errors.New("slow")
+		}
+		return "", nil
+	}}
+	h.install(t)
+	runDir = t.TempDir()
+	spec.RunDir = runDir
+	if _, exit, err := (wslcRuntime{}).run(context.Background(), spec, t.Logf, func(string) bool { return true }); exit != 0 || err != nil {
+		t.Fatalf("a session that answers now and then: exit %d %v", exit, err)
 	}
 }

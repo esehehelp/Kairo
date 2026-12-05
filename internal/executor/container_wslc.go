@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/netip"
@@ -33,11 +34,19 @@ func wslcExe() string {
 }
 
 var wslcCommand = func(ctx context.Context, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, wslcExe(), args...)
-	ownProcessGroup(cmd)
+	limit := wslcCallTimeout
+	if args[0] == "pull" {
+		limit = wslcPullTimeout
+	}
+	ctx, cancel := withDefaultTimeout(ctx, limit)
+	defer cancel()
+	cmd := boundCommand(ctx, wslcExe(), args...)
 	var out, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &stderr
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			err = fmt.Errorf("%w (%w)", err, context.Cause(ctx))
+		}
 		return out.Bytes(), fmt.Errorf("wslc %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
 	}
 	return out.Bytes(), nil
@@ -75,10 +84,23 @@ func (wslcRuntime) run(ctx context.Context, spec containerSpec, logf func(string
 	if err := wslcGPUsWhole(ctx, spec.GPUs); err != nil {
 		return "", shimNotStarted, err
 	}
-	if _, err := wslcCommand(ctx, "pull", "--quiet", spec.Image); err != nil {
+	if err := wslcWatched(ctx, func(ctx context.Context) error {
+		_, err := wslcCommand(ctx, "pull", "--quiet", spec.Image)
+		return err
+	}); err != nil {
 		return "", shimNotStarted, err
 	}
-	_, _ = wslcCommand(ctx, "remove", "--force", spec.Instance)
+	if err := wslcWatched(ctx, func(ctx context.Context) error {
+		_, err := wslcCommand(ctx, "remove", "--force", spec.Instance)
+		return err
+	}); errors.Is(err, errWSLCWedged) {
+		return "", shimNotStarted, err
+	}
+	state := func() (string, bool, error) {
+		ctx, cancel := context.WithTimeout(ctx, wslcWatchCall)
+		defer cancel()
+		return wslcState(ctx, spec.Instance)
+	}
 	if !starting(spec.Instance) {
 		logf("asked to stop before %s started: not started", spec.Instance)
 		return "", exitStoppedBeforeStart, nil
@@ -97,7 +119,9 @@ func (wslcRuntime) run(ctx context.Context, spec containerSpec, logf func(string
 			return spec.Instance, exitStoppedBeforeStart, nil
 		}
 		said := &tailBuffer{limit: notStartedLimit}
-		runErr = wslcStart(wslcRunArgs(spec), io.MultiWriter(os.Stderr, said))
+		runErr = wslcWatched(ctx, func(ctx context.Context) error {
+			return wslcStart(ctx, wslcRunArgs(spec), io.MultiWriter(os.Stderr, said))
+		})
 		if runErr == nil {
 			break
 		}
@@ -105,22 +129,25 @@ func (wslcRuntime) run(ctx context.Context, spec containerSpec, logf func(string
 			runErr = fmt.Errorf("%w: %s", runErr, tail)
 		}
 		logf("wslc run %s: %v", spec.Instance, runErr)
-		if _, written := readExitFile(exitFile); written || try == wslcRunTries {
+		if _, written := readExitFile(exitFile); written || try == wslcRunTries || initBegan(spec.RunDir) || errors.Is(runErr, errWSLCWedged) {
 			break
 		}
-		if state, found, err := wslcState(ctx, spec.Instance); err == nil && found && !wslcNeverRan(state) {
+		if st, found, err := state(); err == nil && found && !wslcNeverRan(st) {
 			break
 		}
 		time.Sleep(time.Duration(try) * wslcRunPause)
 	}
 	if _, written := readExitFile(exitFile); !written && runErr != nil {
-		if state, found, err := wslcState(ctx, spec.Instance); err == nil && (!found || wslcNeverRan(state)) {
+		if !initBegan(spec.RunDir) {
 			return spec.Instance, shimNotStarted, fmt.Errorf("wslc run %s: %w", spec.Instance, runErr)
+		}
+		if errors.Is(runErr, errWSLCWedged) {
+			return spec.Instance, -1, fmt.Errorf("wslc run %s: %w", spec.Instance, runErr)
 		}
 	}
 	unlisted := 0
 	for deadline := time.Now().Add(wslcExitWait); time.Now().Before(deadline); time.Sleep(wslcListPause) {
-		state, found, err := wslcState(ctx, spec.Instance)
+		state, found, err := state()
 		if err != nil {
 			if unlisted++; unlisted >= wslcListTries {
 				logf("containers not listed %d times running: %v", unlisted, err)
@@ -214,11 +241,57 @@ func (t *tailBuffer) String() string {
 	return string(t.b)
 }
 
-var wslcStart = func(args []string, stderr io.Writer) error {
-	run := exec.Command(wslcExe(), args...)
+var wslcStart = func(ctx context.Context, args []string, stderr io.Writer) error {
+	run := boundCommand(ctx, wslcExe(), args...)
 	run.Stdout, run.Stderr = io.Discard, stderr
-	ownProcessGroup(run)
 	return run.Run()
+}
+
+var errWSLCWedged = errors.New("the wslc session did not answer")
+
+func wslcWatched(ctx context.Context, call func(context.Context) error) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	done := make(chan struct{})
+	watched := make(chan struct{})
+	go func() {
+		defer close(watched)
+		answered := time.Now()
+		tick := time.NewTicker(wslcWatchEvery)
+		defer tick.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+			lctx, lcancel := context.WithTimeout(ctx, wslcWatchCall)
+			_, err := wslcContainers(lctx)
+			lcancel()
+			if err == nil {
+				answered = time.Now()
+				continue
+			}
+			if since := time.Since(answered); since >= wslcWedgedAfter {
+				cancel(fmt.Errorf("%w for %s: %v", errWSLCWedged, since.Round(time.Second), err))
+				return
+			}
+		}
+	}()
+	err := call(ctx)
+	close(done)
+	<-watched
+	if cause := context.Cause(ctx); errors.Is(cause, errWSLCWedged) {
+		return fmt.Errorf("%w (%v)", cause, err)
+	}
+	return err
+}
+
+func initBegan(runDir string) bool {
+	_, err := os.Lstat(filepath.Join(runDir, initBeganName))
+	return err == nil
 }
 
 var wslcGPUs = func(ctx context.Context) (int, error) {
@@ -342,9 +415,12 @@ const (
 )
 
 var (
-	wslcRunPause  = 3 * time.Second
-	wslcListPause = time.Second
-	wslcExitWait  = (wslcStopSeconds + 60) * time.Second
+	wslcRunPause    = 3 * time.Second
+	wslcListPause   = time.Second
+	wslcExitWait    = (wslcStopSeconds + 60) * time.Second
+	wslcWatchEvery  = time.Minute
+	wslcWatchCall   = time.Minute
+	wslcWedgedAfter = 5 * time.Minute
 )
 
 type wslcContainer struct {
