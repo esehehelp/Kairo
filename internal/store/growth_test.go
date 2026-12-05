@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -178,5 +179,29 @@ func TestAThinPoolsGrowthLeavesOutWhatKairoWroteOnTheFilesystemsOnIt(t *testing.
 	growths, err := data.DiskGrowthsTx(ctx, store.db, time.Now())
 	if err != nil || growths[pool] != 500 {
 		t.Fatalf("the thin pool's growth %v %v, want 500", growths, err)
+	}
+}
+
+func TestAThinPoolsGrowthLeavesOutWhatItsContainerEngineGrewBy(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	addTestDisk(t, store, "node", "lvm-thin:pve/data")
+	ctx := context.Background()
+	pool := "node-disk-lvm-thin:pve/data"
+	history(t, store, pool, 50*time.Minute, 100_000)
+	history(t, store, pool, 10*time.Minute, 60_000)
+	now := time.Now().UTC()
+	total := int64(200_000)
+	for i, engine := range []int64{5_000, 9_000, 35_000, 30_000} {
+		at := now.Add(time.Duration(i-40) * time.Minute)
+		free := int64(100_000 - 10_000*i)
+		if err := store.ApplyObservationBatch(ctx, "node-fs", nil, []Observation{{ResourceID: pool, ObservedAt: at.Format(time.RFC3339Nano), ValidUntil: at.Add(time.Minute).Format(time.RFC3339Nano),
+			TotalBytes: &total, FreeBytes: &free, Evidence: json.RawMessage(fmt.Sprintf(`{"thin_pool":"pve/data","engine_bytes":%d}`, engine))}}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	growths, err := data.DiskGrowthsTx(ctx, store.db, time.Now())
+	if err != nil || growths[pool] != 40_000-25_000 {
+		t.Fatalf("the pool's growth %v %v, want 15000 (40000 fallen, its engine 25000 more)", growths, err)
 	}
 }

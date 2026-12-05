@@ -15,6 +15,10 @@ func Health(_ context.Context, pool string) (string, error) {
 	return "", errors.New("thin pool " + pool + ": LVM is Linux's")
 }
 
+func Volumes(_ context.Context, pool string) (string, error) {
+	return "", errors.New("thin pool " + pool + ": LVM is Linux's")
+}
+
 func Behind(context.Context, string) string { return "" }
 
 func Cap(_ context.Context, _ string, free int64) int64 { return free }

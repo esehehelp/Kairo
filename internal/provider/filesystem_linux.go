@@ -77,7 +77,11 @@ func (p *Filesystem) Observe(ctx context.Context) (Snapshot, error) {
 			continue
 		}
 		total, free := usage.Room()
-		evidence, _ := json.Marshal(map[string]any{"thin_pool": pool, "size_bytes": usage.Size, "data_percent": usage.Data, "metadata_percent": usage.Metadata, "kept_free_bytes": usage.Size - total})
+		facts := map[string]any{"thin_pool": pool, "size_bytes": usage.Size, "data_percent": usage.Data, "metadata_percent": usage.Metadata, "kept_free_bytes": usage.Size - total}
+		if volumes, err := thinpool.Volumes(ctx, pool); err == nil {
+			facts["engine_bytes"] = thinpool.EngineBytes(usage, volumes)
+		}
+		evidence, _ := json.Marshal(facts)
 		snap.Observations = append(snap.Observations, store.Observation{ResourceID: resourceID, ObservedAt: t.Format(time.RFC3339Nano), ValidUntil: t.Add(ttl).Format(time.RFC3339Nano), TotalBytes: &total, FreeBytes: &free, Evidence: evidence})
 	}
 	if len(snap.Observations) == 0 && failed != nil {

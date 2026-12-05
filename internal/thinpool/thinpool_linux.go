@@ -29,6 +29,18 @@ func Read(ctx context.Context, pool string) (Usage, error) {
 	return Parse(pool, string(out))
 }
 
+func Volumes(ctx context.Context, pool string) (string, error) {
+	vg, lv, ok := strings.Cut(pool, "/")
+	if !ok {
+		return "", fmt.Errorf("thin pool %s: not VG/LV", pool)
+	}
+	out, err := lvs(ctx, "--noheadings", "--units", "b", "--nosuffix", "-o", "lv_name,lv_size,data_percent", "-S", "pool_lv="+lv, vg)
+	if err != nil {
+		return "", fmt.Errorf("thin pool %s's volumes: %w", pool, err)
+	}
+	return string(out), nil
+}
+
 func Health(ctx context.Context, pool string) (string, error) {
 	out, err := lvs(ctx, "--noheadings", "-o", "lv_health_status", pool)
 	if err != nil {

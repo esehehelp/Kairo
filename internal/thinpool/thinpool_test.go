@@ -25,6 +25,17 @@ func TestAThinPoolsRoomKeepsATenthAndNothingPastItsMetadata(t *testing.T) {
 	}
 }
 
+func TestAThinPoolsEngineBytesAreWhatItsOtherVolumesDoNotHold(t *testing.T) {
+	u := Usage{Size: 1000, Data: 50}
+	volumes := "  containers_kairo--att--1 400 10.00\n  images_abc 400  \n  kairo-volatile 600 50.00\n  root 100  \n  vm-100-disk-0 200 25.00\n"
+	if got := EngineBytes(u, volumes); got != 500-300-50 {
+		t.Fatalf("engine bytes %d", got)
+	}
+	if got := EngineBytes(Usage{Size: 1000, Data: 10}, volumes); got != 0 {
+		t.Fatalf("engine bytes below nothing %d", got)
+	}
+}
+
 func TestAFilesystemOnAThinVolumeNamesItsPool(t *testing.T) {
 	out := "  pve data 252 9\n  pve  252 5\n  pve data -1 -1\n  pve data 252 6\n  pve  252 1\n"
 	if got := ParseBacking(out, 252, 6); got != "pve/data" {

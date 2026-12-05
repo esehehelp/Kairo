@@ -129,6 +129,19 @@ func ownWritesTx(ctx context.Context, q dbtx.Queryer, since time.Time) (map[stri
 		}
 	}
 	own := map[string]int64{}
+	if err := dbtx.EachRow(ctx, q, `SELECT resource_id,GREATEST((array_agg(v ORDER BY id DESC))[1]-MIN(v),0)::bigint FROM (
+		SELECT o.resource_id,o.id,(o.evidence_json::jsonb->>'engine_bytes')::bigint AS v FROM resource_observations o JOIN resource_instances ri ON ri.id=o.resource_id
+		WHERE ri.kind='disk' AND o.observed_at::timestamptz>$1::timestamptz AND o.evidence_json::jsonb ? 'engine_bytes') x GROUP BY resource_id`, []any{at}, func(rows *sql.Rows) error {
+		var id string
+		var n int64
+		if err := rows.Scan(&id, &n); err != nil {
+			return err
+		}
+		own[id] += max(n, 0)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
 	if len(leased) == 0 && len(byStore) == 0 {
 		return own, nil
 	}

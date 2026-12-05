@@ -45,6 +45,29 @@ func Parse(pool, out string) (Usage, error) {
 	return u, nil
 }
 
+var incusVolume = []string{"containers_", "images_", "custom_", "virtual-machines_"}
+
+func EngineBytes(u Usage, volumes string) int64 {
+	others := 0.0
+	for _, line := range strings.Split(volumes, "\n") {
+		f := strings.Fields(line)
+		if len(f) != 3 {
+			continue
+		}
+		engine := false
+		for _, prefix := range incusVolume {
+			engine = engine || strings.HasPrefix(f[0], prefix)
+		}
+		size, err1 := strconv.ParseFloat(f[1], 64)
+		data, err2 := strconv.ParseFloat(f[2], 64)
+		if engine || err1 != nil || err2 != nil {
+			continue
+		}
+		others += size * data / 100
+	}
+	return max(int64(float64(u.Size)*u.Data/100-others), 0)
+}
+
 func ParseBacking(out string, major, minor int64) string {
 	for _, line := range strings.Split(out, "\n") {
 		f := strings.Fields(line)
