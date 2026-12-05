@@ -106,6 +106,8 @@ type ApplyResult struct {
 	Created      []string
 	Unchanged    int
 	KeptDeclared []string
+	Rebuilt      []string
+	Warnings     []string
 }
 
 func (s *Store) ApplyProject(ctx context.Context, spec orchestration.Validated) (ApplyResult, error) {
@@ -194,11 +196,17 @@ func applyProjectTx(ctx context.Context, tx *sql.Tx, spec orchestration.Validate
 						return ApplyResult{}, err
 					}
 				}
+				if err := rebuildIfChangedTx(ctx, tx, spec, task, existingScopeID, &applied); err != nil {
+					return ApplyResult{}, err
+				}
 				continue
 			}
 			if existingDeclared.Valid && declared != "" && existingDeclared.String == declared {
 				applied.Unchanged++
 				applied.KeptDeclared = append(applied.KeptDeclared, task.Name)
+				if err := rebuildIfChangedTx(ctx, tx, spec, task, existingScopeID, &applied); err != nil {
+					return ApplyResult{}, err
+				}
 				continue
 			}
 			conflicts = append(conflicts, spec.Manifest.Project.Name+"/"+task.Name)
@@ -255,9 +263,22 @@ func applyProjectTx(ctx context.Context, tx *sql.Tx, spec orchestration.Validate
 			}
 			image = pin
 		}
+		var rebuildKey any
+		if len(task.RebuildWhen) > 0 {
+			key, err := rebuildKeyTx(ctx, tx, task, spec.Manifest.Snapshots[task.Execution.Source], spec.Manifest.ImagePins[task.Execution.Image])
+			if err != nil {
+				return ApplyResult{}, err
+			}
+			rebuildKey = key
+		}
 		stamp := now()
 		if _, err = tx.ExecContext(ctx, `INSERT INTO orchestration_tasks(task_scope_id,project_scope_id,name,queue_name,policy_id,policy_version,spec_digest,spec_json,execution_template_json,state,created_at,updated_at,source_snapshot_id,image_ref,declared_digest) VALUES($1,$2,$3,$4,$5,1,$6,$7,$8,'pending',$9,$10,$11,$12,$13)`, scopes.Task.ID, projectScope.ID, task.Name, task.Queue, policyID(task.Policy), spec.TaskDigests[task.Name], string(taskBody), string(executionBody), stamp, stamp, snapshot, image, nullable(declared)); err != nil {
 			return ApplyResult{}, err
+		}
+		if rebuildKey != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE orchestration_tasks SET rebuild_key=$1 WHERE task_scope_id=$2`, rebuildKey, scopes.Task.ID); err != nil {
+				return ApplyResult{}, err
+			}
 		}
 		applied.Created = append(applied.Created, task.Name)
 	}
@@ -297,7 +318,8 @@ func applyProjectTx(ctx context.Context, tx *sql.Tx, spec orchestration.Validate
 			}
 		}
 	}
-	applied.Idempotent = inserted == 0
+	applied.Warnings = append(applied.Warnings, rebuildReaderWarnings(spec.Manifest)...)
+	applied.Idempotent = inserted == 0 && len(applied.Rebuilt) == 0
 	return applied, nil
 }
 

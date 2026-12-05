@@ -160,6 +160,8 @@ func projectApply(args []string) error {
 		Unchanged  int               `json:"unchanged"`
 		Kept       []string          `json:"kept_as_declared"`
 		Plans      []data.StreamPlan `json:"stream_plans"`
+		Rebuilt    []string          `json:"rebuilt"`
+		Warnings   []string          `json:"warnings"`
 	}
 	if err := json.Unmarshal(payload, &applied); err != nil {
 		return fmt.Errorf("decode apply response: %w", err)
@@ -186,6 +188,12 @@ func projectApply(args []string) error {
 	}
 	if len(applied.Kept) > 0 {
 		fmt.Printf("%d task(s) written the same as declared but expanded otherwise now (what the project declares for its tasks, such as its defaults, changed since) keep what they were declared with: %s\n", len(applied.Kept), strings.Join(applied.Kept, ", "))
+	}
+	for _, r := range applied.Rebuilt {
+		fmt.Println("run again for rebuild_when: " + r)
+	}
+	for _, w := range applied.Warnings {
+		fmt.Fprintln(os.Stderr, "warning:", w)
 	}
 	fmt.Print(streamPlansText(applied.Plans))
 	return nil

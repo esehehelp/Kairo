@@ -328,7 +328,7 @@ func (s *Store) RerunTaskWith(ctx context.Context, project, name, actor, request
 
 func markTaskRerunTx(ctx context.Context, tx *sql.Tx, taskScopeID, requestID, actor string, checkpoint *RerunCheckpoint, snapshot string) (int, error) {
 	var ordinal int
-	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(execution_ordinal)+1,0) FROM orchestration_decisions WHERE task_scope_id=$1`, taskScopeID).Scan(&ordinal); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT GREATEST(COALESCE((SELECT MAX(execution_ordinal)+1 FROM orchestration_decisions WHERE task_scope_id=$1),0),COALESCE((SELECT MAX(execution_ordinal)+1 FROM orchestration_task_reruns WHERE task_scope_id=$1),0))`, taskScopeID).Scan(&ordinal); err != nil {
 		return 0, err
 	}
 	var predecessor sql.NullString

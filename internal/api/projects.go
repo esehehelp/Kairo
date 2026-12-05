@@ -51,6 +51,12 @@ func (s *Server) applyProject(w http.ResponseWriter, r *http.Request) {
 		"unchanged":        applied.Unchanged,
 		"kept_as_declared": applied.KeptDeclared,
 	}
+	if len(applied.Rebuilt) > 0 {
+		body["rebuilt"] = applied.Rebuilt
+	}
+	if len(applied.Warnings) > 0 {
+		body["warnings"] = applied.Warnings
+	}
 	if plans, err := s.Store.StreamPlans(r.Context(), validated.Manifest); err == nil && len(plans) > 0 {
 		body["stream_plans"] = plans
 	}

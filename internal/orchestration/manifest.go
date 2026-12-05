@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/BurntSushi/toml"
 
@@ -68,11 +69,45 @@ type Project struct {
 }
 
 type Task struct {
-	Name      string    `toml:"name" json:"name"`
-	Queue     string    `toml:"queue" json:"queue"`
-	DependsOn []string  `toml:"depends_on" json:"depends_on"`
-	Policy    string    `toml:"policy" json:"policy"`
-	Execution Execution `toml:"execution" json:"execution"`
+	Name        string    `toml:"name" json:"name"`
+	Queue       string    `toml:"queue" json:"queue"`
+	DependsOn   []string  `toml:"depends_on" json:"depends_on"`
+	Policy      string    `toml:"policy" json:"policy"`
+	Execution   Execution `toml:"execution" json:"execution"`
+	RebuildWhen []string  `toml:"rebuild_when" json:"rebuild_when,omitempty"`
+}
+
+const MaxRebuildWhen = 64
+
+func (t *Task) checkRebuildWhen() error {
+	if len(t.RebuildWhen) == 0 {
+		t.RebuildWhen = nil
+		return nil
+	}
+	if t.Execution.Source == "" {
+		return fmt.Errorf("task %q: rebuild_when names paths of its source, and it runs in none (source = \"...\")", t.Name)
+	}
+	if t.Policy == PolicyPersistent {
+		return fmt.Errorf("task %q: a persistent task never ends, so it is not run again for rebuild_when", t.Name)
+	}
+	if len(t.RebuildWhen) > MaxRebuildWhen {
+		return fmt.Errorf("task %q: at most %d rebuild_when paths, not %d", t.Name, MaxRebuildWhen, len(t.RebuildWhen))
+	}
+	seen := map[string]bool{}
+	for i, p := range t.RebuildWhen {
+		p = strings.TrimSpace(p)
+		clean := path.Clean(strings.TrimSuffix(p, "/"))
+		if p == "" || path.IsAbs(p) || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || strings.ContainsFunc(p, unicode.IsControl) {
+			return fmt.Errorf("task %q: rebuild_when %q is not a path inside its source", t.Name, p)
+		}
+		if seen[clean] {
+			return fmt.Errorf("task %q: rebuild_when names %q twice", t.Name, clean)
+		}
+		seen[clean] = true
+		t.RebuildWhen[i] = clean
+	}
+	sort.Strings(t.RebuildWhen)
+	return nil
 }
 
 type Execution struct {
@@ -276,6 +311,9 @@ func Normalize(manifest Manifest) (Validated, error) {
 	var warnings []string
 	for i := range manifest.Tasks {
 		task := &manifest.Tasks[i]
+		if err := task.checkRebuildWhen(); err != nil {
+			return Validated{}, err
+		}
 		if task.Execution.Image != "" {
 			if _, ok := manifest.Images[task.Execution.Image]; !ok {
 				return Validated{}, fmt.Errorf("task %q runs in image %q, which is no [images.%s]", task.Name, task.Execution.Image, task.Execution.Image)
