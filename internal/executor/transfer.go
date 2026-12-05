@@ -225,18 +225,20 @@ func listCovers(outer, inner string, dropped []string) bool {
 			have[k] = true
 		}
 	}
-	files := 0
-	for i, line := range strings.Split(strings.TrimSuffix(inner, "\n"), "\n") {
-		if i == 0 || line == "" {
+	lines := strings.Split(strings.TrimSuffix(inner, "\n"), "\n")
+	if lines[0] != manifestHeader {
+		return false
+	}
+	for _, line := range lines[1:] {
+		if line == "" {
 			continue
 		}
 		k, ok := key(line)
 		if !ok || !have[k] && !underDropped(listedPath(line), dropped) {
 			return false
 		}
-		files++
 	}
-	return files > 0
+	return true
 }
 
 func listSuperseded(snapshot string, later []string, dropped []string) bool {

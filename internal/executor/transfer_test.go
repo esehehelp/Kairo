@@ -229,8 +229,11 @@ func TestASnapshotListIsCoveredByItsOutputs(t *testing.T) {
 	if listCovers(output, header+"ckpt/step_5.ptx\t100\taaaa\t1\n", []string{"ckpt/step_5.pt"}) {
 		t.Fatal("a file beside a dropped checkpoint covered")
 	}
-	if listCovers(output, header, nil) || listCovers(output, "", nil) {
-		t.Fatal("a list of no file covered")
+	if !listCovers(output, header, nil) || !listCovers(output, manifestHeader, nil) {
+		t.Fatal("a list of no file not covered")
+	}
+	if listCovers(output, "", nil) || listCovers(output, "ckpt/step_10.pt\t100\taaaa\t9\n", nil) {
+		t.Fatal("a list with no header covered")
 	}
 	if listSHA("x") != "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881" {
 		t.Fatal("list sha256")

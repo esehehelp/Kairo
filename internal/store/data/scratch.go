@@ -148,12 +148,15 @@ type scratchOutcome struct {
 	exitCode      sql.NullInt64
 	exitSignal    sql.NullString
 	continuation  sql.NullString
+	stoppedFor    sql.NullString
 }
 
-const scratchOutcomeColumns = `a.state,e.terminal_cause,a.exit_code,a.exit_signal,a.continuation_ref`
+const scratchOutcomeColumns = `a.state,e.terminal_cause,a.exit_code,a.exit_signal,a.continuation_ref,
+	CASE WHEN EXISTS(SELECT 1 FROM yield_terminations y WHERE y.attempt_id=a.id) THEN 'yield'
+	WHEN EXISTS(SELECT 1 FROM quarantine_terminations q WHERE q.attempt_id=a.id) THEN 'quarantine' END`
 
 func (o *scratchOutcome) targets() []any {
-	return []any{&o.attemptState, &o.terminalCause, &o.exitCode, &o.exitSignal, &o.continuation}
+	return []any{&o.attemptState, &o.terminalCause, &o.exitCode, &o.exitSignal, &o.continuation, &o.stoppedFor}
 }
 
 func (o scratchOutcome) disposition() (bool, string) {
@@ -162,6 +165,10 @@ func (o scratchOutcome) disposition() (bool, string) {
 		return false, reasonLost
 	case o.continuation.Valid:
 		return true, "suspended with a published checkpoint"
+	case o.stoppedFor.String == "yield":
+		return true, "stopped by Kairo to make room"
+	case o.stoppedFor.String == "quarantine":
+		return true, "stopped by a quarantine"
 	case !o.exitCode.Valid:
 		return false, "no exit (the launch did not run)"
 	case o.exitSignal.Valid && o.exitSignal.String != "":

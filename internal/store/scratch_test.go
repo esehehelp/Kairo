@@ -251,6 +251,30 @@ func TestScratchIsSettledByTheAttemptsOutcome(t *testing.T) {
 	settleExpect(t, store, map[string]data.ScratchSettlement{suspended.Attempt.ID: {Action: data.ScratchDelete, Reason: "suspended with a published checkpoint"}})
 	settleDeleted(t, store, suspended.Attempt.ID)
 
+	yielded := startWithScratch(t, store, "yielded")
+	if _, err := store.testExec(`INSERT INTO yield_terminations(attempt_id,execution_id,executor_id,node_id,reason,state,requested_at) VALUES($1,$2,'executor','node','room for a waiter','terminated',$3)`,
+		yielded.Attempt.ID, yielded.Attempt.ExecutionID, "2026-12-05T00:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+	finishLaunch(t, store, yielded, 143)
+	settleExpect(t, store, map[string]data.ScratchSettlement{yielded.Attempt.ID: {Action: data.ScratchDelete, Reason: "stopped by Kairo to make room"}})
+	settleDeleted(t, store, yielded.Attempt.ID)
+
+	quarantined := startWithScratch(t, store, "quarantined")
+	if _, err := store.testExec(`INSERT INTO quarantine_terminations(attempt_id,execution_id,executor_id,node_id,state,requested_at) VALUES($1,$2,'executor','node','terminated',$3)`,
+		quarantined.Attempt.ID, quarantined.Attempt.ExecutionID, "2026-12-05T00:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RecordTerminal(ctx, quarantined.Attempt.ID, quarantined.Lease.ID, quarantined.Lease.CoordinationEpoch, -1, "SIGKILL"); err != nil {
+		t.Fatal(err)
+	}
+	refreshSchedulerGPU(t, store)
+	if err := store.FinalizeQuiescence(ctx, quarantined.Attempt.ID, quarantined.Lease.ID, quarantined.Lease.CoordinationEpoch); err != nil {
+		t.Fatal(err)
+	}
+	settleExpect(t, store, map[string]data.ScratchSettlement{quarantined.Attempt.ID: {Action: data.ScratchDelete, Reason: "stopped by a quarantine"}})
+	settleDeleted(t, store, quarantined.Attempt.ID)
+
 	active := startWithScratch(t, store, "active")
 	total, free := int64(100_000), int64(50_000)
 	if err := store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: "d-scratch", ExecutorID: "executor", Root: "D:/kairo", Usable: true, TotalBytes: &total, FreeBytes: &free,

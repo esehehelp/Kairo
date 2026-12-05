@@ -199,6 +199,43 @@ func (s *Store) RecordCoverage(ctx context.Context, executorID, objectID, storeI
 	return tx.Commit()
 }
 
+func dropEmptySnapshotsTx(ctx context.Context, tx *sql.Tx, executorID string) error {
+	type empty struct {
+		objectID  string
+		projectID sql.NullString
+		packBytes int64
+	}
+	var found []empty
+	err := dbtx.EachRow(ctx, tx, `SELECT s.id,s.project_scope_id,COALESCE(s.pack_bytes,0) FROM data_objects s
+		WHERE s.executor_id=$1 AND s.kind='run-snapshot' AND s.state='packed' AND s.lifecycle='durable' AND s.dropped_at IS NULL AND s.files=0
+		AND NOT EXISTS(SELECT 1 FROM object_placements p WHERE p.object_id=s.id AND p.state='fetching')
+		ORDER BY s.id LIMIT $2 FOR UPDATE OF s SKIP LOCKED`, []any{executorID, coverageBatch}, func(rows *sql.Rows) error {
+		var e empty
+		if err := rows.Scan(&e.objectID, &e.projectID, &e.packBytes); err != nil {
+			return err
+		}
+		found = append(found, e)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	t := dbtx.Now()
+	for _, e := range found {
+		why, err := PinnedSourceTx(ctx, tx, e.objectID)
+		if err != nil {
+			return err
+		}
+		if why != "" {
+			continue
+		}
+		if err = dropSnapshotTx(ctx, tx, e.objectID, e.projectID, e.packBytes, "it holds no file", t); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func dropSnapshotTx(ctx context.Context, tx *sql.Tx, objectID string, projectID sql.NullString, packBytes int64, reason, t string) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE data_objects SET lifecycle='temporal',dropped_at=$1,updated_at=$1 WHERE id=$2 AND dropped_at IS NULL`, t, objectID); err != nil {
 		return err

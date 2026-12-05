@@ -110,3 +110,50 @@ func TestARunSnapshotItsOutputCoversIsDropped(t *testing.T) {
 		t.Fatalf("the covered snapshot's copy is not removed as a dropped object's: %+v", orders)
 	}
 }
+
+func TestARunSnapshotOfNoFileIsDropped(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	addTestDisk(t, store, "node", "D:")
+	declareTestStore(t, store, machine.Store{ID: "d-scratch", Class: machine.StoreVolatile, Node: "node", Root: "D:/kairo", Filesystem: "D:"})
+	ctx := context.Background()
+	sha := strings.Repeat("cd", 32)
+	snapshot := func(id, source string, files int) {
+		t.Helper()
+		insertPacked(t, store, id, "executor", "d-scratch", "D:/kairo", sha)
+		if _, err := store.testExec(`UPDATE data_objects SET kind='run-snapshot',source_id=$2,files=$3,lifecycle='durable' WHERE id=$1`, id, source, files); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snapshot("obj_empty", "exe_1~1", 0)
+	snapshot("obj_full", "exe_1~2", 3)
+	snapshot("obj_other", "exe_2~1", 0)
+	if _, err := store.testExec(`UPDATE data_objects SET executor_id='durable-exec' WHERE id='obj_other'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PacksToMake(ctx, "executor"); err != nil {
+		t.Fatal(err)
+	}
+	state := func(id string) (string, bool) {
+		t.Helper()
+		var lifecycle string
+		var dropped bool
+		if err := store.db.QueryRowContext(ctx, `SELECT lifecycle,dropped_at IS NOT NULL FROM data_objects WHERE id=$1`, id).Scan(&lifecycle, &dropped); err != nil {
+			t.Fatal(err)
+		}
+		return lifecycle, dropped
+	}
+	if l, d := state("obj_empty"); l != data.LifecycleTemporal || !d {
+		t.Fatalf("a snapshot of no file: %s dropped %v", l, d)
+	}
+	if l, d := state("obj_full"); l != data.LifecycleDurable || d {
+		t.Fatalf("a snapshot of files: %s dropped %v", l, d)
+	}
+	if l, d := state("obj_other"); l != data.LifecycleDurable || d {
+		t.Fatalf("another executor's snapshot: %s dropped %v", l, d)
+	}
+	var reason string
+	if err := store.db.QueryRowContext(ctx, `SELECT payload_json::json->>'reason' FROM coordination_events WHERE event_type='data_dropped' AND aggregate_id='obj_empty'`).Scan(&reason); err != nil || reason != "it holds no file" {
+		t.Fatalf("drop event %q %v", reason, err)
+	}
+}

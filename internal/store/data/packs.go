@@ -193,6 +193,9 @@ func (s *Store) PacksToMake(ctx context.Context, executorID string) ([]PackOrder
 			return nil, err
 		}
 	}
+	if err = dropEmptySnapshotsTx(ctx, tx, executorID); err != nil {
+		return nil, err
+	}
 	if err = s.orderRunSnapshotsTx(ctx, tx, declared, executorID); err != nil {
 		return nil, err
 	}
