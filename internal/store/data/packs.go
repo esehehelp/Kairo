@@ -56,6 +56,7 @@ type PackMade struct {
 	Dropped        bool   `json:"dropped,omitempty"`
 	SourceRemoved  bool   `json:"source_removed,omitempty"`
 	File           bool   `json:"file,omitempty"`
+	MarkerRestored bool   `json:"marker_restored,omitempty"`
 }
 
 const maxManifestBytes = 256 << 20
@@ -310,6 +311,24 @@ func (s *Store) RecordPack(ctx context.Context, made PackMade) error {
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE data_objects SET pack_problem=NULL,pack_problem_at=NULL WHERE id=$1 AND pack_problem IS NOT NULL`, made.ObjectID); err != nil {
 		return err
+	}
+	if made.MarkerRestored && state != "packed" {
+		attempt := sourceID
+		if kind == ObjectOutput {
+			var last sql.NullString
+			if err = tx.QueryRowContext(ctx, `SELECT last_attempt_id FROM run_outputs WHERE run_id=$1 ORDER BY updated_at DESC LIMIT 1`, sourceID).Scan(&last); err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			attempt = last.String
+		}
+		var project *string
+		if projectID.Valid {
+			project = &projectID.String
+		}
+		if err = dbtx.AppendEvent(ctx, tx, "marker_restored", project, "object", made.ObjectID, nil, map[string]any{
+			"kind": kind, "source_id": sourceID, "attempt_id": attempt, "reason": "the directory's marker was gone when it was packed (the work removed it); written back"}); err != nil {
+			return err
+		}
 	}
 	if made.Transfer || made.Dropped {
 		return recordTransferTx(ctx, tx, made, root, projectID)

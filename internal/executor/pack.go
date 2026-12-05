@@ -49,6 +49,7 @@ type packResult struct {
 	packSHA256, manifestHash string
 	listBody                 string
 	file                     bool
+	markerRestored           bool
 }
 
 func kindOf(objectKind string) (dirKind, bool) {
@@ -101,7 +102,13 @@ func packKindOpts(ctx context.Context, root string, kind dirKind, id, objectID s
 		return res, err
 	}
 	defer sr.Close()
-	if named, err := readMarkerOf(sr, kind.marker); err != nil || named != id {
+	named, err := readMarkerOf(sr, kind.marker)
+	if errors.Is(err, fs.ErrNotExist) {
+		if err = writeMarkerOf(sr, kind.marker, id); err == nil {
+			named, res.markerRestored = id, true
+		}
+	}
+	if err != nil || named != id {
 		return res, fmt.Errorf("%w: %s (%v)", errScratchMarker, filepath.Join(root, kind.dir, id), err)
 	}
 	src := filepath.Join(root, kind.dir, id)
@@ -109,7 +116,10 @@ func packKindOpts(ctx context.Context, root string, kind dirKind, id, objectID s
 	if err != nil {
 		return res, err
 	}
-	return packInto(ctx, r, root, sr, src, mounts, opts, objectID, identity)
+	restored := res.markerRestored
+	res, err = packInto(ctx, r, root, sr, src, mounts, opts, objectID, identity)
+	res.markerRestored = restored
+	return res, err
 }
 
 func (localStoreFS) PackDir(ctx context.Context, root, dir, objectID string) (packResult, error) {
@@ -682,6 +692,9 @@ func (e *storeWorker) packDue(ctx context.Context) {
 			continue
 		}
 		e.packProblem(o.ObjectID, "", nil)
+		if res.markerRestored {
+			e.Logger.Warn("the marker of a directory to pack was gone (the work removed it): written back", "object_id", o.ObjectID, "kind", o.Kind, "source_id", o.SourceID)
+		}
 		e.Logger.Info("packed", "object_id", o.ObjectID, "kind", o.Kind, "source_id", o.SourceID, "files", res.files,
 			"content_bytes", res.contentBytes, "pack_bytes", res.packBytes, "skipped", res.skipped, "seconds", time.Since(started).Seconds())
 	}
@@ -776,6 +789,7 @@ func packMade(executorID string, o store.PackOrder, res packResult) store.PackMa
 	}
 	made.Transfer = o.Transfer
 	made.File = res.file
+	made.MarkerRestored = res.markerRestored
 	return made
 }
 

@@ -87,11 +87,18 @@ func TestPacksAreOrderedOnceNothingWritesThere(t *testing.T) {
 	refused("its list elsewhere", func(m *data.PackMade) { m.ManifestPath = "D:/kairo/packs/list.tsv" }, "is not beside its pack")
 	refused("a bad sha256", func(m *data.PackMade) { m.PackSHA256 = "xyz" }, "not 64 hex digits")
 	refused("empty", func(m *data.PackMade) { m.PackBytes = 0 }, "impossible sizes")
+	made.MarkerRestored = true
 	if err := store.RecordPack(ctx, made); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.RecordPack(ctx, made); err != nil {
 		t.Fatalf("recorded again: %v", err)
+	}
+	var restored int
+	var attempt, source string
+	if err := store.db.QueryRow(`SELECT COUNT(*),MIN(payload_json::jsonb->>'attempt_id'),MIN(payload_json::jsonb->>'source_id') FROM coordination_events WHERE event_type='marker_restored' AND aggregate_id=$1`, out.ObjectID).
+		Scan(&restored, &attempt, &source); err != nil || restored != 1 || attempt != launch.Attempt.ID || source != launch.RunID {
+		t.Fatalf("marker_restored events %d (%s %s) %v", restored, attempt, source, err)
 	}
 	other := made
 	other.PackSHA256 = strings.Repeat("cd", 32)

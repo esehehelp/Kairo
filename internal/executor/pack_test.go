@@ -441,3 +441,46 @@ func TestTemporalDataIsPackedForAMoveAndThePackRemovedAfter(t *testing.T) {
 		t.Fatalf("dropped: %+v, pack there %v, list there %v", fake.made, exists(pack), exists(pack+manifestSuffix))
 	}
 }
+
+func TestAMarkerTheWorkRemovedIsWrittenBackWhenItsDirectoryIsPacked(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	var fs localStoreFS
+	for _, c := range []struct {
+		kind dirKind
+		id   string
+	}{{kindOutput, "exe_1"}, {kindScratch, "att_1"}} {
+		dir, err := fs.CreateKind(ctx, root, c.kind, c.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "corpus.sh"), []byte("echo\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(filepath.Join(dir, c.kind.marker)); err != nil {
+			t.Fatal(err)
+		}
+		res, err := fs.Pack(ctx, root, c.kind, c.id, "obj_"+c.id)
+		if err != nil || !res.markerRestored || res.files != 1 {
+			t.Fatalf("%s: %+v %v", c.id, res, err)
+		}
+		if body, err := os.ReadFile(filepath.Join(dir, c.kind.marker)); err != nil || strings.TrimSpace(string(body)) != c.id {
+			t.Fatalf("%s: marker %q %v", c.id, body, err)
+		}
+		if made := packMade("exec", store.PackOrder{ObjectID: "obj_" + c.id}, res); !made.MarkerRestored {
+			t.Fatalf("%s: not told the daemon", c.id)
+		}
+		if res, err := fs.Pack(ctx, root, c.kind, c.id, "obj_again_"+c.id); err != nil || res.markerRestored {
+			t.Fatalf("%s: written back again: %+v %v", c.id, res, err)
+		}
+		if err := os.Remove(filepath.Join(dir, c.kind.marker)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(filepath.Join(dir, c.kind.marker), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fs.Pack(ctx, root, c.kind, c.id, "obj_dir_"+c.id); !errors.Is(err, errScratchMarker) {
+			t.Fatalf("%s: a marker that is a directory: %v", c.id, err)
+		}
+	}
+}
