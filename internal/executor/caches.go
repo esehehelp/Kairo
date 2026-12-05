@@ -3,6 +3,8 @@ package executor
 import (
 	"context"
 	"fmt"
+	"sort"
+	"strings"
 	"time"
 
 	"kairo/internal/store"
@@ -61,6 +63,10 @@ func (e *storeWorker) evictCache(ctx context.Context, s servedStore, o store.Evi
 	if e.projectRunsHere(o.ObjectID) {
 		return fmt.Errorf("%w: an attempt of project %s launched here uses it", errEvictInUse, o.ObjectID)
 	}
+	if unsure := e.cacheUseUnsure(); len(unsure) != 0 {
+		e.Logger.Info("cache eviction held: attempts taken over from records of an older agent do not say which cache they use", "cache", o.ObjectID, "store_id", s.decl.ID, "attempts", unsure)
+		return fmt.Errorf("%w: attempts %s, taken over from records that do not name their cache, may use it", errEvictInUse, strings.Join(unsure, ", "))
+	}
 	if err := s.fs.RemoveKind(ctx, s.decl.Root, kindCache, kindPath(s.fs, s.decl.Root, kindCache, o.ObjectID), o.ObjectID, false); err != nil {
 		return err
 	}
@@ -88,7 +94,47 @@ func (e *Local) useCache(project, attemptID string) {
 	e.cacheUsers[project][attemptID] = true
 }
 
+func (e *Local) cacheOf(launch *store.Launch) *string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	project := ""
+	if _, made := e.caches[launch.Attempt.ID]; made {
+		project = launch.Execution.ProjectScopeID
+	}
+	return &project
+}
+
+func (e *Local) adoptCacheUseLocked(r AttemptRecord) {
+	switch {
+	case r.Cache == nil:
+		if e.cacheUnsure == nil {
+			e.cacheUnsure = map[string]bool{}
+		}
+		e.cacheUnsure[r.AttemptID] = true
+	case *r.Cache != "":
+		if e.cacheUsers == nil {
+			e.cacheUsers = map[string]map[string]bool{}
+		}
+		if e.cacheUsers[*r.Cache] == nil {
+			e.cacheUsers[*r.Cache] = map[string]bool{}
+		}
+		e.cacheUsers[*r.Cache][r.AttemptID] = true
+	}
+}
+
+func (e *Local) cacheUseUnsure() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	ids := make([]string, 0, len(e.cacheUnsure))
+	for id := range e.cacheUnsure {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
 func (e *Local) endCacheUseLocked(attemptID string) {
+	delete(e.cacheUnsure, attemptID)
 	for project, users := range e.cacheUsers {
 		delete(users, attemptID)
 		if len(users) == 0 {

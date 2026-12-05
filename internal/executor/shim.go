@@ -105,14 +105,15 @@ func writeShimExit(path string, code int) int {
 }
 
 type AttemptRecord struct {
-	AttemptID  string `json:"attempt_id"`
-	ExecutorID string `json:"executor_id"`
-	LeaseID    string `json:"lease_id"`
-	Epoch      int64  `json:"epoch"`
-	RunID      string `json:"run_id,omitempty"`
-	PID        int    `json:"pid"`
-	Identity   string `json:"process_identity"`
-	Job        string `json:"job,omitempty"`
+	AttemptID  string  `json:"attempt_id"`
+	ExecutorID string  `json:"executor_id"`
+	LeaseID    string  `json:"lease_id"`
+	Epoch      int64   `json:"epoch"`
+	RunID      string  `json:"run_id,omitempty"`
+	PID        int     `json:"pid"`
+	Identity   string  `json:"process_identity"`
+	Job        string  `json:"job,omitempty"`
+	Cache      *string `json:"cache,omitempty"`
 }
 
 func recordsDir(logDir string) string { return filepath.Join(logDir, "running") }
@@ -285,6 +286,7 @@ func (e *Local) Adopt(records []AttemptRecord, adopted []string) {
 		}
 		e.mu.Lock()
 		e.running[r.AttemptID] = r.PID
+		e.adoptCacheUseLocked(r)
 		if tree != nil {
 			if e.trees == nil {
 				e.trees = map[string]*treeHandle{}

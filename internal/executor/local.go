@@ -73,12 +73,13 @@ type Local struct {
 	leftReported    map[string]time.Time
 	exitedLeftovers map[string]leftover
 
-	scratch    map[string]string
-	outputs    map[string]string
-	outputRuns map[string]string
-	caches     map[string]string
-	cacheUsers map[string]map[string]bool
-	cacheMu    sync.Mutex
+	scratch     map[string]string
+	outputs     map[string]string
+	outputRuns  map[string]string
+	caches      map[string]string
+	cacheUsers  map[string]map[string]bool
+	cacheUnsure map[string]bool
+	cacheMu     sync.Mutex
 
 	PackClient *http.Client
 
@@ -866,7 +867,7 @@ func (e *Local) start(launch *store.Launch) error {
 		return e.Store.ActivateLaunch(context.Background(), id, launch.Lease.ID, launch.Lease.CoordinationEpoch, launch.AuthorizationToken, shim.Process.Pid, identity)
 	})
 	record := AttemptRecord{AttemptID: id, ExecutorID: e.ID, LeaseID: launch.Lease.ID, Epoch: launch.Lease.CoordinationEpoch,
-		RunID: launch.RunID, PID: shim.Process.Pid, Identity: identity, Job: job}
+		RunID: launch.RunID, PID: shim.Process.Pid, Identity: identity, Job: job, Cache: e.cacheOf(launch)}
 	if err == nil {
 		err = writeRecord(e.LogDir, record)
 	}
