@@ -70,3 +70,64 @@ func TestPlannerKeepsTheRoomWhatRunsWritesInto(t *testing.T) {
 	c.observe("a-disk", 100*gib, 40*gib)
 	c.expectReserved("exec-a", job)
 }
+
+func TestAFilesystemsGrowthLeavesOutWhatKairoWroteThere(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	addTestDisk(t, store, "node", "D:")
+	d := machine.Store{ID: "d-scratch", Class: machine.StoreVolatile, Node: "node", Root: "D:/kairo", Filesystem: "D:"}
+	declareTestStore(t, store, d)
+	ctx := context.Background()
+	disk := "node-disk-D:"
+	history(t, store, disk, 50*time.Minute, 10_000)
+	history(t, store, disk, 10*time.Minute, 9_000)
+	growth := func() int64 {
+		t.Helper()
+		growths, err := data.DiskGrowthsTx(ctx, store.db, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		g, err := data.StoreGrowthTx(ctx, store.db, d, time.Now())
+		if err != nil || g != growths[disk] {
+			t.Fatalf("store growth %d %v, filesystem's %d", g, err, growths[disk])
+		}
+		return g
+	}
+	if g := growth(); g != 1000 {
+		t.Fatalf("raw growth %d", g)
+	}
+	insertPacked(t, store, "obj_pack", "executor", "d-scratch", "D:/kairo", strings.Repeat("ab", 32))
+	recent := time.Now().UTC().Add(-20 * time.Minute).Format(time.RFC3339Nano)
+	if _, err := store.testExec(`UPDATE data_objects SET pack_bytes=200,packed_at=$1 WHERE id='obj_pack'`, recent); err != nil {
+		t.Fatal(err)
+	}
+	if g := growth(); g != 800 {
+		t.Fatalf("growth with a pack made there %d", g)
+	}
+	insertPacked(t, store, "obj_old", "executor", "d-scratch", "D:/kairo", strings.Repeat("cd", 32))
+	if _, err := store.testExec(`INSERT INTO object_placements(object_id,store_id,executor_id,root,path,state,bytes,created_at,updated_at) VALUES('obj_old','d-scratch','executor','D:/kairo','D:/kairo/in/obj_old','fetching',300,$1,$1)`, recent); err != nil {
+		t.Fatal(err)
+	}
+	if g := growth(); g != 500 {
+		t.Fatalf("growth with a fetch there %d", g)
+	}
+	launch := authorizeScratchTest(t, store, "writer")
+	if _, err := store.testExec(`INSERT INTO lease_items(lease_id,kind,quantity,filesystem) VALUES($1,'disk',350,'D:')`, launch.Lease.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`INSERT INTO attempt_usage(attempt_id,disk_written_bytes,observed_at) VALUES($1,5000,$2)`, launch.Attempt.ID, recent); err != nil {
+		t.Fatal(err)
+	}
+	if g := growth(); g != 150 {
+		t.Fatalf("growth with a run writing into its reservation %d", g)
+	}
+	if _, err := store.testExec(`UPDATE attempt_usage SET disk_written_bytes=100 WHERE attempt_id=$1`, launch.Attempt.ID); err != nil {
+		t.Fatal(err)
+	}
+	if g := growth(); g != 400 {
+		t.Fatalf("growth with a run that wrote less than its reservation %d", g)
+	}
+	if leave := data.PackLeaveFree(d); leave != data.MinFetchHeadroom {
+		t.Fatalf("a pack leaves %d free", leave)
+	}
+}

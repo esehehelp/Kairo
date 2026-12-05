@@ -72,6 +72,13 @@ regenerable = true
 		ids["dur"], "D:/kairo/inputs/"+ids["dur"], stamp); err != nil {
 		t.Fatal(err)
 	}
+	before := time.Now().UTC().Add(-2 * time.Hour).Format(time.RFC3339Nano)
+	if _, err := store.testExec(`UPDATE data_objects SET packed_at=$1 WHERE packed_at IS NOT NULL`, before); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`UPDATE object_placements SET ready_at=$1`, before); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := store.testExec(`UPDATE data_objects SET last_used_at=$1 WHERE id=$2`, stamp, ids["t1"]); err != nil {
 		t.Fatal(err)
 	}

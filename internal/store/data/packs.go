@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"time"
 
 	"kairo/internal/id"
 	"kairo/internal/machine"
@@ -275,7 +274,6 @@ func (s *Store) PacksToMake(ctx context.Context, executorID string) ([]PackOrder
 			}
 		}
 	}
-	leave := map[string]int64{}
 	byID := map[string]machine.Store{}
 	for _, d := range declared {
 		byID[d.ID] = d
@@ -285,12 +283,7 @@ func (s *Store) PacksToMake(ctx context.Context, executorID string) ([]PackOrder
 		if !ok {
 			continue
 		}
-		if _, ok := leave[d.ID]; !ok {
-			if leave[d.ID], err = LeaveFreeTx(ctx, tx, d, time.Now()); err != nil {
-				return nil, err
-			}
-		}
-		out[i].LeaveFree = leave[d.ID]
+		out[i].LeaveFree = PackLeaveFree(d)
 	}
 	return out, tx.Commit()
 }
