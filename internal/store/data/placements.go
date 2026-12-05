@@ -579,6 +579,18 @@ func (s *Store) FetchesToMake(ctx context.Context, executorID string) ([]FetchOr
 	if err != nil {
 		return nil, err
 	}
+	for i := range landings {
+		d, ok := byID[landings[i].StoreID]
+		if !ok {
+			continue
+		}
+		if _, ok := leave[d.ID]; !ok {
+			if leave[d.ID], err = LeaveFreeTx(ctx, tx, d, time.Now()); err != nil {
+				return nil, err
+			}
+		}
+		landings[i].LeaveFree = leave[d.ID]
+	}
 	out = append(out, landings...)
 	return out, tx.Commit()
 }

@@ -1,0 +1,50 @@
+package executor
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"testing"
+
+	"kairo/internal/machine"
+)
+
+type fixedFree struct {
+	localStoreFS
+	free int64
+}
+
+func (f fixedFree) Usage(context.Context, string) (int64, int64, error) { return 1 << 40, f.free, nil }
+
+func TestWritersOnOneFilesystemShareItsRoom(t *testing.T) {
+	var logs bytes.Buffer
+	e := storesExecutor(t, &fakeHealth{}, &logs).storeWork()
+	fs := fixedFree{free: 10 << 30}
+	a := servedStore{decl: machine.Store{ID: "a", Class: machine.StoreVolatile, Node: "n", Filesystem: "/srv", Root: t.TempDir()}, fs: fs, usable: true}
+	b := servedStore{decl: machine.Store{ID: "b", Class: machine.StoreVolatile, Node: "n", Filesystem: "/srv", Root: t.TempDir()}, fs: fs, usable: true}
+	other := servedStore{decl: machine.Store{ID: "c", Class: machine.StoreVolatile, Node: "n", Filesystem: "/data", Root: t.TempDir()}, fs: fs, usable: true}
+	ctx := context.Background()
+	first, err := e.claimRoom(ctx, a, 6<<30, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var short *roomShort
+	if _, err := e.claimRoom(ctx, b, 4<<30, 0); !errors.As(err, &short) || short.held != 6<<30 {
+		t.Fatalf("a second writer on the same filesystem let past the first's bytes: %v", err)
+	}
+	third, err := e.claimRoom(ctx, other, 6<<30, 0)
+	if err != nil {
+		t.Fatalf("a writer on another filesystem refused: %v", err)
+	}
+	third()
+	first()
+	first()
+	second, err := e.claimRoom(ctx, b, 4<<30, 0)
+	if err != nil {
+		t.Fatalf("refused once the first was done: %v", err)
+	}
+	second()
+	if held := e.claimed[roomKey(a)]; held != 0 {
+		t.Fatalf("%d bytes still held", held)
+	}
+}

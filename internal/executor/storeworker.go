@@ -8,7 +8,8 @@ import (
 type storeWorker struct {
 	*Local
 
-	mu sync.Mutex
+	mu      sync.Mutex
+	claimed map[string]int64
 
 	stores         []servedStore
 	storesAt       time.Time

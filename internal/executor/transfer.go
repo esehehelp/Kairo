@@ -376,6 +376,11 @@ func (e *storeWorker) copyOne(ctx context.Context, s servedStore, o store.CopyOr
 			return verifyCopy(dir, dirPath, packName, listName, o, made, false)
 		}
 	}
+	release, err := e.claimRoom(ctx, s, o.PackBytes, 0)
+	if err != nil {
+		return made, err
+	}
+	defer release()
 	if err = e.fetch(ctx, o, served, dir, packName, listName); err != nil {
 		return made, err
 	}

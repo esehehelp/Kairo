@@ -119,6 +119,15 @@ func (e *storeWorker) fetchOne(ctx context.Context, s servedStore, o store.Fetch
 	if free := freeOn(ctx, s); free >= 0 && free-needed < headroom(s, o.LeaveFree) {
 		return made, &fetchNoRoom{store: s.decl.ID, free: free, need: needed, leave: headroom(s, o.LeaveFree)}
 	}
+	release, err := e.claimRoom(ctx, s, needed, o.LeaveFree)
+	if err != nil {
+		var short *roomShort
+		if errors.As(err, &short) {
+			return made, &fetchNoRoom{store: short.store, free: short.free - short.held, need: short.need, leave: short.leave}
+		}
+		return made, err
+	}
+	defer release()
 	listName := packName + manifestSuffix
 	copyOrder := store.CopyOrder{ObjectID: o.ObjectID, PackBytes: o.PackBytes, PackSHA256: o.PackSHA256, ManifestSHA256: o.ManifestSHA256, Source: o.Source}
 	if err = e.fetch(ctx, copyOrder, served, dir, packName, listName); err != nil {

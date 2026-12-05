@@ -347,7 +347,7 @@ func (e *Local) containerCommand(launch *store.Launch, opts containerOptions) (*
 	spec.Mounts = append(spec.Mounts, secrets...)
 	spec.CWD = launch.CWD
 	if launch.Source != nil {
-		src, err := e.storeWork().ensureSource(context.Background(), launch.Source)
+		src, err := e.storeWork().ensureSource(context.Background(), launch.Source, launch.Store)
 		if err != nil {
 			return nil, fmt.Errorf("code snapshot %s: %w", launch.Source.ID, err)
 		}
@@ -362,7 +362,7 @@ func (e *Local) containerCommand(launch *store.Launch, opts containerOptions) (*
 		return nil, fmt.Errorf("cwd %q is no absolute path in the image", spec.CWD)
 	}
 	if s := streamSourceOf(launch); s != nil {
-		src, err := e.storeWork().ensureSource(context.Background(), s)
+		src, err := e.storeWork().ensureSource(context.Background(), s, launch.Store)
 		if err != nil {
 			return nil, fmt.Errorf("code snapshot %s (of its streams' stages): %w", s.ID, err)
 		}

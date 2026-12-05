@@ -660,11 +660,18 @@ func (e *storeWorker) packDue(ctx context.Context) {
 		case e.inUse(kind, o.SourceID) || !e.due(&e.packs, o.ObjectID):
 			continue
 		}
+		var need int64
 		if o.Bytes != nil {
-			if _, free, err := s.fs.Usage(ctx, s.decl.Root); err == nil && free-*o.Bytes < headroom(s, o.LeaveFree) {
-				e.packProblem(o.ObjectID, "not packed", fmt.Errorf("%d bytes free on %s, %d to pack, %d to leave free", free, s.decl.ID, *o.Bytes, headroom(s, o.LeaveFree)))
-				continue
+			need = *o.Bytes
+		} else if !o.Identity || o.Transfer {
+			if size, err := s.fs.Size(ctx, kindPath(s.fs, s.decl.Root, kind, o.SourceID)); err == nil {
+				need = size
 			}
+		}
+		release, err := e.claimRoom(ctx, s, need, o.LeaveFree)
+		if err != nil {
+			e.packProblem(o.ObjectID, "not packed", err)
+			continue
 		}
 		started := time.Now()
 		pack := s.fs.Pack
@@ -672,6 +679,7 @@ func (e *storeWorker) packDue(ctx context.Context) {
 			pack = s.fs.Identify
 		}
 		res, err := pack(ctx, s.decl.Root, kind, o.SourceID, o.ObjectID)
+		release()
 		if err == nil {
 			err = checkTransferPack(s, o, res)
 		}
@@ -766,8 +774,18 @@ func (e *storeWorker) packRunSnapshot(ctx context.Context, o store.PackOrder, s 
 		}
 		since = t
 	}
+	var need int64
+	if size, err := s.fs.Size(ctx, kindPath(s.fs, s.decl.Root, kindOutput, store.RunOfSnapshot(o.SourceID))); err == nil {
+		need = size
+	}
+	release, err := e.claimRoom(ctx, s, need, o.LeaveFree)
+	if err != nil {
+		e.packProblem(o.ObjectID, "run snapshot not packed", err)
+		return
+	}
 	started := time.Now()
 	res, err := s.fs.PackSince(ctx, s.decl.Root, kindOutput, store.RunOfSnapshot(o.SourceID), o.ObjectID, since)
+	release()
 	if err == nil {
 		err = e.Store.RecordPack(ctx, packMade(e.ID, o, res))
 	}

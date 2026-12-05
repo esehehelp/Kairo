@@ -186,7 +186,7 @@ type SourceFetcher interface {
 	FetchSource(ctx context.Context, id, file string, w io.Writer) error
 }
 
-func (e *storeWorker) ensureSource(ctx context.Context, src *store.LaunchSource) (string, error) {
+func (e *storeWorker) ensureSource(ctx context.Context, src *store.LaunchSource, storeID ...string) (string, error) {
 	fetch, ok := e.Store.(SourceFetcher)
 	if !ok {
 		return "", errors.New("this executor cannot fetch code snapshots")
@@ -197,8 +197,13 @@ func (e *storeWorker) ensureSource(ctx context.Context, src *store.LaunchSource)
 	var s *servedStore
 	for _, served := range e.servedStores() {
 		if served.usable && served.decl.Class == "volatile" {
-			s = &served
-			break
+			if len(storeID) > 0 && storeID[0] != "" && served.decl.ID == storeID[0] {
+				s = &served
+				break
+			}
+			if s == nil {
+				s = &served
+			}
 		}
 	}
 	if s == nil {
@@ -231,6 +236,11 @@ func (e *storeWorker) ensureSource(ctx context.Context, src *store.LaunchSource)
 		_ = dir.Remove(src.ID + stateSuffix)
 		e.Logger.Warn("code snapshot was changed in place: set aside, unpacked again", "source_id", src.ID, "set_aside", filepath.Join(base, aside), "changes", strings.Join(changes, ", "))
 	}
+	release, err := e.claimRoom(ctx, *s, sourceUnpackFactor*max(src.PackBytes, 0), 0)
+	if err != nil {
+		return "", err
+	}
+	defer release()
 	token := make([]byte, 6)
 	if _, err := rand.Read(token); err != nil {
 		return "", err
