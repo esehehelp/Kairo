@@ -3,6 +3,7 @@ package executor
 import (
 	"context"
 	"errors"
+	"path"
 	"strings"
 
 	"kairo/internal/store"
@@ -75,4 +76,17 @@ func setEnv(env []string, name, value string) []string {
 		}
 	}
 	return append(out, name+"="+value)
+}
+
+func detachableWhenRefused(point string) bool {
+	clean := path.Clean(point)
+	if clean != point || !strings.HasPrefix(clean, "/") {
+		return false
+	}
+	for _, under := range []string{"/sys/", "/proc/"} {
+		if strings.HasPrefix(clean, under) && len(clean) > len(under) {
+			return true
+		}
+	}
+	return false
 }

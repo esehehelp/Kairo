@@ -46,6 +46,7 @@ func readOnlyBut(keep []string) error {
 	if err != nil {
 		return err
 	}
+	slave := false
 	for _, line := range strings.Split(string(body), "\n") {
 		fields := strings.Fields(line)
 		sep := slices.Index(fields, "-")
@@ -60,6 +61,17 @@ func readOnlyBut(keep []string) error {
 		switch {
 		case err == nil, errors.Is(err, unix.ENOENT):
 		case errors.Is(err, unix.EBUSY) && (fstype == "devpts" || isCharDevice(point)):
+		case (errors.Is(err, unix.EPERM) || errors.Is(err, unix.EACCES)) && detachableWhenRefused(point):
+			if !slave {
+				if serr := unix.Mount("", "/", "", unix.MS_REC|unix.MS_SLAVE, ""); serr != nil {
+					return fmt.Errorf("make %s read-only: %w (and the mounts not made one way to take it away: %v)", point, err, serr)
+				}
+				slave = true
+			}
+			if uerr := unix.Unmount(point, unix.MNT_DETACH); uerr != nil && !errors.Is(uerr, unix.EINVAL) && !errors.Is(uerr, unix.ENOENT) {
+				return fmt.Errorf("make %s read-only: %w (and not taken away: %v)", point, err, uerr)
+			}
+			fmt.Fprintf(os.Stderr, "kairo: %s (%s) could not be made read-only (%v): taken away from the attempt\n", point, fstype, err)
 		default:
 			return fmt.Errorf("make %s read-only: %w", point, err)
 		}
