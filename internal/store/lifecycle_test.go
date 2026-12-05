@@ -162,6 +162,9 @@ func TestTaskDetailGivesEachCheckpointItsRunSnapshot(t *testing.T) {
 	if cp := snapshot(); cp.Snapshot == nil || cp.Snapshot.ObjectID != "obj_snap" || cp.Snapshot.Name != "run-snapshots/"+train.RunID+"~3" || cp.Snapshot.State != "packed" || cp.SnapshotNote != "" {
 		t.Fatalf("with its snapshot: %+v", cp)
 	}
+	if c, err := store.GetCommand(ctx, commandID); err != nil || c.Snapshot == nil || c.Snapshot.ObjectID != "obj_snap" || c.Snapshot.CommandID != commandID || c.InSnapshotOf != nil {
+		t.Fatalf("the command: %+v %v", c, err)
+	}
 }
 
 func TestACheckpointOvertakenBeforeTheNextSnapshotSaysWhoseSnapshotHoldsIt(t *testing.T) {
@@ -203,6 +206,9 @@ func TestACheckpointOvertakenBeforeTheNextSnapshotSaysWhoseSnapshotHoldsIt(t *te
 	cp := seen[older]
 	if cp.Snapshot != nil || cp.InSnapshotOf == nil || cp.InSnapshotOf.CommandID != newer || cp.InSnapshotOf.ObjectID != "obj_snap" || !strings.Contains(cp.SnapshotNote, "is not kept") {
 		t.Fatalf("the overtaken checkpoint: %+v", cp)
+	}
+	if c, err := store.GetCommand(ctx, older); err != nil || c.Snapshot != nil || c.InSnapshotOf == nil || c.InSnapshotOf.CommandID != newer {
+		t.Fatalf("the overtaken command: %+v %v", c, err)
 	}
 }
 

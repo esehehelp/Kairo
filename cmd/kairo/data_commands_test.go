@@ -125,3 +125,27 @@ func TestMsysRewrittenPaths(t *testing.T) {
 		t.Fatal("outside Git Bash nothing is rewritten")
 	}
 }
+
+func TestTaskCheckpointWaitPrintsTheRunSnapshotAndItsFiles(t *testing.T) {
+	f := newContractAPI()
+	f.fallback = func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/checkpoint"):
+			writeJSONResponse(w, http.StatusOK, store.CheckpointResult{Commands: []string{"cmd_1"}})
+		case r.URL.Path == "/api/commands/cmd_1":
+			writeJSONResponse(w, http.StatusOK, store.Command{ID: "cmd_1", State: "checkpointed", Payload: json.RawMessage(`{"continuation_ref":"/kairo/output/checkpoints/step-14848.pt"}`),
+				Snapshot: &store.CheckpointSnap{CommandID: "cmd_1", ObjectID: "obj_snap", Name: "run-snapshots/exe_x~14", State: "packed"}})
+		case strings.HasSuffix(r.URL.Path, "/object-files"):
+			writeJSONResponse(w, http.StatusOK, map[string]any{"object_id": "obj_snap", "files": []map[string]any{{"path": "best.pt", "bytes": 1 << 30, "sha256": strings.Repeat("ab", 32)}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}
+	server := f.serve(t)
+	out, err := captureStdout(t, func() error {
+		return run([]string{"task", "checkpoint", "--api", server.URL, "ja2en-conv", "train", "--wait"})
+	})
+	if err != nil || !strings.Contains(out, "checkpoint cmd_1 /kairo/output/checkpoints/step-14848.pt") || !strings.Contains(out, "snapshot obj_snap run-snapshots/exe_x~14") || !strings.Contains(out, "best.pt") {
+		t.Fatalf("checkpoint --wait: %q %v", out, err)
+	}
+}

@@ -136,7 +136,7 @@ func init() {
 				{"resume", "PROJECT [QUEUE] TASK", "resume a paused task", scope("task", "resume")},
 				{"cancel", "PROJECT [QUEUE] TASK [--dry-run]", "cancel a task that is not running (pause --force a running one)", taskCancel},
 				{"rerun", "PROJECT [QUEUE] TASK [--from-checkpoint latest|COMMAND_ID] [--source current|SNAPSHOT]", "run a failed, blocked, stopped or cancelled task again, or continue a succeeded one from a checkpoint (in newer code too)", taskRerun},
-				{"checkpoint", "PROJECT [QUEUE] TASK [--wait] [--timeout D]", "have a running task publish a checkpoint and carry on", taskCheckpoint},
+				{"checkpoint", "PROJECT [QUEUE] TASK [--wait] [--timeout D]", "have a running task publish a checkpoint and carry on; its output is then packed as a run snapshot (task show and data list --task name it)", taskCheckpoint},
 			},
 			aliases: map[string]string{
 				"get": "show", "describe": "show", "info": "show", "inspect": "show", "status": "show", "detail": "show",

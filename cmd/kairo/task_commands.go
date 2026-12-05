@@ -421,7 +421,7 @@ func taskRerun(args []string) error {
 func taskCheckpoint(args []string) error {
 	fs := newFlags("task checkpoint")
 	api := apiFlag(fs)
-	wait := fs.Bool("wait", false, "wait until each attempt has published its checkpoint and print it")
+	wait := fs.Bool("wait", false, "wait until each attempt has published its checkpoint and its run snapshot is packed, and print both, with the snapshot's files")
 	timeout := fs.Duration("timeout", 30*time.Minute, "how long --wait waits")
 	actor := fs.String("actor", defaultActor(), "audit actor")
 	positional, err := parseFlags(fs, args)
@@ -454,6 +454,7 @@ func taskCheckpoint(args []string) error {
 	}
 	deadline := time.Now().Add(*timeout)
 	pending := append([]string(nil), result.Commands...)
+	snapshotted := map[string]bool{}
 	failed := false
 	for len(pending) > 0 {
 		var still []string
@@ -464,11 +465,17 @@ func taskCheckpoint(args []string) error {
 			}
 			switch command.State {
 			case "checkpointed":
-				var body struct {
-					ContinuationRef string `json:"continuation_ref"`
+				if !snapshotted[commandID] {
+					var body struct {
+						ContinuationRef string `json:"continuation_ref"`
+					}
+					_ = json.Unmarshal(command.Payload, &body)
+					fmt.Println("checkpoint", commandID, body.ContinuationRef)
+					snapshotted[commandID] = true
 				}
-				_ = json.Unmarshal(command.Payload, &body)
-				fmt.Println("checkpoint", commandID, body.ContinuationRef)
+				if !printCheckpointSnapshot(client, ref.project, command) {
+					still = append(still, commandID)
+				}
 			case "rejected":
 				fmt.Println("checkpoint rejected", commandID, string(command.Payload))
 				failed = true
@@ -490,4 +497,34 @@ func taskCheckpoint(args []string) error {
 		return fmt.Errorf("an attempt refused the checkpoint")
 	}
 	return nil
+}
+
+func printCheckpointSnapshot(client *apiClient, project string, command store.Command) bool {
+	switch {
+	case command.InSnapshotOf != nil:
+		fmt.Printf("snapshot: none of its own; its output is in checkpoint %s's snapshot %s (%s)\n", command.InSnapshotOf.CommandID, command.InSnapshotOf.ObjectID, command.InSnapshotOf.Name)
+		return true
+	case command.Snapshot == nil || command.Snapshot.State != "packed":
+		return false
+	}
+	snap := command.Snapshot
+	fmt.Printf("snapshot %s %s: the files changed since the run's previous snapshot\n", snap.ObjectID, snap.Name)
+	path := "/api/projects/" + url.PathEscape(project) + "/object-files?" + url.Values{"object": {snap.ObjectID}}.Encode()
+	status, payload, err := client.do(http.MethodGet, path, nil)
+	var list store.ObjectFileList
+	switch {
+	case err != nil:
+		fmt.Println("  its file list could not be read:", err)
+	case status != http.StatusOK && status != http.StatusAccepted:
+		fmt.Println("  its file list could not be read:", httpError(status, payload))
+	case json.Unmarshal(payload, &list) != nil:
+		fmt.Println("  its file list could not be read")
+	case list.Reading != "":
+		fmt.Printf("  its file list: %s; task show and data list name it until then\n", list.Reading)
+	default:
+		for _, f := range list.Files {
+			fmt.Printf("  %s  %s\n", f.Path, byteSize(f.Bytes))
+		}
+	}
+	return true
 }

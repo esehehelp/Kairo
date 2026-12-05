@@ -449,8 +449,37 @@ func (s *Store) GetCommand(ctx context.Context, commandID string) (Command, erro
 	if errors.Is(err, sql.ErrNoRows) {
 		return Command{}, ErrNotFound
 	}
+	if err != nil {
+		return c, err
+	}
 	c.Payload = json.RawMessage(payload)
+	if c.State == "checkpointed" {
+		c.Snapshot, c.InSnapshotOf, err = s.checkpointSnapshot(ctx, c.ID)
+	}
 	return c, err
+}
+
+func (s *Store) checkpointSnapshot(ctx context.Context, commandID string) (*CheckpointSnap, *CheckpointSnap, error) {
+	var own, later CheckpointSnap
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(d.id,''),COALESCE(d.name,''),COALESCE(d.state,''),
+			COALESCE(l.checkpoint_command_id,''),COALESCE(l.id,''),COALESCE(l.name,''),COALESCE(l.state,'')
+		FROM commands c
+		LEFT JOIN LATERAL (SELECT d.id,d.name,d.state FROM data_objects d WHERE d.kind='run-snapshot' AND d.checkpoint_command_id=c.id ORDER BY d.created_at,d.id LIMIT 1) d ON TRUE
+		LEFT JOIN LATERAL (SELECT l.checkpoint_command_id,l.id,l.name,l.state FROM data_objects l JOIN commands later ON later.id=l.checkpoint_command_id
+			WHERE l.kind='run-snapshot' AND later.attempt_id=c.attempt_id AND later.id<>c.id AND later.updated_at::timestamptz>c.updated_at::timestamptz
+			AND (l.snapshot_since IS NULL OR l.snapshot_since::timestamptz<c.updated_at::timestamptz)
+			ORDER BY l.created_at,l.id LIMIT 1) l ON d.id IS NULL
+		WHERE c.id=$1`, commandID).Scan(&own.ObjectID, &own.Name, &own.State, &later.CommandID, &later.ObjectID, &later.Name, &later.State)
+	switch {
+	case err != nil:
+		return nil, nil, err
+	case own.ObjectID != "":
+		own.CommandID = commandID
+		return &own, nil, nil
+	case later.ObjectID != "":
+		return nil, &later, nil
+	}
+	return nil, nil, nil
 }
 
 func rerunSnapshotTx(ctx context.Context, tx *sql.Tx, task taskRow, template orchestration.Execution, source string) (string, error) {
