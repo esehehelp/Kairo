@@ -8,10 +8,20 @@ $hold = Join-Path $state 'agent-supervisor.hold'
 New-Item -ItemType Directory -Force $logs | Out-Null
 
 $mutex = New-Object System.Threading.Mutex($false, 'Global\kairo-agent-supervisor')
-if (-not $mutex.WaitOne(0)) { exit 0 }
+try { $owned = $mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $owned = $true }
+if (-not $owned) { exit 0 }
 
 function Log([string]$msg) {
-  Add-Content -Path (Join-Path $logs 'agent-supervisor.log') -Value ('{0:o} {1}' -f (Get-Date), $msg)
+  try { Add-Content -Path (Join-Path $logs 'agent-supervisor.log') -Value ('{0:o} {1}' -f (Get-Date), $msg) } catch { }
+}
+
+function Remove-OldLogs {
+  $old = @(Get-ChildItem -Path $logs -Filter 'agent-*.log' -File | Where-Object { $_.Name -match '^agent-\d{8}-\d{6}\.std(out|err)\.log$' } |
+      Sort-Object LastWriteTime -Descending | Select-Object -Skip 6 | Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-14) })
+  foreach ($f in $old) {
+    try { Remove-Item $f.FullName -Force -ErrorAction Stop } catch { }
+  }
+  if ($old.Count) { Log "removed $($old.Count) agent logs older than 14 days" }
 }
 
 function Find-Agent {
@@ -33,10 +43,17 @@ function Log-Exit($p) {
 
 $starts = New-Object System.Collections.Generic.List[datetime]
 $held = $false
-$found = Find-Agent
+$found = $null
+try { $found = Find-Agent } catch { Log "agents not listed at start: $($_.Exception.Message)" }
 $agent = if ($found) { Watch-Agent $found.ProcessId } else { $null }
+$swept = [datetime]::MinValue
 Log "supervisor started (agent=$($found.ProcessId))"
 while ($true) {
+  try {
+  if ((Get-Date) -gt $swept.AddHours(1)) {
+    $swept = Get-Date
+    Remove-OldLogs
+  }
   if (Test-Path $hold) {
     if (-not $held) { Log 'hold file present: not starting the agent' }
     $held = $true
@@ -66,6 +83,9 @@ while ($true) {
       $starts.Add((Get-Date))
       Log "agent not running; started pid $($p.Id) (logs agent-$ts.*)"
     }
+  }
+  } catch {
+    Log "supervisor round failed: $($_.Exception.Message); trying again in 15 s"
   }
   Start-Sleep -Seconds 15
 }

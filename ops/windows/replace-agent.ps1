@@ -16,6 +16,7 @@ $version = (& $New version 2>$null | Select-Object -First 1)
 if ($version -notmatch '^kairo cli [0-9a-f]{12}$') { Log "refused: unexpected build $version"; exit 1 }
 $node = if ((Get-Content $cfg -Raw) -match '(?ms)^\[node\]\s*\r?\n.*?^id\s*=\s*"([^"]+)"') { $Matches[1] } else { throw "no [node] id in $cfg" }
 New-Item -ItemType File -Force $hold | Out-Null
+try {
 $status = & kairo resource status --json
 $resources = if ($LASTEXITCODE -eq 0 -and $status) { ($status | Out-String | ConvertFrom-Json).resources } else { $null }
 if ($null -eq $resources -and -not $Adopting) {
@@ -34,7 +35,7 @@ if ($null -eq $resources) {
   exit 1
 }
 foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='kairo-agent.exe'" | Where-Object { $_.CommandLine -like '* agent --config *' })) {
-  Stop-Process -Id $p.ProcessId -Force
+  Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
   Wait-Process -Id $p.ProcessId -Timeout 30 -ErrorAction SilentlyContinue
   Log "stopped agent pid $($p.ProcessId)"
 }
@@ -45,7 +46,7 @@ for ($i = 0; $i -lt 30 -and -not $copied; $i++) {
   try { Copy-Item $New $exe -Force -ErrorAction Stop; $copied = $true } catch { Start-Sleep -Seconds 1 }
 }
 if (-not $copied) { Move-Item $backup $exe -Force }
-Remove-Item $hold -Force
+Remove-Item $hold -Force -ErrorAction SilentlyContinue
 if (-not $copied) { Log "copy of $New failed; the old agent starts again"; exit 1 }
 $linuxNew = $New -replace '\.exe$', '-linux'
 if (Test-Path $linuxNew) {
@@ -60,3 +61,6 @@ if ((Get-FileHash (Join-Path $PSScriptRoot 'supervise-agent.ps1')).Hash -ne (Get
   Log "installed supervise-agent.ps1 (taken up when the supervisor next starts)"
 }
 Log "installed $version as $exe; the supervisor starts it within 15 s"
+} finally {
+  Remove-Item $hold -Force -ErrorAction SilentlyContinue
+}
