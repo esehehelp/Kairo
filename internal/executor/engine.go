@@ -82,6 +82,10 @@ func engineBase(root string) string {
 }
 
 func (e *Local) keepEngine(ctx context.Context) {
+	if e.Kind == config.KindIncus && !e.ObserveOnly {
+		e.keepIncusEngine(ctx)
+		return
+	}
 	if e.Kind != config.KindWSLC || e.ObserveOnly {
 		return
 	}
@@ -419,11 +423,15 @@ func (g *wslcEngine) imageBytes(ctx context.Context) (int64, error) {
 }
 
 func engineMaxSize(total int64) string {
+	return fmt.Sprintf("%dGB", engineMaxBytes(total)/1e9)
+}
+
+func engineMaxBytes(total int64) int64 {
 	gb := int64(engineMaxStorage)
 	if half := total / 2 / 1e9; total > 0 && half < gb {
 		gb = max(half, 1)
 	}
-	return fmt.Sprintf("%dGB", gb)
+	return gb * 1e9
 }
 
 func sessionDir(base, name string) string {
@@ -527,7 +535,7 @@ func engineBytes(base string) int64 {
 		}
 		if d.Type().IsRegular() {
 			if fi, err := d.Info(); err == nil {
-				total += fi.Size()
+				total += allocatedBytes(fi)
 			}
 		}
 		return nil

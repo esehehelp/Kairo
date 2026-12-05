@@ -30,6 +30,7 @@ func TestAnIncusInstanceHasTheGangNICAndTheAPIProxy(t *testing.T) {
 		Image:    "docker.io/library/python@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b",
 		Gang:     &containerGang{Device: "kfb100000", MTU: 1370, Address: "192.0.2.2/24", Members: []string{"192.0.2.1/24", "192.0.2.2/24"}, Rank: 1},
 		APIProxy: "198.51.100.3:7474",
+		Pool:     "kairo-v",
 	}
 	if _, err := runInstance(context.Background(), spec, t.Logf, func() {}, func() bool { return true }); err == nil {
 		t.Fatal("made past init")
@@ -46,6 +47,9 @@ func TestAnIncusInstanceHasTheGangNICAndTheAPIProxy(t *testing.T) {
 	}
 	if _, made := made.Devices["kairo-api"]; made {
 		t.Fatal("the API proxy made with the instance (before its address is on lo)")
+	}
+	if root := made.Devices["root"]; root["type"] != "disk" || root["path"] != "/" || root["pool"] != "kairo-v" {
+		t.Fatalf("root disk %v", root)
 	}
 }
 

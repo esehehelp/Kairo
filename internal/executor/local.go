@@ -97,6 +97,7 @@ type Local struct {
 	usageSampler func(context.Context, []usageTarget) map[string]usageSample
 
 	engine *wslcEngine
+	incus  *incusEngine
 	health engineHealth
 
 	step        string

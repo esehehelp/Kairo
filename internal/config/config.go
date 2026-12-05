@@ -241,20 +241,9 @@ type Executor struct {
 	RootPool       string            `toml:"root_pool"`
 	RootReserveMiB int64             `toml:"root_reserve_mib"`
 	ImageCacheDays int               `toml:"image_cache_days"`
-	VolumeSizeGiB  int               `toml:"volume_size_gib"`
 }
 
-const (
-	defaultImageCacheDays = 2
-	defaultVolumeSizeGiB  = 40
-)
-
-func (e Executor) VolumeSize() int {
-	if e.VolumeSizeGiB > 0 {
-		return e.VolumeSizeGiB
-	}
-	return defaultVolumeSizeGiB
-}
+const defaultImageCacheDays = 2
 
 func (e Executor) ImageCache() int {
 	if e.ImageCacheDays > 0 {
@@ -296,9 +285,6 @@ func (e Executor) Attributes() (map[string]string, error) {
 	}
 	if e.ImageCacheDays < 0 || e.ImageCacheDays != 0 && e.Kind != KindIncus {
 		return nil, fmt.Errorf("executor %s: image_cache_days is how long an incus executor's host keeps an image no container used (days, 1 or more)", e.ID)
-	}
-	if e.VolumeSizeGiB < 0 || e.VolumeSizeGiB != 0 && e.Kind != KindIncus {
-		return nil, fmt.Errorf("executor %s: volume_size_gib is the size of a new volume in an incus executor's root disk pool, an image's among them (GiB, 1 or more)", e.ID)
 	}
 	if e.RootPool != "" {
 		vg, lv, ok := strings.Cut(e.RootPool, "/")

@@ -59,6 +59,7 @@ type containerSpec struct {
 	Gang         *containerGang       `json:"gang,omitempty"`
 	Service      *containerService    `json:"service,omitempty"`
 	APIProxy     string               `json:"api_proxy,omitempty"`
+	Pool         string               `json:"pool,omitempty"`
 }
 
 type containerGang struct {
@@ -260,6 +261,9 @@ func (e *Local) containerCommand(launch *store.Launch, opts containerOptions) (*
 		RAMBytes:  launch.RAMBytes,
 	}
 	spec.Runtime = opts.runtime
+	if opts.runtime == "incus" {
+		spec.Pool = e.incusPool()
+	}
 	if e.APIProxy != "" && opts.runtime == "incus" {
 		spec.APIProxy = e.APIProxy
 	}

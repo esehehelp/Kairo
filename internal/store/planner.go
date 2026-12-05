@@ -212,6 +212,7 @@ const (
 	rootReserveAttribute = "root_reserve_bytes"
 	runtimeAttribute     = "runtime"
 	wslcRuntime          = "wslc"
+	incusRuntime         = "incus"
 	defaultEngineReserve = 2 << 30
 )
 
@@ -475,7 +476,7 @@ func (m *planModel) loadExecutors(ctx context.Context, tx *sql.Tx, callerID stri
 				}
 				m.rootPools[e.nodeID] = rootPool{filesystem: pool, reserve: reserve}
 			}
-			if attrs[runtimeAttribute] == wslcRuntime {
+			if attrs[runtimeAttribute] == wslcRuntime || attrs[runtimeAttribute] == incusRuntime && pool == "" {
 				if m.engineNodes == nil {
 					m.engineNodes = map[string]int64{}
 				}

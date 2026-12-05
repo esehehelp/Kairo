@@ -153,6 +153,9 @@ func runInstance(ctx context.Context, spec containerSpec, logf func(string, ...a
 		devices["kairo-nvidia"] = map[string]string{"type": "disk", "source": driver, "path": containerNVIDIA, "readonly": "true"}
 	}
 
+	if spec.Pool != "" {
+		devices["root"] = map[string]string{"type": "disk", "path": "/", "pool": spec.Pool}
+	}
 	if g := spec.Gang; g != nil {
 		devices["kairo-gang"] = map[string]string{"type": "nic", "nictype": "bridged", "parent": g.Device, "mtu": strconv.Itoa(g.MTU), "name": gangNIC}
 	}
@@ -446,14 +449,6 @@ func instanceState(ctx context.Context, instance string) (incusState, error) {
 		return st, err
 	}
 	return st, json.Unmarshal(out, &st)
-}
-
-func SetPoolVolumeSize(ctx context.Context, gib int) error {
-	ctx, cancel := context.WithTimeout(ctx, imageCacheSetTimeout)
-	defer cancel()
-	return setPoolVolumeSize(ctx, gib, func(ctx context.Context, args ...string) ([]byte, error) {
-		return incusCommand(ctx, nil, args...)
-	})
 }
 
 func SetImageCacheDays(ctx context.Context, days int) error {

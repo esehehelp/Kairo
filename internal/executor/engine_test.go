@@ -323,8 +323,16 @@ func TestTheEnginesBytesAreItsSessionsDisks(t *testing.T) {
 	if err := writeEngineSession(base, "a"); err != nil {
 		t.Fatal(err)
 	}
-	if got := engineBytes(base); got != 322 {
-		t.Fatalf("%d", got)
+	var want int64
+	for _, p := range []string{filepath.Join(sessionDir(base, "a"), "storage.vhdx"), filepath.Join(sessionDir(base, "b"), "swap.vhdx"), filepath.Join(base, engineSessionFile)} {
+		fi, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want += allocatedBytes(fi)
+	}
+	if got := engineBytes(base); got != want || want < 322 {
+		t.Fatalf("%d, want %d", got, want)
 	}
 }
 

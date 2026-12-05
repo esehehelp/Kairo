@@ -2,7 +2,9 @@ package executor
 
 import (
 	"context"
+	"fmt"
 	"os/exec"
+	"strings"
 	"time"
 )
 
@@ -33,3 +35,7 @@ const (
 	incusInitTimeout     = time.Hour
 	imageCacheSetTimeout = time.Minute
 )
+
+func commandError(name string, err error, out []byte) error {
+	return fmt.Errorf("%s: %w: %s", name, err, strings.TrimSpace(string(out)))
+}
