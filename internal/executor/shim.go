@@ -200,7 +200,11 @@ func AdoptableAndLost(logDir string, executors map[string]bool, logger *slog.Log
 	return out, lost
 }
 
+var absentConfirmTimeout = 30 * time.Second
+
 func ConfirmAbsent(ctx context.Context, kinds map[string]string, lost []AttemptRecord, logger *slog.Logger) []store.AbsentAttempt {
+	ctx, stop := context.WithTimeout(ctx, absentConfirmTimeout)
+	defer stop()
 	byKind := map[string][]AttemptRecord{}
 	for _, r := range lost {
 		byKind[kinds[r.ExecutorID]] = append(byKind[kinds[r.ExecutorID]], r)
@@ -211,7 +215,7 @@ func ConfirmAbsent(ctx context.Context, kinds map[string]string, lost []AttemptR
 		if !ok || rt == nil {
 			continue
 		}
-		ctx, cancel := context.WithTimeout(ctx, containerSweepTimeout)
+		ctx, cancel := context.WithCancel(ctx)
 		list, err := rt.containers(ctx)
 		if err != nil {
 			cancel()

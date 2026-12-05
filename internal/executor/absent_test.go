@@ -7,6 +7,7 @@ import (
 	"os"
 	"sort"
 	"testing"
+	"time"
 
 	"kairo/internal/processidentity"
 )
@@ -16,9 +17,14 @@ type absentRuntime struct {
 	present  map[string]bool
 	stuck    map[string]bool
 	listFail bool
+	hang     bool
 }
 
-func (r *absentRuntime) containers(context.Context) ([]ociContainer, error) {
+func (r *absentRuntime) containers(ctx context.Context) ([]ociContainer, error) {
+	if r.hang {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	if r.listFail {
 		return nil, errors.New("incus list: exit status 1")
 	}
@@ -89,5 +95,18 @@ func TestOnlyALostAttemptWhoseShimAndContainerAreGoneIsReportedAbsent(t *testing
 	}
 	if incus.present["att_a"] || !incus.present["att_other"] {
 		t.Fatalf("containers left %v", incus.present)
+	}
+}
+
+func TestAnEngineThatDoesNotAnswerDelaysRegistrationOnlyBriefly(t *testing.T) {
+	hung := &absentRuntime{hang: true}
+	old, wait := runtimeFor, absentConfirmTimeout
+	runtimeFor = func(kind string) (ociRuntime, bool) { return hung, kind == "wslc" }
+	absentConfirmTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { runtimeFor, absentConfirmTimeout = old, wait })
+	at := time.Now()
+	absent := ConfirmAbsent(context.Background(), map[string]string{"win": "wslc"}, []AttemptRecord{{AttemptID: "att_w", ExecutorID: "win"}}, slog.Default())
+	if len(absent) != 0 || time.Since(at) > 5*time.Second {
+		t.Fatalf("reported %v after %s", absent, time.Since(at))
 	}
 }
