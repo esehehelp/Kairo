@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -512,6 +513,7 @@ type LogShipper struct {
 	Interval    time.Duration
 	Chunk       int
 	ReportAfter time.Duration
+	Keep        time.Duration
 	Clock       func() time.Time
 
 	mu      sync.Mutex
@@ -536,11 +538,36 @@ func (s *LogShipper) Run(ctx context.Context) error {
 		s.Sweep(ctx)
 		select {
 		case <-ctx.Done():
-			s.Sweep(context.Background())
+			last, cancel := context.WithTimeout(context.Background(), shipLastTimeout)
+			s.Sweep(last)
+			cancel()
 			return ctx.Err()
 		case <-ticker.C:
 		}
 	}
+}
+
+const (
+	shipLastTimeout = 10 * time.Second
+	defaultLogKeep  = 7 * 24 * time.Hour
+)
+
+func unreachable(err error) bool {
+	var netErr net.Error
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || errors.As(err, &netErr)
+}
+
+func (s *LogShipper) running(name string) bool {
+	attemptID, _, _ := strings.Cut(name, ".")
+	_, err := os.Stat(filepath.Join(s.Dir, "running", attemptID+".json"))
+	return err == nil
+}
+
+func (s *LogShipper) now() time.Time {
+	if s.Clock != nil {
+		return s.Clock()
+	}
+	return time.Now()
 }
 
 func (s *LogShipper) init() {
@@ -556,15 +583,40 @@ func (s *LogShipper) init() {
 
 func (s *LogShipper) Sweep(ctx context.Context) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.init()
+	keep := s.Keep
+	if keep == 0 {
+		keep = defaultLogKeep
+	}
+	var reports []func()
 	matches, _ := filepath.Glob(filepath.Join(s.Dir, "*.log"))
 	for _, path := range matches {
 		name := filepath.Base(path)
-		if !strings.HasSuffix(name, ".stdout.log") && !strings.HasSuffix(name, ".stderr.log") || s.refused[name] {
+		if !strings.HasSuffix(name, ".stdout.log") && !strings.HasSuffix(name, ".stderr.log") {
 			continue
 		}
-		_ = s.ship(ctx, path, name)
+		info, statErr := os.Stat(path)
+		old := statErr == nil && s.now().Sub(info.ModTime()) > keep
+		if s.refused[name] {
+			if old && os.Remove(path) == nil {
+				delete(s.refused, name)
+			}
+			continue
+		}
+		err, report := s.ship(ctx, path, name)
+		if report != nil {
+			reports = append(reports, report)
+		}
+		if err != nil && unreachable(err) {
+			break
+		}
+		if err == nil && old && s.shipped[name] == info.Size() && !s.running(name) && os.Remove(path) == nil {
+			delete(s.shipped, name)
+		}
+	}
+	s.mu.Unlock()
+	for _, report := range reports {
+		report()
 	}
 }
 
@@ -576,42 +628,46 @@ func (s *LogShipper) ShipAttempt(ctx context.Context, attemptID string) error {
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
-	defer s.mu.Unlock()
 	s.init()
 	var first error
+	var reports []func()
 	for _, stream := range []string{"stdout", "stderr"} {
 		name := attemptID + "." + stream + ".log"
 		path := filepath.Join(s.Dir, name)
 		if _, err := os.Stat(path); err != nil || s.refused[name] {
 			continue
 		}
-		if err := s.ship(ctx, path, name); err != nil && first == nil {
+		err, report := s.ship(ctx, path, name)
+		if report != nil {
+			reports = append(reports, report)
+		}
+		if err != nil && first == nil {
 			first = err
 		}
+	}
+	s.mu.Unlock()
+	for _, report := range reports {
+		report()
 	}
 	return first
 }
 
-func (s *LogShipper) ship(ctx context.Context, path, name string) error {
+func (s *LogShipper) ship(ctx context.Context, path, name string) (error, func()) {
 	err := s.shipFile(ctx, path, name)
 	if errors.Is(err, store.ErrNotFound) || errors.Is(err, api.ErrForbidden) {
 		s.refused[name] = true
 		delete(s.failing, name)
 		fmt.Fprintf(os.Stderr, "kairo agent: not shipping %s: %v\n", name, err)
-		return err
+		return err, nil
 	}
 	if ctx.Err() != nil {
-		return err
+		return err, nil
 	}
-	s.track(ctx, name, err)
-	return err
+	return err, s.track(ctx, name, err)
 }
 
-func (s *LogShipper) track(ctx context.Context, name string, err error) {
-	now := time.Now()
-	if s.Clock != nil {
-		now = s.Clock()
-	}
+func (s *LogShipper) track(ctx context.Context, name string, err error) func() {
+	now := s.now()
 	reportAfter := s.ReportAfter
 	if reportAfter == 0 {
 		reportAfter = 30 * time.Second
@@ -628,22 +684,39 @@ func (s *LogShipper) track(ctx context.Context, name string, err error) {
 		f.err = err.Error()
 		if !f.reported && now.Sub(f.since) >= reportAfter {
 			problem := store.LogProblem{Problem: store.LogForwardFailed, Stream: stream, Detail: f.err + " (retrying)"}
-			f.reported = s.Client.RecordAttemptLogProblem(ctx, attemptID, problem) == nil
+			return func() {
+				if s.Client.RecordAttemptLogProblem(ctx, attemptID, problem) == nil {
+					s.mu.Lock()
+					if s.failing[name] == f {
+						f.reported = true
+					}
+					s.mu.Unlock()
+				}
+			}
 		}
-		return
+		return nil
 	}
 	if f == nil {
-		return
+		return nil
 	}
-	if f.reported || now.Sub(f.since) >= reportAfter {
-		problem := store.LogProblem{Problem: store.LogForwardFailed, Stream: stream, Resolved: true,
-			Detail: fmt.Sprintf("%s; caught up after %s", f.err, now.Sub(f.since).Round(time.Second))}
+	if !f.reported && now.Sub(f.since) < reportAfter {
+		delete(s.failing, name)
+		fmt.Fprintf(os.Stderr, "kairo agent: ship %s: caught up\n", name)
+		return nil
+	}
+	problem := store.LogProblem{Problem: store.LogForwardFailed, Stream: stream, Resolved: true,
+		Detail: fmt.Sprintf("%s; caught up after %s", f.err, now.Sub(f.since).Round(time.Second))}
+	return func() {
 		if s.Client.RecordAttemptLogProblem(ctx, attemptID, problem) != nil {
 			return
 		}
+		s.mu.Lock()
+		if s.failing[name] == f {
+			delete(s.failing, name)
+		}
+		s.mu.Unlock()
+		fmt.Fprintf(os.Stderr, "kairo agent: ship %s: caught up\n", name)
 	}
-	delete(s.failing, name)
-	fmt.Fprintf(os.Stderr, "kairo agent: ship %s: caught up\n", name)
 }
 
 func (s *LogShipper) shipFile(ctx context.Context, path, name string) error {
