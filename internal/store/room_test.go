@@ -471,3 +471,51 @@ func TestRoomIsMadeFromTheWorkHoldingMostOfWhatIsShortNotTheNewest(t *testing.T)
 		t.Fatalf("the newest and smallest resident was killed")
 	}
 }
+
+func TestAPersistentServiceIsNotKilledForWorkNeedingAFractionOfWhatItHolds(t *testing.T) {
+	c := newPlanCluster(t)
+	c.node("a", 0, 16000, 64, 100)
+	router := planSpec("router", "kairo-inference", 0, 500, 1)
+	router.Capacity.Disks = []DiskRequest{{Filesystem: "/", ReserveBytes: 2 * gib}}
+	c.submit(persistent(router))
+	launch := c.start("exec-a")
+	c.observe("a-disk", 100*gib, 7*gib)
+	fetch := planSpec("fetch-calib", "kairo-inference", 0, 1000, 1)
+	fetch.Capacity.Disks = []DiskRequest{{Filesystem: "/", ReserveBytes: 70 << 20}}
+	waiter := c.submit(fetch)
+	if asked, err := c.store.EnsureRoom(c.ctx, "exec-a"); err != nil || len(asked) != 0 {
+		t.Fatalf("router killed for 70 MiB: %v %v", asked, err)
+	}
+	if r := c.reserve("exec-a"); r != nil {
+		t.Fatalf("reserved %s", r.Execution.ClientRequestID)
+	}
+	if w := c.wait(waiter.ID); w.Reason != "insufficient_disk" {
+		t.Fatalf("fetch waits for %+v", w)
+	}
+	if _, kills := stopsAsked(t, c.store, launch.Attempt.ID); kills != 0 {
+		t.Fatalf("router killed")
+	}
+}
+
+func TestAPersistentServiceIsNotKilledForWorkThatStartsSoonWithoutIt(t *testing.T) {
+	c := newPlanCluster(t)
+	c.node("a", 0, 16000, 64, 500)
+	c.ran(planSpec("train-1", "p1", 0, 1000, 1), 10*time.Minute)
+	c.submit(planSpec("train-2", "p1", 0, 1000, 30))
+	c.started(c.start("exec-a"), 5*time.Minute)
+	c.submit(persistent(planSpec("serve", "p2", 0, 1000, 20)))
+	serve := c.start("exec-a")
+	waiter := c.submit(planSpec("waiter", "p3", 0, 1000, 30))
+	if asked, err := c.store.EnsureRoom(c.ctx, "exec-a"); err != nil || len(asked) != 0 {
+		t.Fatalf("serve killed for work that train-2 makes room for in 5 minutes: %v %v", asked, err)
+	}
+	if _, kills := stopsAsked(t, c.store, serve.Attempt.ID); kills != 0 {
+		t.Fatalf("serve killed")
+	}
+	if r := c.reserve("exec-a"); r != nil {
+		t.Fatalf("reserved %s", r.Execution.ClientRequestID)
+	}
+	if w := c.wait(waiter.ID); !strings.Contains(w.Message, "expected to start in about") {
+		t.Fatalf("waiter waits for %+v", w)
+	}
+}

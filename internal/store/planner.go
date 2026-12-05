@@ -197,6 +197,8 @@ const (
 	roomGrace         = 2 * time.Minute
 	roomKillsWindow   = 6 * time.Hour
 	roomKillsMaxPause = 2 * time.Hour
+	roomPatience      = 10 * time.Minute
+	roomWorthShare    = 4
 	roomFor           = "room for "
 )
 
@@ -1284,6 +1286,8 @@ type planner struct {
 	measure  map[[2]string]bool
 
 	claimed map[string][]planClaim
+
+	persistentStays bool
 }
 
 func (p *planner) reachesAll(node string, others map[string]bool) bool {
@@ -1906,6 +1910,9 @@ func (p *planner) givesBackFor(id string, run time.Duration) (time.Time, bool) {
 }
 
 func (p *planner) freeFrom(id string, from time.Time, run time.Duration) (time.Time, bool) {
+	if l := p.m.leases[id]; p.persistentStays && l != nil && l.persistent && !l.terminating && !l.suspending {
+		return time.Time{}, false
+	}
 	end, known := p.m.leaseEnds[id]
 	claims := p.claimed[id]
 	if len(claims) == 0 && from.IsZero() {
@@ -2064,6 +2071,12 @@ func (p *planner) commit(c *planCandidate, slots []planSlot) {
 func (p *planner) makeRoom(c *planCandidate, ranks []planRank, target []planSlot, ov planOverlay) ([]*planLease, []planSlot, bool) {
 	held := p.contention(ranks, target, ov)
 	pool := p.contended(p.victimPool(c, target), held)
+	p.persistentStays = true
+	start, _, known := p.startFreeing(c, ranks, target)
+	p.persistentStays = false
+	if known && start.Sub(p.m.stamp) <= roomPatience {
+		pool = slices.DeleteFunc(pool, func(l *planLease) bool { return l.persistent && !l.terminating })
+	}
 	sort.SliceStable(pool, func(a, b int) bool {
 		x, y := pool[a], pool[b]
 		if gx, gy := x.suspending || x.terminating, y.suspending || y.terminating; gx != gy {
@@ -2148,8 +2161,9 @@ func (p *planner) victimPool(c *planCandidate, target []planSlot) []*planLease {
 }
 
 type leaseContention struct {
-	gpus  int
-	share float64
+	gpus       int
+	share      float64
+	outweighed bool
 }
 
 func (p *planner) contention(ranks []planRank, target []planSlot, ov planOverlay) map[string]leaseContention {
@@ -2163,11 +2177,16 @@ func (p *planner) contention(ranks []planRank, target []planSlot, ov planOverlay
 		}
 		gpuShort := int64(len(f.devices)) < want
 		short := map[capKey]bool{}
+		need := map[capKey]int64{}
+		var scratch int64
 		for _, c := range p.m.capacityDemands(node, demand) {
 			if c.kind == "disk" && c.filesystem == "" {
+				scratch += c.quantity
 				continue
 			}
-			if key := (capKey{node, c.kind, c.filesystem}); f.chosen(key) < c.quantity {
+			key := capKey{node, c.kind, c.filesystem}
+			need[key] += c.quantity
+			if f.chosen(key) < c.quantity {
 				short[key] = true
 			}
 		}
@@ -2185,8 +2204,10 @@ func (p *planner) contention(ranks []planRank, target []planSlot, ov planOverlay
 				continue
 			}
 			k, holds := out[id], ports[id]
+			k.outweighed = k.outweighed || ports[id]
 			if gpuShort && len(l.devices) > 0 {
 				k.gpus += len(l.devices)
+				k.outweighed = k.outweighed || want >= int64(len(l.devices))
 				holds = true
 			}
 			for key, q := range l.capacity {
@@ -2194,6 +2215,11 @@ func (p *planner) contention(ranks []planRank, target []planSlot, ov planOverlay
 					continue
 				}
 				holds = true
+				wanted := need[key]
+				if key.kind == "disk" && diskShort {
+					wanted += scratch
+				}
+				k.outweighed = k.outweighed || wanted*roomWorthShare >= q
 				if row := p.m.capacity[key]; row.total.Valid && row.total.Int64 > 0 {
 					k.share += float64(q) / float64(row.total.Int64)
 				}
@@ -2208,8 +2234,8 @@ func (p *planner) contention(ranks []planRank, target []planSlot, ov planOverlay
 
 func (p *planner) contended(pool []*planLease, held map[string]leaseContention) []*planLease {
 	return slices.DeleteFunc(pool, func(l *planLease) bool {
-		_, holds := held[l.id]
-		return !holds
+		k, holds := held[l.id]
+		return !holds || l.persistent && !k.outweighed
 	})
 }
 
