@@ -85,6 +85,7 @@ type ExecutionSpec struct {
 	Confine                bool                       `json:"confine,omitempty"`
 	Store                  string                     `json:"store,omitempty"`
 	Regenerable            bool                       `json:"regenerable,omitempty"`
+	DurableOutputs         bool                       `json:"durable_outputs,omitempty"`
 	SourceSnapshot         string                     `json:"source_snapshot,omitempty"`
 	Image                  string                     `json:"image,omitempty"`
 	Streams                []orchestration.StreamDecl `json:"streams,omitempty"`

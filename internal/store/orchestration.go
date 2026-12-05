@@ -914,6 +914,7 @@ func taskExecutionSpec(scope ScopePath, template orchestration.Execution, client
 		Confine:              template.Confine,
 		Store:                template.Store,
 		Regenerable:          template.Regenerable,
+		DurableOutputs:       template.DurableOutputs,
 		NotBefore:            string(template.NotBefore),
 		FinishBy:             string(template.FinishBy),
 		Streams:              streamsInOrder(template.StreamDecls, nil),

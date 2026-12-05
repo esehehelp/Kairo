@@ -39,7 +39,7 @@ func (s *Store) orderRunSnapshotsTx(ctx context.Context, tx *sql.Tx, declared []
 		(SELECT COUNT(*) FROM data_objects d WHERE d.kind='run-snapshot' AND d.store_id=o.store_id AND left(d.source_id,length(o.run_id)+1)=o.run_id||'~'),
 		EXISTS(SELECT 1 FROM data_objects d WHERE d.kind='run-snapshot' AND d.store_id=o.store_id AND left(d.source_id,length(o.run_id)+1)=o.run_id||'~' AND d.state='packing')
 		FROM run_outputs o JOIN attempts a ON a.id=o.last_attempt_id JOIN execution_requests e ON e.id=a.execution_id JOIN executors x ON x.id=o.executor_id
-		WHERE o.executor_id=$1 AND o.state='active'
+		WHERE o.executor_id=$1 AND o.state='active' AND (NOT e.persistent OR e.durable_outputs)
 		AND NOT EXISTS(SELECT 1 FROM data_objects d WHERE d.kind='output' AND d.source_id=o.run_id AND d.store_id=o.store_id)
 		ORDER BY o.created_at,o.run_id`, []any{executorID}, func(rows *sql.Rows) error {
 		var r running

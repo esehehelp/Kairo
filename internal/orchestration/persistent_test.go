@@ -76,3 +76,17 @@ func TestAPriorityIsWarnedOfAndInNoDigest(t *testing.T) {
 		t.Fatalf("the priority is in the declaration: %s", with.Normalized)
 	}
 }
+
+func TestOnlyAPersistentTaskDeclaresItsOutputsDurable(t *testing.T) {
+	validated, err := Parse([]byte(persistentTask("durable_outputs = true")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !validated.Manifest.Tasks[0].Execution.DurableOutputs {
+		t.Fatal("durable_outputs not kept")
+	}
+	source := strings.Replace(persistentTask("durable_outputs = true"), `policy = "Persistent@v1"`, `policy = "RunToCompletion@v1"`, 1)
+	if _, err := Parse([]byte(source)); err == nil || !strings.Contains(err.Error(), "durable_outputs is for a persistent task") {
+		t.Fatalf("durable_outputs on a task that runs to completion: %v", err)
+	}
+}

@@ -96,6 +96,7 @@ type Execution struct {
 	Confine              bool               `toml:"confine" json:"confine,omitempty"`
 	Store                string             `toml:"store" json:"store,omitempty"`
 	Regenerable          bool               `toml:"regenerable" json:"regenerable,omitempty"`
+	DurableOutputs       bool               `toml:"durable_outputs" json:"durable_outputs,omitempty"`
 	Source               string             `toml:"source" json:"source,omitempty"`
 	Image                string             `toml:"image" json:"image,omitempty"`
 	Streams              []string           `toml:"streams" json:"streams,omitempty"`
@@ -335,6 +336,8 @@ func Normalize(manifest Manifest) (Validated, error) {
 			if err := persistentExecution(task.Execution); err != nil {
 				return Validated{}, fmt.Errorf("task %q (%s): %w", task.Name, PolicyPersistent, err)
 			}
+		} else if task.Execution.DurableOutputs {
+			return Validated{}, fmt.Errorf("task %q: durable_outputs is for a persistent task (%s); a task that runs to completion keeps its outputs durable unless they are regenerable", task.Name, PolicyPersistent)
 		}
 		if task.Execution.Priority != nil {
 			warnings = append(warnings, fmt.Sprintf("task %q: priority is no longer used (Kairo orders waiting work itself); remove it", task.Name))

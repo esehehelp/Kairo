@@ -6,6 +6,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"kairo/internal/machine"
+	"kairo/internal/store/data"
 )
 
 const persistentManifest = `schema_version = 1
@@ -284,5 +287,64 @@ func TestAPersistentTaskStartsAgainInTheSourceItRanIn(t *testing.T) {
 	}
 	if source != rerunIn || image != testImagePin {
 		t.Fatalf("restarted in %q %q, want %q %q", source, image, rerunIn, testImagePin)
+	}
+}
+
+func TestAPersistentTasksOutputIsTemporalUnlessItDeclaresItDurable(t *testing.T) {
+	for _, durable := range []bool{false, true} {
+		t.Run(map[bool]string{false: "by default", true: "durable_outputs"}[durable], func(t *testing.T) {
+			store := openCoordinationStore(t)
+			setupSchedulerInventory(t, store)
+			addTestDisk(t, store, "node", "/")
+			declareTestStore(t, store, machine.Store{ID: "w-scratch", Class: machine.StoreVolatile, Node: "node", Executor: "executor", Root: "/var/kairo", Filesystem: "/"})
+			ctx := context.Background()
+			manifest := persistentManifest
+			if durable {
+				manifest = strings.Replace(manifest, "cwd = \"/work\"\n", "cwd = \"/work\"\ndurable_outputs = true\n", 1)
+			}
+			if _, err := store.ApplyProject(ctx, projectSpec(t, manifest)); err != nil {
+				t.Fatal(err)
+			}
+			persistentExecutions(t, store)
+			first := startNextPersistent(t, store)
+			var recorded bool
+			if err := store.db.QueryRow(`SELECT durable_outputs FROM execution_requests WHERE id=$1`, first.Execution.ID).Scan(&recorded); err != nil || recorded != durable {
+				t.Fatalf("durable_outputs recorded %v %v, want %v", recorded, err, durable)
+			}
+			if _, err := store.testExec(`INSERT INTO run_outputs(run_id,store_id,executor_id,root,path,state,last_attempt_id,created_at,updated_at) VALUES($1,'w-scratch','executor','/var/kairo',$2,'active',$3,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`,
+				first.RunID, "/var/kairo/outputs/"+first.RunID, first.Attempt.ID); err != nil {
+				t.Fatal(err)
+			}
+			orders, err := store.PacksToMake(ctx, "executor")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, o := range orders {
+				if o.Kind == data.ObjectRunSnapshot && !durable {
+					t.Fatalf("a run snapshot ordered of a persistent run whose outputs are not durable: %+v", o)
+				}
+			}
+			endPersistent(t, store, first, 1)
+			if _, err := store.testExec(`UPDATE execution_requests SET terminal_at=$1 WHERE id=$2`, time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano), first.Execution.ID); err != nil {
+				t.Fatal(err)
+			}
+			persistentExecutions(t, store)
+			if orders, err = store.PacksToMake(ctx, "executor"); err != nil {
+				t.Fatal(err)
+			}
+			var output *data.PackOrder
+			for i, o := range orders {
+				if o.Kind == data.ObjectOutput && o.SourceID == first.RunID {
+					output = &orders[i]
+				}
+			}
+			if output == nil || output.Identity == durable {
+				t.Fatalf("output order %+v (want identity only %v) among %+v", output, !durable, orders)
+			}
+			var lifecycle string
+			if err := store.db.QueryRow(`SELECT lifecycle FROM data_objects WHERE id=$1`, output.ObjectID).Scan(&lifecycle); err != nil || (lifecycle == data.LifecycleDurable) != durable {
+				t.Fatalf("lifecycle %s %v", lifecycle, err)
+			}
+		})
 	}
 }

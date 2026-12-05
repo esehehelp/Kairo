@@ -171,14 +171,17 @@ func (s *Store) PacksToMake(ctx context.Context, executorID string) ([]PackOrder
 			if m := rankRun.FindStringSubmatch(base); m != nil {
 				base = m[1]
 			}
-			var regenerable bool
+			var regenerable, persistent, durable bool
 			var taskScope sql.NullString
-			if err = tx.QueryRowContext(ctx, `SELECT e.regenerable,o.task_scope_id FROM execution_requests e LEFT JOIN orchestration_task_executions o ON o.execution_id=e.id WHERE e.id=$1`, base).
-				Scan(&regenerable, &taskScope); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			if err = tx.QueryRowContext(ctx, `SELECT e.regenerable,o.task_scope_id,e.persistent,e.durable_outputs FROM execution_requests e LEFT JOIN orchestration_task_executions o ON o.execution_id=e.id WHERE e.id=$1`, base).
+				Scan(&regenerable, &taskScope, &persistent, &durable); err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return nil, err
 			}
-			if regenerable && taskScope.Valid {
+			switch {
+			case regenerable && taskScope.Valid:
 				lifecycle, producer = LifecycleTemporal, taskScope.String
+			case persistent && !durable:
+				lifecycle = LifecycleTemporal
 			}
 		}
 		objectID := id.New("obj")
