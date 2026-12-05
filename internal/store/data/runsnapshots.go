@@ -36,9 +36,9 @@ func (s *Store) orderRunSnapshotsTx(ctx context.Context, tx *sql.Tx, declared []
 	}
 	var runs []running
 	err := dbtx.EachRow(ctx, tx, `SELECT o.run_id,o.store_id,o.root,o.path,x.node_id,e.project_scope_id,o.created_at,a.id,
-		(SELECT d.created_at FROM data_objects d WHERE d.kind='run-snapshot' AND d.store_id=o.store_id AND left(d.source_id,length(o.run_id)+1)=o.run_id||'~' ORDER BY d.created_at::timestamptz DESC LIMIT 1),
-		(SELECT COUNT(*) FROM data_objects d WHERE d.kind='run-snapshot' AND d.store_id=o.store_id AND left(d.source_id,length(o.run_id)+1)=o.run_id||'~'),
-		EXISTS(SELECT 1 FROM data_objects d WHERE d.kind='run-snapshot' AND d.store_id=o.store_id AND left(d.source_id,length(o.run_id)+1)=o.run_id||'~' AND d.state='packing')
+		(SELECT d.created_at FROM data_objects d WHERE d.kind='run-snapshot' AND d.store_id=o.store_id AND snapshot_run(d.source_id)=o.run_id ORDER BY d.created_at::timestamptz DESC LIMIT 1),
+		(SELECT COUNT(*) FROM data_objects d WHERE d.kind='run-snapshot' AND d.store_id=o.store_id AND snapshot_run(d.source_id)=o.run_id),
+		EXISTS(SELECT 1 FROM data_objects d WHERE d.kind='run-snapshot' AND d.store_id=o.store_id AND snapshot_run(d.source_id)=o.run_id AND d.state='packing')
 		FROM run_outputs o JOIN attempts a ON a.id=o.last_attempt_id JOIN execution_requests e ON e.id=a.execution_id JOIN executors x ON x.id=o.executor_id
 		WHERE o.executor_id=$1 AND o.state='active' AND (NOT e.persistent OR e.durable_outputs)
 		AND NOT EXISTS(SELECT 1 FROM data_objects d WHERE d.kind='output' AND d.source_id=o.run_id AND d.store_id=o.store_id)

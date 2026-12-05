@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -227,5 +228,25 @@ func TestASnapshotAtOrBeforeAKeptCheckpointsIsNotDroppedForItsOutput(t *testing.
 	}
 	if dropped("obj_s1") || dropped("obj_s2") || !dropped("obj_s3") {
 		t.Fatalf("dropped s1 %v, s2 %v, s3 %v", dropped("obj_s1"), dropped("obj_s2"), dropped("obj_s3"))
+	}
+}
+
+func TestTheSnapshotRunAndSequenceAreReadInSQLAsInGo(t *testing.T) {
+	store := openCoordinationStore(t)
+	for _, c := range []struct {
+		source, run string
+		seq         int64
+	}{{"exe_a~3", "exe_a", 3}, {"exe_a-rank1~12", "exe_a-rank1", 12}, {"exe_a", "exe_a", 0}, {"exe_a~x", "exe_a", 0}} {
+		var run string
+		var seq sql.NullInt64
+		if err := store.db.QueryRow(`SELECT snapshot_run($1),snapshot_seq($1)`, c.source).Scan(&run, &seq); err != nil {
+			t.Fatal(err)
+		}
+		if run != c.run || seq.Int64 != c.seq || seq.Valid != (c.seq > 0) {
+			t.Fatalf("%s: run %q seq %v, want %q %d", c.source, run, seq, c.run, c.seq)
+		}
+		if c.seq > 0 && data.RunOfSnapshot(c.source) != run {
+			t.Fatalf("%s: run in Go %q, in SQL %q", c.source, data.RunOfSnapshot(c.source), run)
+		}
 	}
 }

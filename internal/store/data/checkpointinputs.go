@@ -54,9 +54,9 @@ func earlierSnapshotsTx(ctx context.Context, q dbtx.Queryer, head snapshotPart) 
 		return nil, nil
 	}
 	var out []snapshotPart
-	err := dbtx.EachRow(ctx, q, `SELECT `+snapshotPartColumns+` FROM data_objects WHERE kind='run-snapshot' AND store_id=$1 AND source_id ~ '~[0-9]+$'
-		AND split_part(source_id,'~',1)=$2 AND (CASE WHEN source_id ~ '~[0-9]+$' THEN split_part(source_id,'~',2)::bigint END)<$3
-		ORDER BY (CASE WHEN source_id ~ '~[0-9]+$' THEN split_part(source_id,'~',2)::bigint END),created_at,id`, []any{head.StoreID, RunOfSnapshot(head.SourceID), seq}, func(rows *sql.Rows) error {
+	err := dbtx.EachRow(ctx, q, `SELECT `+snapshotPartColumns+` FROM data_objects WHERE kind='run-snapshot' AND store_id=$1 AND snapshot_seq(source_id) IS NOT NULL
+		AND snapshot_run(source_id)=$2 AND snapshot_seq(source_id)<$3
+		ORDER BY snapshot_seq(source_id),created_at,id`, []any{head.StoreID, RunOfSnapshot(head.SourceID), seq}, func(rows *sql.Rows) error {
 		p, err := scanSnapshotPart(rows)
 		if err != nil {
 			return err
@@ -241,8 +241,8 @@ func checkpointRefsTx(ctx context.Context, q dbtx.Queryer, objectID string) ([]m
 	}
 	var refs []map[string]string
 	heads := map[string]bool{}
-	err = dbtx.EachRow(ctx, q, `SELECT checkpoint_command_id FROM data_objects WHERE kind='run-snapshot' AND store_id=$1 AND checkpoint_command_id IS NOT NULL AND source_id ~ '~[0-9]+$'
-		AND split_part(source_id,'~',1)=$2 AND (CASE WHEN source_id ~ '~[0-9]+$' THEN split_part(source_id,'~',2)::bigint END)>=$3`, []any{part.StoreID, RunOfSnapshot(part.SourceID), seq}, func(rows *sql.Rows) error {
+	err = dbtx.EachRow(ctx, q, `SELECT checkpoint_command_id FROM data_objects WHERE kind='run-snapshot' AND store_id=$1 AND checkpoint_command_id IS NOT NULL AND snapshot_seq(source_id) IS NOT NULL
+		AND snapshot_run(source_id)=$2 AND snapshot_seq(source_id)>=$3`, []any{part.StoreID, RunOfSnapshot(part.SourceID), seq}, func(rows *sql.Rows) error {
 		var id string
 		if err := rows.Scan(&id); err != nil {
 			return err
