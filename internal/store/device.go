@@ -758,7 +758,7 @@ func recordDeviceReportTx(ctx context.Context, tx *sql.Tx, report DeviceReport, 
 }
 
 func (s *Store) ListHardware(ctx context.Context, hostID string) ([]HardwareHost, error) {
-	tx, err := s.beginWrite(ctx)
+	tx, err := s.beginRead(ctx)
 	if err != nil {
 		return nil, err
 	}
