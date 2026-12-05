@@ -295,6 +295,35 @@ func TestPlannerStartsPersistentWorkOnWhatIsHeldForLater(t *testing.T) {
 	c.expectReserved("exec-a", big)
 }
 
+func TestARouterRunsOnCPUHeldForLaterWorkAndIsNotKilledWhenThatWorkStarts(t *testing.T) {
+	c := newPlanCluster(t)
+	c.node("a", 1, 16000, 64, 500)
+	c.ran(planSpec("train-1", "p1", 0, 1000, 1), time.Hour)
+	c.submit(planSpec("train-2", "p1", 1, 1000, 4))
+	train := c.start("exec-a")
+	rcpred := c.submit(planSpec("rcpred", "neo-ime", 1, 15000, 8))
+	if r := c.reserve("exec-a"); r != nil {
+		t.Fatalf("reserved %s", r.Execution.ClientRequestID)
+	}
+	if w := c.wait(rcpred.ID); !strings.Contains(w.Message, "expected to start in about") {
+		t.Fatalf("rcpred waits for %+v", w)
+	}
+	router := c.submit(persistent(planSpec("router", "kairo-inference", 0, 500, 1)))
+	c.expectReserved("exec-a", router)
+	epoch := train.Lease.CoordinationEpoch
+	if err := c.store.RecordTerminal(c.ctx, train.Attempt.ID, train.Lease.ID, epoch, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	c.observe("gpu-GPU-a-0", 24*gib, 23*gib)
+	if err := c.store.FinalizeQuiescence(c.ctx, train.Attempt.ID, train.Lease.ID, epoch); err != nil {
+		t.Fatal(err)
+	}
+	if asked, err := c.store.EnsureRoom(c.ctx, "exec-a"); err != nil || len(asked) != 0 {
+		t.Fatalf("room made for rcpred: %v %v", asked, err)
+	}
+	c.expectReserved("exec-a", rcpred)
+}
+
 func TestPlannerCountsUsedRAMOnce(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 0, 16000, 64, 500)
