@@ -121,3 +121,23 @@ func TestAFailingEngineOfOneExecutorLeavesTheOthersOnItsNodeToWork(t *testing.T)
 	}
 	c.expectReserved("exec-b2", job)
 }
+
+func TestAWaitSaysWhatEachOtherNodeLacksNow(t *testing.T) {
+	c := newPlanCluster(t)
+	c.node("a", 1, 16000, 64, 500)
+	c.node("b", 1, 16000, 64, 500)
+	c.submit(planSpec("long", "p1", 1, 1000, 1))
+	c.start("exec-a")
+	resident := planSpec("resident", "p2", 0, 1000, 60)
+	resident.ExecutorSelector = json.RawMessage(`{"labels":{"pool":"all"},"node":"b"}`)
+	c.submit(resident)
+	c.start("exec-b")
+	job := c.submit(planSpec("check", "p3", 1, 1000, 12))
+	if r := c.reserve("exec-a"); r != nil {
+		t.Fatalf("reserved %s", r.Execution.ClientRequestID)
+	}
+	w := c.wait(job.ID)
+	if !strings.Contains(w.Message, "b: 12.0 GiB ram needed, 4.0 GiB free") || !strings.Contains(w.Message, "a: 1 GPU(s) needed") {
+		t.Fatalf("job waits for %+v", w)
+	}
+}

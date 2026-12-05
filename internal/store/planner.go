@@ -263,12 +263,13 @@ type planFit struct {
 	message  string
 	terminal bool
 	store    string
+	first    string
 }
 
 func (f *planFit) fail(reason, message string, terminal bool) {
 	f.ok = false
 	if f.reason == "" {
-		f.reason, f.message, f.terminal = reason, message, terminal
+		f.reason, f.message, f.terminal, f.first = reason, message, terminal, message
 		return
 	}
 	f.message += "; " + strings.TrimPrefix(message, f.node+": ")
@@ -1651,7 +1652,13 @@ func (p *planner) passedOver(demand planDemand, slots []planExecutor, used map[s
 		seen[e.nodeID] = true
 		f := p.m.fit(e.nodeID, demand, newOverlay(), allFreed)
 		switch {
-		case f.ok, f.reason == "insufficient_gpu", f.reason == "insufficient_cpu", f.reason == "insufficient_ram":
+		case f.ok:
+			if now := p.m.fit(e.nodeID, demand, p.ov, noneFreed); !now.ok && now.first != "" {
+				notes = append(notes, now.first)
+			}
+			continue
+		case f.reason == "insufficient_gpu", f.reason == "insufficient_cpu", f.reason == "insufficient_ram":
+			notes = append(notes, f.first)
 			continue
 		}
 		notes = append(notes, fmt.Sprintf("%s is passed over (%s)", e.nodeID, strings.TrimPrefix(f.message, e.nodeID+": ")))
