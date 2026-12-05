@@ -1,6 +1,7 @@
 package executor
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"kairo/internal/store"
 )
@@ -51,6 +53,49 @@ func TestAnOOMKillIsTheContainersOwnOnlyWhenItReachedItsLimit(t *testing.T) {
 	}
 	if cgroupOOMKilled(t.TempDir()) {
 		t.Fatal("no memory.events read as an OOM kill")
+	}
+}
+
+type fakeUsage struct {
+	fakeReleases
+	usage map[string]store.AttemptUsage
+}
+
+func (f *fakeUsage) RecordAttemptUsage(_ context.Context, attemptID string, u store.AttemptUsage) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.usage[attemptID] = u
+	return nil
+}
+
+func TestTheRAMAnAttemptHeldIsReportedWhileItRunsAndAtItsExit(t *testing.T) {
+	fake := &fakeUsage{usage: map[string]store.AttemptUsage{}}
+	e := &Local{ID: "exec", Kind: "incus", LogDir: t.TempDir(), Store: fake, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		FreeSpace: func(string) (int64, error) { return 1 << 40, nil }}
+	runDir := filepath.Join(e.containerDir("att_1"), "run")
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	e.trackUsage("att_1", 1, "")
+	writeRAMHeld(runDir, 300, 700)
+	ram := int64(5000)
+	report, ok := e.account("att_1", usageSample{ram: &ram}, time.Now())
+	if !ok || report.RAMHeldBytes == nil || *report.RAMHeldBytes != 300 || *report.RAMHeldPeakBytes != 700 || *report.RAMBytes != 5000 {
+		t.Fatalf("report %+v", report)
+	}
+	for _, bad := range []string{"", "1", "a b", "5 3", "-1 4"} {
+		if err := os.WriteFile(filepath.Join(runDir, ramHeldName), []byte(bad), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, ok := readRAMHeld(e.containerDir("att_1")); ok {
+			t.Errorf("%q read as held RAM", bad)
+		}
+	}
+	writeRAMHeld(runDir, 100, 900)
+	e.finishAttempt(AttemptRecord{AttemptID: "att_1", LeaseID: "lease_1", Epoch: 1}, 0, nil)
+	got := fake.usage["att_1"]
+	if got.RAMHeldPeakBytes == nil || *got.RAMHeldPeakBytes != 900 || got.RAMBytes == nil || *got.RAMBytes != 5000 {
+		t.Fatalf("at exit %+v", got)
 	}
 }
 

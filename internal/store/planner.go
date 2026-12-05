@@ -2276,17 +2276,21 @@ type AttemptUsage struct {
 	CPUMillis                  *int64
 
 	CPUPeakMillis, CPUTimeMillis, CPUCoveredMillis *int64
+
+	RAMHeldBytes, RAMHeldPeakBytes *int64
 }
 
 func (s *Store) RecordAttemptUsage(ctx context.Context, attemptID string, u AttemptUsage) error {
-	result, err := s.exec(ctx, `INSERT INTO attempt_usage(attempt_id,ram_bytes,disk_written_bytes,cpu_millis,observed_at,ram_peak_bytes,cpu_peak_millis,cpu_time_ms,cpu_covered_ms)
-		SELECT id,$1::bigint,$2::bigint,$3::bigint,$4,$1::bigint,GREATEST($3::bigint,$6::bigint),$7::bigint,$8::bigint FROM attempts WHERE id=$5
+	result, err := s.exec(ctx, `INSERT INTO attempt_usage(attempt_id,ram_bytes,disk_written_bytes,cpu_millis,observed_at,ram_peak_bytes,cpu_peak_millis,cpu_time_ms,cpu_covered_ms,ram_held_bytes,ram_held_peak_bytes)
+		SELECT id,$1::bigint,$2::bigint,$3::bigint,$4,$1::bigint,GREATEST($3::bigint,$6::bigint),$7::bigint,$8::bigint,$9::bigint,GREATEST($9::bigint,$10::bigint) FROM attempts WHERE id=$5
 		ON CONFLICT(attempt_id) DO UPDATE SET ram_bytes=excluded.ram_bytes,disk_written_bytes=excluded.disk_written_bytes,cpu_millis=excluded.cpu_millis,observed_at=excluded.observed_at,
 			ram_peak_bytes=GREATEST(attempt_usage.ram_peak_bytes,excluded.ram_peak_bytes),
 			cpu_peak_millis=GREATEST(attempt_usage.cpu_peak_millis,excluded.cpu_peak_millis),
 			cpu_time_ms=CASE WHEN excluded.cpu_covered_ms>=COALESCE(attempt_usage.cpu_covered_ms,0) THEN excluded.cpu_time_ms ELSE attempt_usage.cpu_time_ms END,
-			cpu_covered_ms=GREATEST(attempt_usage.cpu_covered_ms,excluded.cpu_covered_ms)`,
-		u.RAMBytes, u.DiskWrittenBytes, u.CPUMillis, now(), attemptID, u.CPUPeakMillis, u.CPUTimeMillis, u.CPUCoveredMillis)
+			cpu_covered_ms=GREATEST(attempt_usage.cpu_covered_ms,excluded.cpu_covered_ms),
+			ram_held_bytes=excluded.ram_held_bytes,
+			ram_held_peak_bytes=GREATEST(attempt_usage.ram_held_peak_bytes,excluded.ram_held_peak_bytes)`,
+		u.RAMBytes, u.DiskWrittenBytes, u.CPUMillis, now(), attemptID, u.CPUPeakMillis, u.CPUTimeMillis, u.CPUCoveredMillis, u.RAMHeldBytes, u.RAMHeldPeakBytes)
 	if err != nil {
 		return err
 	}

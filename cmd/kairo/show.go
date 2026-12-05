@@ -237,6 +237,9 @@ func renderAttempt(w io.Writer, a attemptInfo) {
 	if a.RAMPeakBytes != nil {
 		line("ram", "peak %s seen (sampled every 15 s)", byteSize(*a.RAMPeakBytes))
 	}
+	if a.RAMHeldPeak != nil {
+		line("ram held", "peak %s anonymous, shared and swapped (file cache not counted; what is held to its declared RAM)", byteSize(*a.RAMHeldPeak))
+	}
 	if n := len(a.Checkpoints); n > 0 {
 		text := checkpointText(a.Checkpoints[n-1])
 		dropped := 0

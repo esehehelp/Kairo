@@ -713,9 +713,7 @@ func containerInit(specPath string) int {
 		return finish(shimNotStarted)
 	}
 	ramDone := make(chan struct{})
-	if spec.RAMBytes > 0 {
-		go watchRAM(cgroupRoot, containerRunDir, spec.RAMBytes, cmd.Process.Pid, stderr, ramDone)
-	}
+	go watchRAM(cgroupRoot, containerRunDir, spec.RAMBytes, cmd.Process.Pid, stderr, ramDone)
 	var stopping atomic.Bool
 	go func() {
 		for sig := range sigs {
@@ -743,14 +741,22 @@ func containerInit(specPath string) int {
 func watchRAM(cgroup, runDir string, declared int64, pgid int, logs io.Writer, done <-chan struct{}) {
 	tick := time.NewTicker(ramWatchEvery)
 	defer tick.Stop()
-	for {
+	var peak int64
+	for n := 0; ; n++ {
 		select {
 		case <-done:
 			return
 		case <-tick.C:
 		}
 		used, err := cgroupRAM(cgroup)
-		if err != nil || used <= declared {
+		if err != nil {
+			continue
+		}
+		if used > peak || n%ramHeldEvery == 0 {
+			peak = max(peak, used)
+			writeRAMHeld(runDir, used, peak)
+		}
+		if declared <= 0 || used <= declared {
 			continue
 		}
 		why := fmt.Sprintf("used %s of RAM (anonymous, shared and swapped), more than the %s it declared: stopped", formatBytes(used), formatBytes(declared))

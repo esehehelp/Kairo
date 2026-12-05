@@ -2,7 +2,9 @@ package executor
 
 import (
 	"bytes"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -46,7 +48,11 @@ func TestTheInitStopsWorkThatGoesOverItsRAM(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = under.Process.Kill(); _, _ = under.Process.Wait() }()
-	quiet := t.TempDir()
+	base := t.TempDir()
+	quiet := filepath.Join(base, "run")
+	if err := os.Mkdir(quiet, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	stop := make(chan struct{})
 	left := make(chan struct{})
 	go func() {
@@ -58,5 +64,8 @@ func TestTheInitStopsWorkThatGoesOverItsRAM(t *testing.T) {
 	<-left
 	if ramMarked(quiet) || syscall.Kill(under.Process.Pid, 0) != nil {
 		t.Fatal("work within its RAM stopped")
+	}
+	if current, peak, ok := readRAMHeld(base); !ok || current != 4100 || peak != 4100 {
+		t.Fatalf("held %d peak %d (%v), want 4100", current, peak, ok)
 	}
 }

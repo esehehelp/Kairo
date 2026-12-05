@@ -23,6 +23,8 @@ type usageState struct {
 	cpuMeans []cpuMean
 	cpuSince time.Time
 
+	last store.AttemptUsage
+
 	cpuPeak    int64
 	cpuSampled bool
 	cpuTime    int64
@@ -127,7 +129,33 @@ func (e *Local) account(attemptID string, s usageSample, at time.Time) (store.At
 		written := u.written
 		report.DiskWrittenBytes = &written
 	}
+	if current, peak, ok := readRAMHeld(e.containerDir(attemptID)); ok {
+		report.RAMHeldBytes, report.RAMHeldPeakBytes = &current, &peak
+	}
+	u.last = report
 	return report, true
+}
+
+func (e *Local) recordRAMHeldAtExit(attemptID string, last store.AttemptUsage) {
+	current, peak, ok := readRAMHeld(e.containerDir(attemptID))
+	if !ok {
+		return
+	}
+	last.RAMHeldBytes, last.RAMHeldPeakBytes = &current, &peak
+	ctx, cancel := context.WithTimeout(context.Background(), usageTimeout)
+	defer cancel()
+	if err := e.Store.RecordAttemptUsage(ctx, attemptID, last); err != nil && !errors.Is(err, store.ErrNotFound) {
+		e.Logger.Warn("attempt's held RAM not recorded at its exit", "attempt_id", attemptID, "error", err)
+	}
+}
+
+func (e *Local) lastUsage(attemptID string) store.AttemptUsage {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if u := e.usage[attemptID]; u != nil {
+		return u.last
+	}
+	return store.AttemptUsage{}
 }
 
 func (u *usageState) cpu(s usageSample, at time.Time) *int64 {

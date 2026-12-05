@@ -219,7 +219,7 @@ func showFixture() *contractAPI {
 							"last_seen_at": stamp(base.Add(-3*time.Hour - 15*time.Minute)), "resolved_at": stamp(base.Add(-3*time.Hour - 15*time.Minute))},
 					},
 					"energy":         map[string]any{"gpu_joules": 4428000, "gpu_seconds_covered": 3590, "partial": true, "updated_at": stamp(base.Add(-3 * time.Hour))},
-					"ram_peak_bytes": 9 << 30}}},
+					"ram_peak_bytes": 9 << 30, "ram_held_peak_bytes": 3 << 30}}},
 			{"ordinal": 2, "execution_id": "exe_2", "reason": "retry", "state": "waiting",
 				"gang": []map[string]any{{"rank": 0, "execution_id": "exe_2", "state": "waiting"}, {"rank": 1, "execution_id": "exe_2r1", "state": "authorized", "node_id": "host-a"}},
 				"waiting": []map[string]any{
@@ -262,6 +262,7 @@ func TestTaskShowRendersTheDetail(t *testing.T) {
 		"  log issue:  stderr not shipped to the daemon: agent API 500: no space left on device (10-13 08:40 to 10-13 08:45, caught up)\n",
 		"  energy:     GPU 1.23 kWh (partial)\n",
 		"  ram:        peak 9.0 GiB seen (sampled every 15 s)\n",
+		"  ram held:   peak 3.0 GiB anonymous, shared and swapped (file cache not counted; what is held to its declared RAM)\n",
 		"execution #2 (retry)  waiting\n",
 		"  gang:       rank 1 exe_2r1 authorized node host-a\n",
 		"  waiting:    external_claim on GPU-1234 (pid=4242) (since 10-13 11:50)\n",

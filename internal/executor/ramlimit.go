@@ -12,6 +12,8 @@ import (
 const (
 	cgroupRoot      = "/sys/fs/cgroup"
 	ramExceededName = "ram-exceeded"
+	ramHeldName     = "ram-held"
+	ramHeldEvery    = 5
 	ramWatchEvery   = time.Second
 	ramMarkLimit    = 4 << 10
 )
@@ -64,6 +66,27 @@ func markRAMExceeded(runDir, why string) {
 func ramMarked(runDir string) bool {
 	_, err := os.Lstat(filepath.Join(runDir, ramExceededName))
 	return err == nil
+}
+
+func writeRAMHeld(runDir string, current, peak int64) {
+	_ = os.WriteFile(filepath.Join(runDir, ramHeldName), fmt.Appendf(nil, "%d %d\n", current, peak), 0o644)
+}
+
+func readRAMHeld(containerDir string) (int64, int64, bool) {
+	body, err := readRegular(filepath.Join(containerDir, "run", ramHeldName), ramMarkLimit)
+	if err != nil {
+		return 0, 0, false
+	}
+	fields := strings.Fields(string(body))
+	if len(fields) != 2 {
+		return 0, 0, false
+	}
+	current, err1 := strconv.ParseInt(fields[0], 10, 64)
+	peak, err2 := strconv.ParseInt(fields[1], 10, 64)
+	if err1 != nil || err2 != nil || current < 0 || peak < current {
+		return 0, 0, false
+	}
+	return current, peak, true
 }
 
 func readRAMExceeded(containerDir string) (string, bool) {

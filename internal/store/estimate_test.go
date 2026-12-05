@@ -297,4 +297,19 @@ func TestTaskDetailShowsTheRAMAnAttemptWasSeenToUse(t *testing.T) {
 	if got := detail.Executions[0].Attempts[0].RAMPeakBytes; got == nil || *got != used {
 		t.Fatalf("ram peak %v", got)
 	}
+	if got := detail.Executions[0].Attempts[0].RAMHeldPeak; got != nil {
+		t.Fatalf("held ram peak before the init said any: %d", *got)
+	}
+	for _, held := range [][2]int64{{100 << 20, 200 << 20}, {50 << 20, 150 << 20}} {
+		current, peak := held[0], held[1]
+		if err := store.RecordAttemptUsage(ctx, launch.Attempt.ID, AttemptUsage{RAMBytes: &used, RAMHeldBytes: &current, RAMHeldPeakBytes: &peak}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if detail, err = store.GetTaskDetail(ctx, "orchestrated", "prepare"); err != nil {
+		t.Fatal(err)
+	}
+	if got := detail.Executions[0].Attempts[0].RAMHeldPeak; got == nil || *got != 200<<20 {
+		t.Fatalf("held ram peak %v, want the highest the init said", got)
+	}
 }

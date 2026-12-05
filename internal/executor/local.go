@@ -848,7 +848,9 @@ func (e *Local) start(launch *store.Launch) error {
 }
 
 func (e *Local) finishAttempt(r AttemptRecord, exit int, closeLogs func()) {
+	last := e.lastUsage(r.AttemptID)
 	e.untrackUsage(r.AttemptID)
+	e.recordRAMHeldAtExit(r.AttemptID, last)
 	if closeLogs != nil {
 		closeLogs()
 	}

@@ -86,6 +86,7 @@ type attemptInfo struct {
 	LogProblems     []store.LogProblem     `json:"log_problems"`
 	Energy          *store.AttemptEnergy   `json:"energy"`
 	RAMPeakBytes    *int64                 `json:"ram_peak_bytes"`
+	RAMHeldPeak     *int64                 `json:"ram_held_peak_bytes"`
 	StoppedBy       string                 `json:"stopped_by"`
 	Checkpoints     []store.CheckpointView `json:"checkpoints"`
 	Streams         []store.AttemptStream  `json:"streams"`
