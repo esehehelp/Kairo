@@ -246,18 +246,7 @@ func (e *Local) observeProviders(ctx context.Context) {
 func (e *Local) reserveNext(ctx context.Context) (*store.Reservation, error) {
 	e.beginStep("reserve-next")
 	defer e.endStep()
-	reservation, err := e.Store.ReserveNext(ctx, e.ID)
-	if err != nil || reservation != nil {
-		return reservation, err
-	}
-	commands, err := e.Store.EnsureRoom(ctx, e.ID)
-	if err != nil {
-		return nil, err
-	}
-	if len(commands) != 0 {
-		e.Logger.Info("asked for room: persistent attempts killed, the bench suspended", "asked", commands)
-	}
-	return nil, nil
+	return e.Store.ReserveNext(ctx, e.ID)
 }
 
 func (e *Local) prepareReservation(ctx context.Context, reservation *store.Reservation) (bool, error) {
