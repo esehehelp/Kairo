@@ -211,8 +211,18 @@ func capabilitiesText(c store.DeviceCapabilities) string {
 			if c.MaxPerfPctMin != nil {
 				text += fmt.Sprintf(" %d-100%%", *c.MaxPerfPctMin)
 			}
+		case store.SettingFanSpeed:
+			if c.FanSpeedMinPct != nil && c.FanSpeedMaxPct != nil {
+				text += fmt.Sprintf(" %d-%d%%", *c.FanSpeedMinPct, *c.FanSpeedMaxPct)
+			}
+			if c.Fans != nil {
+				text += fmt.Sprintf(" (%d fans)", *c.Fans)
+			}
 		}
 		parts = append(parts, text)
+	}
+	if c.FanNotControllable != "" {
+		parts = append(parts, "fan not controllable: "+c.FanNotControllable)
 	}
 	if len(parts) == 0 {
 		return "nothing the controller can change"
@@ -228,6 +238,7 @@ func hardwareSet(args []string) error {
 	optionalInt(fs, &settings.GraphicsClockMaxMHz, "graphics-clock-max", "GPU: highest graphics clock, MHz")
 	optionalInt(fs, &settings.MemoryClockMHz, "memory-clock", "GPU: memory clock to lock, MHz")
 	optionalInt(fs, &settings.PowerLimitW, "power-limit", "GPU: power limit, W")
+	optionalInt(fs, &settings.FanSpeedPct, "fan-speed", "GPU: every fan's speed, percent (reset returns them to the driver's curve)")
 	optionalInt(fs, &settings.MaxFreqMHz, "cpu-max-freq", "CPU: highest frequency, MHz (Windows, Linux cpufreq)")
 	optionalInt(fs, &settings.MaxPerfPct, "cpu-max-perf", "CPU: highest performance, percent (Linux intel_pstate)")
 	positional, err := parseFlags(fs, args)

@@ -161,3 +161,15 @@ func TestFormatMachinesListsHostsAndDevicePolicies(t *testing.T) {
 		}
 	}
 }
+
+func TestAFansRangeAndWhyItCannotBeSetAreShown(t *testing.T) {
+	low, high, fans := 30, 100, 2
+	got := capabilitiesText(store.DeviceCapabilities{Settings: []string{store.SettingFanSpeed}, FanSpeedMinPct: &low, FanSpeedMaxPct: &high, Fans: &fans})
+	if got != "fan_speed_pct 30-100% (2 fans)" {
+		t.Fatalf("%q", got)
+	}
+	got = capabilitiesText(store.DeviceCapabilities{Settings: []string{store.SettingPowerLimit}, FanNotControllable: "nvmlDeviceSetFanSpeed_v2: not supported by the driver"})
+	if !strings.Contains(got, "power_limit_w") || !strings.HasSuffix(got, "fan not controllable: nvmlDeviceSetFanSpeed_v2: not supported by the driver") {
+		t.Fatalf("%q", got)
+	}
+}
