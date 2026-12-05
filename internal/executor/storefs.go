@@ -503,6 +503,9 @@ func removeKindDir(ctx context.Context, root string, kind dirKind, dir, attemptI
 	if fi, err := sr.Lstat(attemptID); err == nil && !isLink(fi) && fi.IsDir() && fi.Mode().Perm()&0o700 != 0o700 {
 		_ = chmodDir(sr, attemptID, fi.Mode().Perm()|0o700)
 	}
+	if err := removeAside(ctx, sr, attemptID+deletingSuffix); err != nil {
+		return err
+	}
 	ar, err := openPlainDir(sr, attemptID)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -547,14 +550,40 @@ func removeKindDir(ctx context.Context, root string, kind dirKind, dir, attemptI
 				return fmt.Errorf("%w: %s", errScratchNotEmpty, want)
 			}
 		}
-	} else if err = removeContents(ctx, ar, kind.marker); err != nil {
-		return err
+	} else {
+		closeAttempt()
+		aside := attemptID + deletingSuffix
+		if err = renameSettled(ctx, sr, attemptID, aside, nil); err != nil {
+			return err
+		}
+		return removeAside(ctx, sr, aside)
 	}
 	if err = ar.Remove(kind.marker); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	closeAttempt()
 	if err = sr.Remove(attemptID); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+const deletingSuffix = ".kairo-deleting"
+
+func removeAside(ctx context.Context, parent *os.Root, name string) error {
+	ar, err := openPlainDir(parent, name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	err = removeContents(ctx, ar, "")
+	ar.Close()
+	if err != nil {
+		return err
+	}
+	if err = parent.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	return nil

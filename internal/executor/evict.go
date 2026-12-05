@@ -138,6 +138,10 @@ func removeBrought(root, objectID string) error {
 		return err
 	}
 	defer dir.Close()
+	aside := objectID + deletingSuffix
+	if err := removeAside(context.Background(), dir, aside); err != nil {
+		return err
+	}
 	fi, err := dir.Lstat(objectID)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -148,5 +152,8 @@ func removeBrought(root, objectID string) error {
 	if isLink(fi) || !fi.IsDir() {
 		return fmt.Errorf("%w: %s", errScratchLink, filepath.Join(root, inputsDirName, objectID))
 	}
-	return dir.RemoveAll(objectID)
+	if err := renameSettled(context.Background(), dir, objectID, aside, nil); err != nil {
+		return err
+	}
+	return removeAside(context.Background(), dir, aside)
 }
