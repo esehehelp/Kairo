@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,7 +12,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func diskHealth(mount string) []DiskHealth {
+func diskHealth(ctx context.Context, mount string) []DiskHealth {
 	var st syscall.Stat_t
 	if err := syscall.Stat(mount, &st); err != nil {
 		return nil
@@ -33,8 +34,8 @@ func diskHealth(mount string) []DiskHealth {
 		if model, err := os.ReadFile(filepath.Join(disk, "device", "model")); err == nil {
 			d.Model = strings.TrimSpace(string(model))
 		}
-		smartDisk(&d, name)
-		kernelDiskEvents(&d, name)
+		smartDisk(ctx, &d, name)
+		kernelDiskEvents(ctx, &d, name)
 		out = append(out, d)
 	}
 	return out

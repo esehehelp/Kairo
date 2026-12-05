@@ -18,7 +18,7 @@ type Filesystem struct {
 }
 
 func (p *Filesystem) ID() string { return p.ProviderID }
-func (p *Filesystem) Observe(context.Context) (Snapshot, error) {
+func (p *Filesystem) Observe(ctx context.Context) (Snapshot, error) {
 	snap := Snapshot{}
 	t := time.Now().UTC()
 	ttl := p.TTL
@@ -40,7 +40,7 @@ func (p *Filesystem) Observe(context.Context) (Snapshot, error) {
 			continue
 		}
 		totalI, freeI := int64(total), int64(available)
-		disks := diskHealth(filesystem)
+		disks := diskHealth(ctx, filesystem)
 		evidence := json.RawMessage(`{}`)
 		if len(disks) > 0 {
 			evidence, _ = json.Marshal(map[string]any{"disks": disks})

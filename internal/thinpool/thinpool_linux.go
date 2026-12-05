@@ -3,17 +3,26 @@ package thinpool
 import (
 	"context"
 	"fmt"
-	"os/exec"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"kairo/internal/extcmd"
 )
 
-func Read(pool string) (Usage, error) {
-	out, err := exec.Command("lvs", "--noheadings", "--nosuffix", "--units", "b", "-o", "lv_size,data_percent,metadata_percent", pool).Output()
+const lvsTimeout = 30 * time.Second
+
+func lvs(ctx context.Context, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, lvsTimeout)
+	defer cancel()
+	return extcmd.Output(ctx, "lvs", args...)
+}
+
+func Read(ctx context.Context, pool string) (Usage, error) {
+	out, err := lvs(ctx, "--noheadings", "--nosuffix", "--units", "b", "-o", "lv_size,data_percent,metadata_percent", pool)
 	if err != nil {
 		return Usage{}, fmt.Errorf("thin pool %s: %w", pool, err)
 	}
@@ -21,7 +30,7 @@ func Read(pool string) (Usage, error) {
 }
 
 func Health(ctx context.Context, pool string) (string, error) {
-	out, err := exec.CommandContext(ctx, "lvs", "--noheadings", "-o", "lv_health_status", pool).Output()
+	out, err := lvs(ctx, "--noheadings", "-o", "lv_health_status", pool)
 	if err != nil {
 		return "", fmt.Errorf("thin pool %s: %w", pool, err)
 	}
@@ -35,7 +44,7 @@ type backing struct {
 
 var backings sync.Map
 
-func Behind(path string) string {
+func Behind(ctx context.Context, path string) string {
 	if cached, ok := backings.Load(path); ok && time.Since(cached.(backing).at) < 10*time.Minute {
 		return cached.(backing).pool
 	}
@@ -44,20 +53,21 @@ func Behind(path string) string {
 		return ""
 	}
 	dev := uint64(st.Dev)
-	pool := ""
-	if out, err := exec.Command("lvs", "--noheadings", "--separator", " ", "-o", "vg_name,pool_lv,lv_kernel_major,lv_kernel_minor").Output(); err == nil {
-		pool = ParseBacking(string(out), int64(unix.Major(dev)), int64(unix.Minor(dev)))
+	out, err := lvs(ctx, "--noheadings", "--separator", " ", "-o", "vg_name,pool_lv,lv_kernel_major,lv_kernel_minor")
+	if err != nil {
+		return ""
 	}
+	pool := ParseBacking(string(out), int64(unix.Major(dev)), int64(unix.Minor(dev)))
 	backings.Store(path, backing{pool: pool, at: time.Now()})
 	return pool
 }
 
-func Cap(path string, free int64) int64 {
-	pool := Behind(path)
+func Cap(ctx context.Context, path string, free int64) int64 {
+	pool := Behind(ctx, path)
 	if pool == "" {
 		return free
 	}
-	u, err := Read(pool)
+	u, err := Read(ctx, pool)
 	if err != nil {
 		return free
 	}

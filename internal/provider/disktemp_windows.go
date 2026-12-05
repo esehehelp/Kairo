@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"context"
 	"encoding/binary"
 	"strconv"
 	"sync"
@@ -74,7 +75,7 @@ func nvmeQuery(h windows.Handle, dataType, value uint32, length int) ([]byte, er
 
 var identified sync.Map
 
-func diskHealth(volume string) []DiskHealth {
+func diskHealth(ctx context.Context, volume string) []DiskHealth {
 	disks, err := volumeDisks(volume)
 	if err != nil {
 		return nil
@@ -89,7 +90,7 @@ func diskHealth(volume string) []DiskHealth {
 		if err != nil {
 			windows.CloseHandle(h)
 			d := DiskHealth{Disk: "PhysicalDrive" + strconv.Itoa(int(n))}
-			windowsDiskEvents(&d, n)
+			windowsDiskEvents(ctx, &d, n)
 			if d.IOErrorsDay+d.StallsDay > 0 {
 				out = append(out, d)
 			}
@@ -104,7 +105,7 @@ func diskHealth(volume string) []DiskHealth {
 			identified.Store(d.Disk, d)
 		}
 		windows.CloseHandle(h)
-		windowsDiskEvents(&d, n)
+		windowsDiskEvents(ctx, &d, n)
 		out = append(out, d)
 	}
 	return out

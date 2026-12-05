@@ -1,7 +1,7 @@
 package provider
 
 import (
-	"os/exec"
+	"context"
 	"strconv"
 	"strings"
 	"time"
@@ -13,12 +13,12 @@ const systemDiskQuery = `*[System[Provider[@Name='disk' or @Name='Ntfs' or @Name
 
 const storportQuery = `*[System[(EventID=557 or EventID=550 or EventID=500) and TimeCreated[timediff(@SystemTime) <= %d]]]`
 
-func windowsDiskEvents(d *DiskHealth, number uint32) {
+func windowsDiskEvents(ctx context.Context, d *DiskHealth, number uint32) {
 	windowsEvents.mu.Lock()
 	defer windowsEvents.mu.Unlock()
 	now := time.Now()
 	if now.Sub(windowsEvents.scanned) >= diskEventScan {
-		scanWindowsEvents(&windowsEvents, now)
+		scanWindowsEvents(ctx, &windowsEvents, now)
 	}
 	keys := []string{"PhysicalDrive" + strconv.Itoa(int(number))}
 	if d.Model != "" {
@@ -27,13 +27,13 @@ func windowsDiskEvents(d *DiskHealth, number uint32) {
 	windowsEvents.apply(d, keys...)
 }
 
-func queryEvents(channel, query string, window time.Duration) (string, error) {
+func queryEvents(ctx context.Context, channel, query string, window time.Duration) (string, error) {
 	q := strings.Replace(query, "%d", strconv.FormatInt(window.Milliseconds()+60000, 10), 1)
-	out, err := exec.Command("wevtutil", "qe", channel, "/q:"+q, "/f:xml", "/c:2000", "/rd:true").Output()
+	out, err := commandOutput(ctx, "wevtutil", "qe", channel, "/q:"+q, "/f:xml", "/c:2000", "/rd:true")
 	return string(out), err
 }
 
-func scanWindowsEvents(l *diskEventLog, now time.Time) {
+func scanWindowsEvents(ctx context.Context, l *diskEventLog, now time.Time) {
 	since := l.since
 	if since.IsZero() {
 		since = now.Add(-diskEventWindow)
@@ -64,12 +64,12 @@ func scanWindowsEvents(l *diskEventLog, now time.Time) {
 			}
 		}
 	}
-	if body, err := queryEvents("System", systemDiskQuery, now.Sub(since)); err != nil {
+	if body, err := queryEvents(ctx, "System", systemDiskQuery, now.Sub(since)); err != nil {
 		problems = append(problems, "System log: "+err.Error())
 	} else {
 		add(parseWindowsEvents(body, false))
 	}
-	if body, err := queryEvents("Microsoft-Windows-Storage-Storport/Operational", storportQuery, now.Sub(since)); err != nil {
+	if body, err := queryEvents(ctx, "Microsoft-Windows-Storage-Storport/Operational", storportQuery, now.Sub(since)); err != nil {
 		problems = append(problems, "Storport log: "+err.Error())
 	} else {
 		add(parseWindowsEvents(body, true))

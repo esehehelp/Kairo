@@ -25,7 +25,7 @@ type Filesystem struct {
 
 func (p *Filesystem) ID() string { return p.ProviderID }
 
-func (p *Filesystem) Observe(context.Context) (Snapshot, error) {
+func (p *Filesystem) Observe(ctx context.Context) (Snapshot, error) {
 	snap := Snapshot{}
 	t := time.Now().UTC()
 	ttl := p.TTL
@@ -48,13 +48,13 @@ func (p *Filesystem) Observe(context.Context) (Snapshot, error) {
 		}
 		totalI := int64(st.Blocks) * int64(st.Bsize)
 		freeI := int64(st.Bavail) * int64(st.Bsize)
-		disks := diskHealth(filesystem)
+		disks := diskHealth(ctx, filesystem)
 		facts := map[string]any{}
 		if len(disks) > 0 {
 			facts["disks"] = disks
 		}
-		if pool := thinpool.Behind(filesystem); pool != "" {
-			if usage, err := thinpool.Read(pool); err == nil {
+		if pool := thinpool.Behind(ctx, filesystem); pool != "" {
+			if usage, err := thinpool.Read(ctx, pool); err == nil {
 				_, room := usage.Room()
 				facts["thin_pool"] = pool
 				if room < freeI {
@@ -71,7 +71,7 @@ func (p *Filesystem) Observe(context.Context) (Snapshot, error) {
 		resourceID := p.NodeID + "-disk-" + identity
 		binding, _ := json.Marshal(map[string]string{"thin_pool": pool})
 		snap.Resources = append(snap.Resources, store.ResourceInstance{ID: resourceID, NodeID: p.NodeID, ProviderID: p.ProviderID, Kind: "disk", StableIdentity: identity, Binding: binding, Attributes: json.RawMessage(`{}`), AdminState: "enabled"})
-		usage, err := thinpool.Read(pool)
+		usage, err := thinpool.Read(ctx, pool)
 		if err != nil {
 			failed = err
 			continue

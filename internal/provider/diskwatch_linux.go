@@ -1,7 +1,7 @@
 package provider
 
 import (
-	"os/exec"
+	"context"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -17,13 +17,13 @@ type smartEntry struct {
 
 var smartCache sync.Map
 
-func smartDisk(d *DiskHealth, name string) {
+func smartDisk(ctx context.Context, d *DiskHealth, name string) {
 	var entry smartEntry
 	if cached, found := smartCache.Load(name); found {
 		entry = cached.(smartEntry)
 	}
 	if time.Since(entry.at) >= smartEvery {
-		out, _ := exec.Command("smartctl", "-j", "-n", "standby", "-H", "-A", "-i", "/dev/"+name).Output()
+		out, _ := commandOutput(ctx, "smartctl", "-j", "-n", "standby", "-H", "-A", "-i", "/dev/"+name)
 		var fresh DiskHealth
 		if parseSmart(out, &fresh) {
 			entry.d, entry.ok = fresh, true
@@ -46,12 +46,12 @@ func smartDisk(d *DiskHealth, name string) {
 
 var kernelEvents diskEventLog
 
-func kernelDiskEvents(d *DiskHealth, disk string) {
+func kernelDiskEvents(ctx context.Context, d *DiskHealth, disk string) {
 	kernelEvents.mu.Lock()
 	defer kernelEvents.mu.Unlock()
 	now := time.Now()
 	if now.Sub(kernelEvents.scanned) >= diskEventScan {
-		scanKernelLog(&kernelEvents, now)
+		scanKernelLog(ctx, &kernelEvents, now)
 	}
 	keys := []string{disk}
 	if strings.HasPrefix(disk, "nvme") {
@@ -62,13 +62,13 @@ func kernelDiskEvents(d *DiskHealth, disk string) {
 	kernelEvents.apply(d, keys...)
 }
 
-func scanKernelLog(l *diskEventLog, now time.Time) {
+func scanKernelLog(ctx context.Context, l *diskEventLog, now time.Time) {
 	since := l.since
 	if since.IsZero() {
 		since = now.Add(-diskEventWindow)
 	}
 	l.scanned = now
-	out, err := exec.Command("journalctl", "-k", "-q", "--no-pager", "-o", "short-unix", "--since", "@"+strconv.FormatInt(since.Unix(), 10)).Output()
+	out, err := commandOutput(ctx, "journalctl", "-k", "-q", "--no-pager", "-o", "short-unix", "--since", "@"+strconv.FormatInt(since.Unix(), 10))
 	if err != nil {
 		l.unreadable = "kernel log: " + err.Error()
 		return

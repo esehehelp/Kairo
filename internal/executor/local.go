@@ -87,6 +87,10 @@ type Local struct {
 	forceKilled        map[string]bool
 	forceOrdersFailing bool
 
+	observeRetry      backoffs
+	quiesceRetry      backoffs
+	terminationKilled map[string]time.Time
+
 	usage        map[string]*usageState
 	usageRunning bool
 	usageSampled time.Time
@@ -140,20 +144,7 @@ func (e *Local) tick(ctx context.Context) error {
 		e.ObservationInterval = 5 * time.Second
 	}
 	if time.Since(e.lastObservation) >= e.ObservationInterval {
-		for providerID, p := range e.Providers {
-			e.beginStep("observe:" + providerID)
-			snap, err := providerCall(ctx, e, providerID, p.Observe)
-			if err != nil {
-				e.endStep()
-				e.Logger.Warn("provider observation failed", "provider_id", providerID, "error", err)
-				continue
-			}
-			err = e.Store.ApplyObservationBatch(ctx, providerID, snap.Resources, snap.Observations, snap.Claims)
-			e.endStep()
-			if err != nil {
-				return err
-			}
-		}
+		e.observeProviders(ctx)
 		e.lastObservation = time.Now()
 	}
 	if e.ObserveOnly {
@@ -161,10 +152,10 @@ func (e *Local) tick(ctx context.Context) error {
 	}
 	e.sampleUsage(ctx)
 	if err := e.inStep("quiescence", func() error { return e.reconcileQuiescence(ctx) }); err != nil {
-		return err
+		e.Logger.Warn("quiescence candidates not listed", "executor_id", e.ID, "error", err)
 	}
 	if err := e.inStep("quarantine", func() error { return e.carryOutQuarantineTerminations(ctx) }); err != nil {
-		return err
+		e.Logger.Warn("quarantine terminations not carried out", "executor_id", e.ID, "error", err)
 	}
 	e.beginStep("force-stops")
 	e.carryOutForceStops(ctx)
@@ -212,6 +203,37 @@ func (e *Local) tick(ctx context.Context) error {
 		if err != nil || !again {
 			return err
 		}
+	}
+}
+
+const (
+	observeRetryMost = time.Minute
+	quiesceRetryFrom = time.Second
+	quiesceRetryMost = time.Minute
+)
+
+func (e *Local) observeProviders(ctx context.Context) {
+	if e.observeRetry == nil {
+		e.observeRetry = backoffs{}
+	}
+	for providerID, p := range e.Providers {
+		if e.observeRetry.waiting(providerID, time.Now()) {
+			continue
+		}
+		e.beginStep("observe:" + providerID)
+		snap, err := providerCall(ctx, e, providerID, p.Observe)
+		if err == nil {
+			if err = e.Store.ApplyObservationBatch(ctx, providerID, snap.Resources, snap.Observations, snap.Claims); err != nil {
+				err = fmt.Errorf("observation not applied: %w", err)
+			}
+		}
+		e.endStep()
+		if err != nil {
+			delay := e.observeRetry.failed(providerID, time.Now(), e.ObservationInterval, observeRetryMost)
+			e.Logger.Warn("provider observation failed", "provider_id", providerID, "error", err, "retry_seconds", delay.Seconds())
+			continue
+		}
+		e.observeRetry.ok(providerID)
 	}
 }
 
@@ -492,67 +514,95 @@ func (e *Local) reconcileQuiescence(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if e.quiesceRetry == nil {
+		e.quiesceRetry = backoffs{}
+	}
+	listed := map[string]bool{}
 	for _, candidate := range candidates {
-		allAbsent := true
-		for _, process := range candidate.Processes {
-			var liveness processidentity.Liveness
-			var livenessErr error
-			if process.Namespace == "executor" {
-				liveness, livenessErr = e.backend().liveness(ctx, candidate.Attempt.ID, process.PID, process.ProcessIdentity)
-			} else {
-				liveness, livenessErr = processidentity.HostProcessLiveness(process.PID, process.ProcessIdentity)
-			}
-			if livenessErr != nil || liveness == processidentity.LivenessUnknown {
-				allAbsent = false
-				e.Logger.Warn("process liveness is unknown; retaining lease", "attempt_id", candidate.Attempt.ID, "pid", process.PID, "namespace", process.Namespace, "error", livenessErr)
-				continue
-			}
-			if liveness == processidentity.LivenessAlive {
-				allAbsent = false
-				continue
-			}
-			if err := e.Store.MarkAttemptProcessExited(ctx, candidate.Attempt.ID, process.Role, process.Rank, process.ProcessIdentity); err != nil && !errors.Is(err, store.ErrNotFound) {
-				return err
-			}
-		}
-		if !allAbsent {
+		id := candidate.Attempt.ID
+		listed[id] = true
+		if e.quiesceRetry.waiting(id, time.Now()) {
 			continue
 		}
-		if left, err := e.leftBehind(ctx, candidate.Attempt); err != nil || left {
-			e.warnLeftBehind(candidate.Attempt.ID, err)
-			if err == nil {
-				e.endLeftBehind(ctx, candidate.Attempt)
-			}
-			continue
+		again, err := e.quiesce(ctx, candidate)
+		switch {
+		case err != nil:
+			delay := e.quiesceRetry.failed(id, time.Now(), quiesceRetryFrom, quiesceRetryMost)
+			e.Logger.Warn("quiescence not carried out; retrying", "attempt_id", id, "lease_id", candidate.Lease.ID, "error", err, "retry_seconds", delay.Seconds())
+		case again:
+			e.quiesceRetry.failed(id, time.Now(), quiesceRetryFrom, quiesceRetryMost)
+		default:
+			e.quiesceRetry.ok(id)
 		}
-		refreshed := make(map[string]bool)
-		for _, resource := range candidate.Resources {
-			p := e.Providers[resource.ProviderID]
-			if p == nil {
-				return fmt.Errorf("provider %s is unavailable during release", resource.ProviderID)
-			}
-			if err := providerAction(ctx, e, resource.ProviderID, func(ctx context.Context) error { return p.Release(ctx, resource) }); err != nil {
-				return fmt.Errorf("release resource %s: %w", resource.ID, err)
-			}
-			refreshed[resource.ProviderID] = false
+	}
+	for id := range e.quiesceRetry {
+		if !listed[id] {
+			e.quiesceRetry.ok(id)
 		}
-		for providerID := range refreshed {
-			p := e.Providers[providerID]
-			snapshot, observeErr := providerCall(ctx, e, providerID, p.Observe)
-			if observeErr != nil {
-				return fmt.Errorf("observe provider %s after release: %w", providerID, observeErr)
-			}
-			if applyErr := e.Store.ApplyObservationBatch(ctx, providerID, snapshot.Resources, snapshot.Observations, snapshot.Claims); applyErr != nil {
-				return applyErr
-			}
-		}
-		if err := e.Store.FinalizeQuiescence(ctx, candidate.Attempt.ID, candidate.Lease.ID, candidate.Lease.CoordinationEpoch); err != nil {
-			e.Logger.Warn("quiescence not yet proven", "attempt_id", candidate.Attempt.ID, "lease_id", candidate.Lease.ID, "error", err)
-			continue
-		}
-		e.releaseTree(candidate.Attempt.ID)
 	}
 	return nil
+}
+
+func (e *Local) quiesce(ctx context.Context, candidate store.QuiescenceCandidate) (bool, error) {
+	allAbsent := true
+	for _, process := range candidate.Processes {
+		var liveness processidentity.Liveness
+		var livenessErr error
+		if process.Namespace == "executor" {
+			liveness, livenessErr = e.backend().liveness(ctx, candidate.Attempt.ID, process.PID, process.ProcessIdentity)
+		} else {
+			liveness, livenessErr = processidentity.HostProcessLiveness(process.PID, process.ProcessIdentity)
+		}
+		if livenessErr != nil || liveness == processidentity.LivenessUnknown {
+			allAbsent = false
+			e.Logger.Warn("process liveness is unknown; retaining lease", "attempt_id", candidate.Attempt.ID, "pid", process.PID, "namespace", process.Namespace, "error", livenessErr)
+			continue
+		}
+		if liveness == processidentity.LivenessAlive {
+			allAbsent = false
+			continue
+		}
+		if err := e.Store.MarkAttemptProcessExited(ctx, candidate.Attempt.ID, process.Role, process.Rank, process.ProcessIdentity); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return false, err
+		}
+	}
+	if !allAbsent {
+		return false, nil
+	}
+	if left, err := e.leftBehind(ctx, candidate.Attempt); err != nil || left {
+		e.warnLeftBehind(candidate.Attempt.ID, err)
+		if err == nil {
+			e.endLeftBehind(ctx, candidate.Attempt)
+		}
+		return false, nil
+	}
+	refreshed := make(map[string]bool)
+	for _, resource := range candidate.Resources {
+		p := e.Providers[resource.ProviderID]
+		if p == nil {
+			return false, fmt.Errorf("provider %s is unavailable during release", resource.ProviderID)
+		}
+		if err := providerAction(ctx, e, resource.ProviderID, func(ctx context.Context) error { return p.Release(ctx, resource) }); err != nil {
+			return false, fmt.Errorf("release resource %s: %w", resource.ID, err)
+		}
+		refreshed[resource.ProviderID] = false
+	}
+	for providerID := range refreshed {
+		p := e.Providers[providerID]
+		snapshot, observeErr := providerCall(ctx, e, providerID, p.Observe)
+		if observeErr != nil {
+			return false, fmt.Errorf("observe provider %s after release: %w", providerID, observeErr)
+		}
+		if applyErr := e.Store.ApplyObservationBatch(ctx, providerID, snapshot.Resources, snapshot.Observations, snapshot.Claims); applyErr != nil {
+			return false, applyErr
+		}
+	}
+	if err := e.Store.FinalizeQuiescence(ctx, candidate.Attempt.ID, candidate.Lease.ID, candidate.Lease.CoordinationEpoch); err != nil {
+		e.Logger.Warn("quiescence not yet proven", "attempt_id", candidate.Attempt.ID, "lease_id", candidate.Lease.ID, "error", err)
+		return true, nil
+	}
+	e.releaseTree(candidate.Attempt.ID)
+	return false, nil
 }
 
 const terminationGrace = 10 * time.Second
@@ -587,7 +637,11 @@ func (e *Local) carryOutQuarantineTerminations(ctx context.Context) error {
 						e.Logger.Warn("termination: kill failed; retrying", "attempt_id", t.AttemptID, "error", err)
 					}
 				}
-			case time.Since(since) >= terminationGrace:
+			case time.Since(since) >= terminationGrace && time.Since(e.terminationKilled[t.AttemptID]) >= leftoverKillAgain:
+				if e.terminationKilled == nil {
+					e.terminationKilled = map[string]time.Time{}
+				}
+				e.terminationKilled[t.AttemptID] = time.Now()
 				if err := e.killTree(ctx, tree); err != nil {
 					e.Logger.Warn("termination: kill failed; retrying", "attempt_id", t.AttemptID, "error", err)
 				}
@@ -597,8 +651,10 @@ func (e *Local) carryOutQuarantineTerminations(ctx context.Context) error {
 		e.mu.Lock()
 		delete(e.terminating, t.AttemptID)
 		e.mu.Unlock()
+		delete(e.terminationKilled, t.AttemptID)
 		if err := e.Store.MarkQuarantineTerminated(ctx, t.AttemptID); err != nil && !errors.Is(err, store.ErrNotFound) {
-			return err
+			e.Logger.Warn("termination not recorded; retrying", "attempt_id", t.AttemptID, "error", err)
+			continue
 		}
 		e.Logger.Info("terminated attempt", "attempt_id", t.AttemptID)
 	}

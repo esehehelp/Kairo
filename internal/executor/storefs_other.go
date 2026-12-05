@@ -4,6 +4,7 @@ package executor
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -88,7 +89,7 @@ func diskUsage(dir string) (int64, int64, error) {
 	if err := unix.Statfs(dir, &st); err != nil {
 		return 0, 0, err
 	}
-	return int64(uint64(st.Blocks) * uint64(st.Bsize)), thinpool.Cap(dir, int64(uint64(st.Bavail)*uint64(st.Bsize))), nil
+	return int64(uint64(st.Blocks) * uint64(st.Bsize)), thinpool.Cap(context.Background(), dir, int64(uint64(st.Bavail)*uint64(st.Bsize))), nil
 }
 
 func mountsUnder(dir string) ([]string, error) {

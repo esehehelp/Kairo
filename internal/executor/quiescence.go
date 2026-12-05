@@ -12,11 +12,12 @@ const leftBehindReportInterval = time.Minute
 var (
 	leftoverGrace     = 10 * time.Second
 	leftoverKillAfter = 30 * time.Second
+	leftoverKillAgain = 10 * time.Second
 )
 
 type leftover struct {
-	seen, asked time.Time
-	killed      bool
+	seen, asked, killedAt time.Time
+	killed                bool
 }
 
 func (e *Local) leftBehind(ctx context.Context, attempt store.Attempt) (bool, error) {
@@ -64,12 +65,12 @@ func (e *Local) endLeftBehind(ctx context.Context, attempt store.Attempt) {
 		err := e.stopTreeGracefully(ctx, t)
 		e.Logger.Info("asking what the exited attempt left running to stop", "attempt_id", attempt.ID, "error", err)
 		l.asked = now
-	case !l.asked.IsZero() && now.Sub(l.asked) >= leftoverKillAfter:
+	case !l.asked.IsZero() && now.Sub(l.asked) >= leftoverKillAfter && (!l.killed || now.Sub(l.killedAt) >= leftoverKillAgain):
 		err := e.killTree(ctx, t)
 		if !l.killed {
 			e.Logger.Warn("killed what the exited attempt left running", "attempt_id", attempt.ID, "error", err)
 		}
-		l.killed = true
+		l.killed, l.killedAt = true, now
 	default:
 		return
 	}
