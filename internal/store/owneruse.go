@@ -214,7 +214,7 @@ func (s *Store) ReconcileOwnerUse(ctx context.Context) (int, error) {
 			err = eachRow(ctx, s.db, `SELECT a.id FROM lease_items li JOIN leases l ON l.id=li.lease_id JOIN attempts a ON a.id=l.attempt_id JOIN execution_requests e ON e.id=a.execution_id
 				JOIN executors x ON x.id=l.executor_id LEFT JOIN attempt_usage u ON u.attempt_id=a.id
 				WHERE x.node_id=$1 AND li.kind=$2 AND `+yieldableAttempt+`
-				ORDER BY e.persistent DESC,CASE WHEN $2='ram' THEN COALESCE(u.ram_bytes,li.quantity) ELSE li.quantity END DESC,a.id`, []any{u.node, u.kind}, func(rows *sql.Rows) error {
+				ORDER BY e.persistent DESC,CASE WHEN $2='ram' THEN COALESCE(u.ram_held_bytes,u.ram_bytes,li.quantity) ELSE li.quantity END DESC,a.id`, []any{u.node, u.kind}, func(rows *sql.Rows) error {
 				var id string
 				if err := rows.Scan(&id); err != nil {
 					return err

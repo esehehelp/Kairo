@@ -315,6 +315,36 @@ func TestPlannerCountsUsedRAMOnce(t *testing.T) {
 	c.expectReserved("exec-a", next)
 }
 
+func TestPlannerCountsTheRAMAContainerHoldsNotItsFileCache(t *testing.T) {
+	c := newPlanCluster(t)
+	c.node("a", 0, 16000, 64, 500)
+	c.submit(planSpec("resident", "p1", 0, 1000, 20))
+	running := c.start("exec-a")
+	c.observe("a-ram", 64*gib, 40*gib)
+	next := c.submit(planSpec("next", "p2", 0, 1000, 30))
+	sampled, held := 20*gib, 5*gib
+	if err := c.store.RecordAttemptUsage(c.ctx, running.Attempt.ID, AttemptUsage{RAMBytes: &sampled, RAMHeldBytes: &held}); err != nil {
+		t.Fatal(err)
+	}
+	if r := c.reserve("exec-a"); r != nil {
+		t.Fatalf("reserved %s on resident's file cache, which it may grow past", r.Execution.ClientRequestID)
+	}
+	if w := c.wait(next.ID); w.Reason != "insufficient_ram" {
+		t.Fatalf("next waits for %+v", w)
+	}
+	if err := c.store.RecordAttemptUsage(c.ctx, running.Attempt.ID, AttemptUsage{}); err != nil {
+		t.Fatal(err)
+	}
+	if r := c.reserve("exec-a"); r != nil {
+		t.Fatalf("reserved %s after a sample that failed", r.Execution.ClientRequestID)
+	}
+	held = 20 * gib
+	if err := c.store.RecordAttemptUsage(c.ctx, running.Attempt.ID, AttemptUsage{RAMBytes: &sampled, RAMHeldBytes: &held}); err != nil {
+		t.Fatal(err)
+	}
+	c.expectReserved("exec-a", next)
+}
+
 func TestPlannerLeavesTheOwnersRAMFloorFree(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 0, 16000, 64, 500)

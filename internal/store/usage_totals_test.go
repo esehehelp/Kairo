@@ -64,12 +64,24 @@ func TestRecordAttemptUsageKeepsPeaksAndTheLongestCPUSpan(t *testing.T) {
 		t.Fatalf("after a lower RAM and a higher window: %s, want %s", got, want)
 	}
 	report(AttemptUsage{RAMBytes: n(800), CPUPeakMillis: n(100), CPUTimeMillis: n(10), CPUCoveredMillis: n(15000)})
-	if got, want := read(), "800 800 - 1200 20000 60000"; got != want {
+	if got, want := read(), "800 800 1200 1200 20000 60000"; got != want {
 		t.Fatalf("after an agent that began counting again: %s, want %s", got, want)
 	}
+	report(AttemptUsage{RAMBytes: n(900), RAMHeldBytes: n(300), RAMHeldPeakBytes: n(400)})
+	observed := func() (held sql.NullInt64, at string) {
+		t.Helper()
+		if err := c.store.db.QueryRowContext(c.ctx, `SELECT ram_held_bytes,observed_at FROM attempt_usage WHERE attempt_id=$1`, launch.Attempt.ID).Scan(&held, &at); err != nil {
+			t.Fatal(err)
+		}
+		return held, at
+	}
+	_, before := observed()
 	report(AttemptUsage{})
-	if got, want := read(), "- 800 - 1200 20000 60000"; got != want {
+	if got, want := read(), "900 900 1200 1200 20000 60000"; got != want {
 		t.Fatalf("after a report that knew nothing: %s, want %s", got, want)
+	}
+	if held, at := observed(); !held.Valid || held.Int64 != 300 || at != before {
+		t.Fatalf("after a report that knew nothing: held %v observed at %s, want 300 at %s", held, at, before)
 	}
 }
 
