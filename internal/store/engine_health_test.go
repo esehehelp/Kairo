@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -100,4 +101,23 @@ func TestAFailingContainerEngineKeepsWorkOffItsNodeAndSaysSo(t *testing.T) {
 	if err := c.store.RecordEngineHealth(c.ctx, "nowhere", "x"); err != ErrNotFound {
 		t.Fatalf("an unknown executor: %v", err)
 	}
+}
+
+func TestAFailingEngineOfOneExecutorLeavesTheOthersOnItsNodeToWork(t *testing.T) {
+	c := newPlanCluster(t)
+	c.node("b", 1, 16000, 64, 500)
+	if err := c.store.UpsertExecutor(c.ctx, Executor{ID: "exec-b2", NodeID: "b", Kind: "linux", Attributes: json.RawMessage(`{"site":"b","pool":"all"}`), Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.store.RecordEngineHealth(c.ctx, "exec-b", "wslc volume: read-only file system"); err != nil {
+		t.Fatal(err)
+	}
+	job := c.submit(planSpec("job", "p2", 1, 1000, 1))
+	if r := c.reserve("exec-b"); r != nil {
+		t.Fatalf("reserved %s on the executor whose engine fails", r.Execution.ClientRequestID)
+	}
+	if w := c.wait(job.ID); w.Reason != "awaiting_executor" || !strings.Contains(w.Message, "exec-b2") {
+		t.Fatalf("job waits for %+v", w)
+	}
+	c.expectReserved("exec-b2", job)
 }

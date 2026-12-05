@@ -176,6 +176,8 @@ type planModel struct {
 	engineNodes   map[string]int64
 	engineFailing map[string]string
 
+	nodeEngineFailing map[string]string
+
 	roomMade  map[string]time.Time
 	roomKills map[[2]string]roomKills
 	waiters   map[string]string
@@ -365,6 +367,18 @@ func loadPlanModel(ctx context.Context, tx *sql.Tx, policy SchedulingPolicy, cal
 	m.findLowDisk()
 	if m.engineFailing, err = failingEnginesTx(ctx, tx); err != nil {
 		return nil, err
+	}
+	m.nodeEngineFailing = map[string]string{}
+	healthy := map[string]bool{}
+	for _, e := range m.executors {
+		if problem := m.engineFailing[e.id]; problem == "" {
+			healthy[e.nodeID] = true
+		} else if m.nodeEngineFailing[e.nodeID] == "" {
+			m.nodeEngineFailing[e.nodeID] = problem
+		}
+	}
+	for node := range healthy {
+		delete(m.nodeEngineFailing, node)
 	}
 	if err := m.findMovingStores(ctx, tx); err != nil {
 		return nil, err
@@ -841,7 +855,7 @@ func (m *planModel) executor(executorID string) (planExecutor, bool) {
 }
 
 func (m *planModel) onNode(slot planSlot, caller planExecutor, selector string) planExecutor {
-	if caller.id != "" && caller.nodeID == slot.executor.nodeID && selectors.Matches(selector, caller.nodeID, caller.attributes) {
+	if caller.id != "" && caller.nodeID == slot.executor.nodeID && selectors.Matches(selector, caller.nodeID, caller.attributes) && (m.engineFailing[caller.id] == "" || m.engineFailing[slot.executor.id] != "") {
 		return caller
 	}
 	return slot.executor
@@ -1019,7 +1033,7 @@ func (m *planModel) fit(node string, demand planDemand, ov planOverlay, freed fu
 		f.fail("store_moving", moving, false)
 		return f
 	}
-	if problem := m.engineFailing[node]; problem != "" {
+	if problem := m.nodeEngineFailing[node]; problem != "" {
 		f.fail("container_engine_failing", node+": its container engine fails: "+problem, false)
 		return f
 	}
@@ -1407,16 +1421,20 @@ func (p *planner) order(candidates []*planCandidate, visit func(*planCandidate) 
 
 func (p *planner) slotsFor(selector string, gang bool) []planExecutor {
 	var slots []planExecutor
-	seen := map[string]bool{}
+	at := map[string]int{}
 	for _, e := range p.m.executors {
-		if seen[e.nodeID] || !selectors.Matches(selector, e.nodeID, e.attributes) {
+		if !selectors.Matches(selector, e.nodeID, e.attributes) || gang && !p.m.routing[e.nodeID] {
 			continue
 		}
-		if gang && !p.m.routing[e.nodeID] {
+		i, seen := at[e.nodeID]
+		if !seen {
+			at[e.nodeID] = len(slots)
+			slots = append(slots, e)
 			continue
 		}
-		seen[e.nodeID] = true
-		slots = append(slots, e)
+		if p.m.engineFailing[slots[i].id] != "" && p.m.engineFailing[e.id] == "" {
+			slots[i] = e
+		}
 	}
 	return slots
 }

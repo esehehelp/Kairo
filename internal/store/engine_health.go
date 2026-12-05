@@ -68,9 +68,9 @@ func (s *Store) RecordEngineHealth(ctx context.Context, executorID, problem stri
 
 func failingEnginesTx(ctx context.Context, tx *sql.Tx) (map[string]string, error) {
 	out := map[string]string{}
-	err := eachRow(ctx, tx, `SELECT node_id,detail_json FROM node_alerts WHERE kind=$1 ORDER BY node_id,subject`, []any{AlertContainerEngine}, func(rows *sql.Rows) error {
-		var nodeID, detail string
-		if err := rows.Scan(&nodeID, &detail); err != nil {
+	err := eachRow(ctx, tx, `SELECT subject,detail_json FROM node_alerts WHERE kind=$1 ORDER BY node_id,subject`, []any{AlertContainerEngine}, func(rows *sql.Rows) error {
+		var executorID, detail string
+		if err := rows.Scan(&executorID, &detail); err != nil {
 			return err
 		}
 		var d struct {
@@ -80,9 +80,7 @@ func failingEnginesTx(ctx context.Context, tx *sql.Tx) (map[string]string, error
 		if d.Problem == "" {
 			d.Problem = "unknown"
 		}
-		if out[nodeID] == "" {
-			out[nodeID] = d.Problem
-		}
+		out[executorID] = d.Problem
 		return nil
 	})
 	return out, err
