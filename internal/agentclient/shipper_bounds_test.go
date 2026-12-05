@@ -15,10 +15,11 @@ import (
 )
 
 type fakeLogDaemon struct {
-	mu    sync.Mutex
-	sizes map[string]int64
-	calls int
-	stall bool
+	mu        sync.Mutex
+	sizes     map[string]int64
+	calls     int
+	stall     bool
+	failAfter int64
 }
 
 func (f *fakeLogDaemon) serve(t *testing.T) *httptest.Server {
@@ -29,11 +30,18 @@ func (f *fakeLogDaemon) serve(t *testing.T) *httptest.Server {
 		f.mu.Lock()
 		f.calls++
 		stall := f.stall
-		if !stall && in.Offset == f.sizes[in.Name] {
+		refuse := f.failAfter > 0 && len(in.Data) > 0 && f.sizes[in.Name] >= f.failAfter
+		if !stall && !refuse && in.Offset == f.sizes[in.Name] {
 			f.sizes[in.Name] += int64(len(in.Data))
 		}
 		size := f.sizes[in.Name]
 		f.mu.Unlock()
+		if refuse {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":"daemon log directory: no space left on device","code":"internal"}`))
+			return
+		}
 		if stall {
 			select {
 			case <-r.Context().Done():
@@ -105,5 +113,39 @@ func TestASweepStopsAtADaemonThatDoesNotAnswer(t *testing.T) {
 	s.Sweep(ctx)
 	if f.calls != 1 || time.Since(at) > 3*time.Second {
 		t.Fatalf("%d calls in %s: the rest of the sweep was not given up", f.calls, time.Since(at))
+	}
+}
+
+func TestAnOldLogIsRemovedOnlyOnceTheDaemonSaysItHasAllOfIt(t *testing.T) {
+	f := &fakeLogDaemon{sizes: map[string]int64{}, failAfter: 2}
+	ts := f.serve(t)
+	dir := t.TempDir()
+	p := filepath.Join(dir, "att_old.stdout.log")
+	if err := os.WriteFile(p, []byte("hello!"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().Add(-30 * 24 * time.Hour)
+	if err := os.Chtimes(p, at, at); err != nil {
+		t.Fatal(err)
+	}
+	s := &LogShipper{Client: New(ts.URL, "token", nil), Dir: dir, Chunk: 2}
+	s.Sweep(context.Background())
+	if _, err := os.Stat(p); err != nil {
+		t.Fatalf("an old log the daemon took part of removed: %v", err)
+	}
+	if f.sizes["att_old.stdout.log"] != 2 {
+		t.Fatalf("the daemon took %d bytes", f.sizes["att_old.stdout.log"])
+	}
+	s = &LogShipper{Client: New(ts.URL, "token", nil), Dir: dir, Chunk: 2}
+	s.Sweep(context.Background())
+	if _, err := os.Stat(p); err != nil {
+		t.Fatalf("removed after a restart while the daemon still had part of it: %v", err)
+	}
+	f.mu.Lock()
+	f.failAfter = 0
+	f.mu.Unlock()
+	s.Sweep(context.Background())
+	if _, err := os.Stat(p); !os.IsNotExist(err) || f.sizes["att_old.stdout.log"] != 6 {
+		t.Fatalf("not removed once the daemon had all %d bytes: %v", f.sizes["att_old.stdout.log"], err)
 	}
 }
