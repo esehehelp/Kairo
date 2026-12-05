@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 func startedNowhere(t *testing.T, store *Store, launch *Launch) string {
@@ -139,5 +140,43 @@ func TestAWaitSaysWhatEachOtherNodeLacksNow(t *testing.T) {
 	w := c.wait(job.ID)
 	if !strings.Contains(w.Message, "b: 12.0 GiB ram needed, 4.0 GiB free") || !strings.Contains(w.Message, "a: 1 GPU(s) needed") {
 		t.Fatalf("job waits for %+v", w)
+	}
+}
+
+func pinned(spec ExecutionSpec, node string) ExecutionSpec {
+	spec.ExecutorSelector = json.RawMessage(`{"labels":{"pool":"all"},"node":"` + node + `"}`)
+	return spec
+}
+
+func TestAWaiterIsAimedAtTheNodeWhereItWouldStartFirst(t *testing.T) {
+	c := newPlanCluster(t)
+	c.node("a", 1, 16000, 64, 500)
+	c.node("b", 1, 16000, 64, 500)
+	c.ran(planSpec("long-1", "p1", 0, 1000, 1), 7*time.Hour)
+	c.ran(planSpec("short-1", "p2", 0, 1000, 1), 10*time.Minute)
+	c.submit(pinned(planSpec("long-2", "p1", 1, 1000, 1), "a"))
+	c.started(c.start("exec-a"), 0)
+	c.submit(pinned(planSpec("short-2", "p2", 1, 1000, 1), "b"))
+	c.started(c.start("exec-b"), 0)
+	job := c.submit(planSpec("job", "p3", 1, 1000, 1))
+	if r := c.reserve("exec-a"); r != nil {
+		t.Fatalf("reserved %s", r.Execution.ClientRequestID)
+	}
+	if w := c.wait(job.ID); w.NodeID == nil || *w.NodeID != "b" || !strings.Contains(w.Message, "expected to start in about 10 min") {
+		t.Fatalf("job waits for %+v", w)
+	}
+}
+
+func TestRoomIsMadeOnAnotherNodeWhenTheFirstHasNothingToStop(t *testing.T) {
+	c := newPlanCluster(t)
+	c.node("a", 1, 16000, 64, 500)
+	c.node("b", 1, 16000, 64, 500)
+	c.submit(pinned(planSpec("train", "p1", 1, 1000, 1), "a"))
+	c.start("exec-a")
+	c.submit(pinned(persistent(planSpec("serve", "p2", 1, 1000, 1)), "b"))
+	serve := c.start("exec-b")
+	c.submit(planSpec("job", "p3", 1, 1000, 1))
+	if asked, err := c.store.EnsureRoom(c.ctx, "exec-a"); err != nil || len(asked) != 1 || asked[0] != serve.Attempt.ID {
+		t.Fatalf("room: %v %v", asked, err)
 	}
 }

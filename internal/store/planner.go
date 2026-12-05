@@ -1563,12 +1563,25 @@ func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 		message += p.passedOver(ranks[0].demand, options[0], map[string]bool{f.node: true})
 		return planPlacement{wait: planWait{reason: f.reason, node: f.node, message: rankPrefix(c, ranks[0]) + message}}, time.Time{}
 	}
+	var others [][]planSlot
+	if len(ranks) == 1 {
+		target, others = p.byEarliestStart(c, ranks, options[0], target)
+	}
 	var stuck planWait
 	if !p.onlyNotBeforeInTheWay(c, ranks, options) {
 		stuck = p.stillShort(c, ranks, target, ov)
 	}
-	if p.room && stuck.reason == "" && !p.onlyNotBeforeInTheWay(c, ranks, options) {
-		if victims, slots, ok := p.makeRoom(c, ranks, target, ov); ok {
+	if p.room && !p.onlyNotBeforeInTheWay(c, ranks, options) {
+		var victims []*planLease
+		var slots []planSlot
+		ok := false
+		if stuck.reason == "" {
+			victims, slots, ok = p.makeRoom(c, ranks, target, ov)
+		}
+		for i := 0; !ok && i < len(others); i++ {
+			victims, slots, ok = p.makeRoom(c, ranks, others[i], ov)
+		}
+		if ok {
 			for _, v := range victims {
 				p.victims[v.id] = true
 			}
@@ -1640,6 +1653,42 @@ func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 		start = time.Time{}
 	}
 	return planPlacement{wait: wait}, start
+}
+
+func (p *planner) byEarliestStart(c *planCandidate, ranks []planRank, slots []planExecutor, target []planSlot) ([]planSlot, [][]planSlot) {
+	type option struct {
+		slots []planSlot
+		start time.Time
+		known bool
+	}
+	options := []option{{slots: target}}
+	options[0].start, options[0].known = p.startAt(c, ranks, target)
+	seen := map[string]bool{target[0].fit.node: true}
+	for _, e := range slots {
+		if seen[e.nodeID] {
+			continue
+		}
+		seen[e.nodeID] = true
+		f := p.m.fit(e.nodeID, ranks[0].demand, newOverlay(), allFreed)
+		if !f.ok {
+			continue
+		}
+		o := option{slots: []planSlot{{executor: e, rank: ranks[0].rank, fit: f}}}
+		o.start, o.known = p.startAt(c, ranks, o.slots)
+		options = append(options, o)
+	}
+	sort.SliceStable(options, func(i, j int) bool {
+		a, b := options[i], options[j]
+		if a.known != b.known {
+			return a.known
+		}
+		return a.known && a.start.Before(b.start)
+	})
+	others := make([][]planSlot, 0, len(options)-1)
+	for _, o := range options[1:] {
+		others = append(others, o.slots)
+	}
+	return options[0].slots, others
 }
 
 func (p *planner) passedOver(demand planDemand, slots []planExecutor, used map[string]bool) string {
