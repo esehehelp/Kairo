@@ -477,6 +477,25 @@ func (s *Store) FetchData(ctx context.Context, req FetchRequest) ([]FetchedObjec
 	}
 	out := make([]FetchedObject, 0, len(ids))
 	for _, id := range ids {
+		var lifecycle string
+		if err := tx.QueryRowContext(ctx, `SELECT lifecycle FROM data_objects WHERE id=$1`, id).Scan(&lifecycle); err != nil {
+			return nil, err
+		}
+		ready, err := readyOnNodeTx(ctx, tx, id, req.Node)
+		if err != nil {
+			return nil, err
+		}
+		if lifecycle == LifecycleTemporal && !ready {
+			if err := askManualFetchTx(ctx, tx, id, req.Node); err != nil {
+				return nil, err
+			}
+			brought, err := bringTemporalTx(ctx, tx, declared, id, req.Node)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, FetchedObject{ObjectID: id, Ordered: brought})
+			continue
+		}
 		ordered, err := orderFetchTx(ctx, tx, declared, id, req.Node)
 		if err != nil {
 			return nil, err
@@ -490,6 +509,7 @@ type PlacementStatus struct {
 	State   string `json:"state"`
 	Path    string `json:"path,omitempty"`
 	Problem string `json:"problem,omitempty"`
+	Detail  string `json:"detail,omitempty"`
 }
 
 func (s *Store) DataPlacement(ctx context.Context, objectID, node string) (PlacementStatus, error) {
@@ -547,6 +567,21 @@ func (s *Store) DataPlacement(ctx context.Context, objectID, node string) (Place
 	status = best
 	if status.State == "ready" || bestRank == 3 {
 		return status, nil
+	}
+	if status.State == "" && lifecycle == LifecycleTemporal && objectState == "packed" {
+		asked, err := manualFetchAskedTx(ctx, s.db, objectID, node)
+		if err != nil {
+			return status, err
+		}
+		if asked {
+			detail, waits, err := transferWaitTx(ctx, s.db, declared, objectID, node)
+			if err != nil {
+				return status, err
+			}
+			if waits {
+				return PlacementStatus{State: "fetching", Detail: detail}, nil
+			}
+		}
 	}
 	switch {
 	case objectState == "abandoned":

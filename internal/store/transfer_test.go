@@ -274,3 +274,73 @@ func TestTemporalDataIsNotPackedToBeBroughtWhereItCannotBeHeld(t *testing.T) {
 		t.Fatalf("packed again to be brought where its fetch was refused within the hour")
 	}
 }
+
+func TestTemporalDataFetchedByHandIsPackedBroughtAndThenLetGo(t *testing.T) {
+	fx := temporalFixture(t)
+	store, object, ctx := fx.store, fx.object, context.Background()
+	listSHA := temporalIdentity(t, store, object)
+	if _, err := store.testExec(`UPDATE execution_requests SET inputs_json=NULL`); err != nil {
+		t.Fatal(err)
+	}
+	reconcile := func() {
+		t.Helper()
+		if err := store.ReconcileProjectTasks(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	asked := func() int {
+		t.Helper()
+		var n int
+		if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM manual_fetches WHERE object_id=$1`, object).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	fetched, err := store.FetchData(ctx, data.FetchRequest{Project: "imp", Node: "node2", Objects: []string{object}})
+	if err != nil || len(fetched) != 1 || !fetched[0].Ordered || asked() != 1 {
+		t.Fatalf("fetched %+v %v, asked %d", fetched, err, asked())
+	}
+	status, err := store.DataPlacement(ctx, object, "node2")
+	if err != nil || status.State != "fetching" || !strings.Contains(status.Detail, "being packed on node to be brought to node2") {
+		t.Fatalf("placement %+v %v", status, err)
+	}
+	orders, err := store.PacksToMake(ctx, "win-exec")
+	if err != nil || len(orders) != 1 || !orders[0].Transfer {
+		t.Fatalf("orders %+v %v", orders, err)
+	}
+	packSHA := strings.Repeat("cd", 32)
+	if err = store.RecordPack(ctx, data.PackMade{ObjectID: object, ExecutorID: "win-exec", PackPath: "D:/kairo/packs/" + object + ".tar.zst", ManifestPath: "D:/kairo/packs/" + object + ".tar.zst.files.tsv",
+		PackBytes: 3, ContentBytes: 4, Files: 1, PackSHA256: packSHA, ManifestSHA256: listSHA, Transfer: true}); err != nil {
+		t.Fatal(err)
+	}
+	reconcile()
+	reconcile()
+	var transfer *string
+	if err = store.db.QueryRowContext(ctx, `SELECT transfer_state FROM data_objects WHERE id=$1`, object).Scan(&transfer); err != nil || transfer == nil || *transfer != "packed" {
+		t.Fatalf("a transfer fetched by hand dropped before it was brought: %v %v", transfer, err)
+	}
+	fetches, err := store.FetchesToMake(ctx, "exec2")
+	if err != nil || len(fetches) != 1 || fetches[0].PackSHA256 != packSHA {
+		t.Fatalf("fetches %+v %v", fetches, err)
+	}
+	if err = store.RecordFetch(ctx, data.FetchMade{ObjectID: object, StoreID: "n2-scratch", ExecutorID: "exec2", Path: "/srv/kairo-store/inputs/" + object, Bytes: 4}); err != nil {
+		t.Fatal(err)
+	}
+	if status, err = store.DataPlacement(ctx, object, "node2"); err != nil || status.State != "ready" {
+		t.Fatalf("placement once brought %+v %v", status, err)
+	}
+	reconcile()
+	if asked() != 0 {
+		t.Fatal("the fetch asked by hand kept once its object was brought")
+	}
+	if orders, err = store.PacksToMake(ctx, "win-exec"); err != nil || len(orders) != 1 || !orders[0].Drop {
+		t.Fatalf("the transfer not let go once brought: %+v %v", orders, err)
+	}
+	if _, err := store.testExec(`INSERT INTO manual_fetches(object_id,node_id,until,created_at) VALUES($1,'node3','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`, object); err != nil {
+		t.Fatal(err)
+	}
+	reconcile()
+	if asked() != 0 {
+		t.Fatal("a fetch asked by hand kept past its time")
+	}
+}

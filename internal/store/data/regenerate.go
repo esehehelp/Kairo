@@ -65,6 +65,9 @@ func (s *Store) OrderRegenerations(ctx context.Context) error {
 			}
 		}
 	}
+	if err = bringManualFetchesTx(ctx, tx, declared, wanted); err != nil {
+		return err
+	}
 	if err = dropTransfersTx(ctx, tx, wanted); err != nil {
 		return err
 	}
