@@ -20,6 +20,11 @@ const (
 	engineRecordTimeout = 30 * time.Second
 )
 
+const (
+	engineWedgedAfter  = 2
+	engineRecoverEvery = 5 * time.Minute
+)
+
 var (
 	engineMaintainEvery  = time.Second
 	engineRestartTimeout = 5 * time.Minute
@@ -33,6 +38,8 @@ type engineHealth struct {
 	reported    *string
 	recordTried time.Time
 	remadeAt    time.Time
+	recoveredAt time.Time
+	failures    int
 }
 
 func notStartedPath(runDir string) string {
@@ -100,6 +107,12 @@ func (e *Local) checkEngine(ctx context.Context) {
 	was := h.failing
 	h.failing = problem
 	reported := h.reported
+	if problem == "" {
+		h.failures = 0
+	} else {
+		h.failures++
+	}
+	failures := h.failures
 	e.mu.Unlock()
 	switch {
 	case problem != "" && was == "":
@@ -110,12 +123,31 @@ func (e *Local) checkEngine(ctx context.Context) {
 	if reported == nil || *reported != problem {
 		e.recordEngineHealth(ctx, problem)
 	}
+	if problem != "" && e.Kind == config.KindWSLC && (engineWedged(problem) || failures >= engineWedgedAfter) && time.Since(h.recoveredAt) >= engineRecoverEvery {
+		if s, ok := e.storeWork().containersStore(); ok {
+			e.engineMu.Lock()
+			if e.engineIdle() {
+				h.recoveredAt, h.remadeAt = time.Now(), time.Now()
+				rctx, cancel := context.WithTimeout(ctx, engineRestartTimeout)
+				why, err := e.wslcEngine().recover(rctx, engineBase(s.decl.Root))
+				cancel()
+				if err != nil {
+					e.Logger.Warn("container engine: its session not moved off its held disks", "executor_id", e.ID, "detail", why, "error", err)
+				} else {
+					e.Logger.Info("container engine: its session moved to new disks, as it failed again with nothing running", "executor_id", e.ID, "detail", why)
+				}
+				e.engineCheckSoon()
+			}
+			e.engineMu.Unlock()
+			return
+		}
+	}
 	if problem != "" && e.Kind == config.KindWSLC && time.Since(h.remadeAt) >= engineRemakeEvery {
 		e.engineMu.Lock()
 		if e.engineIdle() {
 			h.remadeAt = time.Now()
 			rctx, cancel := context.WithTimeout(ctx, engineRestartTimeout)
-			r, err := e.wslcEngine().restart(rctx, func(string) (string, error) { return "", nil }, "")
+			r, err := e.wslcEngine().restart(rctx, func(string) (string, error) { return "", nil }, "", "")
 			cancel()
 			if err != nil {
 				e.Logger.Warn("container engine: its session not made again", "executor_id", e.ID, "error", err)

@@ -42,7 +42,10 @@ type wslcEngine struct {
 	settings string
 	home     string
 	run      func(ctx context.Context, args ...string) ([]byte, error)
+	procs    func() ([]sessionProc, error)
+	kill     func(sessionProc) error
 	at       time.Time
+	swept    time.Time
 	problem  string
 }
 
@@ -51,7 +54,9 @@ func newWslcEngine() *wslcEngine {
 	if home == "" {
 		home, _ = os.UserCacheDir()
 	}
-	return &wslcEngine{settings: filepath.Join(home, "wslc", "settings.yaml"), home: home, run: func(ctx context.Context, args ...string) ([]byte, error) { return wslcCommand(ctx, args...) }}
+	return &wslcEngine{settings: filepath.Join(home, "wslc", "settings.yaml"), home: home,
+		run:   func(ctx context.Context, args ...string) ([]byte, error) { return wslcCommand(ctx, args...) },
+		procs: wslcSessionProcs, kill: killSessionProc}
 }
 
 func (e *Local) wslcEngine() *wslcEngine {
@@ -154,11 +159,11 @@ func (g *wslcEngine) keep(ctx context.Context, base string, total int64, idle fu
 	}
 	olds := []string{}
 	for _, p := range []string{g.home, current} {
-		if p != "" && !samePlace(p, base) && !slicesContainsPlace(olds, p) {
+		if p != "" && !enginePlace(p, base) && !slicesContainsPlace(olds, p) {
 			olds = append(olds, p)
 		}
 	}
-	if current == "" || !samePlace(current, base) {
+	if current == "" || !enginePlace(current, base) {
 		if err := os.MkdirAll(base, 0o755); err != nil {
 			return nil, err
 		}
@@ -171,6 +176,7 @@ func (g *wslcEngine) keep(ctx context.Context, base string, total int64, idle fu
 		}
 		done = append(done, fmt.Sprintf("its session disks are made under %s from now on (were under %s)", base, was))
 	}
+	place := g.placeOf(base)
 	name := readEngineSession(base)
 	if name != "" {
 		for _, old := range olds {
@@ -191,21 +197,21 @@ func (g *wslcEngine) keep(ctx context.Context, base string, total int64, idle fu
 	}
 	reclaim, why := false, ""
 	if name != "" && !moving {
-		reclaim, why = g.grown(ctx, sessionDir(base, name))
+		reclaim, why = g.grown(ctx, sessionDir(place, name))
 	}
-	if !moving && !reclaim && name != "" {
-		return done, nil
+	unlinked := name != "" && !g.linked(base, name)
+	if !moving && !reclaim && !unlinked && name != "" {
+		swept, _ := g.sweep(base)
+		return append(done, swept...), nil
 	}
 	if !idle() {
 		return done, nil
 	}
+	var laid string
 	restarted, err := g.restart(ctx, func(ours string) (string, error) {
 		var freed int64
-		for _, place := range append(append([]string(nil), olds...), base) {
-			if place == base && !reclaim {
-				continue
-			}
-			n, err := removeEngineDisks(sessionDir(place, ours))
+		for _, old := range olds {
+			n, err := removeEngineDisks(sessionDir(old, ours))
 			for try := 1; err != nil && lockedErr(err) && try < engineRemoveTries; try++ {
 				freed += n
 				select {
@@ -213,18 +219,22 @@ func (g *wslcEngine) keep(ctx context.Context, base string, total int64, idle fu
 					return "", ctx.Err()
 				case <-time.After(engineRemoveWait):
 				}
-				n, err = removeEngineDisks(sessionDir(place, ours))
+				n, err = removeEngineDisks(sessionDir(old, ours))
 			}
 			freed += n
 			if err != nil {
 				return "", err
 			}
 		}
+		var err error
+		if laid, err = g.layOut(base, ours, reclaim); err != nil {
+			return "", err
+		}
 		if freed == 0 {
 			return "", nil
 		}
 		return formatBytes(freed), nil
-	}, name)
+	}, name, base)
 	if err != nil {
 		return done, err
 	}
@@ -233,15 +243,39 @@ func (g *wslcEngine) keep(ctx context.Context, base string, total int64, idle fu
 			return done, err
 		}
 	}
+	if laid != "" {
+		done = append(done, laid)
+	}
 	switch {
-	case restarted.removed == "":
-		done = append(done, fmt.Sprintf("its session (%s) started under %s", restarted.name, base))
 	case reclaim:
-		done = append(done, fmt.Sprintf("its session (%s) made again under %s, its disks removed (%s): %s", restarted.name, base, restarted.removed, why))
-	default:
+		done = append(done, fmt.Sprintf("its session (%s) made again on new disks: %s", restarted.name, why))
+	case restarted.removed != "":
 		done = append(done, fmt.Sprintf("its session (%s) moved under %s, its old disks removed (%s)", restarted.name, base, restarted.removed))
+	default:
+		done = append(done, fmt.Sprintf("its session (%s) started under %s", restarted.name, g.placeOf(base)))
 	}
 	return done, nil
+}
+
+func (g *wslcEngine) recover(ctx context.Context, base string) (string, error) {
+	name := readEngineSession(base)
+	if name == "" {
+		return "", errors.New("its session is not known yet: nothing to move off")
+	}
+	killed := g.killOurs(base)
+	laid, err := g.layOut(base, name, true)
+	if err != nil {
+		return "", err
+	}
+	err = g.tracked(base, func() error {
+		_, err := g.run(ctx, "list", "--all", "--format", "json")
+		return err
+	})
+	why := fmt.Sprintf("%d of its session's processes stopped; %s", killed, laid)
+	if err != nil {
+		return why, fmt.Errorf("its session not started again: %w", err)
+	}
+	return why, nil
 }
 
 type engineRestart struct {
@@ -249,7 +283,7 @@ type engineRestart struct {
 	removed string
 }
 
-func (g *wslcEngine) restart(ctx context.Context, remove func(name string) (string, error), known string) (engineRestart, error) {
+func (g *wslcEngine) restart(ctx context.Context, remove func(name string) (string, error), known, base string) (engineRestart, error) {
 	before, err := g.sessions(ctx)
 	if err != nil {
 		return engineRestart{}, err
@@ -289,7 +323,10 @@ func (g *wslcEngine) restart(ctx context.Context, remove func(name string) (stri
 			return r, err
 		}
 	}
-	if _, err := g.run(ctx, "list", "--all", "--format", "json"); err != nil {
+	if err := g.tracked(base, func() error {
+		_, err := g.run(ctx, "list", "--all", "--format", "json")
+		return err
+	}); err != nil {
 		return r, fmt.Errorf("its session not started again: %w", err)
 	}
 	after, err := g.sessions(ctx)
@@ -441,6 +478,9 @@ func anySessionDisk(base string) bool {
 func removeEngineDisks(dir string) (int64, error) {
 	if !validSessionName(filepath.Base(dir)) {
 		return 0, fmt.Errorf("%w: %s", errOutsideRoot, dir)
+	}
+	if _, linked := linkTarget(dir); linked {
+		return 0, nil
 	}
 	var freed int64
 	for _, d := range engineDisks {

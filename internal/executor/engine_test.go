@@ -117,8 +117,10 @@ func (f *fakeWslc) run(_ context.Context, args ...string) ([]byte, error) {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			f.t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, "storage.vhdx"), make([]byte, 10), 0o644); err != nil {
-			f.t.Fatal(err)
+		if !exists(filepath.Join(dir, "storage.vhdx")) {
+			if err := os.WriteFile(filepath.Join(dir, "storage.vhdx"), make([]byte, 10), 0o644); err != nil {
+				f.t.Fatal(err)
+			}
 		}
 		return nil, nil
 	case call == "images --format json":
@@ -172,8 +174,11 @@ func TestTheEnginesSessionMovesToItsStoreWhenNothingRuns(t *testing.T) {
 	}
 	idle = true
 	done, err = g.keep(ctx, base, 4000e9, func() bool { return idle })
-	if err != nil || len(done) != 1 || !strings.Contains(done[0], "moved under "+base) || !strings.Contains(done[0], "500 B") {
+	if err != nil || len(done) != 2 || !strings.Contains(done[0], "linked from") || !strings.Contains(done[1], "moved under "+base) || !strings.Contains(done[1], "500 B") {
 		t.Fatalf("idle: %v %v", done, err)
+	}
+	if target, ok := linkTarget(sessionDir(base, "wslc-cli-admin-admin")); !ok || !samePlace(target, genDir(base, 1)) || readGeneration(base) != 1 {
+		t.Fatalf("its session's directory links to %q (%v), generation %d", target, ok, readGeneration(base))
 	}
 	if exists(sessionDir(home, "wslc-cli-admin-admin")) {
 		t.Fatal("its old disks kept")
@@ -226,6 +231,14 @@ func TestTheEnginesSessionIsMadeAgainWhenItsDisksGrewPastItsImages(t *testing.T)
 	}
 	f := &fakeWslc{t: t, base: base, ours: "s", next: 1, running: map[string]string{"1": "s", "2": "other"}, images: `{"Size":"450B"}` + "\n"}
 	g := &wslcEngine{settings: filepath.Join(home, "wslc", "settings.yaml"), home: home, run: f.run}
+	done, err := g.keep(ctx, base, 0, func() bool { return true })
+	if err != nil || len(done) != 2 || !strings.Contains(done[0], "linked from") || f.restarts() != 1 {
+		t.Fatalf("its session's directory made a link: %v %v %v", done, err, f.calls)
+	}
+	if size, _ := fileSize(filepath.Join(genDir(base, 1), "storage.vhdx")); size != 500 {
+		t.Fatalf("its disk not kept when its directory became a link: %d", size)
+	}
+	f.calls = nil
 	if done, err := g.keep(ctx, base, 0, func() bool { return true }); err != nil || len(done) != 0 || f.restarts() != 0 {
 		t.Fatalf("within its images and slack: %v %v %v", done, err, f.calls)
 	}
@@ -233,16 +246,19 @@ func TestTheEnginesSessionIsMadeAgainWhenItsDisksGrewPastItsImages(t *testing.T)
 	if done, err := g.keep(ctx, base, 0, func() bool { return false }); err != nil || len(done) != 0 || f.restarts() != 0 {
 		t.Fatalf("made again while busy: %v %v %v", done, err, f.calls)
 	}
-	done, err := g.keep(ctx, base, 0, func() bool { return true })
-	if err != nil || len(done) != 1 || !strings.Contains(done[0], "made again") || !strings.Contains(done[0], "its images 350 B") {
+	done, err = g.keep(ctx, base, 0, func() bool { return true })
+	if err != nil || len(done) != 2 || !strings.Contains(done[1], "made again") || !strings.Contains(done[1], "its images 350 B") || readGeneration(base) != 2 {
 		t.Fatalf("%v %v %v", done, err, f.calls)
+	}
+	if size, _ := fileSize(filepath.Join(genDir(base, 1), "storage.vhdx")); size != 500 {
+		t.Fatalf("the old generation's disk removed before its sweep: %d", size)
 	}
 	if size, _ := fileSize(filepath.Join(sessionDir(base, "s"), "storage.vhdx")); size != 10 {
 		t.Fatalf("its disk is %d bytes", size)
 	}
 	disk(t, sessionDir(base, "s"), "swap.vhdx", 2000)
 	f.images = `{"Size":"1GB"}` + "\n"
-	if done, err = g.keep(ctx, base, 0, func() bool { return true }); err != nil || len(done) != 1 || !strings.Contains(done[0], "swap disk") || exists(filepath.Join(sessionDir(base, "s"), "swap.vhdx")) {
+	if done, err = g.keep(ctx, base, 0, func() bool { return true }); err != nil || len(done) != 2 || !strings.Contains(done[1], "swap disk") || exists(filepath.Join(sessionDir(base, "s"), "swap.vhdx")) {
 		t.Fatalf("swap: %v %v", done, err)
 	}
 }
@@ -309,5 +325,33 @@ func TestTheEnginesBytesAreItsSessionsDisks(t *testing.T) {
 	}
 	if got := engineBytes(base); got != 322 {
 		t.Fatalf("%d", got)
+	}
+}
+
+func TestAWedgedEngineIsToldByItsSharingViolation(t *testing.T) {
+	for problem, want := range map[string]bool{
+		"wslc volume: exit status 1: ERROR_SHARING_VIOLATION":                             true,
+		"The process cannot access the file because it is being used by another process.": true,
+		"HRESULT 0x80070020":         true,
+		"wslc volume: exit status 1": false,
+	} {
+		if got := engineWedged(problem); got != want {
+			t.Errorf("%q: %v", problem, got)
+		}
+	}
+	base := t.TempDir()
+	for dir, want := range map[string]bool{
+		genDir(base, 1):                                true,
+		genDir(base, 2):                                false,
+		filepath.Join(base, "retired-4"):               true,
+		sessionDir(base, "s"):                          true,
+		sessionDir(filepath.Join(base, "r3"), "s"):     true,
+		filepath.Join(base, "wslc"):                    false,
+		filepath.Join(filepath.Dir(base), "elsewhere"): false,
+		sessionDir(filepath.Join(base, "x"), "s"):      false,
+	} {
+		if got := retirable(base, dir, 2); got != want {
+			t.Errorf("%s retirable %v", dir, got)
+		}
 	}
 }
