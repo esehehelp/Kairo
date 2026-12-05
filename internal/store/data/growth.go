@@ -63,24 +63,48 @@ func StoreGrowthTx(ctx context.Context, q dbtx.Queryer, d machine.Store, at time
 	return max(growth-own[resourceID], 0), nil
 }
 
-func ownWritesTx(ctx context.Context, q dbtx.Queryer, since time.Time) (map[string]int64, error) {
-	at := since.Format(time.RFC3339Nano)
-	own := map[string]int64{}
-	add := func(rows *sql.Rows) error {
-		var id string
+func AttemptStoreBytesTx(ctx context.Context, q dbtx.Queryer, since time.Time) (map[string]map[string]int64, error) {
+	out := map[string]map[string]int64{}
+	err := dbtx.EachRow(ctx, q, `SELECT k.attempt_id,k.store_id,COALESCE(k.bytes,0)::bigint FROM attempt_scratch k JOIN attempts a ON a.id=k.attempt_id
+		WHERE k.state='active' AND (a.exited_at IS NULL OR a.exited_at::timestamptz>$1::timestamptz)
+		UNION ALL
+		SELECT o.last_attempt_id,o.store_id,COALESCE(o.bytes,0)::bigint FROM run_outputs o JOIN attempts a ON a.id=o.last_attempt_id
+		WHERE o.state='active' AND (a.exited_at IS NULL OR a.exited_at::timestamptz>$1::timestamptz)`, []any{since.UTC().Format(time.RFC3339Nano)}, func(rows *sql.Rows) error {
+		var attemptID, storeID string
 		var n int64
-		if err := rows.Scan(&id, &n); err != nil {
+		if err := rows.Scan(&attemptID, &storeID, &n); err != nil {
 			return err
 		}
-		own[id] += max(n, 0)
+		if out[attemptID] == nil {
+			out[attemptID] = map[string]int64{}
+		}
+		out[attemptID][storeID] += max(n, 0)
 		return nil
+	})
+	return out, err
+}
+
+func ownWritesTx(ctx context.Context, q dbtx.Queryer, since time.Time) (map[string]int64, error) {
+	at := since.Format(time.RFC3339Nano)
+	type place struct{ node, filesystem string }
+	type reserved struct {
+		attemptID string
+		at        place
+		resource  sql.NullString
+		quantity  int64
 	}
-	if err := dbtx.EachRow(ctx, q, `SELECT ri.id,COALESCE(SUM(LEAST(GREATEST(COALESCE(u.disk_written_bytes,0),0),li.quantity)),0)::bigint
+	var leased []reserved
+	err := dbtx.EachRow(ctx, q, `SELECT a.id,x.node_id,li.filesystem,li.resource_id,li.quantity
 		FROM lease_items li JOIN leases l ON l.id=li.lease_id JOIN executors x ON x.id=l.executor_id JOIN attempts a ON a.id=l.attempt_id
-		LEFT JOIN attempt_usage u ON u.attempt_id=a.id
-		JOIN resource_instances ri ON ri.kind='disk' AND (ri.id=li.resource_id OR li.resource_id IS NULL AND ri.node_id=x.node_id AND ri.stable_identity=li.filesystem)
-		WHERE li.kind='disk' AND (a.exited_at IS NULL OR a.exited_at::timestamptz>$1::timestamptz)
-		GROUP BY ri.id`, []any{at}, add); err != nil {
+		WHERE li.kind='disk' AND (a.exited_at IS NULL OR a.exited_at::timestamptz>$1::timestamptz)`, []any{at}, func(rows *sql.Rows) error {
+		var r reserved
+		if err := rows.Scan(&r.attemptID, &r.at.node, &r.at.filesystem, &r.resource, &r.quantity); err != nil {
+			return err
+		}
+		leased = append(leased, r)
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
 	byStore := map[string]int64{}
@@ -103,19 +127,49 @@ func ownWritesTx(ctx context.Context, q dbtx.Queryer, since time.Time) (map[stri
 			return nil, err
 		}
 	}
-	if len(byStore) == 0 {
+	own := map[string]int64{}
+	if len(leased) == 0 && len(byStore) == 0 {
 		return own, nil
 	}
 	declared, err := DeclaredStores(ctx, q)
 	if err != nil {
 		return nil, err
 	}
-	type place struct{ node, filesystem string }
-	written := map[place]int64{}
+	storePlace := map[string]place{}
 	for _, d := range declared {
-		if n := byStore[d.ID]; n > 0 {
-			written[place{d.Node, d.Filesystem}] += n
+		storePlace[d.ID] = place{d.Node, d.Filesystem}
+	}
+	written := map[place]int64{}
+	for id, n := range byStore {
+		if p, ok := storePlace[id]; ok && n > 0 {
+			written[p] += n
 		}
+	}
+	var held map[string]map[string]int64
+	if len(leased) > 0 {
+		if held, err = AttemptStoreBytesTx(ctx, q, since); err != nil {
+			return nil, err
+		}
+	}
+	byResource := map[string]int64{}
+	for _, r := range leased {
+		var on int64
+		for storeID, n := range held[r.attemptID] {
+			if storePlace[storeID] == r.at {
+				on += n
+			}
+		}
+		if on = min(on, r.quantity); on <= 0 {
+			continue
+		}
+		if r.resource.Valid {
+			byResource[r.resource.String] += on
+		} else {
+			written[r.at] += on
+		}
+	}
+	for id, n := range byResource {
+		own[id] += n
 	}
 	if len(written) == 0 {
 		return own, nil

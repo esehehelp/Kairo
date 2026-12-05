@@ -118,14 +118,36 @@ func TestAFilesystemsGrowthLeavesOutWhatKairoWroteThere(t *testing.T) {
 	if _, err := store.testExec(`INSERT INTO attempt_usage(attempt_id,disk_written_bytes,observed_at) VALUES($1,5000,$2)`, launch.Attempt.ID, recent); err != nil {
 		t.Fatal(err)
 	}
-	if g := growth(); g != 150 {
-		t.Fatalf("growth with a run writing into its reservation %d", g)
+	if g := growth(); g != 500 {
+		t.Fatalf("growth with a run's bytes written but none held on the store %d", g)
 	}
-	if _, err := store.testExec(`UPDATE attempt_usage SET disk_written_bytes=100 WHERE attempt_id=$1`, launch.Attempt.ID); err != nil {
+	if _, err := store.testExec(`INSERT INTO attempt_scratch(attempt_id,store_id,executor_id,root,path,state,bytes,created_at,updated_at) VALUES($1,'d-scratch','executor','D:/kairo','D:/kairo/scratch/x','active',60,$2,$2)`, launch.Attempt.ID, recent); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`INSERT INTO run_outputs(run_id,store_id,executor_id,root,path,state,last_attempt_id,bytes,created_at,updated_at) VALUES($1,'d-scratch','executor','D:/kairo','D:/kairo/out/x','active',$1,40,$2,$2)`, launch.Attempt.ID, recent); err != nil {
 		t.Fatal(err)
 	}
 	if g := growth(); g != 400 {
-		t.Fatalf("growth with a run that wrote less than its reservation %d", g)
+		t.Fatalf("growth with a run holding less than its reservation on the store %d", g)
+	}
+	if _, err := store.testExec(`UPDATE attempt_scratch SET bytes=4000 WHERE attempt_id=$1`, launch.Attempt.ID); err != nil {
+		t.Fatal(err)
+	}
+	if g := growth(); g != 150 {
+		t.Fatalf("growth with a run holding more than its reservation on the store %d", g)
+	}
+	if _, err := store.testExec(`UPDATE run_outputs SET store_id='elsewhere'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`UPDATE attempt_scratch SET bytes=10 WHERE attempt_id=$1`, launch.Attempt.ID); err != nil {
+		t.Fatal(err)
+	}
+	held, err := data.AttemptStoreBytesTx(ctx, store.db, time.Now().Add(-time.Hour))
+	if err != nil || held[launch.Attempt.ID]["d-scratch"] != 10 || held[launch.Attempt.ID]["elsewhere"] != 40 {
+		t.Fatalf("held %v %v", held, err)
+	}
+	if g := growth(); g != 490 {
+		t.Fatalf("growth with a run's output on another store %d", g)
 	}
 	if leave := data.PackLeaveFree(d); leave != data.MinFetchHeadroom {
 		t.Fatalf("a pack leaves %d free", leave)
