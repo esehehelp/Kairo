@@ -244,6 +244,13 @@ func agentCommand(args []string) error {
 			exec.Segments = fab.EnsureSegment
 		}
 		exec.HFTokenFile = cfg.HFTokenFile
+		if configured.Kind == config.KindWSLC && !cfg.ObserveOnly {
+			for _, p := range providerSet {
+				if host, ok := p.(*provider.Host); ok {
+					host.SetGuestHeld(exec.GuestHeld)
+				}
+			}
+		}
 		if configured.Kind == config.KindIncus {
 			exec.Secrets = cfg.Secrets
 			if err := executor.SetImageCacheDays(ctx, configured.ImageCache()); err != nil {

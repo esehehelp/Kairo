@@ -24,7 +24,25 @@ func (p *Host) Observe(context.Context) (Snapshot, error) {
 	if ok, _, err := procGlobalMemoryStatusEx.Call(uintptr(unsafe.Pointer(&m))); ok == 0 {
 		return Snapshot{}, err
 	}
+	if held := p.guest(); held != nil {
+		if session, used, ok := held(); ok && session != "" {
+			if resident, found := vmResident("vmmem" + session); found {
+				return p.snapshotWithGuest(int64(m.TotalPhys), int64(m.AvailPhys), resident, used), nil
+			}
+		}
+	}
 	return p.snapshot(int64(m.TotalPhys), int64(m.AvailPhys)), nil
+}
+
+func vmResident(name string) (int64, bool) {
+	var resident, newest int64
+	found := false
+	eachSystemProcess(func(p *windows.SYSTEM_PROCESS_INFORMATION) {
+		if strings.EqualFold(p.ImageName.String(), name) && (!found || p.CreateTime > newest) {
+			resident, newest, found = int64(p.WorkingSetSize), p.CreateTime, true
+		}
+	})
+	return resident, found
 }
 
 func filetimeSeconds(f windows.Filetime) float64 {

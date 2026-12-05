@@ -26,6 +26,9 @@ type Host struct {
 	ramMu       sync.Mutex
 	ramUnder    time.Time
 
+	guestMu   sync.Mutex
+	guestHeld func() (string, int64, bool)
+
 	busyMu   sync.Mutex
 	busyLast cpuTimes
 	busyHave bool
@@ -71,6 +74,39 @@ func (p *Host) cpuBusy(now time.Time, cur cpuTimes, err error, read bool) (float
 }
 
 func (p *Host) ID() string { return p.ProviderID }
+
+const guestOverhead = 1 << 30
+
+func (p *Host) SetGuestHeld(f func() (string, int64, bool)) {
+	p.guestMu.Lock()
+	p.guestHeld = f
+	p.guestMu.Unlock()
+}
+
+func (p *Host) guest() func() (string, int64, bool) {
+	p.guestMu.Lock()
+	defer p.guestMu.Unlock()
+	return p.guestHeld
+}
+
+func guestSlack(resident, held int64) int64 {
+	return max(resident-held-guestOverhead, 0)
+}
+
+func (p *Host) snapshotWithGuest(ramTotal, ramFree, resident, held int64) Snapshot {
+	snap := p.snapshot(ramTotal, ramFree)
+	slack := guestSlack(resident, held)
+	if slack <= 0 || len(snap.Observations) < 2 {
+		return snap
+	}
+	free := min(ramFree+slack, ramTotal)
+	snap.Observations[1].FreeBytes = &free
+	evidence := map[string]any{}
+	_ = json.Unmarshal(snap.Observations[1].Evidence, &evidence)
+	evidence["host_free_bytes"], evidence["vm_resident_bytes"], evidence["vm_held_bytes"], evidence["vm_slack_bytes"] = ramFree, resident, held, slack
+	snap.Observations[1].Evidence, _ = json.Marshal(evidence)
+	return snap
+}
 
 func (p *Host) snapshot(ramTotal, ramFree int64) Snapshot {
 	t := time.Now().UTC()

@@ -710,3 +710,32 @@ func unquoteSetting(v string) string {
 	}
 	return v
 }
+
+func (e *Local) GuestHeld() (string, int64, bool) {
+	if e.Kind != config.KindWSLC {
+		return "", 0, false
+	}
+	s, ok := e.storeWork().containersStore()
+	if !ok {
+		return "", 0, false
+	}
+	session := readEngineSession(engineBase(s.decl.Root))
+	if session == "" {
+		return "", 0, false
+	}
+	e.mu.Lock()
+	ids := make([]string, 0, len(e.running))
+	for id := range e.running {
+		ids = append(ids, id)
+	}
+	e.mu.Unlock()
+	var held int64
+	for _, id := range ids {
+		current, _, ok := readRAMHeld(e.containerDir(id))
+		if !ok {
+			return "", 0, false
+		}
+		held += current
+	}
+	return session, held, true
+}
