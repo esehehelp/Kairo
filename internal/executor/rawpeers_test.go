@@ -36,6 +36,13 @@ func (f *fakeRaws) AuthorizeRawRead(_ context.Context, _, sha256, token string) 
 
 func keepingNode(t *testing.T, sha256, token string, body []byte) *httptest.Server {
 	t.Helper()
+	srv := httptest.NewTLSServer(keepingHandler(t, sha256, token, body))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func keepingHandler(t *testing.T, sha256, token string, body []byte) http.Handler {
+	t.Helper()
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, rawDirName), 0o755); err != nil {
 		t.Fatal(err)
@@ -47,9 +54,7 @@ func keepingNode(t *testing.T, sha256, token string, body []byte) *httptest.Serv
 	var logs bytes.Buffer
 	e := storesExecutor(t, fake, &logs)
 	e.storeWork().stores = []servedStore{{decl: machine.Store{ID: "far-v", Class: machine.StoreVolatile, Root: root}, fs: localStoreFS{}, usable: true}}
-	srv := httptest.NewTLSServer(&PackServer{Store: fake, NodeID: "far", Executors: []*Local{e}, Logger: slog.New(slog.NewTextHandler(&logs, nil))})
-	t.Cleanup(srv.Close)
-	return srv
+	return &PackServer{Store: fake, NodeID: "far", Executors: []*Local{e}, Logger: slog.New(slog.NewTextHandler(&logs, nil))}
 }
 
 func TestARawFileComesFromAnotherNodeKeepingIt(t *testing.T) {
@@ -127,5 +132,64 @@ func TestARawFileComesFromAnotherNodeKeepingIt(t *testing.T) {
 	unpinRaw(path)
 	if !kept || got.SHA256 != identity.SHA256 || upstreamGets.Load() != 1 {
 		t.Fatalf("kept %v %+v, upstream read %d times\n%s", kept, got, upstreamGets.Load(), logs.String())
+	}
+}
+
+func TestAnotherNodeIsAskedAgainWhileTheUpstreamStaysDown(t *testing.T) {
+	content := bytes.Repeat([]byte("kept elsewhere while the upstream is down\n"), 20000)
+	identity, err := loader.Identify(bytes.NewReader(content), "raw.txt", loader.DefaultChunkBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var upstreamGets atomic.Int64
+	var answering atomic.Bool
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if upstreamGets.Add(1) >= 2 {
+			answering.Store(true)
+		}
+		http.Error(w, "down", http.StatusBadGateway)
+	}))
+	defer upstream.Close()
+	identity.URL = upstream.URL + "/raw.txt"
+	inner := keepingHandler(t, identity.SHA256, "good", content)
+	var peerGets atomic.Int64
+	peer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		peerGets.Add(1)
+		if !answering.Load() {
+			http.Error(w, "restarting", http.StatusServiceUnavailable)
+			return
+		}
+		inner.ServeHTTP(w, r)
+	}))
+	defer peer.Close()
+	fake := &fakeRaws{identities: map[string]loader.File{identity.URL: identity}, counts: map[string]int64{}, sources: []store.RawSource{
+		{NodeID: "far", Addr: strings.TrimPrefix(peer.URL, "https://"), Token: "good"},
+	}}
+	var logs bytes.Buffer
+	e := storesExecutor(t, fake, &logs)
+	e.PackClient = peer.Client()
+	root := t.TempDir()
+	served := servedStore{decl: machine.Store{ID: "v", Class: machine.StoreVolatile, Root: root}, fs: localStoreFS{}, usable: true}
+	e.storeWork().stores = []servedStore{served}
+	cache, err := e.storeWork().rawCacheFor(served)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cache.close()
+	cache.floor = func() int64 { return 0 }
+	cache.again = 200 * time.Millisecond
+	cache.fetch.Retry = 20 * time.Millisecond
+	started := time.Now()
+	got, kept, path, err := cache.make(context.Background(), loader.File{Name: "raw.txt", URL: identity.URL})
+	if err != nil {
+		t.Fatalf("%v\n%s", err, logs.String())
+	}
+	unpinRaw(path)
+	body, readErr := os.ReadFile(path)
+	if !kept || got.SHA256 != identity.SHA256 || readErr != nil || !bytes.Equal(body, content) || peerGets.Load() < 2 || time.Since(started) > 30*time.Second {
+		t.Fatalf("kept %v %+v, the other node asked %d times, upstream %d, in %s: %v\n%s", kept, got, peerGets.Load(), upstreamGets.Load(), time.Since(started), readErr, logs.String())
+	}
+	if !strings.Contains(logs.String(), "asking the other nodes keeping it again") || !strings.Contains(logs.String(), "raw file read from another node") {
+		t.Fatalf("logs:\n%s", logs.String())
 	}
 }

@@ -58,24 +58,44 @@ func (c *rawCache) openAtPeer(ctx context.Context, src store.RawSource, sha256 s
 }
 
 func (c *rawCache) fetchInto(ctx context.Context, declared, canonical loader.File, found bool, reserved int64) (loader.File, string, error) {
+	start := time.Now()
+	for {
+		identity, partial, peers, err := c.fetchOnce(ctx, declared, canonical, found, reserved)
+		if err == nil || peers == 0 || errors.Is(err, syscall.ENOSPC) || errors.Is(err, errPastReserved) || errors.Is(err, loader.ErrChanged) || ctx.Err() != nil || time.Since(start) > rawFlightGiveUp {
+			return identity, partial, err
+		}
+		c.w.Logger.Warn("raw file not fetched upstream: asking the other nodes keeping it again", "url", declared.URL, "nodes", peers, "error", err)
+	}
+}
+
+func (c *rawCache) fetchOnce(ctx context.Context, declared, canonical loader.File, found bool, reserved int64) (loader.File, string, int, error) {
+	var sources []store.RawSource
 	if found {
-		for _, src := range c.rawSources(ctx, declared.URL) {
+		sources = c.rawSources(ctx, declared.URL)
+		for _, src := range sources {
 			identity, partial, err := c.readInto(ctx, declared, canonical, found, reserved, func(ctx context.Context, _ loader.File) (io.ReadCloser, error) {
 				return c.openAtPeer(ctx, src, canonical.SHA256)
 			})
 			if err == nil {
 				c.w.Logger.Info("raw file read from another node", "url", declared.URL, "node_id", src.NodeID, "bytes", identity.Size)
-				return identity, partial, nil
+				return identity, partial, len(sources), nil
 			}
 			if errors.Is(err, syscall.ENOSPC) || ctx.Err() != nil {
-				return loader.File{}, "", err
+				return loader.File{}, "", len(sources), err
 			}
 			c.w.Logger.Warn("raw file not read from another node", "url", declared.URL, "node_id", src.NodeID, "error", err)
 		}
 	}
-	return c.readInto(ctx, declared, canonical, found, reserved, func(ctx context.Context, read loader.File) (io.ReadCloser, error) {
-		return c.fetch.Open(ctx, read, 0)
+	upstream := c.fetch
+	if len(sources) != 0 && c.again > 0 {
+		short := *c.fetch
+		short.GiveUp = c.again
+		upstream = &short
+	}
+	identity, partial, err := c.readInto(ctx, declared, canonical, found, reserved, func(ctx context.Context, read loader.File) (io.ReadCloser, error) {
+		return upstream.Open(ctx, read, 0)
 	})
+	return identity, partial, len(sources), err
 }
 
 func (p *PackServer) serveRaw(w http.ResponseWriter, r *http.Request, sha256 string) {

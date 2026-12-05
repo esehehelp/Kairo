@@ -42,6 +42,7 @@ type rawCache struct {
 	dir     string
 	floor   func() int64
 	fetch   *loader.Fetcher
+	again   time.Duration
 
 	mu       sync.Mutex
 	flights  map[string]*rawFlight
@@ -168,6 +169,7 @@ func (e *storeWorker) rawCacheFor(s servedStore) (*rawCache, error) {
 			}
 			return total / 10
 		},
+		again: rawPeersAgain,
 		fetch: &loader.Fetcher{Origin: loader.HTTPOrigin{}, GiveUp: rawFlightGiveUp, Problem: func(f loader.File, err error) {
 			if err != nil {
 				e.Logger.Warn("raw file not fetched yet", "url", f.URL, "error", err)
@@ -749,7 +751,10 @@ func (c *rawCache) handing(ctx context.Context, identity loader.File, path strin
 	return identity, true, path, nil
 }
 
-const rawFlightGiveUp = 3 * time.Minute
+const (
+	rawFlightGiveUp = 3 * time.Minute
+	rawPeersAgain   = 30 * time.Second
+)
 
 var rawPins = map[string]int{}
 
