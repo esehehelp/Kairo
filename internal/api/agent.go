@@ -598,6 +598,9 @@ func (s *Server) agentRegister(ctx context.Context, b agentops.RegisterRequest) 
 			}
 			stale[e.ID] = n
 			adopted = append(adopted, kept...)
+			if _, err := s.Store.ConfirmAttemptsAbsent(ctx, e.ID, b.Absent); err != nil {
+				return none, err
+			}
 		}
 	}
 	if s.ObserveOnly {

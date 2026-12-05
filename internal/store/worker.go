@@ -656,6 +656,48 @@ type AdoptedAttempt struct {
 	ProcessIdentity string `json:"process_identity"`
 }
 
+type AbsentAttempt struct {
+	AttemptID  string `json:"attempt_id"`
+	ExecutorID string `json:"executor_id"`
+}
+
+func (s *Store) ConfirmAttemptsAbsent(ctx context.Context, executorID string, absent []AbsentAttempt) (int, error) {
+	var ids []string
+	for _, a := range absent {
+		if a.ExecutorID == executorID && a.AttemptID != "" {
+			ids = append(ids, a.AttemptID)
+		}
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	tx, err := s.beginWrite(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	t := now()
+	var confirmed []string
+	err = eachRow(ctx, tx, `UPDATE attempts a SET process_absent_at=$1 WHERE a.id=ANY($2::text[]) AND a.executor_id=$3 AND a.state='lost' AND a.process_absent_at IS NULL
+		AND EXISTS(SELECT 1 FROM leases l WHERE l.attempt_id=a.id AND l.state='stale') RETURNING a.id`, []any{t, ids, executorID}, func(rows *sql.Rows) error {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		confirmed = append(confirmed, id)
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	for _, id := range confirmed {
+		if err = appendCoordinationEventTx(ctx, tx, "attempt_process_absent", nil, "attempt", id, nil, map[string]any{"executor_id": executorID}); err != nil {
+			return 0, err
+		}
+	}
+	return len(confirmed), tx.Commit()
+}
+
 func (s *Store) ReregisterExecutor(ctx context.Context, executorID string, adopt []AdoptedAttempt) (int, []string, error) {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {

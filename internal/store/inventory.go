@@ -541,6 +541,7 @@ const attemptNodeJoins = ` LEFT JOIN executors e ON e.id=a.executor_id LEFT JOIN
 const attemptCannotRunReason = `CASE
 	WHEN a.pid IS NULL AND NOT EXISTS(SELECT 1 FROM attempt_processes ap WHERE ap.attempt_id=a.id) THEN 'never started'
 	WHEN n.booted_at::timestamptz > a.started_at::timestamptz + interval '2 minutes' THEN 'node rebooted since it started'
+	WHEN a.process_absent_at IS NOT NULL THEN 'its executor found its process and container gone'
 	END`
 
 const safeStaleLeases = `SELECT l.id,l.attempt_id,l.coordination_epoch FROM leases l LEFT JOIN attempts a ON a.id=l.attempt_id` + attemptNodeJoins + `

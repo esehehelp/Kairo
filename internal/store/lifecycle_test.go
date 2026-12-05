@@ -89,3 +89,31 @@ func TestAPersistentTaskKilledByKairoIsStartedAgainEvenIfItsAttemptSaysRAMExceed
 		t.Fatalf("after a kill whose attempt said ram_exceeded: %v", reasons)
 	}
 }
+
+func TestAStaleLeaseWhoseProcessItsExecutorFoundGoneReleasesItself(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	ctx := context.Background()
+	launch := startRunningExecution(t, store, "orphaned")
+	if stale, _, err := store.ReregisterExecutor(ctx, "executor", nil); err != nil || stale != 1 {
+		t.Fatalf("stale %d %v", stale, err)
+	}
+	refreshSchedulerGPU(t, store)
+	if n, err := store.ReconcileSafeStaleLeases(ctx); err != nil || n != 0 {
+		t.Fatalf("released with its process not known gone: %d %v", n, err)
+	}
+	if n, err := store.ConfirmAttemptsAbsent(ctx, "other-executor", []AbsentAttempt{{AttemptID: launch.Attempt.ID, ExecutorID: "other-executor"}}); err != nil || n != 0 {
+		t.Fatalf("confirmed by another executor: %d %v", n, err)
+	}
+	if n, err := store.ConfirmAttemptsAbsent(ctx, "executor", []AbsentAttempt{{AttemptID: launch.Attempt.ID, ExecutorID: "executor"}}); err != nil || n != 1 {
+		t.Fatalf("confirmed %d %v", n, err)
+	}
+	refreshSchedulerGPU(t, store)
+	if n, err := store.ReconcileSafeStaleLeases(ctx); err != nil || n != 1 {
+		t.Fatalf("released %d %v", n, err)
+	}
+	var state string
+	if err := store.db.QueryRow(`SELECT state FROM leases WHERE id=$1`, launch.Lease.ID).Scan(&state); err != nil || state != "released" {
+		t.Fatalf("lease %s %v", state, err)
+	}
+}

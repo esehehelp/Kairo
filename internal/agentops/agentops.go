@@ -66,6 +66,7 @@ type (
 		Providers     []Provider             `json:"providers"`
 		UptimeSeconds *float64               `json:"uptime_seconds,omitempty"`
 		Adopt         []store.AdoptedAttempt `json:"adopt,omitempty"`
+		Absent        []store.AbsentAttempt  `json:"absent,omitempty"`
 	}
 	RegisterAnswer struct {
 		StaleLeases map[string]int `json:"stale_leases"`
