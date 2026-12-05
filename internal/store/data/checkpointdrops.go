@@ -437,9 +437,7 @@ func (s *Store) SettleCheckpointRemoval(ctx context.Context, settled CheckpointR
 			return err
 		}
 		if settled.Bytes > 0 {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO node_trims(node_id,requested_at,requested_bytes,updated_at) VALUES($1,$2,$3,$4)
-				ON CONFLICT(node_id) DO UPDATE SET requested_at=excluded.requested_at,requested_bytes=node_trims.requested_bytes+excluded.requested_bytes,updated_at=excluded.updated_at`,
-				nodeID, t, settled.Bytes, t); err != nil {
+			if err := requestTrimTx(ctx, tx, nodeID, settled.Bytes, t); err != nil {
 				return err
 			}
 		}

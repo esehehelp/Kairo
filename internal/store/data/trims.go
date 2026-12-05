@@ -11,7 +11,18 @@ import (
 	"kairo/internal/store/dbtx"
 )
 
-const trimInterval = time.Hour
+const (
+	trimInterval = time.Hour
+	trimSoon     = 10 * time.Minute
+	trimSoonFrom = int64(32) << 30
+)
+
+func requestTrimTx(ctx context.Context, tx *sql.Tx, nodeID string, bytes int64, t string) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO node_trims(node_id,requested_at,requested_bytes,updated_at) VALUES($1,$2,$3,$4)
+		ON CONFLICT(node_id) DO UPDATE SET requested_at=excluded.requested_at,requested_bytes=node_trims.requested_bytes+excluded.requested_bytes,updated_at=excluded.updated_at`,
+		nodeID, t, max(bytes, 0), t)
+	return err
+}
 
 type TrimOrder struct {
 	NodeID         string `json:"node_id"`
@@ -54,12 +65,14 @@ func (s *Store) TrimsToMake(ctx context.Context, controllerNodeID string) ([]Tri
 		nodes = append(nodes, node)
 	}
 	slices.Sort(nodes)
-	since := time.Now().UTC().Add(-trimInterval).Format(time.RFC3339Nano)
-	err = dbtx.EachRow(ctx, tx, `SELECT node_id,requested_bytes FROM node_trims WHERE node_id=ANY($1::text[]) AND requested_at IS NOT NULL
-		AND (trimmed_at IS NULL OR ((requested_at)::timestamptz>(trimmed_at)::timestamptz AND (trimmed_at)::timestamptz<($2)::timestamptz))
+	now := time.Now().UTC()
+	since, soon := now.Add(-trimInterval).Format(time.RFC3339Nano), now.Add(-trimSoon).Format(time.RFC3339Nano)
+	err = dbtx.EachRow(ctx, tx, `SELECT node_id,requested_bytes FROM (SELECT *,(CASE WHEN requested_bytes>=$4 THEN $3 ELSE $2 END)::timestamptz AS due FROM node_trims) n
+		WHERE node_id=ANY($1::text[]) AND requested_at IS NOT NULL
+		AND (trimmed_at IS NULL OR ((requested_at)::timestamptz>(trimmed_at)::timestamptz AND (trimmed_at)::timestamptz<due))
 		AND (ordered_at IS NULL OR (ordered_at)::timestamptz<($2)::timestamptz)
-		AND (failed_at IS NULL OR (failed_at)::timestamptz<($2)::timestamptz) ORDER BY node_id`,
-		[]any{nodes, since}, func(rows *sql.Rows) error {
+		AND (failed_at IS NULL OR (failed_at)::timestamptz<due) ORDER BY node_id`,
+		[]any{nodes, since, soon, trimSoonFrom}, func(rows *sql.Rows) error {
 			var o TrimOrder
 			if err := rows.Scan(&o.NodeID, &o.RequestedBytes); err != nil {
 				return err

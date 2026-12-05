@@ -377,6 +377,17 @@ func moveDroppedTx(ctx context.Context, tx *sql.Tx, made PackMade, project *stri
 		return err
 	}
 	runID, t := runOfMove(sourceID), dbtx.Now()
+	var nodeID string
+	var freed int64
+	err := tx.QueryRowContext(ctx, `SELECT x.node_id,COALESCE(o.bytes,0) FROM run_outputs o JOIN executors x ON x.id=o.executor_id WHERE o.run_id=$1 AND o.store_id=$2 AND o.state='moved'`, runID, storeID).Scan(&nodeID, &freed)
+	switch {
+	case err == nil:
+		if err = requestTrimTx(ctx, tx, nodeID, freed, t); err != nil {
+			return err
+		}
+	case !errors.Is(err, sql.ErrNoRows):
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE run_outputs SET bytes=0,updated_at=$1 WHERE run_id=$2 AND store_id=$3 AND state='moved'`, t, runID, storeID); err != nil {
 		return err
 	}

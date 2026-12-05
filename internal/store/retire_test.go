@@ -256,4 +256,20 @@ func TestDeletionsAreTrimmedByTheHostsController(t *testing.T) {
 	if trims, err := store.TrimsToMake(ctx, "host-a-host"); err != nil || len(trims) != 1 {
 		t.Fatalf("not trimmed once the hour passed: %+v %v", trims, err)
 	}
+	if err := store.RecordTrim(ctx, "host-a-host", data.TrimDone{NodeID: "node"}); err != nil {
+		t.Fatal(err)
+	}
+	ago := time.Now().UTC().Add(-15 * time.Minute).Format(time.RFC3339Nano)
+	if _, err := store.testExec(`UPDATE node_trims SET trimmed_at=$1,requested_at=$2,requested_bytes=$3`, ago, time.Now().UTC().Format(time.RFC3339Nano), int64(1)<<30); err != nil {
+		t.Fatal(err)
+	}
+	if trims, err := store.TrimsToMake(ctx, "host-a-host"); err != nil || len(trims) != 0 {
+		t.Fatalf("a little deleted trimmed again within the hour: %+v %v", trims, err)
+	}
+	if _, err := store.testExec(`UPDATE node_trims SET requested_bytes=$1`, int64(40)<<30); err != nil {
+		t.Fatal(err)
+	}
+	if trims, err := store.TrimsToMake(ctx, "host-a-host"); err != nil || len(trims) != 1 || trims[0].RequestedBytes != 40<<30 {
+		t.Fatalf("much deleted not trimmed 15 min after the last: %+v %v", trims, err)
+	}
 }

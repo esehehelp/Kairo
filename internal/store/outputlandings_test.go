@@ -316,6 +316,10 @@ func TestAContinuationMovesWithItsRunsOutputToWhereItEndsSooner(t *testing.T) {
 	if state, _ := runOutputRow(t, store, runID, "a-scratch"); state != "moved" {
 		t.Fatalf("left behind after its removal: %s", state)
 	}
+	var trims int
+	if err = store.db.QueryRow(`SELECT COUNT(*) FROM node_trims t JOIN executors x ON x.node_id=t.node_id WHERE x.id='executor' AND t.requested_at IS NOT NULL`).Scan(&trims); err != nil || trims != 1 {
+		t.Fatalf("no trim asked for where the moved output was removed: %d %v", trims, err)
+	}
 	if state, _, _, _ := landingState(t, store, continuation); state != data.LandingDone {
 		t.Fatalf("landing %s", state)
 	}

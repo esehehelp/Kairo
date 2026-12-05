@@ -187,6 +187,10 @@ func TestScratchIsSettledByTheAttemptsOutcome(t *testing.T) {
 	if err := store.SettleScratch(ctx, data.ScratchSettled{AttemptID: ok.Attempt.ID, State: "deleted"}); err != nil {
 		t.Fatalf("settled again: %v", err)
 	}
+	var trimNode string
+	if err := store.db.QueryRow(`SELECT t.node_id FROM node_trims t JOIN executors x ON x.node_id=t.node_id JOIN attempt_scratch k ON k.executor_id=x.id WHERE k.attempt_id=$1 AND t.requested_at IS NOT NULL`, ok.Attempt.ID).Scan(&trimNode); err != nil {
+		t.Fatalf("no trim asked for once the scratch was deleted: %v", err)
+	}
 	if state, _, reason := scratchState(t, store, ok.Attempt.ID); state != "deleted" || reason == nil || *reason != "exit 0" {
 		t.Fatalf("ok: %s %v", state, reason)
 	}

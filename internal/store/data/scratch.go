@@ -285,6 +285,15 @@ func (s *Store) SettleScratch(ctx context.Context, settled ScratchSettled) error
 	if err := checkTransition(recScratch, current, settled.State); err != nil {
 		return err
 	}
+	if settled.State == "deleted" {
+		var freed int64
+		if err = tx.QueryRowContext(ctx, `SELECT COALESCE($2,bytes,0) FROM attempt_scratch WHERE attempt_id=$1`, settled.AttemptID, settled.Bytes).Scan(&freed); err != nil {
+			return err
+		}
+		if err = requestTrimTx(ctx, tx, nodeID, freed, t); err != nil {
+			return err
+		}
+	}
 	if _, err = tx.ExecContext(ctx, `UPDATE attempt_scratch SET state=$1,bytes=COALESCE($2,bytes),reason=$3,settled_at=$4,updated_at=$5,missing_at=NULL WHERE attempt_id=$6`,
 		settled.State, settled.Bytes, reason, t, t, settled.AttemptID); err != nil {
 		return err
