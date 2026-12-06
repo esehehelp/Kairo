@@ -79,15 +79,12 @@ func storeRoomTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, 
 	if err != nil {
 		return r, err
 	}
-	for _, o := range candidates {
-		if o.ObjectID == objectID {
-			continue
-		}
-		evictable, err := evictableTx(ctx, q, declared, nodeID, d, o)
-		if err != nil {
-			return r, err
-		}
-		if evictable {
+	evictable, err := evictablesTx(ctx, q, declared, nodeID, d, candidates)
+	if err != nil {
+		return r, err
+	}
+	for i, o := range candidates {
+		if evictable[i] && o.ObjectID != objectID {
 			r.Evictable += o.Bytes
 		}
 	}

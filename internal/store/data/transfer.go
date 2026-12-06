@@ -276,15 +276,12 @@ func roomHeldByTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store,
 	if err != nil {
 		return "", err
 	}
-	for _, o := range candidates {
-		if o.ObjectID == objectID {
-			continue
-		}
-		evictable, err := evictableTx(ctx, q, declared, nodeID, d, o)
-		if err != nil {
-			return "", err
-		}
-		if !evictable {
+	evictable, err := evictablesTx(ctx, q, declared, nodeID, d, candidates)
+	if err != nil {
+		return "", err
+	}
+	for i, o := range candidates {
+		if !evictable[i] && o.ObjectID != objectID {
 			kept = append(kept, holder{o.ObjectID, o.Bytes})
 		}
 	}

@@ -561,88 +561,26 @@ func PinnedSourceOnNodeTx(ctx context.Context, q dbtx.Queryer, objectID, nodeID 
 	return pinnedSourceTx(ctx, q, objectID, nodeID)
 }
 
-const readerOnNode = ` AND ($3='' OR COALESCE(executor_selector_json::jsonb->>'node','') IN('',$3)
-	AND NOT EXISTS(SELECT 1 FROM leases l JOIN executors x ON x.id=l.executor_id WHERE l.execution_id=execution_requests.id AND l.state IN('reserved','prepared','active','releasing') AND x.node_id<>$3))`
-
 func RawPinnedOnNodeTx(ctx context.Context, q dbtx.Queryer, sha256, nodeID string) (string, error) {
-	var who string
-	err := q.QueryRowContext(ctx, `SELECT id FROM execution_requests WHERE state<>'terminal' AND streams_json IS NOT NULL AND strpos(streams_json,$1)>0`+strings.ReplaceAll(readerOnNode, "$3", "$2")+` LIMIT 1`, sha256, nodeID).Scan(&who)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
+	pins, err := loadPinsTx(ctx, q)
 	if err != nil {
 		return "", err
 	}
-	return "execution " + who + " streams it", nil
+	return pins.raw(sha256, nodeID), nil
 }
 
 func pinnedSourceTx(ctx context.Context, q dbtx.Queryer, objectID, nodeID string) (string, error) {
-	var kind, sourceID string
-	var projectID, name sql.NullString
-	if err := q.QueryRowContext(ctx, `SELECT kind,source_id,project_scope_id,name FROM data_objects WHERE id=$1`, objectID).Scan(&kind, &sourceID, &projectID, &name); err != nil {
+	var exists bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM data_objects WHERE id=$1)`, objectID).Scan(&exists); err != nil {
 		return "", err
 	}
-	if !projectID.Valid {
-		return "", nil
+	if !exists {
+		return "", sql.ErrNoRows
 	}
-	refs := []map[string]string{{"object": objectID}}
-	err := dbtx.EachRow(ctx, q, `WITH RECURSIVE before(id) AS (SELECT id FROM data_objects WHERE regenerated_as=$1
-		UNION SELECT d.id FROM data_objects d JOIN before b ON d.regenerated_as=b.id) SELECT id FROM before`, []any{objectID}, func(rows *sql.Rows) error {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return err
-		}
-		refs = append(refs, map[string]string{"object": id})
-		return nil
-	})
+	pins, err := loadPinsTx(ctx, q)
 	if err != nil {
 		return "", err
 	}
-	if name.Valid && name.String != "" {
-		refs = append(refs, map[string]string{"data": name.String})
-	}
-	if kind == ObjectRunSnapshot {
-		more, err := checkpointRefsTx(ctx, q, objectID)
-		if err != nil {
-			return "", err
-		}
-		refs = append(refs, more...)
-	}
-	if kind == ObjectOutput {
-		var task, taskProject string
-		err := q.QueryRowContext(ctx, `SELECT t.name,t.project_scope_id FROM orchestration_task_executions o JOIN orchestration_tasks t ON t.task_scope_id=o.task_scope_id
-			WHERE o.execution_id=$1`, sourceID).Scan(&task, &taskProject)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return "", err
-		}
-		if err == nil {
-			if latest, err := latestRunTx(ctx, q, taskProject, task); err == nil && latest == sourceID {
-				refs = append(refs, map[string]string{"task": task})
-			}
-		}
-	}
-	for _, ref := range refs {
-		probe, err := json.Marshal([]map[string]string{ref})
-		if err != nil {
-			return "", err
-		}
-		var who string
-		err = q.QueryRowContext(ctx, `SELECT name FROM orchestration_tasks WHERE project_scope_id=$1 AND state IN('pending','running')
-			AND (execution_template_json::jsonb->'inputs') @> $2::jsonb LIMIT 1`, projectID.String, string(probe)).Scan(&who)
-		if err == nil {
-			return "task " + who + " reads it", nil
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return "", err
-		}
-		err = q.QueryRowContext(ctx, `SELECT id FROM execution_requests WHERE project_scope_id=$1 AND state<>'terminal' AND inputs_json IS NOT NULL
-			AND inputs_json::jsonb @> $2::jsonb`+readerOnNode+` LIMIT 1`, projectID.String, string(probe), nodeID).Scan(&who)
-		if err == nil {
-			return "execution " + who + " reads it", nil
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return "", err
-		}
-	}
-	return "", nil
+	pinned, err := pins.objectsTx(ctx, q, []string{objectID}, nodeID)
+	return pinned[objectID], err
 }

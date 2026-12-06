@@ -147,16 +147,16 @@ func (s *Store) EvictionsToMake(ctx context.Context, executorID string) ([]Evict
 		if err != nil {
 			return nil, err
 		}
+		evictable, err := evictablesTx(ctx, tx, declared, me.nodeID, d, candidates)
+		if err != nil {
+			return nil, err
+		}
 		t := dbtx.Now()
-		for _, o := range candidates {
+		for i, o := range candidates {
 			if need <= 0 {
 				break
 			}
-			evictable, err := evictableTx(ctx, tx, declared, me.nodeID, d, o)
-			if err != nil {
-				return nil, err
-			}
-			if !evictable {
+			if !evictable[i] {
 				continue
 			}
 			var claim sql.Result
@@ -213,23 +213,49 @@ func (s *Store) EvictionsToMake(ctx context.Context, executorID string) ([]Evict
 	return out, tx.Commit()
 }
 
-func evictableTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, nodeID string, d machine.Store, o EvictionOrder) (bool, error) {
-	var pinned string
-	var err error
-	switch o.Kind {
-	case EvictCache:
-		return true, nil
-	case EvictRaw:
-		pinned, err = RawPinnedOnNodeTx(ctx, q, o.ObjectID, nodeID)
-	case EvictPlacement:
-		pinned, err = PinnedSourceOnNodeTx(ctx, q, o.ObjectID, nodeID)
-	default:
-		if sourceOwnership(declared, o.ObjectKind, nodeID, d.ID, d.Root, o.Path, o.SourceID) != "" {
-			return false, nil
-		}
-		pinned, err = PinnedSourceTx(ctx, q, o.ObjectID)
+func evictablesTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, nodeID string, d machine.Store, candidates []EvictionOrder) ([]bool, error) {
+	out := make([]bool, len(candidates))
+	if len(candidates) == 0 {
+		return out, nil
 	}
-	return pinned == "" && err == nil, err
+	pins, err := loadPinsTx(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	owned := make([]bool, len(candidates))
+	var placements, temporal []string
+	for i, o := range candidates {
+		switch o.Kind {
+		case EvictPlacement:
+			placements = append(placements, o.ObjectID)
+		case EvictTemporal:
+			owned[i] = sourceOwnership(declared, o.ObjectKind, nodeID, d.ID, d.Root, o.Path, o.SourceID) != ""
+			if !owned[i] {
+				temporal = append(temporal, o.ObjectID)
+			}
+		}
+	}
+	onNode, err := pins.objectsTx(ctx, q, placements, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	anywhere, err := pins.objectsTx(ctx, q, temporal, "")
+	if err != nil {
+		return nil, err
+	}
+	for i, o := range candidates {
+		switch o.Kind {
+		case EvictCache:
+			out[i] = true
+		case EvictRaw:
+			out[i] = pins.raw(o.ObjectID, nodeID) == ""
+		case EvictPlacement:
+			out[i] = onNode[o.ObjectID] == ""
+		case EvictTemporal:
+			out[i] = !owned[i] && anywhere[o.ObjectID] == ""
+		}
+	}
+	return out, nil
 }
 
 func evictionsOnStoreTx(ctx context.Context, tx dbtx.Queryer, d machine.Store, executorID string, claimed bool) ([]EvictionOrder, error) {
