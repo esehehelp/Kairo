@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"io/fs"
 	"os"
@@ -125,7 +126,7 @@ func (e *storeWorker) fetchOne(ctx context.Context, s servedStore, o store.Fetch
 		return made, nil
 	}
 	packName := o.ObjectID + packSuffix
-	needed := fetchBytesNeeded(dir, packName, o) + chainBytesNeeded(dir, o)
+	needed := fetchBytesNeeded(o) + chainBytesNeeded(o)
 	if free := freeOn(ctx, s); free >= 0 && free-needed < headroom(s, o.LeaveFree) {
 		return made, &fetchNoRoom{store: s.decl.ID, free: free, need: needed, leave: headroom(s, o.LeaveFree)}
 	}
@@ -139,30 +140,9 @@ func (e *storeWorker) fetchOne(ctx context.Context, s servedStore, o store.Fetch
 	}
 	defer release()
 	listName := packName + manifestSuffix
-	copyOrder := store.CopyOrder{ObjectID: o.ObjectID, PackBytes: o.PackBytes, PackSHA256: o.PackSHA256, ManifestSHA256: o.ManifestSHA256, Source: o.Source}
-	if err = e.fetch(ctx, copyOrder, served, dir, packName, listName); err != nil {
-		return made, err
-	}
 	dirPath := filepath.Join(root, inputsDirName)
-	listSHA, _, _, err := hashUncachedFile(dir, listName+partialSuffix, filepath.Join(dirPath, listName+partialSuffix))
-	if err != nil {
-		return made, err
-	}
-	packSHA, packBytes, _, err := hashUncachedFile(dir, packName+partialSuffix, filepath.Join(dirPath, packName+partialSuffix))
-	if err != nil {
-		return made, err
-	}
-	if packSHA != o.PackSHA256 || packBytes != o.PackBytes || listSHA != o.ManifestSHA256 {
-		_ = dir.Remove(packName + partialSuffix)
-		_ = dir.Remove(listName + partialSuffix)
-		return made, fmt.Errorf("%w: %d bytes, sha256 %s (list %s); the pack has %d bytes, sha256 %s (list %s)",
-			errCopyMismatch, packBytes, packSHA, listSHA, o.PackBytes, o.PackSHA256, o.ManifestSHA256)
-	}
+	removeChainParts(dir, o)
 	chained := o.PresentListed || len(o.Chain) != 0
-	parts, err := e.fetchChain(ctx, o, served, dir, dirPath)
-	if err != nil {
-		return made, err
-	}
 	unpacking := o.ObjectID + partialSuffix
 	if err = dir.RemoveAll(unpacking); err != nil {
 		return made, err
@@ -176,13 +156,18 @@ func (e *storeWorker) fetchOne(ctx context.Context, s servedStore, o store.Fetch
 	}
 	var skipped []string
 	if chained {
-		err = e.unpackChain(ctx, dir, parts, packName+partialSuffix, listName+partialSuffix, into, &skipped)
+		err = e.unpackChain(ctx, o, served, dir, dirPath, into, &skipped)
 	} else {
-		made.Bytes, err = unpackChecked(ctx, dir, packName+partialSuffix, listName+partialSuffix, into, false, false, &skipped)
+		copyOrder := store.CopyOrder{ObjectID: o.ObjectID, PackBytes: o.PackBytes, PackSHA256: o.PackSHA256, ManifestSHA256: o.ManifestSHA256, Source: o.Source}
+		made.Bytes, err = e.unpackFetched(ctx, copyOrder, served, dir, dirPath, packName, packName, into, unpackOpts{skipped: &skipped})
 	}
 	into.Close()
 	if err != nil {
 		_ = dir.RemoveAll(unpacking)
+		if errors.Is(err, errCopyMismatch) {
+			_ = dir.Remove(listName + partialSuffix)
+			removeChainParts(dir, o)
+		}
 		return made, err
 	}
 	if err = renameSettled(ctx, dir, unpacking, o.ObjectID, nil); err != nil {
@@ -202,12 +187,11 @@ func (e *storeWorker) fetchOne(ctx context.Context, s servedStore, o store.Fetch
 	return made, nil
 }
 
-func fetchBytesNeeded(dir *os.Root, packName string, o store.FetchOrder) int64 {
-	pack := o.PackBytes
-	if fi, err := dir.Lstat(packName + partialSuffix); err == nil && fi.Mode().IsRegular() && !isLink(fi) {
-		pack -= min(pack, fi.Size())
+func fetchBytesNeeded(o store.FetchOrder) int64 {
+	if o.ContentBytes > 0 {
+		return o.ContentBytes
 	}
-	return pack + o.ContentBytes
+	return o.PackBytes
 }
 
 func freeOn(ctx context.Context, s servedStore) int64 {
@@ -219,6 +203,7 @@ func freeOn(ctx context.Context, s servedStore) int64 {
 
 type unpackOpts struct {
 	execBits, links, overwrite bool
+	stream                     bool
 	skipped                    *[]string
 	present                    *[]byte
 }
@@ -245,6 +230,74 @@ func clearFor(into *os.Root, local string, dir bool) error {
 }
 
 func unpackWith(ctx context.Context, dir *os.Root, packName, listName string, into *os.Root, opts unpackOpts) (int64, error) {
+	pack, err := dir.Open(packName)
+	if err != nil {
+		return 0, err
+	}
+	defer pack.Close()
+	return unpackFrom(ctx, dir, listName, pack, into, opts)
+}
+
+type hashedReader struct {
+	r io.Reader
+	h hash.Hash
+	n int64
+}
+
+func (h *hashedReader) Read(p []byte) (int, error) {
+	n, err := h.r.Read(p)
+	h.h.Write(p[:n])
+	h.n += int64(n)
+	return n, err
+}
+
+func (e *storeWorker) unpackFetched(ctx context.Context, o store.CopyOrder, served map[string]servedStore, dir *os.Root, dirPath, srcPack, localPack string, into *os.Root, opts unpackOpts) (int64, error) {
+	open, err := e.packSource(ctx, o, served)
+	if err != nil {
+		return 0, err
+	}
+	localList := localPack + manifestSuffix + partialSuffix
+	if err = dir.Remove(localPack + partialSuffix); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return 0, err
+	}
+	if err = writeFrom(ctx, dir, localList, open, srcPack+manifestSuffix, false, -1); err != nil {
+		return 0, err
+	}
+	listSHA, _, _, err := hashUncachedFile(dir, localList, filepath.Join(dirPath, localList))
+	if err != nil {
+		return 0, err
+	}
+	if listSHA != o.ManifestSHA256 {
+		_ = dir.Remove(localList)
+		return 0, fmt.Errorf("%w: its file list has sha256 %s; the pack's has sha256 %s", errCopyMismatch, listSHA, o.ManifestSHA256)
+	}
+	src, from, err := open(srcPack, 0)
+	if err != nil {
+		return 0, err
+	}
+	defer src.Close()
+	if from != 0 {
+		return 0, fmt.Errorf("%s was read from byte %d, not from its start", srcPack, from)
+	}
+	read := &hashedReader{r: io.LimitReader(ctxReader{ctx, src}, o.PackBytes+1), h: sha256.New()}
+	opts.stream = true
+	total, err := unpackFrom(ctx, dir, localList, read, into, opts)
+	if err == nil {
+		_, err = io.Copy(io.Discard, read)
+	}
+	if err != nil {
+		if errors.Is(err, errInputMismatch) {
+			err = fmt.Errorf("%w: %w", errCopyMismatch, err)
+		}
+		return total, err
+	}
+	if sum := hex.EncodeToString(read.h.Sum(nil)); read.n != o.PackBytes || sum != o.PackSHA256 {
+		return total, fmt.Errorf("%w: %d bytes, sha256 %s; the pack has %d bytes, sha256 %s", errCopyMismatch, read.n, sum, o.PackBytes, o.PackSHA256)
+	}
+	return total, nil
+}
+
+func unpackFrom(ctx context.Context, dir *os.Root, listName string, pack io.Reader, into *os.Root, opts unpackOpts) (int64, error) {
 	execBits, links, skipped := opts.execBits, opts.links, opts.skipped
 	listFile, err := dir.Open(listName)
 	if err != nil {
@@ -284,12 +337,11 @@ func unpackWith(ctx context.Context, dir *os.Root, packName, listName string, in
 	if err := lines.Err(); err != nil {
 		return 0, err
 	}
-	pack, err := dir.Open(packName)
-	if err != nil {
-		return 0, err
+	var decoding []zstd.DOption
+	if opts.stream {
+		decoding = append(decoding, zstd.WithDecoderConcurrency(1))
 	}
-	defer pack.Close()
-	zr, err := zstd.NewReader(pack)
+	zr, err := zstd.NewReader(pack, decoding...)
 	if err != nil {
 		return 0, err
 	}

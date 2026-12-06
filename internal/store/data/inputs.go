@@ -481,7 +481,7 @@ func InputCostsTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store,
 			if listed {
 				for _, p := range chain {
 					c.Bytes += p.ContentBytes
-					c.Bring += p.PackBytes + p.ContentBytes
+					c.Bring += bringBytes(sql.NullInt64{Int64: p.ContentBytes, Valid: true}, sql.NullInt64{Int64: p.PackBytes, Valid: true})
 				}
 			}
 		}

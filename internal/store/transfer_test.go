@@ -260,9 +260,9 @@ func TestTemporalDataIsNotPackedToBeBroughtWhereItCannotBeHeld(t *testing.T) {
 		VALUES('obj_held','n2-scratch','exec2','/srv/kairo-store','/srv/kairo-store/inputs/obj_held','fetching',0,$1,$1)`, now()); err != nil {
 		t.Fatal(err)
 	}
-	observe(200_800_000_000)
+	observe(100_000_000_000)
 	if n := transfers(); n != 0 {
-		t.Fatalf("a %d byte object packed to be brought to a store with 200.8 GB of room", content)
+		t.Fatalf("a %d byte object packed to be brought to a store with 100 GB of room", content)
 	}
 	if why := fx.wait(); strings.Contains(why, "being packed") || !strings.Contains(why, "not packed to be brought to node2: node2 cannot hold it") ||
 		!strings.Contains(why, "store n2-scratch:") || !strings.Contains(why, "being fetched there: obj_held") {

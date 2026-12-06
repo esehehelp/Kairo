@@ -23,43 +23,12 @@ func chainPackName(headID, partID string) string {
 	return "chain-" + headID + "-" + partID + packSuffix
 }
 
-func chainBytesNeeded(dir *os.Root, o store.FetchOrder) int64 {
+func chainBytesNeeded(o store.FetchOrder) int64 {
 	var need int64
 	for _, p := range o.Chain {
-		need += fetchBytesNeeded(dir, chainPackName(o.ObjectID, p.ObjectID), store.FetchOrder{PackBytes: p.PackBytes, ContentBytes: p.ContentBytes})
+		need += fetchBytesNeeded(store.FetchOrder{PackBytes: p.PackBytes, ContentBytes: p.ContentBytes})
 	}
 	return need
-}
-
-func (e *storeWorker) fetchChain(ctx context.Context, o store.FetchOrder, served map[string]servedStore, dir *os.Root, dirPath string) ([][2]string, error) {
-	var parts [][2]string
-	for _, p := range o.Chain {
-		if !validScratchID(p.ObjectID) || p.Source.Month != "" && !machine.ValidMonth(p.Source.Month) {
-			return nil, fmt.Errorf("%w: snapshot %q, month %q", errOutsideRoot, p.ObjectID, p.Source.Month)
-		}
-		packName := chainPackName(o.ObjectID, p.ObjectID)
-		listName := packName + manifestSuffix
-		copyOrder := store.CopyOrder{ObjectID: p.ObjectID, PackBytes: p.PackBytes, PackSHA256: p.PackSHA256, ManifestSHA256: p.ManifestSHA256, Source: p.Source}
-		if err := e.fetchAs(ctx, copyOrder, served, dir, p.ObjectID+packSuffix, p.ObjectID+packSuffix+manifestSuffix, packName, listName); err != nil {
-			return nil, fmt.Errorf("snapshot %s of the chain: %w", p.ObjectID, err)
-		}
-		listSHA, _, _, err := hashUncachedFile(dir, listName+partialSuffix, filepath.Join(dirPath, listName+partialSuffix))
-		if err != nil {
-			return nil, err
-		}
-		packSHA, packBytes, _, err := hashUncachedFile(dir, packName+partialSuffix, filepath.Join(dirPath, packName+partialSuffix))
-		if err != nil {
-			return nil, err
-		}
-		if packSHA != p.PackSHA256 || packBytes != p.PackBytes || listSHA != p.ManifestSHA256 {
-			_ = dir.Remove(packName + partialSuffix)
-			_ = dir.Remove(listName + partialSuffix)
-			return nil, fmt.Errorf("%w: snapshot %s of the chain: %d bytes, sha256 %s (list %s); the pack has %d bytes, sha256 %s (list %s)",
-				errCopyMismatch, p.ObjectID, packBytes, packSHA, listSHA, p.PackBytes, p.PackSHA256, p.ManifestSHA256)
-		}
-		parts = append(parts, [2]string{packName + partialSuffix, listName + partialSuffix})
-	}
-	return parts, nil
 }
 
 func removeChainParts(dir *os.Root, o store.FetchOrder) {
@@ -172,15 +141,22 @@ func applyPresent(into *os.Root, list []byte, links bool) error {
 	return nil
 }
 
-func (e *storeWorker) unpackChain(ctx context.Context, dir *os.Root, parts [][2]string, headPack, headList string, into *os.Root, skipped *[]string) error {
+func (e *storeWorker) unpackChain(ctx context.Context, o store.FetchOrder, served map[string]servedStore, dir *os.Root, dirPath string, into *os.Root, skipped *[]string) error {
 	var discard []byte
-	for _, p := range parts {
-		if _, err := unpackWith(ctx, dir, p[0], p[1], into, unpackOpts{overwrite: true, skipped: skipped, present: &discard}); err != nil {
-			return err
+	for _, p := range o.Chain {
+		if !validScratchID(p.ObjectID) || p.Source.Month != "" && !machine.ValidMonth(p.Source.Month) {
+			return fmt.Errorf("%w: snapshot %q, month %q", errOutsideRoot, p.ObjectID, p.Source.Month)
+		}
+		part := store.CopyOrder{ObjectID: p.ObjectID, PackBytes: p.PackBytes, PackSHA256: p.PackSHA256, ManifestSHA256: p.ManifestSHA256, Source: p.Source}
+		if _, err := e.unpackFetched(ctx, part, served, dir, dirPath, p.ObjectID+packSuffix, chainPackName(o.ObjectID, p.ObjectID), into,
+			unpackOpts{overwrite: true, skipped: skipped, present: &discard}); err != nil {
+			return fmt.Errorf("snapshot %s of the chain: %w", p.ObjectID, err)
 		}
 	}
 	var list []byte
-	if _, err := unpackWith(ctx, dir, headPack, headList, into, unpackOpts{overwrite: true, skipped: skipped, present: &list}); err != nil {
+	head := store.CopyOrder{ObjectID: o.ObjectID, PackBytes: o.PackBytes, PackSHA256: o.PackSHA256, ManifestSHA256: o.ManifestSHA256, Source: o.Source}
+	if _, err := e.unpackFetched(ctx, head, served, dir, dirPath, o.ObjectID+packSuffix, o.ObjectID+packSuffix, into,
+		unpackOpts{overwrite: true, skipped: skipped, present: &list}); err != nil {
 		return err
 	}
 	if list == nil {

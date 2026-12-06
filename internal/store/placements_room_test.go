@@ -77,7 +77,7 @@ func TestAFetchGoesWhereThereIsRoom(t *testing.T) {
 	if got := storeOf(first); got != "a-small" {
 		t.Fatalf("first fetch on %s", got)
 	}
-	free, total := int64(data.MinFetchHeadroom+950), int64(2*data.MinFetchHeadroom)
+	free, total := int64(data.MinFetchHeadroom+850), int64(2*data.MinFetchHeadroom)
 	if err := store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: "a-small", ExecutorID: "exec2", Root: "/srv/kairo-store", Usable: true, FreeBytes: &free, TotalBytes: &total}); err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +129,7 @@ func TestAFetchGoesWhereThereIsRoom(t *testing.T) {
 	if got := storeOf(third); got != "b-big" {
 		t.Fatalf("a fetch went to %s, not the store with the most room", got)
 	}
-	report("a-small", "/srv/kairo-store", 2150)
+	report("a-small", "/srv/kairo-store", 2450)
 	fourth := packed("D:/data/fourth", "fourth")
 	if _, err := store.FetchData(ctx, data.FetchRequest{Project: "imp", Node: "node2", Objects: []string{fourth}}); err != nil {
 		t.Fatal(err)

@@ -466,29 +466,36 @@ func (e *storeWorker) fetch(ctx context.Context, o store.CopyOrder, served map[s
 	return e.fetchAs(ctx, o, served, dir, packName, listName, packName, listName)
 }
 
-func (e *storeWorker) fetchAs(ctx context.Context, o store.CopyOrder, served map[string]servedStore, dir *os.Root, packName, listName, localPack, localList string) error {
-	var open func(name string, offset int64) (io.ReadCloser, int64, error)
+type packOpener func(name string, offset int64) (io.ReadCloser, int64, error)
+
+func (e *storeWorker) packSource(ctx context.Context, o store.CopyOrder, served map[string]servedStore) (packOpener, error) {
 	if o.Source.Local {
 		src, ok := served[o.Source.StoreID]
 		if !ok || !src.usable || src.decl.Root != o.Source.Root {
-			return fmt.Errorf("the pack's store %s is not served here at %s", o.Source.StoreID, o.Source.Root)
+			return nil, fmt.Errorf("the pack's store %s is not served here at %s", o.Source.StoreID, o.Source.Root)
 		}
-		open = func(name string, offset int64) (io.ReadCloser, int64, error) {
+		return func(name string, offset int64) (io.ReadCloser, int64, error) {
 			if o.Source.Month != "" {
 				return openLocalObject(o.Source.Root, o.Source.Month, name, offset)
 			}
 			return openLocalPack(o.Source.Root, name, offset)
-		}
-	} else {
-		if o.Source.Addr == "" {
-			return fmt.Errorf("the agent holding the pack (store %s) advertises no pack_addr", o.Source.StoreID)
-		}
-		if e.PackClient == nil {
-			return errors.New("this agent has no client to fetch packs with")
-		}
-		open = func(name string, offset int64) (io.ReadCloser, int64, error) {
-			return e.fetchRemote(ctx, o, name, offset)
-		}
+		}, nil
+	}
+	if o.Source.Addr == "" {
+		return nil, fmt.Errorf("the agent holding the pack (store %s) advertises no pack_addr", o.Source.StoreID)
+	}
+	if e.PackClient == nil {
+		return nil, errors.New("this agent has no client to fetch packs with")
+	}
+	return func(name string, offset int64) (io.ReadCloser, int64, error) {
+		return e.fetchRemote(ctx, o, name, offset)
+	}, nil
+}
+
+func (e *storeWorker) fetchAs(ctx context.Context, o store.CopyOrder, served map[string]servedStore, dir *os.Root, packName, listName, localPack, localList string) error {
+	open, err := e.packSource(ctx, o, served)
+	if err != nil {
+		return err
 	}
 	if err := writeFrom(ctx, dir, localList+partialSuffix, open, listName, false, -1); err != nil {
 		return err

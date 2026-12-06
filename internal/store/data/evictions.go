@@ -123,7 +123,7 @@ func (s *Store) EvictionsToMake(ctx context.Context, executorID string) ([]Evict
 			WHERE o.store_id=$1 AND o.state='packing' AND o.lifecycle='durable'`, d.ID).Scan(&packing); err != nil {
 			return nil, err
 		}
-		if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(COALESCE(o.pack_bytes,0)+COALESCE(o.content_bytes,0)),0)::bigint FROM output_landings l JOIN data_objects o ON o.id=l.object_id
+		if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(`+bringSQL+`),0)::bigint FROM output_landings l JOIN data_objects d ON d.id=l.object_id
 			WHERE l.store_id=$1 AND l.state='bringing'`, d.ID).Scan(&bringing); err != nil {
 			return nil, err
 		}

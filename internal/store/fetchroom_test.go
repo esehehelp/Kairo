@@ -161,8 +161,8 @@ func TestARefusedFetchIsDroppedWhenAllTheStoreCouldEvictIsPinned(t *testing.T) {
 	if !f.fetch(second) || f.placement(second) != "fetching" {
 		t.Fatalf("second not ordered: %q", f.placement(second))
 	}
-	f.observe(900)
-	refused := data.FetchRefused{ObjectID: second, StoreID: "a-small", ExecutorID: "exec2", FreeBytes: fetchRoomLeave + 900, NeedBytes: 1000, LeaveBytes: fetchRoomLeave}
+	f.observe(800)
+	refused := data.FetchRefused{ObjectID: second, StoreID: "a-small", ExecutorID: "exec2", FreeBytes: fetchRoomLeave + 800, NeedBytes: 900, LeaveBytes: fetchRoomLeave}
 	if err := f.store.RefuseFetch(ctx, refused); err != nil {
 		t.Fatal(err)
 	}

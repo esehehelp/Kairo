@@ -143,42 +143,22 @@ func TestAFetchRefusedForRoomIsToldToTheDaemon(t *testing.T) {
 		t.Fatalf("made %+v, refused %+v\n%s", fake.made, fake.refused, logs.String())
 	}
 	r := fake.refused[0]
-	if r.ObjectID != "obj_d" || r.StoreID != "c-scratch" || r.ExecutorID != e.ID || r.NeedBytes != 1000 || r.LeaveBytes != math.MaxInt64 || r.FreeBytes <= 0 {
+	if r.ObjectID != "obj_d" || r.StoreID != "c-scratch" || r.ExecutorID != e.ID || r.NeedBytes != 900 || r.LeaveBytes != math.MaxInt64 || r.FreeBytes <= 0 {
 		t.Fatalf("refused %+v", r)
 	}
 }
 
-func TestFetchNeedsRoomOnlyForTheRestOfItsPackAndTheTree(t *testing.T) {
-	dir, err := os.OpenRoot(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer dir.Close()
+func TestFetchNeedsRoomOnlyForTheTree(t *testing.T) {
 	order := store.FetchOrder{PackBytes: 100, ContentBytes: 900}
-	pack := "obj_d" + packSuffix
-	partial := pack + partialSuffix
-	check := func(want int64) {
-		t.Helper()
-		if got := fetchBytesNeeded(dir, pack, order); got != want {
-			t.Fatalf("needs %d bytes, want %d", got, want)
-		}
+	if got := fetchBytesNeeded(order); got != 900 {
+		t.Fatalf("needs %d bytes, want 900", got)
 	}
-	check(1000)
-	if err := dir.Mkdir(partial, 0o755); err != nil {
-		t.Fatal(err)
+	if got := fetchBytesNeeded(store.FetchOrder{PackBytes: 100}); got != 100 {
+		t.Fatalf("with no content size: needs %d bytes, want the pack's 100", got)
 	}
-	check(1000)
-	if err := dir.Remove(partial); err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		size int
-		want int64
-	}{{40, 960}, {100, 900}, {110, 900}} {
-		if err := dir.WriteFile(partial, make([]byte, tc.size), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		check(tc.want)
+	order.Chain = []store.FetchPart{{PackBytes: 10, ContentBytes: 30}, {PackBytes: 20, ContentBytes: 50}}
+	if got := chainBytesNeeded(order); got != 80 {
+		t.Fatalf("the chain needs %d bytes, want 80", got)
 	}
 }
 

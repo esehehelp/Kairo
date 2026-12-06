@@ -54,7 +54,7 @@ func (e *storeWorker) landOne(ctx context.Context, s servedStore, o store.FetchO
 	defer dir.Close()
 	name := landingPrefix + o.RunID
 	packName, listName := name+packSuffix, name+packSuffix+manifestSuffix
-	needed := fetchBytesNeeded(dir, packName, o)
+	needed := fetchBytesNeeded(o)
 	release, err := e.claimRoom(ctx, s, needed, o.LeaveFree)
 	if err != nil {
 		var short *roomShort
@@ -65,24 +65,7 @@ func (e *storeWorker) landOne(ctx context.Context, s servedStore, o store.FetchO
 	}
 	defer release()
 	copyOrder := store.CopyOrder{ObjectID: o.ObjectID, PackBytes: o.PackBytes, PackSHA256: o.PackSHA256, ManifestSHA256: o.ManifestSHA256, Source: o.Source}
-	if err = e.fetchAs(ctx, copyOrder, served, dir, o.ObjectID+packSuffix, o.ObjectID+packSuffix+manifestSuffix, packName, listName); err != nil {
-		return made, err
-	}
 	dirPath := filepath.Join(root, inputsDirName)
-	listSHA, _, _, err := hashUncachedFile(dir, listName+partialSuffix, filepath.Join(dirPath, listName+partialSuffix))
-	if err != nil {
-		return made, err
-	}
-	packSHA, packBytes, _, err := hashUncachedFile(dir, packName+partialSuffix, filepath.Join(dirPath, packName+partialSuffix))
-	if err != nil {
-		return made, err
-	}
-	if packSHA != o.PackSHA256 || packBytes != o.PackBytes || listSHA != o.ManifestSHA256 {
-		_ = dir.Remove(packName + partialSuffix)
-		_ = dir.Remove(listName + partialSuffix)
-		return made, fmt.Errorf("%w: %d bytes, sha256 %s (list %s); the pack has %d bytes, sha256 %s (list %s)",
-			errCopyMismatch, packBytes, packSHA, listSHA, o.PackBytes, o.PackSHA256, o.ManifestSHA256)
-	}
 	unpacking := name + partialSuffix
 	if err = dir.RemoveAll(unpacking); err != nil {
 		return made, err
@@ -95,7 +78,7 @@ func (e *storeWorker) landOne(ctx context.Context, s servedStore, o store.FetchO
 		return made, err
 	}
 	var skipped []string
-	made.Bytes, err = unpackChecked(ctx, dir, packName+partialSuffix, listName+partialSuffix, into, false, true, &skipped)
+	made.Bytes, err = e.unpackFetched(ctx, copyOrder, served, dir, dirPath, o.ObjectID+packSuffix, packName, into, unpackOpts{links: true, skipped: &skipped})
 	if err == nil {
 		err = writeMarkerOf(into, kindOutput.marker, o.RunID)
 	}

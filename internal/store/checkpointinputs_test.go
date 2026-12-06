@@ -167,7 +167,7 @@ func TestATaskAtACheckpointIsReadAsItsSnapshotsUpToIt(t *testing.T) {
 	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM object_placements WHERE object_id='obj_s3'`).Scan(&placed); err != nil || placed != 0 {
 		t.Fatalf("a checkpoint's snapshot ordered to an agent that cannot bring its chain: %d %v", placed, err)
 	}
-	if need, err := data.FetchNeedTx(ctx, store.db, "obj_s3"); err != nil || need != 220 {
+	if need, err := data.FetchNeedTx(ctx, store.db, "obj_s3"); err != nil || need != 20 {
 		t.Fatalf("to bring the checkpoint's output %d %v", need, err)
 	}
 	for _, id := range []string{"obj_s1", "obj_s3"} {

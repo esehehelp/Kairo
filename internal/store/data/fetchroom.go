@@ -38,11 +38,13 @@ func (r StoreRoom) String() string {
 }
 
 func bringBytes(content, pack sql.NullInt64) int64 {
-	if !pack.Valid || pack.Int64 <= 0 {
-		return 2 * content.Int64
+	if content.Valid && content.Int64 > 0 {
+		return content.Int64
 	}
-	return content.Int64 + pack.Int64
+	return pack.Int64
 }
+
+const bringSQL = `COALESCE(NULLIF(d.content_bytes,0),d.pack_bytes,0)`
 
 func FetchNeedTx(ctx context.Context, q dbtx.Queryer, objectID string) (int64, error) {
 	var content, pack sql.NullInt64
@@ -55,7 +57,7 @@ func FetchNeedTx(ctx context.Context, q dbtx.Queryer, objectID string) (int64, e
 		return need, err
 	}
 	for _, p := range chain {
-		need += p.PackBytes + p.ContentBytes
+		need += bringBytes(sql.NullInt64{Int64: p.ContentBytes, Valid: true}, sql.NullInt64{Int64: p.PackBytes, Valid: true})
 	}
 	return need, nil
 }
@@ -136,7 +138,7 @@ func fetchStoreTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store,
 func fetchesItCanHoldTx(ctx context.Context, tx *sql.Tx, declared []machine.Store, d machine.Store, executorID string) (int64, error) {
 	var needs []int64
 	var heads []string
-	err := dbtx.EachRow(ctx, tx, `SELECT COALESCE(d.pack_bytes,0)+COALESCE(d.content_bytes,0),d.id,d.kind='run-snapshot' AND d.present_listed FROM object_placements p JOIN data_objects d ON d.id=p.object_id
+	err := dbtx.EachRow(ctx, tx, `SELECT `+bringSQL+`,d.id,d.kind='run-snapshot' AND d.present_listed FROM object_placements p JOIN data_objects d ON d.id=p.object_id
 		WHERE p.store_id=$1 AND p.root=$2 AND p.state='fetching'`, []any{d.ID, d.Root}, func(rows *sql.Rows) error {
 		var n int64
 		var id string

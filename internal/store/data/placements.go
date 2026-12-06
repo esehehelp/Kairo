@@ -181,7 +181,7 @@ func fetchRoomTx(ctx context.Context, q dbtx.Queryer, stores []machine.Store, ob
 			continue
 		}
 		var fetching int64
-		if err = q.QueryRowContext(ctx, `SELECT COALESCE(SUM(COALESCE(d.pack_bytes,0)+COALESCE(d.content_bytes,0)),0)::bigint FROM object_placements p JOIN data_objects d ON d.id=p.object_id
+		if err = q.QueryRowContext(ctx, `SELECT COALESCE(SUM(`+bringSQL+`),0)::bigint FROM object_placements p JOIN data_objects d ON d.id=p.object_id
 			WHERE p.store_id=$1 AND p.state='fetching' AND p.object_id<>$2`, s.ID, objectID).Scan(&fetching); err != nil {
 			return nil, err
 		}
@@ -263,7 +263,7 @@ func moveWaitingFetchesTx(ctx context.Context, tx *sql.Tx, me executorInfo, exec
 		bytes                        int64
 	}
 	var fetches []waiting
-	err := dbtx.EachRow(ctx, tx, `SELECT p.object_id,p.store_id,p.root,p.created_at::timestamptz<$2::text::timestamptz,COALESCE(d.project_scope_id,''),COALESCE(d.pack_bytes,0)+COALESCE(d.content_bytes,0) FROM object_placements p JOIN data_objects d ON d.id=p.object_id
+	err := dbtx.EachRow(ctx, tx, `SELECT p.object_id,p.store_id,p.root,p.created_at::timestamptz<$2::text::timestamptz,COALESCE(d.project_scope_id,''),`+bringSQL+` FROM object_placements p JOIN data_objects d ON d.id=p.object_id
 		WHERE p.executor_id=$1 AND p.state='fetching' ORDER BY p.created_at,p.object_id`, []any{executorID, time.Now().UTC().Add(-FetchMoveAfter).Format(time.RFC3339Nano)}, func(rows *sql.Rows) error {
 		var w waiting
 		var root string
