@@ -11,7 +11,18 @@ import (
 	"kairo/internal/store/data"
 )
 
-func TestAFetchTheStoreCannotHoldIsNotOrderedNorEvictedFor(t *testing.T) {
+type fetchRoomFixture struct {
+	store     *Store
+	packed    func(path, name string) string
+	observe   func(room int64)
+	fetch     func(id string) bool
+	placement func(id string) string
+}
+
+const fetchRoomLeave = int64(2 << 30)
+
+func newFetchRoomFixture(t *testing.T) fetchRoomFixture {
+	t.Helper()
 	store := importFixture(t)
 	ctx := context.Background()
 	if err := store.UpsertNode(ctx, Node{ID: "node2", Name: "node2", OS: "linux", Architecture: "amd64", Enabled: true}); err != nil {
@@ -24,7 +35,7 @@ func TestAFetchTheStoreCannotHoldIsNotOrderedNorEvictedFor(t *testing.T) {
 		t.Fatal(err)
 	}
 	addTestDisk(t, store, "node2", "/")
-	const leave = int64(2 << 30)
+	const leave = fetchRoomLeave
 	spec := storesSpec(
 		machine.Store{ID: "d-scratch", Class: machine.StoreVolatile, Node: "node", Executor: "win-exec", Root: "D:/kairo", Filesystem: "D:"},
 		machine.Store{ID: "e-durable", Class: machine.StoreDurable, Node: "node", Executor: "win-exec", Root: "E:/kairo", Filesystem: "D:"},
@@ -82,6 +93,14 @@ func TestAFetchTheStoreCannotHoldIsNotOrderedNorEvictedFor(t *testing.T) {
 		}
 		return state
 	}
+	return fetchRoomFixture{store, packed, observe, fetch, placement}
+}
+
+func TestAFetchTheStoreCannotHoldIsNotOrderedNorEvictedFor(t *testing.T) {
+	f := newFetchRoomFixture(t)
+	store, packed, observe, fetch, placement := f.store, f.packed, f.observe, f.fetch, f.placement
+	ctx := context.Background()
+	const leave = fetchRoomLeave
 
 	observe(500)
 	first := packed("D:/data/first", "first")
@@ -124,6 +143,48 @@ func TestAFetchTheStoreCannotHoldIsNotOrderedNorEvictedFor(t *testing.T) {
 	var reason string
 	if err = store.db.QueryRowContext(ctx, `SELECT payload_json::jsonb->>'reason' FROM coordination_events WHERE event_type='fetch_dropped' AND aggregate_id=$1`, second).Scan(&reason); err != nil || !strings.Contains(reason, "cannot hold it") {
 		t.Fatalf("fetch_dropped %q %v", reason, err)
+	}
+}
+
+func TestARefusedFetchIsDroppedWhenAllTheStoreCouldEvictIsPinned(t *testing.T) {
+	f := newFetchRoomFixture(t)
+	ctx := context.Background()
+	f.observe(5000)
+	first := f.packed("D:/data/first", "first")
+	if !f.fetch(first) {
+		t.Fatal("first not ordered")
+	}
+	if err := f.store.RecordFetch(ctx, data.FetchMade{ObjectID: first, StoreID: "a-small", ExecutorID: "exec2", Path: "/srv/kairo-store/inputs/" + first, Bytes: 200}); err != nil {
+		t.Fatal(err)
+	}
+	second := f.packed("D:/data/second", "second")
+	if !f.fetch(second) || f.placement(second) != "fetching" {
+		t.Fatalf("second not ordered: %q", f.placement(second))
+	}
+	f.observe(900)
+	refused := data.FetchRefused{ObjectID: second, StoreID: "a-small", ExecutorID: "exec2", FreeBytes: fetchRoomLeave + 900, NeedBytes: 1000, LeaveBytes: fetchRoomLeave}
+	if err := f.store.RefuseFetch(ctx, refused); err != nil {
+		t.Fatal(err)
+	}
+	if f.placement(second) != "fetching" {
+		t.Fatalf("a refused fetch the store can hold by evicting first was dropped: %q", f.placement(second))
+	}
+	if _, err := f.store.testExec(`UPDATE orchestration_tasks SET state='pending',execution_template_json=jsonb_set(execution_template_json::jsonb,'{inputs}',$1::jsonb)::text WHERE name='noop'`,
+		`[{"name":"in","object":"`+first+`"}]`); err != nil {
+		t.Fatal(err)
+	}
+	if why, err := data.PinnedSourceOnNodeTx(ctx, f.store.db, first, "node2"); err != nil || why == "" {
+		t.Fatalf("first is not pinned: %q %v", why, err)
+	}
+	if err := f.store.RefuseFetch(ctx, refused); err != nil {
+		t.Fatal(err)
+	}
+	if f.placement(second) != "" || f.placement(first) != "ready" {
+		t.Fatalf("with only a pinned input to evict: second %q, first %q", f.placement(second), f.placement(first))
+	}
+	var evictable int64
+	if err := f.store.db.QueryRowContext(ctx, `SELECT (payload_json::jsonb->>'evictable')::bigint FROM coordination_events WHERE event_type='fetch_dropped' AND aggregate_id=$1`, second).Scan(&evictable); err != nil || evictable != 0 {
+		t.Fatalf("dropped counting %d evictable %v", evictable, err)
 	}
 }
 

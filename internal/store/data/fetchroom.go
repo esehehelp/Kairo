@@ -60,7 +60,7 @@ func FetchNeedTx(ctx context.Context, q dbtx.Queryer, objectID string) (int64, e
 	return need, nil
 }
 
-func storeRoomTx(ctx context.Context, q dbtx.Queryer, d machine.Store, executorID, objectID string) (StoreRoom, error) {
+func storeRoomTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, d machine.Store, executorID, objectID string) (StoreRoom, error) {
 	room, err := fetchRoomTx(ctx, q, []machine.Store{d}, objectID)
 	if err != nil {
 		return StoreRoom{}, err
@@ -71,12 +71,23 @@ func storeRoomTx(ctx context.Context, q dbtx.Queryer, d machine.Store, executorI
 		return r, nil
 	}
 	r.Known = true
-	evictable, err := evictionsOnStoreTx(ctx, q, d, executorID, false)
+	var nodeID string
+	if err := q.QueryRowContext(ctx, `SELECT node_id FROM executors WHERE id=$1`, executorID).Scan(&nodeID); err != nil {
+		return r, err
+	}
+	candidates, err := evictionsOnStoreTx(ctx, q, d, executorID, false)
 	if err != nil {
 		return r, err
 	}
-	for _, o := range evictable {
-		if o.ObjectID != objectID {
+	for _, o := range candidates {
+		if o.ObjectID == objectID {
+			continue
+		}
+		evictable, err := evictableTx(ctx, q, declared, nodeID, d, o)
+		if err != nil {
+			return r, err
+		}
+		if evictable {
 			r.Evictable += o.Bytes
 		}
 	}
@@ -90,7 +101,7 @@ func NodeRoomTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, n
 	}
 	var best StoreRoom
 	for i, s := range stores {
-		r, err := storeRoomTx(ctx, q, s.store, s.executor, "")
+		r, err := storeRoomTx(ctx, q, declared, s.store, s.executor, "")
 		if err != nil {
 			return StoreRoom{}, false, err
 		}
@@ -113,7 +124,7 @@ func fetchStoreTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store,
 	pick, fits := -1, false
 	var room StoreRoom
 	for i, s := range stores {
-		r, err := storeRoomTx(ctx, q, s.store, s.executor, objectID)
+		r, err := storeRoomTx(ctx, q, declared, s.store, s.executor, objectID)
 		if err != nil {
 			return machine.Store{}, "", StoreRoom{}, false, err
 		}
@@ -125,7 +136,7 @@ func fetchStoreTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store,
 	return stores[pick].store, stores[pick].executor, room, fits, nil
 }
 
-func fetchesItCanHoldTx(ctx context.Context, tx *sql.Tx, d machine.Store, executorID string) (int64, error) {
+func fetchesItCanHoldTx(ctx context.Context, tx *sql.Tx, declared []machine.Store, d machine.Store, executorID string) (int64, error) {
 	var needs []int64
 	var heads []string
 	err := dbtx.EachRow(ctx, tx, `SELECT COALESCE(d.pack_bytes,0)+COALESCE(d.content_bytes,0),d.id,d.kind='run-snapshot' AND d.present_listed FROM object_placements p JOIN data_objects d ON d.id=p.object_id
@@ -156,7 +167,7 @@ func fetchesItCanHoldTx(ctx context.Context, tx *sql.Tx, d machine.Store, execut
 	if len(needs) == 0 {
 		return 0, nil
 	}
-	room, err := storeRoomTx(ctx, tx, d, executorID, "")
+	room, err := storeRoomTx(ctx, tx, declared, d, executorID, "")
 	if err != nil {
 		return 0, err
 	}
@@ -224,7 +235,7 @@ func (s *Store) RefuseFetch(ctx context.Context, refused FetchRefused) error {
 	if err != nil {
 		return err
 	}
-	room, err := storeRoomTx(ctx, tx, *d, refused.ExecutorID, refused.ObjectID)
+	room, err := storeRoomTx(ctx, tx, declared, *d, refused.ExecutorID, refused.ObjectID)
 	if err != nil {
 		return err
 	}

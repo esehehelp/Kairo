@@ -112,7 +112,7 @@ func (s *Store) EvictionsToMake(ctx context.Context, executorID string) ([]Evict
 		if err != nil {
 			return nil, err
 		}
-		fetching, err := fetchesItCanHoldTx(ctx, tx, d, executorID)
+		fetching, err := fetchesItCanHoldTx(ctx, tx, declared, d, executorID)
 		if err != nil {
 			return nil, err
 		}
@@ -152,7 +152,11 @@ func (s *Store) EvictionsToMake(ctx context.Context, executorID string) ([]Evict
 			if need <= 0 {
 				break
 			}
-			if o.Kind == EvictTemporal && sourceOwnership(declared, o.ObjectKind, me.nodeID, d.ID, d.Root, o.Path, o.SourceID) != "" {
+			evictable, err := evictableTx(ctx, tx, declared, me.nodeID, d, o)
+			if err != nil {
+				return nil, err
+			}
+			if !evictable {
 				continue
 			}
 			var claim sql.Result
@@ -168,13 +172,6 @@ func (s *Store) EvictionsToMake(ctx context.Context, executorID string) ([]Evict
 				continue
 			}
 			if o.Kind == EvictRaw {
-				pinned, err := RawPinnedOnNodeTx(ctx, tx, o.ObjectID, me.nodeID)
-				if err != nil {
-					return nil, err
-				}
-				if pinned != "" {
-					continue
-				}
 				claim, err = tx.ExecContext(ctx, `UPDATE raw_placements SET state='evicting' WHERE store_id=$1 AND sha256=$2 AND state='ready'`, d.ID, o.ObjectID)
 				if err != nil {
 					return nil, err
@@ -187,19 +184,6 @@ func (s *Store) EvictionsToMake(ctx context.Context, executorID string) ([]Evict
 				}
 				need -= o.Bytes
 				out = append(out, o)
-				continue
-			}
-			pin := PinnedSourceTx
-			if o.Kind == EvictPlacement {
-				pin = func(ctx context.Context, q dbtx.Queryer, objectID string) (string, error) {
-					return PinnedSourceOnNodeTx(ctx, q, objectID, me.nodeID)
-				}
-			}
-			pinned, err := pin(ctx, tx, o.ObjectID)
-			if err != nil {
-				return nil, err
-			}
-			if pinned != "" {
 				continue
 			}
 			if o.Kind == EvictPlacement {
@@ -227,6 +211,25 @@ func (s *Store) EvictionsToMake(ctx context.Context, executorID string) ([]Evict
 		}
 	}
 	return out, tx.Commit()
+}
+
+func evictableTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, nodeID string, d machine.Store, o EvictionOrder) (bool, error) {
+	var pinned string
+	var err error
+	switch o.Kind {
+	case EvictCache:
+		return true, nil
+	case EvictRaw:
+		pinned, err = RawPinnedOnNodeTx(ctx, q, o.ObjectID, nodeID)
+	case EvictPlacement:
+		pinned, err = PinnedSourceOnNodeTx(ctx, q, o.ObjectID, nodeID)
+	default:
+		if sourceOwnership(declared, o.ObjectKind, nodeID, d.ID, d.Root, o.Path, o.SourceID) != "" {
+			return false, nil
+		}
+		pinned, err = PinnedSourceTx(ctx, q, o.ObjectID)
+	}
+	return pinned == "" && err == nil, err
 }
 
 func evictionsOnStoreTx(ctx context.Context, tx dbtx.Queryer, d machine.Store, executorID string, claimed bool) ([]EvictionOrder, error) {
