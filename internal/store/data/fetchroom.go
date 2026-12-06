@@ -256,8 +256,8 @@ func FetchRefusalsTx(ctx context.Context, q dbtx.Queryer, declared []machine.Sto
 	}
 	out := map[string]map[string]string{}
 	err := dbtx.EachRow(ctx, q, `SELECT aggregate_id,COALESCE(payload_json::jsonb->>'store_id',''),COALESCE(payload_json::jsonb->>'reason',''),created_at FROM coordination_events
-		WHERE event_type='fetch_dropped' AND payload_json::jsonb->>'reason' LIKE 'the store cannot hold it%' AND created_at::timestamptz>$1::timestamptz ORDER BY sequence`,
-		[]any{since.UTC().Format(time.RFC3339Nano)}, func(rows *sql.Rows) error {
+		WHERE event_type='fetch_dropped' AND created_at>=$2 AND payload_json::jsonb->>'reason' LIKE 'the store cannot hold it%' AND created_at::timestamptz>$1::timestamptz ORDER BY sequence`,
+		[]any{since.UTC().Format(time.RFC3339Nano), since.UTC().Format("2006-01-02T15:04:05")}, func(rows *sql.Rows) error {
 			var objectID, storeID, reason, at string
 			if err := rows.Scan(&objectID, &storeID, &reason, &at); err != nil {
 				return err

@@ -54,6 +54,27 @@ func TestTaskOutputAndPlacementOverTheAPI(t *testing.T) {
 			t.Fatalf("list %s: %d %s", tc.query, code, raw)
 		}
 	}
+	var paged []string
+	for cursor := ""; ; {
+		code, raw := d.call(t, http.MethodGet, "/api/data/objects?project=example-app&limit=1"+cursor, read, nil)
+		var body struct {
+			Objects []store.DataObject `json:"objects"`
+			Next    *string            `json:"next"`
+		}
+		if code != http.StatusOK || json.Unmarshal(raw, &body) != nil || len(body.Objects) != 1 {
+			t.Fatalf("page after %q: %d %s", cursor, code, raw)
+		}
+		paged = append(paged, body.Objects[0].ID)
+		if body.Next == nil {
+			break
+		}
+		cursor = "&before=" + *body.Next
+	}
+	if len(paged) != 2 || paged[0] != "obj_train" || paged[1] != "obj_other" {
+		t.Fatalf("paged %v", paged)
+	}
+	code, raw = d.call(t, http.MethodGet, "/api/data/objects?before=%21", read, nil)
+	expectError(t, "bad cursor", code, raw, http.StatusBadRequest, "bad_request")
 	path := "/api/data/objects/obj_train/placement"
 	code, raw = d.call(t, http.MethodGet, path, read, nil)
 	expectError(t, "missing node", code, raw, http.StatusBadRequest, "bad_request")

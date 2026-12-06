@@ -3,6 +3,7 @@ package data
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"path"
@@ -290,32 +291,65 @@ type DataObjectFilter struct {
 	Task      string
 	Execution string
 	Limit     int
+	Before    string
+}
+
+var ErrBadCursor = errors.New("the cursor is not one this server gave")
+
+func listCursor(createdAt, id string) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(createdAt + " " + id))
+}
+
+func parseListCursor(cursor string) (string, string, error) {
+	body, err := base64.RawURLEncoding.DecodeString(cursor)
+	if err != nil {
+		return "", "", ErrBadCursor
+	}
+	createdAt, id, ok := strings.Cut(string(body), " ")
+	if !ok || createdAt == "" || id == "" {
+		return "", "", ErrBadCursor
+	}
+	return createdAt, id, nil
 }
 
 func (s *Store) DataObjects(ctx context.Context, filter DataObjectFilter) ([]DataObject, error) {
+	out, _, err := s.DataObjectsPage(ctx, filter)
+	return out, err
+}
+
+func (s *Store) DataObjectsPage(ctx context.Context, filter DataObjectFilter) ([]DataObject, string, error) {
 	limit := filter.Limit
 	if limit <= 0 {
 		limit = 200
 	}
-	where := `WHERE ($1='' OR p.external_key=$1) AND ($2='' AND d.kind<>'output-move' OR d.kind=$2)`
-	args := []any{filter.Project, filter.Kind, limit}
+	var beforeAt, beforeID string
+	if filter.Before != "" {
+		var err error
+		if beforeAt, beforeID, err = parseListCursor(filter.Before); err != nil {
+			return nil, "", err
+		}
+	}
+	where := `WHERE ($1='' OR p.external_key=$1) AND ($2='' AND d.kind<>'output-move' OR d.kind=$2) AND ($4='' OR (d.created_at,d.id)<($4,$5))`
+	args := []any{filter.Project, filter.Kind, limit + 1, beforeAt, beforeID}
 	if filter.Task != "" || filter.Execution != "" {
 		where += ` AND d.kind IN('output','run-snapshot') AND regexp_replace(d.source_id,'~[0-9]+$','') IN (
 			SELECT ` + ExecutionRunID + ` FROM execution_requests e` + ExecutionRunJoins + `
 			LEFT JOIN orchestration_tasks t ON t.task_scope_id=o.task_scope_id
-			WHERE ($4='' OR t.name=$4) AND ($5='' OR e.id=$5 OR g.leader_execution_id=$5))`
+			WHERE ($6='' OR t.name=$6) AND ($7='' OR e.id=$7 OR g.leader_execution_id=$7))`
 		args = append(args, filter.Task, filter.Execution)
 	}
 	out := []DataObject{}
-	err := dbtx.EachRow(ctx, s.db, `SELECT d.id,d.kind,d.name,p.external_key,x.node_id,d.store_id,d.source_id,d.source_path,d.state,d.source_state,d.source_reason,d.delete_source,d.lifecycle,
+	err := dbtx.EachRow(ctx, s.db, `WITH page AS (SELECT d.id FROM data_objects d JOIN executors x ON x.id=d.executor_id LEFT JOIN coordination_scopes p ON p.id=d.project_scope_id
+		`+where+` ORDER BY d.created_at DESC,d.id DESC LIMIT $3)
+		SELECT d.id,d.kind,d.name,p.external_key,x.node_id,d.store_id,d.source_id,d.source_path,d.state,d.source_state,d.source_reason,d.delete_source,d.lifecycle,
 			d.regenerated_as,d.regeneration_problem,d.files,d.content_bytes,d.pack_bytes,d.created_at,d.packed_at,d.pack_problem,
 			(SELECT COUNT(*) FROM object_copies c WHERE c.object_id=d.id AND c.state='verified' AND c.check_problem IS NULL),
 			(SELECT c.path FROM object_copies c WHERE c.object_id=d.id AND c.state='verified' AND c.check_problem IS NULL ORDER BY c.store_id LIMIT 1),
 			(SELECT t.name FROM orchestration_task_executions te JOIN orchestration_tasks t ON t.task_scope_id=te.task_scope_id
 				WHERE d.kind IN('output','run-snapshot') AND te.execution_id=regexp_replace(regexp_replace(d.source_id,'~[0-9]+$',''),'-rank[0-9]+$','') LIMIT 1),
 			(SELECT string_agg(b.id,', ' ORDER BY b.id) FROM data_objects b WHERE b.regenerated_as=d.id)
-		FROM data_objects d JOIN executors x ON x.id=d.executor_id LEFT JOIN coordination_scopes p ON p.id=d.project_scope_id
-		`+where+` ORDER BY d.created_at DESC,d.id DESC LIMIT $3`, args, func(rows *sql.Rows) error {
+		FROM page JOIN data_objects d ON d.id=page.id JOIN executors x ON x.id=d.executor_id LEFT JOIN coordination_scopes p ON p.id=d.project_scope_id
+		ORDER BY d.created_at DESC,d.id DESC`, args, func(rows *sql.Rows) error {
 		var o DataObject
 		var name, project, reason, packedAt, copyPath, again, problem, packProblem, task, from sql.NullString
 		var files, content, pack sql.NullInt64
@@ -330,7 +364,12 @@ func (s *Store) DataObjects(ctx context.Context, filter DataObjectFilter) ([]Dat
 		out = append(out, o)
 		return nil
 	})
-	return out, err
+	if err != nil || len(out) <= limit {
+		return out, "", err
+	}
+	out = out[:limit]
+	last := out[limit-1]
+	return out, listCursor(last.CreatedAt, last.ID), nil
 }
 
 func stringPtr(v sql.NullString) *string {
