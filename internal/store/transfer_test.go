@@ -255,9 +255,21 @@ func TestTemporalDataIsNotPackedToBeBroughtWhereItCannotBeHeld(t *testing.T) {
 		}
 		return n
 	}
+	insertPacked(t, store, "obj_held", "exec2", "n2-scratch", "/srv/kairo-store", strings.Repeat("cd", 32))
+	if _, err := store.testExec(`INSERT INTO object_placements(object_id,store_id,executor_id,root,path,state,bytes,created_at,updated_at)
+		VALUES('obj_held','n2-scratch','exec2','/srv/kairo-store','/srv/kairo-store/inputs/obj_held','fetching',0,$1,$1)`, now()); err != nil {
+		t.Fatal(err)
+	}
 	observe(200_800_000_000)
 	if n := transfers(); n != 0 {
 		t.Fatalf("a %d byte object packed to be brought to a store with 200.8 GB of room", content)
+	}
+	if why := fx.wait(); strings.Contains(why, "being packed") || !strings.Contains(why, "not packed to be brought to node2: node2 cannot hold it") ||
+		!strings.Contains(why, "store n2-scratch:") || !strings.Contains(why, "being fetched there: obj_held") {
+		t.Fatalf("waits for %q", why)
+	}
+	if _, err := store.testExec(`DELETE FROM object_placements WHERE object_id='obj_held'`); err != nil {
+		t.Fatal(err)
 	}
 	observe(400_000_000_000)
 	if n := transfers(); n != 1 {
@@ -272,6 +284,9 @@ func TestTemporalDataIsNotPackedToBeBroughtWhereItCannotBeHeld(t *testing.T) {
 	}
 	if n := transfers(); n != 0 {
 		t.Fatalf("packed again to be brought where its fetch was refused within the hour")
+	}
+	if why := fx.wait(); !strings.Contains(why, "not packed to be brought to node2: a fetch of it to n2-scratch was refused") {
+		t.Fatalf("waits for %q", why)
 	}
 }
 

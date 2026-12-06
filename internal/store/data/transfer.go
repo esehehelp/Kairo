@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"sort"
+	"strings"
 	"time"
 
 	"kairo/internal/machine"
@@ -201,18 +203,117 @@ func transferWaitTx(ctx context.Context, q dbtx.Queryer, declared []machine.Stor
 		return "temporal data, being brought to " + node + " from " + from.String, true, nil
 	case transferDropping:
 		return "temporal data, to be packed again on " + from.String + " and brought to " + node, true, nil
+	case "":
+		why, err := whyNodeCannotTakeTx(ctx, q, declared, objectID, node)
+		if err != nil {
+			return "", false, err
+		}
+		if why != "" {
+			return "temporal data on " + from.String + ", not packed to be brought to " + node + ": " + why, true, nil
+		}
 	}
 	return "temporal data, being packed on " + from.String + " to be brought to " + node, true, nil
 }
 
 func nodeCanTakeTx(ctx context.Context, tx *sql.Tx, declared []machine.Store, objectID, node string) (bool, error) {
-	_, _, room, fits, err := fetchStoreTx(ctx, tx, declared, node, objectID)
-	if err != nil || !fits || !room.Known {
-		return false, err
+	why, err := whyNodeCannotTakeTx(ctx, tx, declared, objectID, node)
+	return why == "" && err == nil, err
+}
+
+func whyNodeCannotTakeTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, objectID, node string) (string, error) {
+	d, executorID, room, fits, err := fetchStoreTx(ctx, q, declared, node, objectID)
+	switch {
+	case err != nil:
+		return "", err
+	case room.StoreID == "":
+		return node + " has no store to bring it to", nil
+	case !room.Known:
+		return "the room of store " + room.StoreID + " is not observed", nil
+	case !fits:
+		need, err := FetchNeedTx(ctx, q, objectID)
+		if err != nil {
+			return "", err
+		}
+		held, err := roomHeldByTx(ctx, q, declared, d, executorID, objectID)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("%s cannot hold it: %d bytes to bring; %s%s", node, need, room, held), nil
 	}
-	refusals, err := FetchRefusalsTx(ctx, tx, declared, time.Now().Add(-RefusalMemory))
+	refusals, err := FetchRefusalsTx(ctx, q, declared, time.Now().Add(-RefusalMemory))
 	if err != nil {
-		return false, err
+		return "", err
 	}
-	return refusals[objectID][node] == "", nil
+	return refusals[objectID][node], nil
+}
+
+const roomHoldersShown = 5
+
+func roomHeldByTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, d machine.Store, executorID, objectID string) (string, error) {
+	type holder struct {
+		id    string
+		bytes int64
+	}
+	var fetches, kept []holder
+	err := dbtx.EachRow(ctx, q, `SELECT p.object_id,d.content_bytes,d.pack_bytes FROM object_placements p JOIN data_objects d ON d.id=p.object_id
+		WHERE p.store_id=$1 AND p.root=$2 AND p.state='fetching' AND p.object_id<>$3`, []any{d.ID, d.Root, objectID}, func(rows *sql.Rows) error {
+		var id string
+		var content, pack sql.NullInt64
+		if err := rows.Scan(&id, &content, &pack); err != nil {
+			return err
+		}
+		fetches = append(fetches, holder{id, bringBytes(content, pack)})
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	var nodeID string
+	if err := q.QueryRowContext(ctx, `SELECT node_id FROM executors WHERE id=$1`, executorID).Scan(&nodeID); err != nil {
+		return "", err
+	}
+	candidates, err := evictionsOnStoreTx(ctx, q, d, executorID, false)
+	if err != nil {
+		return "", err
+	}
+	for _, o := range candidates {
+		if o.ObjectID == objectID {
+			continue
+		}
+		evictable, err := evictableTx(ctx, q, declared, nodeID, d, o)
+		if err != nil {
+			return "", err
+		}
+		if !evictable {
+			kept = append(kept, holder{o.ObjectID, o.Bytes})
+		}
+	}
+	var parts []string
+	for _, l := range []struct {
+		what string
+		list []holder
+	}{{"being fetched there", fetches}, {"kept there for work waiting to read it or as data the store owns", kept}} {
+		if len(l.list) == 0 {
+			continue
+		}
+		sort.Slice(l.list, func(i, j int) bool {
+			if l.list[i].bytes != l.list[j].bytes {
+				return l.list[i].bytes > l.list[j].bytes
+			}
+			return l.list[i].id < l.list[j].id
+		})
+		var named []string
+		for i, h := range l.list {
+			if i == roomHoldersShown {
+				named = append(named, fmt.Sprintf("%d more", len(l.list)-i))
+				break
+			}
+			named = append(named, fmt.Sprintf("%s (%d bytes)", h.id, h.bytes))
+		}
+		parts = append(parts, l.what+": "+strings.Join(named, ", "))
+	}
+	if len(parts) == 0 {
+		return "", nil
+	}
+	return "; " + strings.Join(parts, "; "), nil
 }
