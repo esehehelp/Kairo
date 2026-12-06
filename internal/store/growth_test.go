@@ -53,6 +53,39 @@ func TestAFilesystemsGrowthIsTheLargestFallOfItsFreeSpace(t *testing.T) {
 	}
 }
 
+func TestAFilesystemsGrowthIsReadAgainOnlyAfterAFewSecondsWhereItIsCached(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	addTestDisk(t, store, "node", "D:")
+	disk := "node-disk-D:"
+	history(t, store, disk, 50*time.Minute, 10_000)
+	history(t, store, disk, 40*time.Minute, 9_000)
+	d := machine.Store{ID: "d", Class: machine.StoreVolatile, Node: "node", Root: "D:/kairo", Filesystem: "D:"}
+	cached := store.WithGrowthCache(context.Background())
+	growth := func(ctx context.Context) int64 {
+		t.Helper()
+		g, err := data.StoreGrowthTx(ctx, store.db, d, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		growths, err := data.DiskGrowthsTx(ctx, store.db, time.Now())
+		if err != nil || growths[disk] != g {
+			t.Fatalf("growths %v %v, store's %d", growths, err, g)
+		}
+		return g
+	}
+	if g := growth(cached); g != 1000 {
+		t.Fatalf("growth %d", g)
+	}
+	history(t, store, disk, 30*time.Minute, 7_000)
+	if g := growth(cached); g != 1000 {
+		t.Fatalf("growth %d read again within %v", g, 5*time.Second)
+	}
+	if g := growth(context.Background()); g != 3000 {
+		t.Fatalf("growth %d where it is not cached", g)
+	}
+}
+
 func TestPlannerKeepsTheRoomWhatRunsWritesInto(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 0, 16000, 64, 100)

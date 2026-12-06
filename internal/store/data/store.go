@@ -16,10 +16,11 @@ type Store struct {
 	db     *sql.DB
 	policy DataPolicy
 	orch   Orchestration
+	growth *growthCache
 }
 
 func New(db *sql.DB, orch Orchestration) *Store {
-	return &Store{db: db, orch: orch,
+	return &Store{db: db, orch: orch, growth: &growthCache{},
 		policy: DataPolicy{ScrubInterval: DefaultScrubInterval, ScrubBytesPerDay: DefaultScrubBytesPerDay}}
 }
 

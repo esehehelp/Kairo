@@ -129,6 +129,7 @@ func serve(args []string) error {
 		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx = st.WithGrowthCache(ctx)
 	if f := daemonConfig.Fabric; f.Prefix != "" && f.Join {
 		keyFile, iface, port := f.KeyFile, f.Interface, f.ListenPort
 		if keyFile == "" {
@@ -187,6 +188,7 @@ func serve(args []string) error {
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		ErrorLog:          tlsutil.ServerErrorLog(),
+		BaseContext:       func(net.Listener) context.Context { return st.WithGrowthCache(context.Background()) },
 	}
 	if daemonConfig.TLS() {
 		cert, err := tls.LoadX509KeyPair(daemonConfig.TLSCertFile, daemonConfig.TLSKeyFile)

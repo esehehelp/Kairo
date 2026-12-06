@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
+	"sync"
 	"time"
 
 	"kairo/internal/config"
@@ -19,7 +21,50 @@ const growthQuery = `SELECT resource_id,COALESCE(MAX(peak-free_bytes),0)::bigint
 	FROM resource_history h JOIN resource_instances r ON r.id=h.resource_id
 	WHERE r.kind='disk' AND h.sampled_at>$1::timestamptz AND h.free_bytes IS NOT NULL %s) g GROUP BY resource_id`
 
+const growthCacheLife = 5 * time.Second
+
+type growthCache struct {
+	mu     sync.Mutex
+	at     time.Time
+	growth map[string]int64
+}
+
+type growthCacheKey struct{}
+
+func (s *Store) WithGrowthCache(ctx context.Context) context.Context {
+	return context.WithValue(ctx, growthCacheKey{}, s.growth)
+}
+
+func cachedGrowthsTx(ctx context.Context, q dbtx.Queryer, at time.Time) (map[string]int64, bool, error) {
+	c, _ := ctx.Value(growthCacheKey{}).(*growthCache)
+	if c == nil {
+		return nil, false, nil
+	}
+	c.mu.Lock()
+	growth, fresh := c.growth, time.Since(c.at) < growthCacheLife
+	c.mu.Unlock()
+	if growth != nil && fresh {
+		return growth, true, nil
+	}
+	growth, err := diskGrowthsTx(ctx, q, at)
+	if err != nil {
+		return nil, false, err
+	}
+	c.mu.Lock()
+	c.growth, c.at = growth, time.Now()
+	c.mu.Unlock()
+	return growth, true, nil
+}
+
 func DiskGrowthsTx(ctx context.Context, q dbtx.Queryer, at time.Time) (map[string]int64, error) {
+	growth, cached, err := cachedGrowthsTx(ctx, q, at)
+	if err != nil || cached {
+		return maps.Clone(growth), err
+	}
+	return diskGrowthsTx(ctx, q, at)
+}
+
+func diskGrowthsTx(ctx context.Context, q dbtx.Queryer, at time.Time) (map[string]int64, error) {
 	since := at.Add(-growthWindow).UTC()
 	own, err := ownWritesTx(ctx, q, since)
 	if err != nil {
@@ -46,6 +91,9 @@ func StoreGrowthTx(ctx context.Context, q dbtx.Queryer, d machine.Store, at time
 	}
 	if err != nil {
 		return 0, err
+	}
+	if growth, cached, err := cachedGrowthsTx(ctx, q, at); err != nil || cached {
+		return growth[resourceID], err
 	}
 	since := at.Add(-growthWindow).UTC()
 	var id string
