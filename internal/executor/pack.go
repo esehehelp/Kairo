@@ -520,7 +520,7 @@ func packFile(src *os.Root, tw *tar.Writer, rel string, info fs.FileInfo, stable
 		return "", 0, fmt.Errorf("%w: %s is not the file listed", errPackChanged, rel)
 	}
 	size := opened.Size()
-	if err = tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: rel, Size: size, Mode: int64(opened.Mode().Perm()), ModTime: opened.ModTime(), Format: tar.FormatPAX}); err != nil {
+	if err = tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: rel, Size: size, Mode: packedMode(fh, opened), ModTime: opened.ModTime(), Format: tar.FormatPAX}); err != nil {
 		return "", 0, err
 	}
 	var h hash.Hash = sha256.New()
@@ -555,7 +555,7 @@ const stageSuffix = ".stage"
 
 func packLiveFile(ctx context.Context, src *os.Root, packs *os.Root, stageName string, tw *tar.Writer, rel string, res *packResult) (string, int64, error) {
 	defer packs.Remove(stageName)
-	var size int64
+	var size, mode int64
 	var listed fs.FileInfo
 	stable := false
 	for try := 1; ; try++ {
@@ -569,6 +569,7 @@ func packLiveFile(ctx context.Context, src *os.Root, packs *os.Root, stageName s
 		}
 		var st *os.File
 		if err == nil {
+			mode = packedMode(fh, before)
 			st, err = packs.OpenFile(stageName, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 		}
 		var n int64
@@ -605,7 +606,7 @@ func packLiveFile(ctx context.Context, src *os.Root, packs *os.Root, stageName s
 		return "", 0, err
 	}
 	defer st.Close()
-	if err = tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: rel, Size: size, Mode: int64(listed.Mode().Perm()), ModTime: listed.ModTime(), Format: tar.FormatPAX}); err != nil {
+	if err = tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: rel, Size: size, Mode: mode, ModTime: listed.ModTime(), Format: tar.FormatPAX}); err != nil {
 		return "", 0, err
 	}
 	var h hash.Hash = sha256.New()

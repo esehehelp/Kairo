@@ -440,7 +440,7 @@ func unpackFrom(ctx context.Context, dir *os.Root, listName string, pack io.Read
 				*skipped = append(*skipped, name)
 				continue
 			}
-			if h.Mode&0o111 != 0 || execBits && bytes.HasPrefix(head.b, []byte("#!")) {
+			if h.Mode&0o111 != 0 || execBits && bytes.HasPrefix(head.b, []byte("#!")) || h.Mode&0o7777 == windowsPackedMode && executableHead(head.b) {
 				if err := into.Chmod(local, 0o755); err != nil {
 					return total, err
 				}
@@ -500,7 +500,7 @@ func linkWithin(name, target string) bool {
 type headWriter struct{ b []byte }
 
 func (h *headWriter) Write(p []byte) (int, error) {
-	if n := 2 - len(h.b); n > 0 {
+	if n := 4 - len(h.b); n > 0 {
 		h.b = append(h.b, p[:min(n, len(p))]...)
 	}
 	return len(p), nil
