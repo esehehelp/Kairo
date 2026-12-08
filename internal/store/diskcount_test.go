@@ -65,7 +65,7 @@ func TestWhatRunningWorkHoldsOnItsStoreIsCountedOnceAgainstItsReservation(t *tes
 	c := newPlanCluster(t)
 	c.node("a", 0, 16000, 64, 100)
 	c.volatileStore("a", "a-vol", "/srv/vol", "/")
-	c.submit(withDisk(planSpec("writer", "p1", 0, 1000, 1), 40*gib))
+	c.submit(withDisk(planSpec("writer", "p1", 0), 40*gib))
 	writer := c.start("exec-a")
 	if writer.Store != "a-vol" || writer.RunID == "" {
 		t.Fatalf("writer on %q, run %q", writer.Store, writer.RunID)
@@ -82,7 +82,7 @@ func TestWhatRunningWorkHoldsOnItsStoreIsCountedOnceAgainstItsReservation(t *tes
 	history(t, c.store, "a-disk", 30*time.Minute, 100*gib)
 	history(t, c.store, "a-disk", time.Minute, 63*gib)
 	c.observe("a-disk", 100*gib, 63*gib)
-	next := c.submit(withDisk(planSpec("next", "p2", 0, 1000, 1), 4*gib))
+	next := c.submit(withDisk(planSpec("next", "p2", 0), 4*gib))
 	c.expectReserved("exec-a", next)
 }
 
@@ -99,13 +99,13 @@ func TestALowFilesystemStopsOnlyTheWorkThatUsesIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.observe("a-disk-C:", 100*gib, 2*gib)
-	small := c.submit(planSpec("small", "p1", 0, 1000, 1))
+	small := c.submit(planSpec("small", "p1", 0))
 	launch := c.start("exec-a")
 	if launch.Execution.ID != small.ID || launch.Store == "a-c" {
 		t.Fatalf("small went to %q", launch.Store)
 	}
 	c.observe("a-disk", 500*gib, 2*gib)
-	other := c.submit(planSpec("other", "p1", 0, 1000, 1))
+	other := c.submit(planSpec("other", "p1", 0))
 	if r := c.reserve("exec-a"); r != nil {
 		t.Fatalf("reserved %s with / under its watermark", r.Execution.ClientRequestID)
 	}
@@ -124,7 +124,7 @@ func TestScratchOnAFilesystemBehindAThinPoolIsReservedInThePool(t *testing.T) {
 	c.disk("a", "/srv", 400*gib, 100*gib, `{"thin_pool":"pve/data"}`)
 	c.disk("a", "lvm-thin:pve/data", 400*gib, 100*gib, `{"thin_pool":"pve/data"}`)
 	c.volatileStore("a", "a-vol", "/srv/vol", "/srv")
-	first := c.submit(withDisk(planSpec("first", "p1", 0, 1000, 1), 60*gib))
+	first := c.submit(withDisk(planSpec("first", "p1", 0), 60*gib))
 	r := c.expectReserved("exec-a", first)
 	var fs string
 	var bytes int64
@@ -132,7 +132,7 @@ func TestScratchOnAFilesystemBehindAThinPoolIsReservedInThePool(t *testing.T) {
 		t.Fatalf("scratch reserved on %q %d %v", fs, bytes, err)
 	}
 	c.disk("a", "lvm-thin:pve/data", 400*gib, 70*gib, `{"thin_pool":"pve/data"}`)
-	second := c.submit(withDisk(planSpec("second", "p2", 0, 1000, 1), 30*gib))
+	second := c.submit(withDisk(planSpec("second", "p2", 0), 30*gib))
 	if r := c.reserve("exec-a"); r != nil {
 		t.Fatalf("reserved %s past the pool's room", r.Execution.ClientRequestID)
 	}

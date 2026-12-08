@@ -20,6 +20,4 @@ on_unattributed_activity = "wait"
 on_stale_observation = "wait"
 
 [capacity]
-cpu_millis = 4000
-ram_bytes = 17179869184
 strength = "admitted"

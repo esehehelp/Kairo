@@ -83,17 +83,15 @@ func renderBenchPlan(w io.Writer, plan store.BenchPlan) error {
 	for _, x := range e.Exclusive {
 		holds = append(holds, "GPU "+x.Device)
 	}
-	if e.Capacity.CPUMillis > 0 {
-		holds = append(holds, formatCPU(e.Capacity.CPUMillis)+" CPU")
-	}
-	if e.Capacity.RAMBytes > 0 {
-		holds = append(holds, formatSize(e.Capacity.RAMBytes)+" RAM")
-	}
 	for _, d := range e.Capacity.Disks {
 		holds = append(holds, formatSize(d.ReserveBytes)+" of "+d.Filesystem)
 	}
+	held := strings.Join(holds, ", ")
+	if held == "" {
+		held = "no device or disk"
+	}
 	yields := "waits for every other finite execution; suspended at its next point for finite work that needs the device, it resumes with the kinds not done"
-	fmt.Fprintf(w, "  holds %s, in %s/%s (%s)\n", strings.Join(holds, ", "), e.Scope.Project, e.Scope.Queue, yields)
+	fmt.Fprintf(w, "  holds %s, in %s/%s (%s)\n", held, e.Scope.Project, e.Scope.Queue, yields)
 	fmt.Fprintf(w, "  argv %s (cwd %s)\n", strings.Join(e.Argv, " "), e.CWD)
 	if !plan.DryRun {
 		fmt.Fprintf(w, "  follow it with kairo hardware profile %s %s (its task: kairo task show %s %s %s)\n", run.HostID, run.DeviceID, e.Scope.Project, e.Scope.Queue, run.ID)

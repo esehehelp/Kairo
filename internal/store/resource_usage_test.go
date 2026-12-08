@@ -30,11 +30,14 @@ func TestResourceUsageShowsObservationReservationAndHolder(t *testing.T) {
 		ClientRequestID: "train", Scope: ScopePath{Project: "p", Queue: "q", Task: "train"}, Argv: []string{"train"}, CWD: ".",
 		ExecutorSelector: json.RawMessage(`{"environment":"wsl2"}`),
 		Exclusive:        []ExclusiveRequest{{Kind: "gpu", Count: 1}},
-		Capacity:         CapacityRequest{RAMBytes: 16 << 30},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	launch := launchNext(t, store)
+	held := int64(16 << 30)
+	if err = store.RecordAttemptUsage(ctx, launch.Attempt.ID, AttemptUsage{RAMBytes: &held}); err != nil {
+		t.Fatal(err)
+	}
 	if usage, err = store.ListResourceUsage(ctx); err != nil {
 		t.Fatal(err)
 	}

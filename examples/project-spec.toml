@@ -36,8 +36,6 @@ on_unattributed_activity = "wait"
 on_stale_observation = "wait"
 
 [tasks.execution.capacity]
-cpu_millis = 4000
-ram_bytes = 17179869184
 strength = "admitted"
 
 [[tasks]]
@@ -66,8 +64,6 @@ on_unattributed_activity = "wait"
 on_stale_observation = "wait"
 
 [tasks.execution.capacity]
-cpu_millis = 4000
-ram_bytes = 17179869184
 strength = "admitted"
 
 [[tasks]]
@@ -91,6 +87,4 @@ kind = "gpu"
 count = 1
 
 [tasks.execution.capacity]
-cpu_millis = 2000
-ram_bytes = 8589934592
 strength = "admitted"

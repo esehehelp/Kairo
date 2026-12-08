@@ -6,7 +6,7 @@ func TestValidateReservationChecksEachGPUAgainstItsOwnRequest(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 2, 16000, 64, 100)
 	c.observe("gpu-GPU-a-1", 24*gib, 5*gib)
-	spec := planSpec("two-requests", "p", 0, 1000, 1)
+	spec := planSpec("two-requests", "p", 0)
 	spec.Exclusive = []ExclusiveRequest{
 		{Kind: "gpu", Count: 1, SameNode: true, Device: "GPU-a-1", OnExternalClaim: "wait", OnUnattributedActivity: "wait", OnStaleObservation: "wait"},
 		{Kind: "gpu", Count: 1, SameNode: true, MinObservedFreeMemoryBytes: 10 * gib, OnExternalClaim: "wait", OnUnattributedActivity: "wait", OnStaleObservation: "wait"},

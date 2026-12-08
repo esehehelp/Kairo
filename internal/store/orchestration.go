@@ -641,8 +641,8 @@ func planProjectTask(ctx context.Context, tx *sql.Tx, task orchestrationTaskRow)
 		return nil
 	}
 	suspended := err == nil
-	if !suspended && ramExceeded(current) {
-		return updateTaskState(ctx, tx, task.taskScopeID, "failed", ramExceededState(current))
+	if !suspended && ramExceeded(current) && !gang.gang {
+		return restartAfterOOMTx(ctx, tx, task, current)
 	}
 	if !gang.gang {
 		restarted, err := restartNotStartedTx(ctx, tx, task, current)
@@ -965,11 +965,6 @@ func taskExecutionSpec(scope ScopePath, template orchestration.Execution, client
 		Streams:              streamsInOrder(template.StreamDecls, nil),
 		Secrets:              template.Secrets,
 	}
-	ram, err := template.RAMWithStreams()
-	if err != nil {
-		return ExecutionSpec{}, unrunnableTask{"the task's execution is not valid: " + err.Error()}
-	}
-	spec.Capacity.RAMBytes = ram
 	if continuation == nil {
 		spec.StartBy = string(template.StartBy)
 	}
@@ -1130,7 +1125,7 @@ func convertCapacity(value orchestration.CapacityRequest) CapacityRequest {
 	for i, disk := range value.Disks {
 		disks[i] = DiskRequest(disk)
 	}
-	return CapacityRequest{CPUMillis: value.CPUMillis, CPUMillisMin: value.CPUMillisMin, RAMBytes: value.RAMBytes, Strength: value.Strength, Disks: disks}
+	return CapacityRequest{Strength: value.Strength, Disks: disks}
 }
 
 const gangRestartsInARow = 3

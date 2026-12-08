@@ -576,16 +576,6 @@ func resourceSummary(e orchestration.Execution) string {
 		parts = append(parts, text)
 	}
 	c := e.Capacity
-	if c.CPUMillis > 0 {
-		text := fmt.Sprintf("cpu %dm", c.CPUMillis)
-		if c.CPUMillisMin > 0 {
-			text += fmt.Sprintf(" (min %dm)", c.CPUMillisMin)
-		}
-		parts = append(parts, text)
-	}
-	if c.RAMBytes > 0 {
-		parts = append(parts, "ram "+byteSize(c.RAMBytes))
-	}
 	for _, d := range c.Disks {
 		parts = append(parts, "disk "+d.Filesystem+" "+byteSize(d.ReserveBytes))
 	}

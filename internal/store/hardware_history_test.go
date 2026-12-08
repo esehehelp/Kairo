@@ -38,8 +38,12 @@ func TestHistoryKeepsAnObservationEveryThirtySecondsWithWhatWasReserved(t *testi
 		t.Fatalf("%d rows after a third 31 s after the first, want %d", n, before+2)
 	}
 	c.observe("a-ram", 64*gib, 64*gib)
-	c.submit(planSpec("job", "p", 0, 2000, 8))
-	c.start("exec-a")
+	c.submit(planSpec("job", "p", 0))
+	job := c.start("exec-a")
+	held := 8 * gib
+	if err := c.store.RecordAttemptUsage(context.Background(), job.Attempt.ID, AttemptUsage{RAMBytes: &held}); err != nil {
+		t.Fatal(err)
+	}
 	observeAt(t, c.store, "a-ram", time.Now().Add(time.Minute), 64*gib, 50*gib)
 	if _, reserved := historyRows(t, c.store, "a-ram"); reserved != 8*gib {
 		t.Fatalf("reserved %d, want %d", reserved, 8*gib)
@@ -124,8 +128,15 @@ func TestLeaseIntervalsCoverLiveAndReleasedLeases(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 0, 16000, 64, 500)
 	ctx := context.Background()
-	c.submit(planSpec("done", "p", 0, 1000, 1))
+	took := func(launch *Launch, millis int64) {
+		t.Helper()
+		if err := c.store.RecordAttemptUsage(ctx, launch.Attempt.ID, AttemptUsage{CPUMillis: &millis}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.submit(planSpec("done", "p", 0))
 	launch := c.start("exec-a")
+	took(launch, 1000)
 	epoch := launch.Lease.CoordinationEpoch
 	if err := c.store.RecordTerminal(ctx, launch.Attempt.ID, launch.Lease.ID, epoch, 0, ""); err != nil {
 		t.Fatal(err)
@@ -133,8 +144,8 @@ func TestLeaseIntervalsCoverLiveAndReleasedLeases(t *testing.T) {
 	if err := c.store.FinalizeQuiescence(ctx, launch.Attempt.ID, launch.Lease.ID, epoch); err != nil {
 		t.Fatal(err)
 	}
-	c.submit(planSpec("live", "p", 0, 2000, 2))
-	c.start("exec-a")
+	c.submit(planSpec("live", "p", 0))
+	took(c.start("exec-a"), 2000)
 	leases, err := c.store.LeaseIntervals(ctx, time.Now().Add(-time.Hour), time.Now().Add(time.Minute), []string{"a-cpu"})
 	if err != nil || len(leases) != 2 {
 		t.Fatalf("%+v %v", leases, err)

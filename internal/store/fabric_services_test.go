@@ -31,11 +31,15 @@ func TestAContainerAttemptIsOnTheServiceSegmentAndReachedAtItsAddress(t *testing
 		t.Fatalf("the hosts' addresses on the service segment: %v", hosts)
 	}
 
-	spec := planSpec("serve", "p1", 0, 1000, 1)
+	spec := planSpec("serve", "p1", 0)
 	spec.Image = testImagePin
 	spec.Ports = []Port{{Container: 8300, Host: 18300}}
 	c.submit(spec)
 	launch := c.start("exec-a")
+	held := 4 * gib
+	if err := c.store.RecordAttemptUsage(c.ctx, launch.Attempt.ID, AttemptUsage{RAMBytes: &held}); err != nil {
+		t.Fatal(err)
+	}
 	if launch.Service == nil || launch.Service.Address != "10.210.0.3/24" || launch.Service.Subnet != "10.210.0.0/24" {
 		t.Fatalf("the launch's service segment: %+v", launch.Service)
 	}
@@ -56,11 +60,15 @@ func TestAContainerAttemptIsOnTheServiceSegmentAndReachedAtItsAddress(t *testing
 		t.Fatalf("the agent is told to reach %q (%v)", target, err)
 	}
 
-	other := planSpec("serve-2", "p1", 0, 1000, 1)
+	other := planSpec("serve-2", "p1", 0)
 	other.Image = testImagePin
 	c.submit(other)
-	if second := c.start("exec-b"); second.Service == nil || second.Service.Address != "10.210.0.4/24" {
+	second := c.start("exec-b")
+	if second.Service == nil || second.Service.Address != "10.210.0.4/24" {
 		t.Fatalf("a second attempt on the segment: %+v", second.Service)
+	}
+	if err := c.store.RecordAttemptUsage(c.ctx, second.Attempt.ID, AttemptUsage{RAMBytes: &held}); err != nil {
+		t.Fatal(err)
 	}
 
 	c.node("w", 0, 16000, 64, 500)
@@ -75,7 +83,7 @@ func TestAContainerAttemptIsOnTheServiceSegmentAndReachedAtItsAddress(t *testing
 	if _, err := c.store.SyncFabric(c.ctx, "w", plan, FabricSelf{PublicKey: fabricKey('w'), ListenPort: 51820, Routing: true}); err != nil {
 		t.Fatal(err)
 	}
-	windows := planSpec("serve-w", "p1", 0, 1000, 1)
+	windows := planSpec("serve-w", "p1", 0)
 	windows.Image = testImagePin
 	windows.Ports = []Port{{Container: 8400, Host: 18400}}
 	c.submit(windows)

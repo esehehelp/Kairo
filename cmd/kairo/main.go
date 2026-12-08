@@ -106,6 +106,7 @@ func serve(args []string) error {
 		policy.DiskMinFreeBytes = *daemonConfig.Scheduler.DiskMinFreeBytes
 	}
 	policy.GangSegmentPrefix = daemonConfig.Fabric.SegmentPrefix
+	policy.RAMSettle = store.DefaultRAMSettle
 	st.SetSchedulingPolicy(policy)
 	st.SetPassThrottle(2 * time.Second)
 	scrubEvery, err := daemonConfig.Data.ScrubEvery()

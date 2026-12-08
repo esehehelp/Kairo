@@ -52,14 +52,20 @@ func (c *planCluster) suspendsOf(origin string) []string {
 func TestANodeShortOfRAMGetsItBackFromItsBiggestWorkFirst(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 0, 8000, 32, 100)
-	small := c.submit(planSpec("small", "p", 0, 1000, 1))
-	if got := c.start("exec-a"); got == nil || got.Execution.ID != small.ID {
-		t.Fatalf("started %+v", got)
+	holding := func(spec ExecutionSpec, held int64) ExecutionRequest {
+		t.Helper()
+		e := c.submit(spec)
+		got := c.start("exec-a")
+		if got == nil || got.Execution.ID != e.ID {
+			t.Fatalf("started %+v", got)
+		}
+		if err := c.store.RecordAttemptUsage(c.ctx, got.Attempt.ID, AttemptUsage{RAMBytes: &held}); err != nil {
+			t.Fatal(err)
+		}
+		return e
 	}
-	big := c.submit(planSpec("big", "p", 0, 1000, 4))
-	if got := c.start("exec-a"); got == nil || got.Execution.ID != big.ID {
-		t.Fatalf("started %+v", got)
-	}
+	small := holding(planSpec("small", "p", 0), gib)
+	big := holding(planSpec("big", "p", 0), 8*gib)
 	now := time.Now()
 	c.ramSeen("a", 2*gib, now.Add(-10*time.Second), now)
 	if n := c.reconcilePressure(); n != 0 {

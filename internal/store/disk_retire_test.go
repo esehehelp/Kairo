@@ -101,7 +101,7 @@ func TestADiskALiveLeaseHoldsIsNotRetired(t *testing.T) {
 		c.t.Fatal(err)
 	}
 	reportDisks(t, c.store, "a-fs", "a", []string{"/data", "/old"})
-	spec := planSpec("write", "p1", 0, 1000, 1)
+	spec := planSpec("write", "p1", 0)
 	spec.Capacity.Disks = []DiskRequest{{Filesystem: "/data", ReserveBytes: 1 << 30}}
 	c.submit(spec)
 	c.start("exec-a")

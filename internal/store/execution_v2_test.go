@@ -49,7 +49,7 @@ func testExecutionSpec(requestID string) ExecutionSpec {
 		Preemptible:          true,
 		InputContinuationRef: &continuation,
 		Exclusive:            []ExclusiveRequest{{Kind: "gpu", Count: 2, SameNode: true}},
-		Capacity:             CapacityRequest{CPUMillis: 1000, RAMBytes: 4096, Disks: []DiskRequest{{Filesystem: "D:", ReserveBytes: 1024, MinFreeAfterBytes: 2048}}},
+		Capacity:             CapacityRequest{Disks: []DiskRequest{{Filesystem: "D:", ReserveBytes: 1024, MinFreeAfterBytes: 2048}}},
 	}
 }
 
@@ -61,7 +61,7 @@ func TestSubmitExecutionIsImmutableAndIdempotent(t *testing.T) {
 	if err != nil || duplicate {
 		t.Fatalf("first submit: duplicate=%v err=%v", duplicate, err)
 	}
-	if first.State != "waiting" || first.ClientRequestID != "train-1" || len(first.Resources) != 4 {
+	if first.State != "waiting" || first.ClientRequestID != "train-1" || len(first.Resources) != 2 {
 		t.Fatalf("unexpected execution: %+v", first)
 	}
 	second, duplicate, err := store.SubmitExecution(ctx, spec)

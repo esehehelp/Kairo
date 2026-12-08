@@ -19,7 +19,7 @@ func TestExecutionSpecWithoutEnvKeepsItsDigest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if plain != "d317456c4dab9af0df759af75bb0a29e7e6b4bf95a2d7fd9d9e8633852e95b0a" || gang != "12a4722229103a169905ef178a033da9b18ba4df6b6631384656321c09f87831" {
+	if plain != "0bbfb9eaebd819c67aecbe85779555006435b2e892792cbac7f8a0b9ded5ea67" || gang != "ba55ae991d5a9a4a8a1aa0ee9e84f9b29adeda7f3d30ed551535395673337fb2" {
 		t.Fatalf("digests changed: %s %s", plain, gang)
 	}
 	withEnv := testExecutionSpec("pin")

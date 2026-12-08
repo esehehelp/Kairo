@@ -150,11 +150,6 @@ func TestRuntimesSayWhatAContainerUses(t *testing.T) {
 	if s, _ := incusUsage([]byte(`{"cpu":{"usage":0},"memory":{"usage":4096}}`)); s.cpuNanos != nil {
 		t.Fatal("incus: a CPU time of 0 taken as known")
 	}
-	for millis, want := range map[int64]int64{5: 1, 1000: 100, 6000: 600, 500000: 10000} {
-		if got := cpuWeight(millis); got != want {
-			t.Fatalf("cpuWeight(%d) = %d, want %d", millis, got, want)
-		}
-	}
 }
 
 func TestCPUPeakAndTimeCoverTheWholeAttempt(t *testing.T) {

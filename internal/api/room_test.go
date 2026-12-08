@@ -36,11 +36,11 @@ func TestAnAgentsAskForRoomPlansNothingWhenTheDaemonMakesRoomItself(t *testing.T
 			}
 		}
 		observe()
-		spec := func(name string, persistent bool, gib int64) store.ExecutionSpec {
+		spec := func(name string, persistent bool) store.ExecutionSpec {
 			return store.ExecutionSpec{ClientRequestID: name, Scope: store.ScopePath{Project: "p", Queue: "q", Task: name}, Argv: []string{"run"}, CWD: ".",
-				ExecutorSelector: json.RawMessage(`{"labels":{"site":"n"}}`), Persistent: persistent, Capacity: store.CapacityRequest{RAMBytes: gib << 30, Strength: "admitted"}}
+				ExecutorSelector: json.RawMessage(`{"labels":{"site":"n"}}`), Persistent: persistent, Capacity: store.CapacityRequest{Strength: "admitted"}}
 		}
-		if _, _, err := d.store.SubmitExecution(ctx, spec("serve", true, 8)); err != nil {
+		if _, _, err := d.store.SubmitExecution(ctx, spec("serve", true)); err != nil {
 			t.Fatal(err)
 		}
 		reservation, err := d.store.ReserveNext(ctx, "x")
@@ -57,13 +57,13 @@ func TestAnAgentsAskForRoomPlansNothingWhenTheDaemonMakesRoomItself(t *testing.T
 		if err = d.store.ActivateLaunch(ctx, launch.Attempt.ID, launch.Lease.ID, launch.Lease.CoordinationEpoch, launch.AuthorizationToken, 100, "launcher:100"); err != nil {
 			t.Fatal(err)
 		}
-		used := int64(8 << 30)
+		used := int64(3 << 30)
 		if err = d.store.RecordAttemptUsage(ctx, launch.Attempt.ID, store.AttemptUsage{RAMBytes: &used}); err != nil {
 			t.Fatal(err)
 		}
-		free = 2 << 30
+		free = 512 << 20
 		observe()
-		if _, _, err = d.store.SubmitExecution(ctx, spec("waiter", false, 8)); err != nil {
+		if _, _, err = d.store.SubmitExecution(ctx, spec("waiter", false)); err != nil {
 			t.Fatal(err)
 		}
 		status, body := d.call(t, http.MethodPost, "/api/agent/ensure-preemption", d.token(t, "agent", store.RoleNode, "n"), map[string]any{"executor_id": "x"})

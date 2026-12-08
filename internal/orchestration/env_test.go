@@ -34,12 +34,12 @@ func TestSpecWithoutEnvKeepsItsDigests(t *testing.T) {
 		source, spec string
 		tasks        map[string]string
 	}{
-		{validManifest(), "aae9eaf8b579983d3a4d59097306109b9d27f89464f6e8d3a77c53cadaf20fd8", map[string]string{
-			"prepare": "c89e62acf454c81bb3ae038799d69d1431ec39c70fbc06323a898b4547c3b6d7",
-			"train":   "8704b9d39dd956a684254b756c7139390baf406494017e3953ac53ce2d7724f1",
+		{validManifest(), "b71c2d227d31c5d0618595b109337d4c53e14c055633d5ee7af9d184cb61395e", map[string]string{
+			"prepare": "9b1f12b59c4be5208d41bb4265417f74d26bb59e3f1bf733b2f2b3e95b12eddd",
+			"train":   "ad5cae9287c68ca5b12dee75f177c1e30dbc258c644e5f499df31811dbca3bf7",
 		}},
-		{gangDigestManifest, "8632b887fd927e5f8dd3216472c2a175a44f8ce9792a54c88fa1b6c8e7edabd4", map[string]string{
-			"ddp": "d02a7c2748b4255b8e6326edeb642c2b47e0728595c1f477155f4fc9b8713767",
+		{gangDigestManifest, "0f722a72a9fed0faea9805ea8ea6be3db2fc8077f974674b958c4c5c7164d5d1", map[string]string{
+			"ddp": "1504b05e301c74a17ee80419391b3e6e20a2db457758bfab0c4af126d5fd6919",
 		}},
 	} {
 		parsed, err := Parse([]byte(c.source))

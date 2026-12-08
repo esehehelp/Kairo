@@ -228,12 +228,15 @@ func (p *planner) heldPart(f planFit, demand planDemand, ov planOverlay, gone ma
 	for _, c := range p.m.capacityDemands(f.node, demand) {
 		need[capKey{f.node, c.kind, c.filesystem}] += c.quantity
 	}
+	if demand.ramNeed > 0 {
+		need[capKey{f.node, "ram", ""}] += demand.ramNeed
+	}
 	held.capacity = nil
 	for _, c := range f.capacity {
 		if want, ok := need[c.key]; ok {
 			row := p.m.capacity[c.key]
-			now, _ := p.m.available(c.key, row, noneFreed, demand.persistent)
-			then, _ := p.m.available(c.key, row, freed, demand.persistent)
+			now, _ := p.m.available(c.key, row, noneFreed)
+			then, _ := p.m.available(c.key, row, freed)
 			c.quantity = min(c.quantity, max(0, want-(then-now)))
 		}
 		if c.quantity > 0 {
@@ -431,6 +434,13 @@ func (p *planner) contention(ranks []planRank, target []planSlot, ov planOverlay
 			key := capKey{node, c.kind, c.filesystem}
 			need[key] += c.quantity
 			if f.chosen(key) < c.quantity {
+				short[key] = true
+			}
+		}
+		if demand.ramNeed > 0 {
+			key := capKey{node, "ram", ""}
+			need[key] += demand.ramNeed
+			if f.chosen(key) < demand.ramNeed {
 				short[key] = true
 			}
 		}

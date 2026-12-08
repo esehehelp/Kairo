@@ -35,16 +35,15 @@ const (
 )
 
 type containerSpec struct {
-	Instance   string           `json:"instance"`
-	AttemptID  string           `json:"attempt_id"`
-	Image      string           `json:"image"`
-	Mounts     []containerMount `json:"mounts"`
-	GPUs       []string         `json:"gpus,omitempty"`
-	DriverRoot string           `json:"driver_root,omitempty"`
-	RunDir     string           `json:"run_dir"`
-	Ports      []store.Port     `json:"ports,omitempty"`
-	CPUMillis  int64            `json:"cpu_millis,omitempty"`
-	RAMBytes   int64            `json:"ram_bytes,omitempty"`
+	Instance    string           `json:"instance"`
+	AttemptID   string           `json:"attempt_id"`
+	Image       string           `json:"image"`
+	Mounts      []containerMount `json:"mounts"`
+	GPUs        []string         `json:"gpus,omitempty"`
+	DriverRoot  string           `json:"driver_root,omitempty"`
+	RunDir      string           `json:"run_dir"`
+	Ports       []store.Port     `json:"ports,omitempty"`
+	OOMScoreAdj int              `json:"oom_score_adj,omitempty"`
 
 	Argv         []string             `json:"argv"`
 	CWD          string               `json:"cwd"`
@@ -254,13 +253,12 @@ func (e *Local) containerCommand(launch *store.Launch, opts containerOptions) (*
 			containerMount{Source: scratch, Path: containerRoot + "/scratch"},
 			containerMount{Source: output, Path: containerRoot + "/output"},
 		),
-		Writable:  append(append([]string{containerRunDir}, writableLogs...), containerRoot+"/scratch", containerRoot+"/output"),
-		Tmp:       containerRoot + "/scratch/tmp",
-		Argv:      launch.Argv,
-		Streams:   launch.Streams,
-		Ports:     launch.Ports,
-		CPUMillis: launch.CPUMillis,
-		RAMBytes:  launch.RAMBytes,
+		Writable:    append(append([]string{containerRunDir}, writableLogs...), containerRoot+"/scratch", containerRoot+"/output"),
+		Tmp:         containerRoot + "/scratch/tmp",
+		Argv:        launch.Argv,
+		Streams:     launch.Streams,
+		Ports:       launch.Ports,
+		OOMScoreAdj: oomScoreAdj(launch.RAMUnknown),
 	}
 	spec.Runtime = opts.runtime
 	if opts.runtime == "incus" {
@@ -569,7 +567,17 @@ func readContainerSpec(p string) (containerSpec, error) {
 	return spec, nil
 }
 
-func cpuWeight(millis int64) int64 { return min(max(millis/10, 1), 10000) }
+const (
+	oomScoreKnown   = 500
+	oomScoreUnknown = 1000
+)
+
+func oomScoreAdj(ramUnknown bool) int {
+	if ramUnknown {
+		return oomScoreUnknown
+	}
+	return oomScoreKnown
+}
 
 func incusUsage(out []byte) (usageSample, error) {
 	var st struct {

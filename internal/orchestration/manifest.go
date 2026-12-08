@@ -18,6 +18,7 @@ import (
 
 	"kairo/internal/datainput"
 	"kairo/internal/envspec"
+	"kairo/internal/execution"
 	"kairo/internal/imageref"
 	"kairo/internal/instant"
 	"kairo/internal/store/selectors"
@@ -181,11 +182,8 @@ type ExclusiveRequest struct {
 }
 
 type CapacityRequest struct {
-	CPUMillis    int64         `toml:"cpu_millis" json:"cpu_millis"`
-	CPUMillisMin int64         `toml:"cpu_millis_min" json:"cpu_millis_min,omitempty"`
-	RAMBytes     int64         `toml:"ram_bytes" json:"ram_bytes"`
-	Strength     string        `toml:"strength" json:"strength"`
-	Disks        []DiskRequest `toml:"disks" json:"disks"`
+	Strength string        `toml:"strength" json:"strength"`
+	Disks    []DiskRequest `toml:"disks" json:"disks"`
 }
 
 type DiskRequest struct {
@@ -238,7 +236,7 @@ func Decode(source []byte) (Manifest, error) {
 		return Manifest{}, fmt.Errorf("parse TOML: %w", err)
 	}
 	if undecoded := metadata.Undecoded(); len(undecoded) != 0 {
-		return Manifest{}, fmt.Errorf("unknown project declaration field %q", undecoded[0].String())
+		return Manifest{}, execution.UndecodedError("project declaration", undecoded[0])
 	}
 	manifest.DeclaredDigests = declared
 	return manifest, nil
@@ -694,12 +692,6 @@ func normalizeCapacity(capacity *CapacityRequest) error {
 	}
 	if capacity.Strength != "admitted" {
 		return errors.New("only admitted capacity is supported")
-	}
-	if capacity.CPUMillis < 0 || capacity.RAMBytes < 0 {
-		return errors.New("capacity cannot be negative")
-	}
-	if capacity.CPUMillisMin < 0 || capacity.CPUMillisMin > capacity.CPUMillis {
-		return errors.New("cpu_millis_min must be between 0 and cpu_millis")
 	}
 	if capacity.Disks == nil {
 		capacity.Disks = []DiskRequest{}

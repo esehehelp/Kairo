@@ -40,14 +40,22 @@ func (s *Store) ListResourceUsage(ctx context.Context) (map[string]ResourceUsage
 	if err != nil {
 		return nil, err
 	}
-	err = eachRow(ctx, s.db, `SELECT li.resource_id,li.kind,li.quantity,l.state,e.id,p.external_key,q.external_key,t.external_key
+	err = eachRow(ctx, s.db, `SELECT li.resource_id,li.kind,li.quantity,l.state,e.id,p.external_key,q.external_key,t.external_key,l.created_at,l.id
 		FROM lease_items li JOIN leases l ON l.id=li.lease_id JOIN execution_requests e ON e.id=l.execution_id
 		JOIN coordination_scopes p ON p.id=e.project_scope_id LEFT JOIN coordination_scopes q ON q.id=e.queue_scope_id LEFT JOIN coordination_scopes t ON t.id=e.task_scope_id
-		WHERE li.resource_id IS NOT NULL AND l.state IN`+liveLeaseStates+` ORDER BY li.resource_id,l.created_at,l.id`, nil, func(rows *sql.Rows) error {
+		WHERE li.resource_id IS NOT NULL AND li.kind NOT IN('cpu','ram') AND l.state IN`+liveLeaseStates+`
+		UNION ALL
+		SELECT r.id,r.kind,CASE WHEN r.kind='ram' THEN COALESCE(u.ram_held_bytes,u.ram_bytes,0) ELSE COALESCE(u.cpu_millis,0) END,l.state,e.id,p.external_key,q.external_key,t.external_key,l.created_at,l.id
+		FROM resource_instances r JOIN executors x ON x.node_id=r.node_id JOIN leases l ON l.executor_id=x.id JOIN execution_requests e ON e.id=l.execution_id
+		LEFT JOIN attempt_usage u ON u.attempt_id=l.attempt_id
+		JOIN coordination_scopes p ON p.id=e.project_scope_id LEFT JOIN coordination_scopes q ON q.id=e.queue_scope_id LEFT JOIN coordination_scopes t ON t.id=e.task_scope_id
+		WHERE r.kind IN('cpu','ram') AND l.state IN`+liveLeaseStates+`
+		ORDER BY 1,9,10`, nil, func(rows *sql.Rows) error {
 		var resourceID, kind string
 		var h ResourceHolder
 		var queue, task sql.NullString
-		if err := rows.Scan(&resourceID, &kind, &h.Quantity, &h.LeaseState, &h.ExecutionID, &h.Project, &queue, &task); err != nil {
+		var created, leaseID string
+		if err := rows.Scan(&resourceID, &kind, &h.Quantity, &h.LeaseState, &h.ExecutionID, &h.Project, &queue, &task, &created, &leaseID); err != nil {
 			return err
 		}
 		h.Queue, h.Task = queue.String, task.String

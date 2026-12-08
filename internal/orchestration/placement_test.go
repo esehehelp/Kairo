@@ -29,9 +29,6 @@ func TestATaskThatNamesWhereItRunsIsRefused(t *testing.T) {
 kind = "gpu"
 count = 1
 min_total_memory_bytes = 11000000000
-[tasks.execution.capacity]
-cpu_millis = 4000
-ram_bytes = 8589934592
 [[tasks.execution.capacity.disks]]
 reserve_bytes = 10737418240
 `

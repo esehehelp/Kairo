@@ -93,7 +93,7 @@ func TestPlannerKeepsTheRoomWhatRunsWritesInto(t *testing.T) {
 	history(t, c.store, "a-disk", 40*time.Minute, 30*gib)
 	history(t, c.store, "a-disk", 20*time.Minute, 22*gib)
 	history(t, c.store, "a-disk", 5*time.Minute, 23*gib)
-	bench := planSpec("bench", "p2", 0, 1000, 1)
+	bench := planSpec("bench", "p2", 0)
 	bench.Capacity.Disks = []DiskRequest{{Filesystem: "/", ReserveBytes: 8 * gib}}
 	job := c.submit(bench)
 	if r := c.reserve("exec-a"); r != nil {

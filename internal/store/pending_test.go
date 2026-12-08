@@ -40,7 +40,7 @@ count = 1
 `
 
 func historySpec(name string, argv ...string) ExecutionSpec {
-	spec := planSpec(name, "p", 0, 1000, 1)
+	spec := planSpec(name, "p", 0)
 	spec.Argv = argv
 	return spec
 }
@@ -59,7 +59,7 @@ func TestWorkADependencyReleasesGoesBeforeLongerWorkWaitingForItsDevice(t *testi
 	}
 	train := c.start("exec-a")
 	c.started(train, 50*time.Minute)
-	long := planSpec("long-1", "p", 1, 1000, 1)
+	long := planSpec("long-1", "p", 1)
 	long.Argv = []string{"long", "x"}
 	waiting := c.submit(long)
 	if r := c.reserve("exec-a"); r != nil {
@@ -102,7 +102,7 @@ func TestLongerWorkADependencyReleasesWaitsBehindShorterWork(t *testing.T) {
 	}
 	train := c.start("exec-a")
 	c.started(train, 50*time.Minute)
-	short := planSpec("short-1", "p", 1, 1000, 1)
+	short := planSpec("short-1", "p", 1)
 	short.Argv = []string{"short", "x"}
 	waiting := c.submit(short)
 	epoch := train.Lease.CoordinationEpoch

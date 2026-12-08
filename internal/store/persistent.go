@@ -78,7 +78,7 @@ func planPersistentTask(ctx context.Context, tx *sql.Tx, task orchestrationTaskR
 		case lost:
 			origin = "attempt_lost"
 		case ramExceeded(current):
-			return updateTaskState(ctx, tx, task.taskScopeID, "failed", ramExceededState(current))
+			return restartAfterOOMTx(ctx, tx, task, current)
 		}
 	}
 	delay, ended, err := persistentRestartDelayTx(ctx, tx, task.taskScopeID)

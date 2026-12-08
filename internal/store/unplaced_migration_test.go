@@ -183,10 +183,7 @@ schema_version = 2
 argv = ["serve"]
 cwd = "/work"
 `
-	capacity := `[tasks.execution.capacity]
-cpu_millis = 4000
-ram_bytes = 8589934592
-`
+	capacity := ""
 	if _, err := s.ApplyProject(ctx, projectSpec(t, base+`store = "windows-f"
 [tasks.execution.executor]
 node = "windows-host-1"

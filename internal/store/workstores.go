@@ -172,7 +172,7 @@ func (m *planModel) chooseStore(f *planFit, node string, demand planDemand, ov p
 		row, registered := m.capacity[key]
 		available, known := int64(0), false
 		if registered {
-			available, known = m.available(key, row, freed, demand.persistent)
+			available, known = m.available(key, row, freed)
 		}
 		if !s.usable && required {
 			short = append(short, fmt.Sprintf("%s: not reported usable by its executor", s.id))
@@ -192,7 +192,7 @@ func (m *planModel) chooseStore(f *planFit, node string, demand planDemand, ov p
 		}
 		reserveKey, reserveRow := key, row
 		if poolKey, poolRow, pooled := m.thinPoolOf(key, row); pooled {
-			poolAvailable, poolKnown := m.available(poolKey, poolRow, freed, demand.persistent)
+			poolAvailable, poolKnown := m.available(poolKey, poolRow, freed)
 			if !poolKnown {
 				short = append(short, fmt.Sprintf("%s: the thin pool %s under %s is not observed", s.id, poolKey.filesystem, s.filesystem))
 				continue

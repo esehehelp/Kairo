@@ -259,13 +259,12 @@ func TestAnInvalidTaskIsBlockedNotThePass(t *testing.T) {
 		}
 		return id
 	}
-	if _, err := store.testExec(`UPDATE orchestration_tasks SET execution_template_json=jsonb_set(jsonb_set(execution_template_json::jsonb,'{capacity,ram_bytes}','9223372036854000000'),
-		'{stream_decls}','[{"name":"mix","stream":{"memory_bytes":1073741824},"files":{}}]')::text WHERE task_scope_id=$1`, scope("orchestrated", "prepare")); err != nil {
+	if _, err := store.testExec(`UPDATE orchestration_tasks SET execution_template_json=jsonb_set(execution_template_json::jsonb,'{capacity,strength}','"granted"')::text WHERE task_scope_id=$1`, scope("orchestrated", "prepare")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.testExec(`INSERT INTO orchestration_decisions(decision_key,task_scope_id,execution_ordinal,reason,trigger_json,execution_spec_json,state,created_at)
 		VALUES('bad-plan',$1,0,'initial','{}',$2,'planned','2026-11-28T00:00:00Z')`, scope("planned-before", "prepare"),
-		`{"client_request_id":"bad-plan","scope":{"project":"planned-before","queue":"data","task":"prepare"},"argv":["python","prepare.py"],"cwd":"/work","executor_selector":{"labels":{"environment":"wsl2"}},"capacity":{"cpu_millis":0,"ram_bytes":-1073741824,"strength":"","disks":null}}`); err != nil {
+		`{"client_request_id":"bad-plan","scope":{"project":"planned-before","queue":"data","task":"prepare"},"argv":["python","prepare.py"],"cwd":"/work","executor_selector":{"labels":{"environment":"wsl2"}},"capacity":{"strength":"granted","disks":null}}`); err != nil {
 		t.Fatal(err)
 	}
 	for _, query := range []string{
@@ -292,10 +291,10 @@ func TestAnInvalidTaskIsBlockedNotThePass(t *testing.T) {
 		}
 		return out
 	}
-	if p := status("orchestrated")["prepare"]; p.State != "blocked" || !strings.Contains(string(p.Result), "add up past what is counted") || len(p.Executions) != 0 {
-		t.Fatalf("the task of too much RAM: %+v", p)
+	if p := status("orchestrated")["prepare"]; p.State != "blocked" || !strings.Contains(string(p.Result), "only admitted capacity is supported") || len(p.Executions) != 0 {
+		t.Fatalf("the task of a capacity not admitted: %+v", p)
 	}
-	if p := status("planned-before")["prepare"]; p.State != "blocked" || !strings.Contains(string(p.Result), "capacity cannot be negative") || len(p.Executions) != 0 {
+	if p := status("planned-before")["prepare"]; p.State != "blocked" || !strings.Contains(string(p.Result), "only admitted capacity is supported") || len(p.Executions) != 0 {
 		t.Fatalf("the task planned before: %+v", p)
 	}
 	var state string

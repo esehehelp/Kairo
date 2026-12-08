@@ -362,14 +362,9 @@ func PlanBenchRunTx(ctx context.Context, tx *sql.Tx, req BenchRequest) (BenchRun
 		}
 		run.NodeID = nodes[0]
 		execution.Exclusive = []orchestration.ExclusiveRequest{{Kind: "gpu", Count: 1, Device: req.DeviceID}}
-		execution.Capacity = orchestration.CapacityRequest{CPUMillis: 1000, RAMBytes: 2 << 30}
 	case BenchCPU:
-		var cpuMillis int64
 		nodes, configs, err = candidates(func(nodeID string, _ NodeBench) (bool, error) {
 			millis, err := nodeCPUMillisTx(ctx, tx, nodeID)
-			if millis > 0 && cpuMillis == 0 {
-				cpuMillis = millis
-			}
 			return millis > 0, err
 		})
 		if err != nil {
@@ -379,7 +374,6 @@ func PlanBenchRunTx(ctx context.Context, tx *sql.Tx, req BenchRequest) (BenchRun
 			return BenchRun{}, orchestration.Execution{}, fmt.Errorf("no node of host %s runs containers and reports its CPU", req.HostID)
 		}
 		run.NodeID = nodes[0]
-		execution.Capacity = orchestration.CapacityRequest{CPUMillis: cpuMillis, CPUMillisMin: cpuMillis, RAMBytes: 4 << 30}
 	case BenchStorage:
 		filesystem := strings.TrimPrefix(req.DeviceID, BenchDiskPrefix)
 		nodes, configs, err = candidates(func(nodeID string, _ NodeBench) (bool, error) {
@@ -394,7 +388,7 @@ func PlanBenchRunTx(ctx context.Context, tx *sql.Tx, req BenchRequest) (BenchRun
 			return BenchRun{}, orchestration.Execution{}, fmt.Errorf("no node of host %s runs containers and reports the filesystem %s (a filesystem provider's path)", req.HostID, filesystem)
 		}
 		run.NodeID, run.Target = nodes[0], filesystem
-		execution.Capacity = orchestration.CapacityRequest{CPUMillis: 1000, RAMBytes: 512 << 20, Disks: []orchestration.DiskRequest{{Filesystem: filesystem, ReserveBytes: 9 << 30}}}
+		execution.Capacity = orchestration.CapacityRequest{Disks: []orchestration.DiskRequest{{Filesystem: filesystem, ReserveBytes: 9 << 30}}}
 	case BenchNetwork:
 		peer := strings.TrimPrefix(req.DeviceID, BenchNetPrefix)
 		var agent bool
@@ -637,8 +631,8 @@ func (s *Store) BenchStatusOf(ctx context.Context, attemptID, leaseID string) (B
 			}
 		}
 		for _, node := range nodes {
-			if err = add(`SELECT DISTINCT 'lease '||l.id||' on '||x.node_id FROM leases l JOIN executors x ON x.id=l.executor_id JOIN lease_items li ON li.lease_id=l.id
-				WHERE x.node_id=$1 AND l.state IN`+dbtx.LiveLeaseStates+` AND l.id<>$2 AND li.kind='cpu' AND li.quantity>0`, node, leaseID); err != nil {
+			if err = add(`SELECT DISTINCT 'lease '||l.id||' on '||x.node_id FROM leases l JOIN executors x ON x.id=l.executor_id
+				WHERE x.node_id=$1 AND l.state IN`+dbtx.LiveLeaseStates+` AND l.id<>$2`, node, leaseID); err != nil {
 				break
 			}
 		}

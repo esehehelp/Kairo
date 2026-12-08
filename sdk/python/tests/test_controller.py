@@ -149,7 +149,6 @@ def template() -> dict[str, Any]:
         "preemptible": True,
         "executor": {"labels": {"kind": "wsl"}},
         "exclusive": [{"kind": "gpu", "count": 2}],
-        "capacity": {"cpu_millis": 16000, "ram_bytes": 8_000_000_000},
     }
 
 

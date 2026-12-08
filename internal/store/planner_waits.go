@@ -200,6 +200,9 @@ func demandOf(requests []requestRow) planDemand {
 			d.gpus = append(d.gpus, g)
 			continue
 		}
+		if r.Kind == "cpu" || r.Kind == "ram" {
+			continue
+		}
 		var constraints map[string]int64
 		_ = json.Unmarshal([]byte(r.Constraints), &constraints)
 		key := r.Kind + "\x00" + r.Filesystem
@@ -388,10 +391,6 @@ func (s *Store) AdmissionWaits(ctx context.Context, executionIDs []string) (map[
 
 func formatBytes(n int64) string {
 	return fmt.Sprintf("%.1f GiB", float64(n)/float64(1<<30))
-}
-
-func formatMillis(n int64) string {
-	return fmt.Sprintf("%.1f", float64(n)/1000)
 }
 
 func unique(values []string) []string {

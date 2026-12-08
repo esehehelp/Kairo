@@ -14,8 +14,8 @@ func TestRacingReservationsForOneGPUReserveItOnce(t *testing.T) {
 	if err := c.store.UpsertExecutor(c.ctx, Executor{ID: "exec-n-2", NodeID: "n", Kind: "linux", Attributes: json.RawMessage(`{"site":"n","pool":"all"}`), Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
-	c.submit(planSpec("first", "p", 1, 1000, 4))
-	c.submit(planSpec("second", "p", 1, 1000, 4))
+	c.submit(planSpec("first", "p", 1))
+	c.submit(planSpec("second", "p", 1))
 	for round := 0; round < 10; round++ {
 		var wg sync.WaitGroup
 		var mu sync.Mutex

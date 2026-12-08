@@ -55,11 +55,8 @@ type DiskRequest struct {
 }
 
 type CapacityRequest struct {
-	CPUMillis    int64         `json:"cpu_millis"`
-	CPUMillisMin int64         `json:"cpu_millis_min,omitempty"`
-	RAMBytes     int64         `json:"ram_bytes"`
-	Strength     string        `json:"strength"`
-	Disks        []DiskRequest `json:"disks"`
+	Strength string        `json:"strength"`
+	Disks    []DiskRequest `json:"disks"`
 }
 
 type ExecutionSpec struct {

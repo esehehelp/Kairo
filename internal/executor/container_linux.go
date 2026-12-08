@@ -176,17 +176,11 @@ func runInstance(ctx context.Context, spec containerSpec, logf func(string, ...a
 		devices[name] = d
 	}
 	rawLXC := "lxc.mount.entry = tmpfs dev/shm tmpfs rw,nosuid,nodev,size=" + containerShm + ",create=dir 0 0"
-	if spec.CPUMillis > 0 && !nested && cgroupController("cpu") {
-		rawLXC += "\nlxc.cgroup2.cpu.weight = " + strconv.FormatInt(cpuWeight(spec.CPUMillis), 10)
-	}
 	config := map[string]string{
 		"security.privileged": strconv.FormatBool(nested),
 		"oci.entrypoint":      containerRoot + "/bin/kairo " + containerInitArg + " " + containerSpecIn,
 		"raw.lxc":             rawLXC,
 		"boot.autostart":      "false",
-	}
-	if spec.RAMBytes > 0 && cgroupController("memory") {
-		config["limits.memory"] = fmt.Sprintf("%dMiB", ramMiB(ramCeiling(spec.RAMBytes)))
 	}
 	body, err := json.Marshal(map[string]any{"config": config, "devices": devices})
 	if err != nil {
@@ -769,6 +763,11 @@ func containerInit(specPath string) int {
 		fmt.Fprintf(stderr, "kairo container: own cgroup: %v; reading %s\n", err, cgroupRoot)
 		cgroup = cgroupRoot
 	}
+	if spec.OOMScoreAdj > 0 {
+		if err := os.WriteFile("/proc/self/oom_score_adj", []byte(strconv.Itoa(spec.OOMScoreAdj)), 0); err != nil {
+			fmt.Fprintln(stderr, "kairo container: oom_score_adj:", err)
+		}
+	}
 	oomBefore := cgroupOOMs(cgroup)
 	loaders, env, err := startLoaders(spec, env, stderr)
 	finish := func(code int) int {
@@ -789,7 +788,7 @@ func containerInit(specPath string) int {
 	ramDone, ramWatched := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(ramWatched)
-		watchRAM(cgroup, containerRunDir, spec.RAMBytes, cmd.Process.Pid, stderr, ramDone)
+		watchRAM(cgroup, containerRunDir, stderr, ramDone)
 	}()
 	var stopping atomic.Bool
 	go func() {
@@ -808,16 +807,19 @@ func containerInit(specPath string) int {
 	if sig != 0 {
 		fmt.Fprintf(stderr, "kairo container: %s ended by signal %d (%v)\n", spec.Argv[0], int(sig), sig)
 	}
-	if spec.RAMBytes > 0 && (exit != 0 || sig != 0) && !stopping.Load() && !ramMarked(containerRunDir) && cgroupOOMKilled(cgroup, oomBefore) {
-		why := fmt.Sprintf("a process was killed when the container reached its RAM limit (%s, the %s it declared and room for file cache)", formatBytes(ramCeiling(spec.RAMBytes)), formatBytes(spec.RAMBytes))
-		markRAMExceeded(containerRunDir, why)
+	if (exit != 0 || sig != 0) && !stopping.Load() && !ramMarked(containerRunDir) && cgroupOOMKilled(cgroup, oomBefore) {
 		heldAtOOM(cgroup, containerRunDir)
+		why := "a process was killed by the kernel when the node ran out of memory"
+		if _, peak, ok := readRAMHeld(filepath.Dir(containerRunDir)); ok {
+			why += fmt.Sprintf(" (it held %s at its peak)", formatBytes(peak))
+		}
+		markRAMExceeded(containerRunDir, why)
 		fmt.Fprintln(stderr, "kairo container:", why)
 	}
 	return finish(exit)
 }
 
-func watchRAM(cgroup, runDir string, declared int64, pgid int, logs io.Writer, done <-chan struct{}) {
+func watchRAM(cgroup, runDir string, logs io.Writer, done <-chan struct{}) {
 	tick := time.NewTicker(ramWatchEvery)
 	defer tick.Stop()
 	var peak int64
@@ -841,14 +843,6 @@ func watchRAM(cgroup, runDir string, declared int64, pgid int, logs io.Writer, d
 			peak = max(peak, used)
 			writeRAMHeld(runDir, used, peak)
 		}
-		if declared <= 0 || used <= declared {
-			continue
-		}
-		why := fmt.Sprintf("used %s of RAM (anonymous, shared and swapped), more than the %s it declared: stopped", formatBytes(used), formatBytes(declared))
-		markRAMExceeded(runDir, why)
-		fmt.Fprintln(logs, "kairo container:", why)
-		_ = syscall.Kill(-pgid, syscall.SIGKILL)
-		return
 	}
 }
 

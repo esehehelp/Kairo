@@ -68,7 +68,7 @@ func TestAFailingContainerEngineKeepsWorkOffItsNodeAndSaysSo(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 1, 16000, 64, 500)
 	c.node("b", 1, 16000, 64, 500)
-	c.submit(planSpec("long", "p1", 1, 1000, 1))
+	c.submit(planSpec("long", "p1", 1))
 	c.start("exec-a")
 	if err := c.store.RecordEngineHealth(c.ctx, "exec-b", "wslc volume: read-only file system"); err != nil {
 		t.Fatal(err)
@@ -76,7 +76,7 @@ func TestAFailingContainerEngineKeepsWorkOffItsNodeAndSaysSo(t *testing.T) {
 	if err := c.store.RecordEngineHealth(c.ctx, "exec-b", "wslc volume: read-only file system"); err != nil {
 		t.Fatal(err)
 	}
-	job := c.submit(planSpec("job", "p2", 1, 1000, 1))
+	job := c.submit(planSpec("job", "p2", 1))
 	if r := c.reserve("exec-b"); r != nil {
 		t.Fatalf("reserved %s where the engine fails", r.Execution.ClientRequestID)
 	}
@@ -113,7 +113,7 @@ func TestAFailingEngineOfOneExecutorLeavesTheOthersOnItsNodeToWork(t *testing.T)
 	if err := c.store.RecordEngineHealth(c.ctx, "exec-b", "wslc volume: read-only file system"); err != nil {
 		t.Fatal(err)
 	}
-	job := c.submit(planSpec("job", "p2", 1, 1000, 1))
+	job := c.submit(planSpec("job", "p2", 1))
 	if r := c.reserve("exec-b"); r != nil {
 		t.Fatalf("reserved %s on the executor whose engine fails", r.Execution.ClientRequestID)
 	}
@@ -127,18 +127,22 @@ func TestAWaitSaysWhatEachOtherNodeLacksNow(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 1, 16000, 64, 500)
 	c.node("b", 1, 16000, 64, 500)
-	c.submit(planSpec("long", "p1", 1, 1000, 1))
+	c.ranHolding(planSpec("check", "p3", 1), 9*gib)
+	c.submit(planSpec("long", "p1", 1))
 	c.start("exec-a")
-	resident := planSpec("resident", "p2", 0, 1000, 60)
+	resident := planSpec("resident", "p2", 0)
 	resident.ExecutorSelector = json.RawMessage(`{"labels":{"pool":"all"},"node":"b"}`)
 	c.submit(resident)
-	c.start("exec-b")
-	job := c.submit(planSpec("check", "p3", 1, 1000, 12))
+	held := 60 * gib
+	if err := c.store.RecordAttemptUsage(c.ctx, c.start("exec-b").Attempt.ID, AttemptUsage{RAMBytes: &held}); err != nil {
+		t.Fatal(err)
+	}
+	job := c.submit(planSpec("check", "p3", 1))
 	if r := c.reserve("exec-a"); r != nil {
 		t.Fatalf("reserved %s", r.Execution.ClientRequestID)
 	}
 	w := c.wait(job.ID)
-	if !strings.Contains(w.Message, "b: 12.0 GiB ram needed, 4.0 GiB free") || !strings.Contains(w.Message, "a: 1 GPU(s) needed") {
+	if !strings.Contains(w.Message, "b: 11.8 GiB ram needed (the most runs like it used, and a margin), 4.0 GiB free") || !strings.Contains(w.Message, "a: 1 GPU(s) needed") {
 		t.Fatalf("job waits for %+v", w)
 	}
 }
@@ -152,13 +156,13 @@ func TestAWaiterIsAimedAtTheNodeWhereItWouldStartFirst(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 1, 16000, 64, 500)
 	c.node("b", 1, 16000, 64, 500)
-	c.ran(planSpec("long-1", "p1", 0, 1000, 1), 7*time.Hour)
-	c.ran(planSpec("short-1", "p2", 0, 1000, 1), 10*time.Minute)
-	c.submit(pinned(planSpec("long-2", "p1", 1, 1000, 1), "a"))
+	c.ran(planSpec("long-1", "p1", 0), 7*time.Hour)
+	c.ran(planSpec("short-1", "p2", 0), 10*time.Minute)
+	c.submit(pinned(planSpec("long-2", "p1", 1), "a"))
 	c.started(c.start("exec-a"), 0)
-	c.submit(pinned(planSpec("short-2", "p2", 1, 1000, 1), "b"))
+	c.submit(pinned(planSpec("short-2", "p2", 1), "b"))
 	c.started(c.start("exec-b"), 0)
-	job := c.submit(planSpec("job", "p3", 1, 1000, 1))
+	job := c.submit(planSpec("job", "p3", 1))
 	if r := c.reserve("exec-a"); r != nil {
 		t.Fatalf("reserved %s", r.Execution.ClientRequestID)
 	}
@@ -171,11 +175,11 @@ func TestRoomIsMadeOnAnotherNodeWhenTheFirstHasNothingToStop(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 1, 16000, 64, 500)
 	c.node("b", 1, 16000, 64, 500)
-	c.submit(pinned(planSpec("train", "p1", 1, 1000, 1), "a"))
+	c.submit(pinned(planSpec("train", "p1", 1), "a"))
 	c.start("exec-a")
-	c.submit(pinned(persistent(planSpec("serve", "p2", 1, 1000, 1)), "b"))
+	c.submit(pinned(persistent(planSpec("serve", "p2", 1)), "b"))
 	serve := c.start("exec-b")
-	c.submit(planSpec("job", "p3", 1, 1000, 1))
+	c.submit(planSpec("job", "p3", 1))
 	if asked, err := c.store.EnsureRoom(c.ctx, "exec-a"); err != nil || len(asked) != 1 || asked[0] != serve.Attempt.ID {
 		t.Fatalf("room: %v %v", asked, err)
 	}

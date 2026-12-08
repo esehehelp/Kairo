@@ -16,7 +16,12 @@ const HistoryInterval = 30 * time.Second
 func RecordHistoryTx(ctx context.Context, tx *sql.Tx, o Observation) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO resource_history(resource_id,sampled_at,total_bytes,free_bytes,utilization,reserved,temperature_c)
 		SELECT $1,$2::timestamptz,$3,$4,$5,
-			(SELECT COALESCE(SUM(li.quantity),0) FROM lease_items li JOIN leases l ON l.id=li.lease_id WHERE li.resource_id=$1 AND l.state IN `+dbtx.LiveLeaseStates+`),$7
+			(SELECT CASE WHEN r.kind IN('cpu','ram') THEN
+				(SELECT COALESCE(SUM(CASE WHEN r.kind='ram' THEN COALESCE(u.ram_held_bytes,u.ram_bytes,0) ELSE COALESCE(u.cpu_millis,0) END),0)
+					FROM leases l JOIN executors x ON x.id=l.executor_id LEFT JOIN attempt_usage u ON u.attempt_id=l.attempt_id
+					WHERE x.node_id=r.node_id AND l.state IN `+dbtx.LiveLeaseStates+`)
+				ELSE (SELECT COALESCE(SUM(li.quantity),0) FROM lease_items li JOIN leases l ON l.id=li.lease_id WHERE li.resource_id=$1 AND l.state IN `+dbtx.LiveLeaseStates+`) END
+				FROM resource_instances r WHERE r.id=$1),$7
 		WHERE NOT EXISTS(SELECT 1 FROM resource_history WHERE resource_id=$1 AND sampled_at>$2::timestamptz-$6*interval '1 second' AND sampled_at<$2::timestamptz+$6*interval '1 second')
 		ON CONFLICT DO NOTHING`,
 		o.ResourceID, o.ObservedAt, o.TotalBytes, o.FreeBytes, o.Utilization, HistoryInterval.Seconds(), o.TemperatureC)
@@ -253,14 +258,25 @@ type LeaseInterval struct {
 
 func (s *Store) LeaseIntervals(ctx context.Context, since, until time.Time, keys []string) ([]LeaseInterval, error) {
 	out := []LeaseInterval{}
-	err := dbtx.EachRow(ctx, s.db, `SELECT `+deviceKey+`,r.id,r.kind,r.node_id,l.id,l.state,e.id,p.external_key,COALESCE(q.external_key,''),COALESCE(t.external_key,''),li.quantity,l.created_at,
-			CASE WHEN l.state='released' THEN COALESCE(l.released_at,l.releasing_at,l.stale_at,l.activated_at,l.prepared_at,l.created_at) END
+	err := dbtx.EachRow(ctx, s.db, `SELECT key,resource_id,kind,node_id,lease_id,state,execution_id,project,queue,task,quantity,created_at,ended_at FROM (
+		SELECT `+deviceKey+` AS key,r.id AS resource_id,r.kind,r.node_id,l.id AS lease_id,l.state,e.id AS execution_id,p.external_key AS project,COALESCE(q.external_key,'') AS queue,COALESCE(t.external_key,'') AS task,li.quantity,l.created_at,
+			CASE WHEN l.state='released' THEN COALESCE(l.released_at,l.releasing_at,l.stale_at,l.activated_at,l.prepared_at,l.created_at) END AS ended_at
 		FROM lease_items li JOIN leases l ON l.id=li.lease_id JOIN resource_instances r ON r.id=li.resource_id
 		JOIN execution_requests e ON e.id=l.execution_id JOIN coordination_scopes p ON p.id=e.project_scope_id
 		LEFT JOIN coordination_scopes q ON q.id=e.queue_scope_id LEFT JOIN coordination_scopes t ON t.id=e.task_scope_id
-		WHERE l.created_at::timestamptz<$2::timestamptz
+		WHERE li.kind NOT IN('cpu','ram') AND l.created_at::timestamptz<$2::timestamptz
 		AND (l.state<>'released' OR COALESCE(l.released_at,l.releasing_at,l.stale_at,l.activated_at,l.prepared_at,l.created_at)::timestamptz>$1::timestamptz)
-		ORDER BY 1,l.created_at::timestamptz,l.id`,
+		UNION ALL
+		SELECT `+deviceKey+`,r.id,r.kind,r.node_id,l.id,l.state,e.id,p.external_key,COALESCE(q.external_key,''),COALESCE(t.external_key,''),
+			CASE WHEN r.kind='ram' THEN COALESCE(u.ram_held_peak_bytes,u.ram_peak_bytes,0) ELSE COALESCE(u.cpu_peak_millis,u.cpu_millis,0) END,l.created_at,
+			CASE WHEN l.state='released' THEN COALESCE(l.released_at,l.releasing_at,l.stale_at,l.activated_at,l.prepared_at,l.created_at) END
+		FROM resource_instances r JOIN executors x ON x.node_id=r.node_id JOIN leases l ON l.executor_id=x.id
+		LEFT JOIN attempt_usage u ON u.attempt_id=l.attempt_id
+		JOIN execution_requests e ON e.id=l.execution_id JOIN coordination_scopes p ON p.id=e.project_scope_id
+		LEFT JOIN coordination_scopes q ON q.id=e.queue_scope_id LEFT JOIN coordination_scopes t ON t.id=e.task_scope_id
+		WHERE r.kind IN('cpu','ram') AND l.created_at::timestamptz<$2::timestamptz
+		AND (l.state<>'released' OR COALESCE(l.released_at,l.releasing_at,l.stale_at,l.activated_at,l.prepared_at,l.created_at)::timestamptz>$1::timestamptz)
+		) v ORDER BY key,created_at::timestamptz,lease_id`,
 		[]any{since.UTC().Format(time.RFC3339Nano), until.UTC().Format(time.RFC3339Nano)}, func(rows *sql.Rows) error {
 			var v LeaseInterval
 			var end sql.NullString

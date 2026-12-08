@@ -148,19 +148,19 @@ executor = { labels = { environment = "linux" } }
 func TestGangRankCapacityAndEmptyExclusiveAreStoredPerRank(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupGangInventory(t, store)
-	gangResourceProject(t, store, `[tasks.execution.capacity]
-cpu_millis = 16000
-ram_bytes = 50
+	gangResourceProject(t, store, `[[tasks.execution.capacity.disks]]
+filesystem = "/data"
+reserve_bytes = 50
 `, `exclusive = []
-[tasks.execution.gang.ranks.capacity]
-cpu_millis = 8000
-ram_bytes = 18
+[[tasks.execution.gang.ranks.capacity.disks]]
+filesystem = "/data"
+reserve_bytes = 18
 `)
 	got := rankRequests(t, store)
-	if strings.Join(got[0], " ") != "capacity:cpu=16000 capacity:ram=50 exclusive:gpu=1" {
+	if strings.Join(got[0], " ") != "capacity:disk=50 exclusive:gpu=1" {
 		t.Fatalf("rank 0 requests: %v", got[0])
 	}
-	if strings.Join(got[1], " ") != "capacity:cpu=8000 capacity:ram=18" {
+	if strings.Join(got[1], " ") != "capacity:disk=18" {
 		t.Fatalf("rank 1 requests: %v", got[1])
 	}
 }
@@ -184,7 +184,6 @@ func TestGangRankResourcesAreValidatedAndLeaveOldDigestsAlone(t *testing.T) {
 	for _, bad := range []GangRank{
 		{Rank: 1, Exclusive: &[]ExclusiveRequest{{Kind: "gpu", Count: 0}}},
 		{Rank: 1, Exclusive: &[]ExclusiveRequest{{Kind: "gpu", Count: 1, OnExternalClaim: "maybe"}}},
-		{Rank: 1, Capacity: &CapacityRequest{RAMBytes: -1}},
 		{Rank: 1, Capacity: &CapacityRequest{Disks: []DiskRequest{{ReserveBytes: -1}}}},
 	} {
 		spec := base

@@ -18,16 +18,8 @@ const (
 	ramWatchEvery   = time.Second
 	ramMarkLimit    = 4 << 10
 	initBeganName   = "began"
-	ramSlackMin     = 1 << 30
-	ramSlackMax     = 8 << 30
 	runFileTries    = 5
 )
-
-func ramMiB(bytes int64) int64 { return (bytes + 1<<20 - 1) >> 20 }
-
-func ramCeiling(declared int64) int64 {
-	return declared + min(max(declared/4, ramSlackMin), ramSlackMax)
-}
 
 func cgroupOf(procSelf string) (string, error) {
 	for line := range strings.SplitSeq(procSelf, "\n") {
@@ -139,7 +131,7 @@ func cgroupOOMs(dir string) oomCounts {
 
 func cgroupOOMKilled(dir string, since oomCounts) bool {
 	now := cgroupOOMs(dir)
-	return now.oom > since.oom && now.kills > since.kills
+	return now.kills > since.kills
 }
 
 func writeRunFile(runDir, name string, body []byte) error {

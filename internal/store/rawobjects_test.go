@@ -116,7 +116,7 @@ func TestAStreamReadsTheFilesOfAProjectsDataObject(t *testing.T) {
 	body := head + "[raws.fineweb]\ndata = \"corpus-v7/fineweb\"\nfiles = [\"part-*\", \"sub/*\"]\n" +
 		"[streams.mix]\nsources = [ { raw = \"fineweb\", format = \"jsonl\", field = \"text\" } ]\nepochs = 1\n" +
 		"[[tasks]]\nname = \"train\"\nqueue = \"q\"\ndepends_on = []\npolicy = \"RunToCompletion@v1\"\n[tasks.execution]\nschema_version = 2\nargv = [\"python\", \"-V\"]\ncwd = \"/\"\nimage = \"py\"\nstreams = [\"mix\"]\n" +
-		"[tasks.execution.capacity]\nram_bytes = 1073741824\n[tasks.execution.executor]\nlabels = { environment = \"wsl2\" }\n"
+		"[tasks.execution.executor]\nlabels = { environment = \"wsl2\" }\n"
 	files := []orchestration.RawFile{
 		{Name: "part-00000.jsonl.zst", URL: orchestration.ObjectFileURL(objectID, "part-00000.jsonl.zst"), Size: 100, SHA256: shaA, SizeKnown: true},
 		{Name: "sub/part-00001.jsonl.zst", URL: orchestration.ObjectFileURL(objectID, "sub/part-00001.jsonl.zst"), Size: 200, SHA256: shaB, SizeKnown: true},

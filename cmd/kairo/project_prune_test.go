@@ -22,8 +22,6 @@ schema_version = 2
 cwd = "."
 
 [defaults.execution.capacity]
-cpu_millis = 1000
-ram_bytes = 1048576
 strength = "admitted"
 
 [[tasks]]

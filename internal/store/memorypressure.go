@@ -63,10 +63,10 @@ func (s *Store) ReconcileMemoryPressure(ctx context.Context) (int, error) {
 		}
 		var attemptID string
 		var held int64
-		err := s.db.QueryRowContext(ctx, `SELECT a.id,COALESCE(u.ram_held_bytes,u.ram_bytes,li.quantity) FROM lease_items li JOIN leases l ON l.id=li.lease_id JOIN attempts a ON a.id=l.attempt_id
+		err := s.db.QueryRowContext(ctx, `SELECT a.id,COALESCE(u.ram_held_bytes,u.ram_bytes,0) FROM leases l JOIN attempts a ON a.id=l.attempt_id
 			JOIN execution_requests e ON e.id=a.execution_id JOIN executors x ON x.id=l.executor_id LEFT JOIN attempt_usage u ON u.attempt_id=a.id
-			WHERE x.node_id=$1 AND li.kind='ram' AND `+yieldableAttempt+`
-			ORDER BY e.persistent DESC,COALESCE(u.ram_held_bytes,u.ram_bytes,li.quantity) DESC,a.id LIMIT 1`, n.node).Scan(&attemptID, &held)
+			WHERE x.node_id=$1 AND `+yieldableAttempt+`
+			ORDER BY e.persistent DESC,l.ram_unknown DESC,COALESCE(u.ram_held_bytes,u.ram_bytes,0) DESC,a.id LIMIT 1`, n.node).Scan(&attemptID, &held)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}

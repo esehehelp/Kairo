@@ -325,16 +325,16 @@ func TestRoomCountsAPersistentExecutionsRAMAsReclaimable(t *testing.T) {
 	victim := schedulerExecutionSpec("ram-victim")
 	victim.Exclusive = nil
 	victim.Persistent, victim.Checkpointable, victim.Preemptible = true, false, false
-	victim.Capacity = CapacityRequest{RAMBytes: 8 << 30, Strength: "admitted"}
+	c := &planCluster{t: t, store: store, ctx: ctx}
+	waiter := schedulerExecutionSpec("ram-waiter")
+	waiter.Argv = []string{"ram-waiter"}
+	waiter.Exclusive = nil
+	c.ranOn("executor", ranBefore(waiter), time.Minute, 6<<30)
 	if _, _, err := store.SubmitExecution(ctx, victim); err != nil {
 		t.Fatal(err)
 	}
-	c := &planCluster{t: t, store: store, ctx: ctx}
 	launch := c.start("executor")
 	roomObserveRAM(t, store, 2<<30)
-	waiter := schedulerExecutionSpec("ram-waiter")
-	waiter.Exclusive = nil
-	waiter.Capacity = CapacityRequest{RAMBytes: 8 << 30, Strength: "admitted"}
 	if _, _, err := store.SubmitExecution(ctx, waiter); err != nil {
 		t.Fatal(err)
 	}
@@ -358,15 +358,15 @@ func TestRoomIsNotMadeInVain(t *testing.T) {
 		ctx := context.Background()
 		victim := schedulerExecutionSpec("ram-victim")
 		victim.Persistent, victim.Checkpointable, victim.Preemptible = true, false, false
-		victim.Capacity = CapacityRequest{RAMBytes: 8 << 30, Strength: "admitted"}
+		c := &planCluster{t: t, store: store, ctx: ctx}
+		waiter := schedulerExecutionSpec("ram-waiter")
+		waiter.Argv = []string{"ram-waiter"}
+		c.ranOn("executor", ranBefore(waiter), time.Minute, 16<<30)
 		if _, _, err := store.SubmitExecution(ctx, victim); err != nil {
 			t.Fatal(err)
 		}
-		c := &planCluster{t: t, store: store, ctx: ctx}
 		launch := c.start("executor")
 		roomObserveRAM(t, store, 16<<30)
-		waiter := schedulerExecutionSpec("ram-waiter")
-		waiter.Capacity = CapacityRequest{RAMBytes: 20 << 30, Strength: "admitted"}
 		if _, _, err := store.SubmitExecution(ctx, waiter); err != nil {
 			t.Fatal(err)
 		}
@@ -444,7 +444,6 @@ func TestRoomIsMadeFromTheWorkHoldingMostOfWhatIsShortNotTheNewest(t *testing.T)
 		spec := schedulerExecutionSpec(name)
 		spec.Exclusive = nil
 		spec.Persistent, spec.Checkpointable, spec.Preemptible = true, false, false
-		spec.Capacity = CapacityRequest{RAMBytes: ram, Strength: "admitted"}
 		if _, _, err := store.SubmitExecution(ctx, spec); err != nil {
 			t.Fatal(err)
 		}
@@ -454,13 +453,14 @@ func TestRoomIsMadeFromTheWorkHoldingMostOfWhatIsShortNotTheNewest(t *testing.T)
 		}
 		return launch
 	}
+	waiter := schedulerExecutionSpec("ram-waiter")
+	waiter.Argv = []string{"ram-waiter"}
+	waiter.Exclusive = nil
+	c.ranOn("executor", ranBefore(waiter), time.Minute, 7<<30)
 	serve := resident("serve", 6<<30)
 	time.Sleep(5 * time.Millisecond)
 	router := resident("router", 1<<30)
 	roomObserveRAM(t, store, 8<<30+512<<20)
-	waiter := schedulerExecutionSpec("ram-waiter")
-	waiter.Exclusive = nil
-	waiter.Capacity = CapacityRequest{RAMBytes: 9 << 30, Strength: "admitted"}
 	if _, _, err := store.SubmitExecution(ctx, waiter); err != nil {
 		t.Fatal(err)
 	}
@@ -475,12 +475,12 @@ func TestRoomIsMadeFromTheWorkHoldingMostOfWhatIsShortNotTheNewest(t *testing.T)
 func TestAPersistentServiceIsNotKilledForWorkNeedingAFractionOfWhatItHolds(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 0, 16000, 64, 100)
-	router := planSpec("router", "kairo-inference", 0, 500, 1)
+	router := planSpec("router", "kairo-inference", 0)
 	router.Capacity.Disks = []DiskRequest{{Filesystem: "/", ReserveBytes: 2 * gib}}
 	c.submit(persistent(router))
 	launch := c.start("exec-a")
 	c.observe("a-disk", 100*gib, 7*gib)
-	fetch := planSpec("fetch-calib", "kairo-inference", 0, 1000, 1)
+	fetch := planSpec("fetch-calib", "kairo-inference", 0)
 	fetch.Capacity.Disks = []DiskRequest{{Filesystem: "/", ReserveBytes: 70 << 20}}
 	waiter := c.submit(fetch)
 	if asked, err := c.store.EnsureRoom(c.ctx, "exec-a"); err != nil || len(asked) != 0 {
@@ -500,12 +500,14 @@ func TestAPersistentServiceIsNotKilledForWorkNeedingAFractionOfWhatItHolds(t *te
 func TestAPersistentServiceIsNotKilledForWorkThatStartsSoonWithoutIt(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 0, 16000, 64, 500)
-	c.ran(planSpec("train-1", "p1", 0, 1000, 1), 10*time.Minute)
-	c.submit(planSpec("train-2", "p1", 0, 1000, 30))
+	c.ranTook(planSpec("train-1", "p1", 0), 10*time.Minute, 30*gib)
+	c.ranHolding(persistent(planSpec("serve", "p2", 0)), 20*gib)
+	c.ranHolding(planSpec("waiter", "p3", 0), 24*gib)
+	c.submit(planSpec("train-2", "p1", 0))
 	c.started(c.start("exec-a"), 5*time.Minute)
-	c.submit(persistent(planSpec("serve", "p2", 0, 1000, 20)))
+	c.submit(persistent(planSpec("serve", "p2", 0)))
 	serve := c.start("exec-a")
-	waiter := c.submit(planSpec("waiter", "p3", 0, 1000, 30))
+	waiter := c.submit(planSpec("waiter", "p3", 0))
 	if asked, err := c.store.EnsureRoom(c.ctx, "exec-a"); err != nil || len(asked) != 0 {
 		t.Fatalf("serve killed for work that train-2 makes room for in 5 minutes: %v %v", asked, err)
 	}
@@ -547,7 +549,6 @@ func TestRoomMadeWithoutAnAgentChoosesTheSameVictimAsAnAgentsPass(t *testing.T) 
 			spec := schedulerExecutionSpec(name)
 			spec.Exclusive = nil
 			spec.Persistent, spec.Checkpointable, spec.Preemptible = true, false, false
-			spec.Capacity = CapacityRequest{RAMBytes: ram, Strength: "admitted"}
 			if _, _, err := store.SubmitExecution(ctx, spec); err != nil {
 				t.Fatal(err)
 			}
@@ -557,12 +558,13 @@ func TestRoomMadeWithoutAnAgentChoosesTheSameVictimAsAnAgentsPass(t *testing.T) 
 			}
 			return launch
 		}
+		waiter := schedulerExecutionSpec("ram-waiter")
+		waiter.Argv = []string{"ram-waiter"}
+		waiter.Exclusive = nil
+		c.ranOn("executor", ranBefore(waiter), time.Minute, 7<<30)
 		serve := resident("serve", 6<<30)
 		resident("router", 1<<30)
 		roomObserveRAM(t, store, 8<<30+512<<20)
-		waiter := schedulerExecutionSpec("ram-waiter")
-		waiter.Exclusive = nil
-		waiter.Capacity = CapacityRequest{RAMBytes: 9 << 30, Strength: "admitted"}
 		if _, _, err := store.SubmitExecution(ctx, waiter); err != nil {
 			t.Fatal(err)
 		}

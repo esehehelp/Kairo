@@ -52,8 +52,7 @@ type Launch struct {
 	Image                string              `json:"image,omitempty"`
 	Streams              []data.LaunchStream `json:"streams,omitempty"`
 	BenchDisk            string              `json:"bench_disk,omitempty"`
-	CPUMillis            int64               `json:"cpu_millis,omitempty"`
-	RAMBytes             int64               `json:"ram_bytes,omitempty"`
+	RAMUnknown           bool                `json:"ram_unknown,omitempty"`
 }
 
 func leaseQuantityTx(ctx context.Context, tx *sql.Tx, leaseID, kind string) (int64, error) {
@@ -336,7 +335,7 @@ func writeReservationTx(ctx context.Context, tx *sql.Tx, executorID string, cand
 	}
 	leaseID, stamp := id.New("lea"), now()
 	expires := time.Now().UTC().Add(30 * time.Second).Format(time.RFC3339Nano)
-	if _, err = tx.ExecContext(ctx, `INSERT INTO leases(id,execution_id,executor_id,coordination_epoch,state,expires_at,created_at,store_id) VALUES($1,$2,$3,$4,'reserved',$5,$6,NULLIF($7,''))`, leaseID, candidate.execution.ID, executorID, epoch, expires, stamp, fit.store); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO leases(id,execution_id,executor_id,coordination_epoch,state,expires_at,created_at,store_id,ram_unknown) VALUES($1,$2,$3,$4,'reserved',$5,$6,NULLIF($7,''),$8)`, leaseID, candidate.execution.ID, executorID, epoch, expires, stamp, fit.store, fit.ramUnknown); err != nil {
 		return nil, err
 	}
 	gateGenerations := make(map[string]int64, len(gates))
@@ -360,6 +359,9 @@ func writeReservationTx(ctx context.Context, tx *sql.Tx, executorID string, cand
 		}
 	}
 	for _, c := range mergedCapacity(fit.capacity) {
+		if c.key.kind == "cpu" || c.key.kind == "ram" {
+			continue
+		}
 		if _, err = tx.ExecContext(ctx, `INSERT INTO lease_items(lease_id,resource_id,kind,quantity,filesystem) VALUES($1,$2,$3,$4,$5)`, leaseID, c.resourceID, c.key.kind, c.quantity, c.key.filesystem); err != nil {
 			return nil, err
 		}
@@ -748,10 +750,7 @@ func (s *Store) AuthorizeLaunch(ctx context.Context, reservation *Reservation) (
 		if launch.BenchDisk, err = launchBenchDiskTx(ctx, tx, executionID); err != nil {
 			return nil, err
 		}
-		if launch.CPUMillis, err = leaseQuantityTx(ctx, tx, launch.Lease.ID, "cpu"); err != nil {
-			return nil, err
-		}
-		if launch.RAMBytes, err = leaseQuantityTx(ctx, tx, launch.Lease.ID, "ram"); err != nil {
+		if err = tx.QueryRowContext(ctx, `SELECT ram_unknown FROM leases WHERE id=$1`, launch.Lease.ID).Scan(&launch.RAMUnknown); err != nil {
 			return nil, err
 		}
 		return launch, tx.Commit()
@@ -853,12 +852,8 @@ func (s *Store) AuthorizeLaunch(ctx context.Context, reservation *Reservation) (
 	if err != nil {
 		return nil, err
 	}
-	cpuMillis, err := leaseQuantityTx(ctx, tx, reservation.Lease.ID, "cpu")
-	if err != nil {
-		return nil, err
-	}
-	ramBytes, err := leaseQuantityTx(ctx, tx, reservation.Lease.ID, "ram")
-	if err != nil {
+	var ramUnknown bool
+	if err = tx.QueryRowContext(ctx, `SELECT ram_unknown FROM leases WHERE id=$1`, reservation.Lease.ID).Scan(&ramUnknown); err != nil {
 		return nil, err
 	}
 	var service *ServiceLaunch
@@ -898,8 +893,7 @@ func (s *Store) AuthorizeLaunch(ctx context.Context, reservation *Reservation) (
 		Ports:                ports,
 		Streams:              streams,
 		BenchDisk:            benchDisk,
-		CPUMillis:            cpuMillis,
-		RAMBytes:             ramBytes,
+		RAMUnknown:           ramUnknown,
 	}
 	launch.Execution.State = "authorized"
 	launch.Execution.AuthorizedAt = &stamp

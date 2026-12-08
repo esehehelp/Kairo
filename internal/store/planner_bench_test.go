@@ -35,7 +35,7 @@ func benchCluster(b *testing.B) (*planCluster, *Launch, *statementCounter) {
 		c.node(fmt.Sprintf("n%d", n), 2, 32000, 128, 1000)
 	}
 	for i := 0; i < 8; i++ {
-		c.submit(planSpec(fmt.Sprintf("run-%d", i), "p0", 1, 1000, 4))
+		c.submit(planSpec(fmt.Sprintf("run-%d", i), "p0", 1))
 	}
 	var running *Launch
 	for n := 0; n < 4; n++ {
@@ -64,7 +64,7 @@ func benchCluster(b *testing.B) (*planCluster, *Launch, *statementCounter) {
 		b.Fatal("setup: nothing was started")
 	}
 	for i := 0; i < 200; i++ {
-		c.submit(planSpec(fmt.Sprintf("wait-%d", i), fmt.Sprintf("p%d", i%4), 1, 1000, 4))
+		c.submit(planSpec(fmt.Sprintf("wait-%d", i), fmt.Sprintf("p%d", i%4), 1))
 	}
 	if r, err := c.store.ReserveNext(c.ctx, "exec-n0"); err != nil || r != nil {
 		b.Fatalf("setup: a pass reserved %v, err %v", r, err)

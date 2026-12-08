@@ -24,7 +24,7 @@ func TestExecutionWithoutEnvKeepsItsDigest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if parsed.Digest != "0f7fa2d78bae4b9f5e53c516e4100f00a166ece819ddd62f3cccf07dea307b30" {
+	if parsed.Digest != "c1646d6cf0521a51c35d29117a1c1687dbff07d427101e68216ac9f01e8f3e44" {
 		t.Fatalf("digest changed: %s\n%s", parsed.Digest, parsed.Normalized)
 	}
 }

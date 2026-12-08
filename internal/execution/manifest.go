@@ -57,11 +57,8 @@ type ExclusiveRequest struct {
 }
 
 type CapacityRequest struct {
-	CPUMillis    int64         `toml:"cpu_millis" json:"cpu_millis"`
-	CPUMillisMin int64         `toml:"cpu_millis_min" json:"cpu_millis_min,omitempty"`
-	RAMBytes     int64         `toml:"ram_bytes" json:"ram_bytes"`
-	Strength     string        `toml:"strength" json:"strength"`
-	Disks        []DiskRequest `toml:"disks" json:"disks"`
+	Strength string        `toml:"strength" json:"strength"`
+	Disks    []DiskRequest `toml:"disks" json:"disks"`
 }
 
 type DiskRequest struct {
@@ -77,6 +74,13 @@ type Validated struct {
 	Warnings   []string
 }
 
+func UndecodedError(kind string, key toml.Key) error {
+	if n := len(key); n > 1 && key[n-2] == "capacity" && (key[n-1] == "cpu_millis" || key[n-1] == "cpu_millis_min" || key[n-1] == "ram_bytes") {
+		return fmt.Errorf("%s: CPU and RAM are not declared; Kairo admits work by the RAM runs like it used, so remove it", key.String())
+	}
+	return fmt.Errorf("unknown %s field %q", kind, key.String())
+}
+
 func Parse(source []byte) (Validated, error) {
 	var manifest Manifest
 	metadata, err := toml.Decode(string(source), &manifest)
@@ -84,7 +88,7 @@ func Parse(source []byte) (Validated, error) {
 		return Validated{}, fmt.Errorf("parse TOML: %w", err)
 	}
 	if undecoded := metadata.Undecoded(); len(undecoded) != 0 {
-		return Validated{}, fmt.Errorf("unknown execution field %q", undecoded[0].String())
+		return Validated{}, UndecodedError("execution", undecoded[0])
 	}
 	if err := normalizeAndValidate(&manifest); err != nil {
 		return Validated{}, err
@@ -164,12 +168,6 @@ func normalizeAndValidate(m *Manifest) error {
 	}
 	if m.Capacity.Strength != "admitted" {
 		return errors.New("only admitted capacity is supported")
-	}
-	if m.Capacity.CPUMillis < 0 || m.Capacity.RAMBytes < 0 {
-		return errors.New("capacity cannot be negative")
-	}
-	if m.Capacity.CPUMillisMin < 0 || m.Capacity.CPUMillisMin > m.Capacity.CPUMillis {
-		return errors.New("cpu_millis_min must be between 0 and cpu_millis")
 	}
 	for _, disk := range m.Capacity.Disks {
 		if strings.TrimSpace(disk.Filesystem) == "" || disk.ReserveBytes < 0 || disk.MinFreeAfterBytes < 0 {

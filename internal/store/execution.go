@@ -219,12 +219,6 @@ func normalizeCapacity(c *CapacityRequest) error {
 	if c.Strength != "admitted" {
 		return errors.New("only admitted capacity is supported")
 	}
-	if c.CPUMillis < 0 || c.RAMBytes < 0 {
-		return errors.New("capacity cannot be negative")
-	}
-	if c.CPUMillisMin < 0 || c.CPUMillisMin > c.CPUMillis {
-		return errors.New("cpu_millis_min must be between 0 and cpu_millis")
-	}
 	if c.Disks == nil {
 		c.Disks = []DiskRequest{}
 	}
@@ -507,10 +501,6 @@ func insertExecutionResourcesTx(ctx context.Context, tx *sql.Tx, executionID str
 		switch {
 		case r.Type == "exclusive":
 			_, err = tx.ExecContext(ctx, `INSERT INTO resource_requests(id,execution_id,request_type,kind,quantity,constraints_json,policy_json) VALUES($1,$2,'exclusive',$3,$4,$5,$6)`, id.New("req"), executionID, r.Kind, r.Quantity, r.Constraints, r.Policy)
-		case r.Kind == "cpu":
-			_, err = tx.ExecContext(ctx, `INSERT INTO resource_requests(id,execution_id,request_type,kind,quantity,strength,constraints_json) VALUES($1,$2,'capacity','cpu',$3,$4,$5)`, id.New("req"), executionID, r.Quantity, strength, r.Constraints)
-		case r.Kind == "ram":
-			_, err = tx.ExecContext(ctx, `INSERT INTO resource_requests(id,execution_id,request_type,kind,quantity,strength) VALUES($1,$2,'capacity','ram',$3,$4)`, id.New("req"), executionID, r.Quantity, strength)
 		default:
 			_, err = tx.ExecContext(ctx, `INSERT INTO resource_requests(id,execution_id,request_type,kind,quantity,filesystem,constraints_json,strength) VALUES($1,$2,'capacity','disk',$3,$4,$5,$6)`, id.New("req"), executionID, r.Quantity, r.Filesystem, r.Constraints, strength)
 		}
@@ -537,16 +527,6 @@ func specRequestRows(spec ExecutionSpec) ([]requestRow, error) {
 			return nil, err
 		}
 		rows = append(rows, requestRow{Type: "exclusive", Kind: request.Kind, Quantity: int64(request.Count), Constraints: string(constraints), Policy: string(policy)})
-	}
-	if spec.Capacity.CPUMillis > 0 {
-		constraints := "{}"
-		if spec.Capacity.CPUMillisMin > 0 {
-			constraints = fmt.Sprintf(`{"min_quantity":%d}`, spec.Capacity.CPUMillisMin)
-		}
-		rows = append(rows, requestRow{Type: "capacity", Kind: "cpu", Quantity: spec.Capacity.CPUMillis, Constraints: constraints})
-	}
-	if spec.Capacity.RAMBytes > 0 {
-		rows = append(rows, requestRow{Type: "capacity", Kind: "ram", Quantity: spec.Capacity.RAMBytes, Constraints: "{}"})
 	}
 	for _, disk := range spec.Capacity.Disks {
 		constraints, err := json.Marshal(map[string]int64{"min_free_after_bytes": disk.MinFreeAfterBytes})

@@ -213,7 +213,7 @@ func (p *planner) neverHeld(demand planDemand, slots []planExecutor) (planWait, 
 		}
 		seen[e.nodeID] = true
 		f := p.m.fit(e.nodeID, demand, newOverlay(), allFreed)
-		if f.ok || f.reason != "insufficient_gpu" && f.reason != "insufficient_cpu" {
+		if f.ok || f.reason != "insufficient_gpu" && f.reason != "insufficient_ram" {
 			return planWait{}, false
 		}
 		if first.reason == "" {

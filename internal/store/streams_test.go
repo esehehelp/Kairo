@@ -35,7 +35,7 @@ func TestATaskIsLaunchedWithItsStreams(t *testing.T) {
 		"[raws.corpus]\nurls = [\"" + url + "\"]\n" +
 		"[streams.mix-1]\nsources = [ { raw = \"corpus\", format = \"jsonl.zst\", field = \"text\" } ]\nshuffle = { seed = 9, block = 64 }\nmemory_bytes = 268435456\n" +
 		"[[tasks]]\nname = \"train\"\nqueue = \"q\"\ndepends_on = []\npolicy = \"RunToCompletion@v1\"\n[tasks.execution]\nschema_version = 2\nargv = [\"python\", \"-V\"]\ncwd = \"/\"\nimage = \"py\"\nstreams = [\"mix-1\"]\nstream_records = { mix-1 = 1000 }\n" +
-		"[tasks.execution.capacity]\nram_bytes = 1073741824\n[tasks.execution.executor]\nlabels = { environment = \"wsl2\" }\n"
+		"[tasks.execution.executor]\nlabels = { environment = \"wsl2\" }\n"
 	v := projectSpec(t, body)
 	v.Manifest.ImagePins = map[string]string{"py": testImagePin}
 	v, err := orchestration.Normalize(v.Manifest)
@@ -143,9 +143,9 @@ func TestATaskIsLaunchedWithItsStreams(t *testing.T) {
 		src.Name != "corpus" || src.Format != "jsonl.zst" || src.Field != "text" || len(src.Files) != 1 || src.Files[0].URL != url || src.Files[0].Identified() {
 		t.Fatalf("stream %+v", s)
 	}
-	var ram int64
-	if err := store.db.QueryRowContext(ctx, `SELECT quantity FROM resource_requests WHERE execution_id=$1 AND request_type='capacity' AND kind='ram'`, launch.Execution.ID).Scan(&ram); err != nil || ram != 1073741824+268435456 {
-		t.Fatalf("RAM %d (the task's and the loader's): %v", ram, err)
+	var requests int
+	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM resource_requests WHERE execution_id=$1 AND kind IN('cpu','ram')`, launch.Execution.ID).Scan(&requests); err != nil || requests != 0 {
+		t.Fatalf("CPU or RAM requested %d times: %v", requests, err)
 	}
 
 	f, err := loader.Identify(strings.NewReader("whatever the file holds"), "part-0.jsonl.zst", loader.DefaultChunkBytes)

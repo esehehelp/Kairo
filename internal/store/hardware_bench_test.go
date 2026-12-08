@@ -245,7 +245,7 @@ func TestCPUBenchHoldsTheWholeNodeCPU(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := plan.Execution.Capacity
-	if c.CPUMillis != 16000 || c.CPUMillisMin != 16000 || len(plan.Execution.Exclusive) != 0 || !slices.Equal(plan.Run.Kinds, []string{"cpu-compute", "cpu-single", "cpu-stream"}) {
+	if len(c.Disks) != 0 || len(plan.Execution.Exclusive) != 0 || !slices.Equal(plan.Run.Kinds, []string{"cpu-compute", "cpu-single", "cpu-stream"}) {
 		t.Fatalf("plan: %+v", plan)
 	}
 	launch := launchOn(t, store, "exec-a")

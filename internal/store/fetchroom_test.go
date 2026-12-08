@@ -248,6 +248,8 @@ func TestARequestNoNodeCanEverHoldSaysSo(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 1, 16000, 64, 500)
 	c.node("b", 2, 16000, 64, 500)
+	huge := planSpec("huge", "p1", 0)
+	c.ranHolding(huge, 60*gib)
 	c.observe("gpu-GPU-b-1", 12*gib, 12*gib)
 	waitFor := func(spec ExecutionSpec) AdmissionWait {
 		t.Helper()
@@ -259,7 +261,7 @@ func TestARequestNoNodeCanEverHoldSaysSo(t *testing.T) {
 		}
 		return c.wait(id)
 	}
-	big := planSpec("big", "p1", 1, 1000, 1)
+	big := planSpec("big", "p1", 1)
 	big.Exclusive[0].MinTotalMemoryBytes = 30 * gib
 	w := waitFor(big)
 	for _, want := range []string{"no node can ever hold it, even with all its work gone", "a: 1 GPU(s) of >= 30.0 GiB needed, 0 usable", "b: 1 GPU(s) of >= 30.0 GiB needed, 0 usable", "the largest GPU is 24.0 GiB (a, b)"} {
@@ -267,16 +269,15 @@ func TestARequestNoNodeCanEverHoldSaysSo(t *testing.T) {
 			t.Fatalf("wait %+v lacks %q", w, want)
 		}
 	}
-	pair := planSpec("pair", "p1", 2, 1000, 1)
+	pair := planSpec("pair", "p1", 2)
 	pair.Exclusive[0].MinTotalMemoryBytes = 20 * gib
 	if w := waitFor(pair); w.Reason != "insufficient_gpu" || !strings.Contains(w.Message, "no node can ever hold it") || !strings.Contains(w.Message, "b: 2 GPU(s) of >= 20.0 GiB needed, 1 usable") {
 		t.Fatalf("two GPUs of 20 GiB: %+v", w)
 	}
-	cpu := planSpec("cpu", "p1", 0, 64000, 1)
-	if w := waitFor(cpu); w.Reason != "insufficient_cpu" || !strings.Contains(w.Message, "no node can ever hold it") {
-		t.Fatalf("cpu wait %+v", w)
+	if w := waitFor(huge); w.Reason != "insufficient_ram" || !strings.Contains(w.Message, "no node can ever hold it") || !strings.Contains(w.Message, "75.5 GiB ram needed") {
+		t.Fatalf("ram wait %+v", w)
 	}
-	pinned := planSpec("pinned", "p1", 1, 1000, 1)
+	pinned := planSpec("pinned", "p1", 1)
 	pinned.Exclusive[0].MinTotalMemoryBytes = 30 * gib
 	pinned.ExecutorSelector = json.RawMessage(`{"labels":{"pool":"all"},"node":"a"}`)
 	if w := waitFor(pinned); strings.Contains(w.Message, "no node can") || !strings.Contains(w.Message, "a: 1 GPU(s) of >= 30.0 GiB needed") {
@@ -286,18 +287,15 @@ func TestARequestNoNodeCanEverHoldSaysSo(t *testing.T) {
 	if err != nil || may["a"] || may["b"] {
 		t.Fatalf("may hold a 30 GiB GPU request: %v %v", may, err)
 	}
-	mid := planSpec("mid", "p1", 1, 1000, 1)
+	mid := planSpec("mid", "p1", 1)
 	mid.Exclusive[0].MinTotalMemoryBytes = 20 * gib
 	if may, err = c.mayHold(mid); err != nil || !may["a"] || !may["b"] {
 		t.Fatalf("may hold a 20 GiB GPU request: %v %v", may, err)
 	}
-	two := planSpec("two", "p1", 2, 1000, 1)
+	two := planSpec("two", "p1", 2)
 	two.Exclusive[0].MinTotalMemoryBytes = 20 * gib
 	if may, err = c.mayHold(two); err != nil || may["a"] || may["b"] {
 		t.Fatalf("may hold two 20 GiB GPUs: %v %v", may, err)
-	}
-	if may, err = c.mayHold(cpu); err != nil || may["a"] || may["b"] {
-		t.Fatalf("may hold 64 CPUs: %v %v", may, err)
 	}
 }
 
@@ -380,14 +378,14 @@ func TestAnInputsNodeIsNotPinnedWhereThePlannerCouldNeverPlaceIt(t *testing.T) {
 	if _, err := c.store.testExec(`INSERT INTO node_alerts(node_id,kind,subject,detail_json,since) VALUES('e',$1,'exec-e','{"problem":"wslc does not answer"}',$2)`, AlertContainerEngine, now()); err != nil {
 		t.Fatal(err)
 	}
-	may, err := c.mayHold(planSpec("work", "p1", 0, 1000, 16))
+	may, err := c.mayHold(planSpec("work", "p1", 0))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !may["a"] || may["b"] || may["q"] || may["e"] {
-		t.Fatalf("may hold 16 GiB of RAM: %v (a fits; b has 8 GiB in all; q is quarantined; e's engine fails)", may)
+	if !may["a"] || !may["b"] || may["q"] || may["e"] {
+		t.Fatalf("may hold: %v (a and b fit; q is quarantined; e's engine fails)", may)
 	}
-	if got := pinChoice([]string{"b", "q", "e", "a"}, nil, nil, may); got != "a" {
+	if got := pinChoice([]string{"q", "e", "a", "b"}, nil, nil, may); got != "a" {
 		t.Fatalf("pinned to %s", got)
 	}
 }

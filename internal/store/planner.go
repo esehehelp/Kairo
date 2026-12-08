@@ -20,9 +20,13 @@ const notBeforeHold = 2 * time.Hour
 type SchedulingPolicy struct {
 	DiskMinFreeBytes  int64
 	GangSegmentPrefix string
+	RAMSettle         time.Duration
 }
 
-const DefaultDiskMinFreeBytes = 5 << 30
+const (
+	DefaultDiskMinFreeBytes = 5 << 30
+	DefaultRAMSettle        = 10 * time.Minute
+)
 
 func (s *Store) SetSchedulingPolicy(p SchedulingPolicy) { s.policy = p }
 
@@ -75,9 +79,8 @@ type planLease struct {
 	devices                                                          []string
 	capacity                                                         map[capKey]int64
 	used                                                             map[capKey]int64
-	cpuMin                                                           int64
-	ramExpected                                                      int64
-	cpuExpected                                                      int64
+	ramHistory, ramUsed, ramPeak                                     int64
+	ramMeasured, ramUnknown                                          bool
 	queueID, taskID                                                  *string
 	argvJSON                                                         string
 	attemptStarted                                                   string
@@ -107,6 +110,8 @@ type planDemand struct {
 	project             string
 	homeNode, homeStore string
 	container           bool
+	ramNeed, ramOOM     int64
+	ramUnknown          bool
 }
 
 type planRank struct {
@@ -178,6 +183,9 @@ type planModel struct {
 	roomMade  map[string]time.Time
 	roomKills map[[2]string]roomKills
 	waiters   map[string]string
+
+	speculating map[string][]string
+	ramTracked  map[string]bool
 }
 
 type roomKills struct {
@@ -261,6 +269,8 @@ type planFit struct {
 	terminal bool
 	store    string
 	first    string
+
+	ramUnknown bool
 }
 
 func (f *planFit) fail(reason, message string, terminal bool) {
@@ -800,7 +810,7 @@ func (p *planner) passedOver(demand planDemand, slots []planExecutor, used map[s
 				notes = append(notes, now.first)
 			}
 			continue
-		case f.reason == "insufficient_gpu", f.reason == "insufficient_cpu", f.reason == "insufficient_ram":
+		case f.reason == "insufficient_gpu", f.reason == "insufficient_ram":
 			notes = append(notes, f.first)
 			continue
 		}

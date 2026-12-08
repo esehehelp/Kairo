@@ -29,7 +29,7 @@ func (c *planCluster) ranTaking(spec ExecutionSpec, d time.Duration, cpuPeak int
 func TestRecordAttemptUsageKeepsPeaksAndTheLongestCPUSpan(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 0, 8000, 64, 500)
-	c.submit(planSpec("synth", "p1", 0, 4000, 1))
+	c.submit(planSpec("synth", "p1", 0))
 	launch := c.start("exec-a")
 	n := func(v int64) *int64 { return &v }
 	report := func(u AttemptUsage) {
@@ -82,91 +82,5 @@ func TestRecordAttemptUsageKeepsPeaksAndTheLongestCPUSpan(t *testing.T) {
 	}
 	if held, at := observed(); !held.Valid || held.Int64 != 300 || at != before {
 		t.Fatalf("after a report that knew nothing: held %v observed at %s, want 300 at %s", held, at, before)
-	}
-}
-
-func TestExpectedCPUNeedsThreeRunsOfASpecificKey(t *testing.T) {
-	keys := estimateKeys("p", "q", "synth-4", []string{"run", "synth-4"})
-	h := &runHistory{cpu: map[string][]int64{keys[2]: {400, 800}, keys[3]: {100, 100, 100}}}
-	if got, ok := h.expectedCPU(keys); ok {
-		t.Fatalf("from two runs, or a queue's: %d", got)
-	}
-	h.cpu[keys[2]] = append(h.cpu[keys[2]], 600)
-	if got, ok := h.expectedCPU(keys); !ok || got != 800+200+cpuHeadroom {
-		t.Fatalf("expected %d %v, want %d", got, ok, 800+200+cpuHeadroom)
-	}
-}
-
-func TestPlannerCountsUnmeasuredCPUAsRunsLikeItTook(t *testing.T) {
-	run := func(t *testing.T, history int, measured int64) (*planCluster, ExecutionRequest) {
-		c := newPlanCluster(t)
-		c.node("a", 0, 8000, 64, 500)
-		for i := 1; i <= history; i++ {
-			c.ranTaking(planSpec(fmt.Sprintf("synth-%d", i), "p1", 0, 4000, 1), time.Minute, 500)
-		}
-		c.submit(planSpec("synth-9", "p1", 0, 4000, 1))
-		running := c.start("exec-a")
-		if measured >= 0 {
-			if err := c.store.RecordAttemptUsage(c.ctx, running.Attempt.ID, AttemptUsage{CPUMillis: &measured}); err != nil {
-				t.Fatal(err)
-			}
-		}
-		return c, c.submit(planSpec("ci", "p2", 0, 6000, 1))
-	}
-	t.Run("three runs like it", func(t *testing.T) {
-		c, ci := run(t, 3, -1)
-		c.expectReserved("exec-a", ci)
-	})
-	for _, tc := range []struct {
-		name     string
-		history  int
-		measured int64
-	}{{"two runs like it", 2, -1}, {"its own use measured", 3, 3000}} {
-		t.Run(tc.name, func(t *testing.T) {
-			c, ci := run(t, tc.history, tc.measured)
-			if r := c.reserve("exec-a"); r != nil {
-				t.Fatalf("reserved %s", r.Execution.ClientRequestID)
-			}
-			if w := c.wait(ci.ID); w.Reason != "insufficient_cpu" {
-				t.Fatalf("ci waits for %+v", w)
-			}
-		})
-	}
-}
-
-func TestPlannerCountsRAMUpToThePeakRunsLikeItReached(t *testing.T) {
-	c := newPlanCluster(t)
-	c.node("a", 1, 16000, 64, 500)
-	for i := 1; i <= 3; i++ {
-		c.submit(planSpec(fmt.Sprintf("compress-%d", i), "p1", 0, 1000, 8))
-		launch := c.start("exec-a")
-		for _, ram := range []int64{6 << 30, 300 << 20} {
-			if err := c.store.RecordAttemptUsage(c.ctx, launch.Attempt.ID, AttemptUsage{RAMBytes: &ram}); err != nil {
-				t.Fatal(err)
-			}
-		}
-		epoch := launch.Lease.CoordinationEpoch
-		if err := c.store.RecordTerminal(c.ctx, launch.Attempt.ID, launch.Lease.ID, epoch, 0, ""); err != nil {
-			t.Fatal(err)
-		}
-		if err := c.store.FinalizeQuiescence(c.ctx, launch.Attempt.ID, launch.Lease.ID, epoch); err != nil {
-			t.Fatal(err)
-		}
-		end := time.Now().UTC()
-		c.setAttemptTimes(launch.Attempt.ID, end.Add(-time.Minute), end)
-	}
-	c.submit(planSpec("compress-9", "p1", 0, 1000, 8))
-	running := c.start("exec-a")
-	used := int64(100 << 20)
-	if err := c.store.RecordAttemptUsage(c.ctx, running.Attempt.ID, AttemptUsage{RAMBytes: &used}); err != nil {
-		t.Fatal(err)
-	}
-	c.observe("a-ram", 64*gib, 10*gib)
-	other := c.submit(planSpec("other", "p2", 0, 1000, 9))
-	if r := c.reserve("exec-a"); r != nil {
-		t.Fatalf("reserved %s beside a run whose like reached 6 GiB", r.Execution.ClientRequestID)
-	}
-	if w := c.wait(other.ID); w.Reason != "insufficient_ram" {
-		t.Fatalf("other waits for %+v", w)
 	}
 }

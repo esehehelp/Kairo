@@ -161,8 +161,7 @@ cwd = "/work"
 [defaults.execution.executor]
 labels = { environment = "windows" }
 [defaults.execution.capacity]
-cpu_millis = 8000
-ram_bytes = 4096
+strength = "admitted"
 
 [[tasks]]
 name = "a"
@@ -170,8 +169,9 @@ name = "a"
 argv = ["run", "a"]
 [tasks.execution.executor]
 labels = { site = "host-a" }
-[tasks.execution.capacity]
-cpu_millis = 0
+[[tasks.execution.capacity.disks]]
+filesystem = "/srv"
+reserve_bytes = 4096
 `
 	parsed, err := Parse([]byte(source))
 	if err != nil {
@@ -185,7 +185,7 @@ cpu_millis = 0
 	if strings.Join(execution.Argv, " ") != "run a" {
 		t.Fatalf("argv was merged instead of replaced: %v", execution.Argv)
 	}
-	if execution.Capacity.CPUMillis != 0 || execution.Capacity.RAMBytes != 4096 {
+	if execution.Capacity.Strength != "admitted" || len(execution.Capacity.Disks) != 1 || execution.Capacity.Disks[0].ReserveBytes != 4096 {
 		t.Fatalf("capacity: %+v", execution.Capacity)
 	}
 	if execution.Executor.Labels["environment"] != "windows" || execution.Executor.Labels["site"] != "host-a" {
@@ -218,8 +218,8 @@ func TestParseWithoutDefaultsKeepsOmittedDependsOnAsNull(t *testing.T) {
 	}
 }
 
-func TestParseCPUMillisMinStaysWithinCPUMillis(t *testing.T) {
-	source := func(min int) string {
+func TestParseRefusesCPUAndRAMDeclarations(t *testing.T) {
+	source := func(field string) string {
 		return fmt.Sprintf(`schema_version = 1
 [project]
 name = "p"
@@ -232,15 +232,13 @@ schema_version = 2
 argv = ["serve"]
 cwd = "/work"
 [tasks.execution.capacity]
-cpu_millis = 16000
-cpu_millis_min = %d
-`, min)
+%s = 4000
+`, field)
 	}
-	parsed, err := Parse([]byte(source(4000)))
-	if err != nil || parsed.Manifest.Tasks[0].Execution.Capacity.CPUMillisMin != 4000 {
-		t.Fatalf("parsed=%+v err=%v", parsed, err)
-	}
-	if _, err = Parse([]byte(source(20000))); err == nil || !strings.Contains(err.Error(), "cpu_millis_min") {
-		t.Fatalf("over cpu_millis: %v", err)
+	for _, field := range []string{"cpu_millis", "cpu_millis_min", "ram_bytes"} {
+		_, err := Parse([]byte(source(field)))
+		if err == nil || !strings.Contains(err.Error(), "tasks.execution.capacity."+field) || !strings.Contains(err.Error(), "CPU and RAM are not declared") {
+			t.Fatalf("%s: %v", field, err)
+		}
 	}
 }

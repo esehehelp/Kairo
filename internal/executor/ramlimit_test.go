@@ -36,21 +36,6 @@ func TestTheRAMAContainerUsesIsItsAnonymousSharedAndSwappedMemory(t *testing.T) 
 	if _, err := cgroupRAM(t.TempDir()); err == nil {
 		t.Fatal("no memory.stat read as no RAM")
 	}
-	if got := ramMiB(3<<30 + 1); got != 3073 {
-		t.Fatalf("MiB of 3 GiB and a byte: %d", got)
-	}
-}
-
-func TestAContainersRAMLimitLeavesRoomForFileCacheAboveWhatItDeclared(t *testing.T) {
-	for declared, want := range map[int64]int64{
-		256 << 20: 256<<20 + 1<<30,
-		8 << 30:   10 << 30,
-		64 << 30:  72 << 30,
-	} {
-		if got := ramCeiling(declared); got != want {
-			t.Errorf("limit of %d: %d, want %d", declared, got, want)
-		}
-	}
 }
 
 func TestTheInitReadsItsOwnCgroup(t *testing.T) {
@@ -71,10 +56,10 @@ func TestTheInitReadsItsOwnCgroup(t *testing.T) {
 	}
 }
 
-func TestAnOOMKillIsTheContainersOwnOnlyWhenItReachedItsLimit(t *testing.T) {
+func TestAnyOOMKillInTheContainerCounts(t *testing.T) {
 	for events, want := range map[string]bool{
 		"low 0\nhigh 0\nmax 12\noom 1\noom_kill 1\noom_group_kill 0\n":  true,
-		"low 0\nhigh 0\nmax 12\noom 0\noom_kill 1\noom_group_kill 0\n":  false,
+		"low 0\nhigh 0\nmax 12\noom 0\noom_kill 1\noom_group_kill 0\n":  true,
 		"low 0\nhigh 0\nmax 948\noom 0\noom_kill 0\noom_group_kill 0\n": false,
 	} {
 		if got := cgroupOOMKilled(writeCgroup(t, map[string]string{"memory.events": events}), oomCounts{}); got != want {

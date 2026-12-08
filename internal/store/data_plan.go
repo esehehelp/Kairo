@@ -281,13 +281,6 @@ func nodesThatMayHoldTx(ctx context.Context, tx *sql.Tx, projectScopeID string, 
 		return nil, err
 	}
 	demand := demandOf(requests)
-	if spec.Capacity.CPUMillisMin > 0 {
-		for i := range demand.capacity {
-			if demand.capacity[i].kind == "cpu" {
-				demand.capacity[i].quantity = min(demand.capacity[i].quantity, spec.Capacity.CPUMillisMin)
-			}
-		}
-	}
 	demand.container = selectors.Container(string(spec.ExecutorSelector))
 	demand.chooseStore = spec.Store == ""
 	inputs, err := json.Marshal(spec.Inputs)

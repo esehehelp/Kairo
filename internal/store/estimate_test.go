@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -73,6 +72,47 @@ func (c *planCluster) ran(spec ExecutionSpec, d time.Duration) {
 	c.setAttemptTimes(launch.Attempt.ID, end.Add(-d), end)
 }
 
+func (c *planCluster) ranHolding(spec ExecutionSpec, ram int64) {
+	c.t.Helper()
+	spec.ClientRequestID += "-before"
+	spec.Scope.Task += "-before"
+	c.ranTook(spec, time.Minute, ram)
+}
+
+func ranBefore(spec ExecutionSpec) ExecutionSpec {
+	spec.ClientRequestID += "-before"
+	spec.Scope.Task += "-before"
+	return spec
+}
+
+func (c *planCluster) ranTook(spec ExecutionSpec, d time.Duration, ram int64) {
+	c.t.Helper()
+	c.ranOn("exec-a", spec, d, ram)
+}
+
+func (c *planCluster) ranOn(executorID string, spec ExecutionSpec, d time.Duration, ram int64) {
+	c.t.Helper()
+	c.submit(spec)
+	launch := c.start(executorID)
+	if err := c.store.RecordAttemptUsage(c.ctx, launch.Attempt.ID, AttemptUsage{RAMBytes: &ram}); err != nil {
+		c.t.Fatal(err)
+	}
+	epoch := launch.Lease.CoordinationEpoch
+	if err := c.store.RecordTerminal(c.ctx, launch.Attempt.ID, launch.Lease.ID, epoch, 0, ""); err != nil {
+		c.t.Fatal(err)
+	}
+	for _, r := range launch.Resources {
+		if r.Kind == "gpu" {
+			c.observe(r.ID, 24*gib, 23*gib)
+		}
+	}
+	if err := c.store.FinalizeQuiescence(c.ctx, launch.Attempt.ID, launch.Lease.ID, epoch); err != nil {
+		c.t.Fatal(err)
+	}
+	end := time.Now().UTC()
+	c.setAttemptTimes(launch.Attempt.ID, end.Add(-d), end)
+}
+
 func (c *planCluster) started(launch *Launch, ago time.Duration) {
 	c.t.Helper()
 	c.setAttemptTimes(launch.Attempt.ID, time.Now().UTC().Add(-ago), time.Time{})
@@ -93,15 +133,15 @@ func (c *planCluster) setAttemptTimes(attemptID string, started, exited time.Tim
 func TestPlannerBackfillsWorkThatEndsBeforeAHeldExecutionStarts(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 2, 16000, 64, 500)
-	c.ran(planSpec("train-1", "p1", 0, 1000, 1), 2*time.Hour)
-	c.ran(planSpec("eval-1", "p3", 0, 1000, 1), 10*time.Minute)
-	c.ran(planSpec("long-1", "p3", 0, 1000, 1), 5*time.Hour)
+	c.ran(planSpec("train-1", "p1", 0), 2*time.Hour)
+	c.ran(planSpec("eval-1", "p3", 0), 10*time.Minute)
+	c.ran(planSpec("long-1", "p3", 0), 5*time.Hour)
 
-	c.submit(planSpec("train-2", "p1", 1, 2000, 8))
+	c.submit(planSpec("train-2", "p1", 1))
 	c.started(c.start("exec-a"), 30*time.Minute)
-	big := c.submit(planSpec("big", "p2", 2, 4000, 8))
-	long := c.submit(planSpec("long-2", "p3", 1, 1000, 1))
-	fresh := c.submit(planSpec("fresh", "p4", 1, 1000, 1))
+	big := c.submit(planSpec("big", "p2", 2))
+	long := c.submit(planSpec("long-2", "p3", 1))
+	fresh := c.submit(planSpec("fresh", "p4", 1))
 	if r := c.reserve("exec-a"); r != nil {
 		t.Fatalf("reserved %s into big's hold", r.Execution.ClientRequestID)
 	}
@@ -113,24 +153,24 @@ func TestPlannerBackfillsWorkThatEndsBeforeAHeldExecutionStarts(t *testing.T) {
 			t.Fatalf("%s waits for %+v", e.ClientRequestID, w)
 		}
 	}
-	eval := c.submit(planSpec("eval-2", "p3", 1, 1000, 1))
+	eval := c.submit(planSpec("eval-2", "p3", 1))
 	c.expectReserved("exec-a", eval)
 }
 
 func TestAShortRunIsExpectedToStartWhenWorkEndsBeforeALaterHoldBegins(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 3, 16000, 64, 500)
-	c.ran(planSpec("train-1", "p1", 0, 1000, 1), 10*time.Minute)
-	c.ran(planSpec("long-1", "p3", 0, 1000, 1), 7*time.Hour)
-	c.ran(planSpec("big-1", "p2", 0, 1000, 1), 5*time.Minute)
-	c.ran(planSpec("calib-1", "p4", 0, 1000, 1), 7*time.Minute)
+	c.ran(planSpec("train-1", "p1", 0), 10*time.Minute)
+	c.ran(planSpec("long-1", "p3", 0), 7*time.Hour)
+	c.ran(planSpec("big-1", "p2", 0), 5*time.Minute)
+	c.ran(planSpec("calib-1", "p4", 0), 7*time.Minute)
 
-	c.submit(planSpec("train-2", "p1", 1, 1000, 1))
+	c.submit(planSpec("train-2", "p1", 1))
 	c.started(c.start("exec-a"), 2*time.Minute)
-	c.submit(planSpec("long-2", "p3", 1, 1000, 1))
+	c.submit(planSpec("long-2", "p3", 1))
 	c.started(c.start("exec-a"), 0)
-	big := c.submit(planSpec("big-2", "p2", 3, 1000, 1))
-	calib := c.submit(planSpec("calib-2", "p4", 2, 1000, 1))
+	big := c.submit(planSpec("big-2", "p2", 3))
+	calib := c.submit(planSpec("calib-2", "p4", 2))
 	if r := c.reserve("exec-a"); r != nil {
 		t.Fatalf("reserved %s", r.Execution.ClientRequestID)
 	}
@@ -145,14 +185,14 @@ func TestAShortRunIsExpectedToStartWhenWorkEndsBeforeALaterHoldBegins(t *testing
 func TestPlannerExpectsAnOverrunningRunToTakeAsLongAgain(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 2, 16000, 64, 500)
-	c.ran(planSpec("train-1", "p1", 0, 1000, 1), 10*time.Minute)
-	c.ran(planSpec("eval-1", "p3", 0, 1000, 1), 30*time.Minute)
-	c.ran(planSpec("long-1", "p3", 0, 1000, 1), 2*time.Hour)
+	c.ran(planSpec("train-1", "p1", 0), 10*time.Minute)
+	c.ran(planSpec("eval-1", "p3", 0), 30*time.Minute)
+	c.ran(planSpec("long-1", "p3", 0), 2*time.Hour)
 
-	c.submit(planSpec("train-2", "p1", 1, 2000, 8))
+	c.submit(planSpec("train-2", "p1", 1))
 	c.started(c.start("exec-a"), time.Hour)
-	big := c.submit(planSpec("big", "p2", 2, 4000, 8))
-	long := c.submit(planSpec("long-2", "p3", 1, 1000, 1))
+	big := c.submit(planSpec("big", "p2", 2))
+	long := c.submit(planSpec("long-2", "p3", 1))
 	if r := c.reserve("exec-a"); r != nil {
 		t.Fatalf("reserved %s into big's hold", r.Execution.ClientRequestID)
 	}
@@ -162,7 +202,7 @@ func TestPlannerExpectsAnOverrunningRunToTakeAsLongAgain(t *testing.T) {
 	if w := c.wait(long.ID); w.Reason != "held_for_earlier" {
 		t.Fatalf("long waits for %+v", w)
 	}
-	eval := c.submit(planSpec("eval-2", "p3", 1, 1000, 1))
+	eval := c.submit(planSpec("eval-2", "p3", 1))
 	c.expectReserved("exec-a", eval)
 }
 
@@ -177,9 +217,9 @@ func (c *planCluster) progressed(attemptID string, at time.Time, current, total 
 func TestPlannerExpectsARunReportingProgressToEndAtItsPace(t *testing.T) {
 	c := newPlanCluster(t)
 	c.node("a", 2, 16000, 64, 500)
-	c.ran(planSpec("train-1", "p1", 0, 1000, 1), 10*time.Minute)
+	c.ran(planSpec("train-1", "p1", 0), 10*time.Minute)
 
-	c.submit(planSpec("train-2", "p1", 1, 2000, 8))
+	c.submit(planSpec("train-2", "p1", 1))
 	launch := c.start("exec-a")
 	c.started(launch, time.Hour)
 	now := time.Now().UTC()
@@ -187,7 +227,7 @@ func TestPlannerExpectsARunReportingProgressToEndAtItsPace(t *testing.T) {
 	c.progressed(launch.Attempt.ID, now.Add(-40*time.Minute), 300, 1900)
 	c.progressed(launch.Attempt.ID, now.Add(-20*time.Minute), 500, 1900)
 	c.progressed(launch.Attempt.ID, now, 700, 1900)
-	big := c.submit(planSpec("big", "p2", 2, 4000, 8))
+	big := c.submit(planSpec("big", "p2", 2))
 	if r := c.reserve("exec-a"); r != nil {
 		t.Fatalf("reserved %s", r.Execution.ClientRequestID)
 	}
@@ -204,16 +244,16 @@ func TestPlannerFallsBackToHistoryWhenProgressIsOldOrFlat(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			c := newPlanCluster(t)
 			c.node("a", 2, 16000, 64, 500)
-			c.ran(planSpec("train-1", "p1", 0, 1000, 1), 10*time.Minute)
+			c.ran(planSpec("train-1", "p1", 0), 10*time.Minute)
 
-			c.submit(planSpec("train-2", "p1", 1, 2000, 8))
+			c.submit(planSpec("train-2", "p1", 1))
 			launch := c.start("exec-a")
 			c.started(launch, time.Hour)
 			now := time.Now().UTC()
 			for _, s := range samples {
 				c.progressed(launch.Attempt.ID, now.Add(time.Duration(s[0])*time.Minute), s[1], 1900)
 			}
-			big := c.submit(planSpec("big", "p2", 2, 4000, 8))
+			big := c.submit(planSpec("big", "p2", 2))
 			if r := c.reserve("exec-a"); r != nil {
 				t.Fatalf("reserved %s", r.Execution.ClientRequestID)
 			}
@@ -224,32 +264,15 @@ func TestPlannerFallsBackToHistoryWhenProgressIsOldOrFlat(t *testing.T) {
 	}
 }
 
-func (c *planCluster) ranUsing(spec ExecutionSpec, d time.Duration, ram int64) {
-	c.t.Helper()
-	c.submit(spec)
-	launch := c.start("exec-a")
-	if err := c.store.RecordAttemptUsage(c.ctx, launch.Attempt.ID, AttemptUsage{RAMBytes: &ram}); err != nil {
-		c.t.Fatal(err)
-	}
-	epoch := launch.Lease.CoordinationEpoch
-	if err := c.store.RecordTerminal(c.ctx, launch.Attempt.ID, launch.Lease.ID, epoch, 0, ""); err != nil {
-		c.t.Fatal(err)
-	}
-	if err := c.store.FinalizeQuiescence(c.ctx, launch.Attempt.ID, launch.Lease.ID, epoch); err != nil {
-		c.t.Fatal(err)
-	}
-	end := time.Now().UTC()
-	c.setAttemptTimes(launch.Attempt.ID, end.Add(-d), end)
-}
-
-func TestPlannerCountsRAMUpToWhatRunsLikeItTook(t *testing.T) {
-	run := func(t *testing.T, history int, sampled bool, gpus int) (*planCluster, ExecutionRequest) {
+func TestPlannerCountsRunningWorkUpToThePeakRunsLikeItReached(t *testing.T) {
+	run := func(t *testing.T, history, sampled bool, gpus int) (*planCluster, ExecutionRequest) {
 		c := newPlanCluster(t)
 		c.node("a", 1, 16000, 64, 500)
-		for i := 1; i <= history; i++ {
-			c.ranUsing(planSpec(fmt.Sprintf("compress-%d", i), "p1", 0, 1000, 8), time.Minute, 300<<20)
+		if history {
+			c.ranTook(planSpec("compress-1", "p1", 0), time.Minute, 6*gib)
 		}
-		c.submit(planSpec("compress-9", "p1", gpus, 1000, 8))
+		c.ranHolding(planSpec("other", "p2", 0), 4*gib)
+		c.submit(planSpec("compress-9", "p1", gpus))
 		running := c.start("exec-a")
 		if sampled {
 			used := int64(100 << 20)
@@ -258,39 +281,41 @@ func TestPlannerCountsRAMUpToWhatRunsLikeItTook(t *testing.T) {
 			}
 		}
 		c.observe("a-ram", 64*gib, 10*gib)
-		return c, c.submit(planSpec("other", "p2", 0, 1000, 9))
+		return c, c.submit(planSpec("other", "p2", 0))
 	}
-	t.Run("three runs like it", func(t *testing.T) {
-		c, other := run(t, 3, true, 0)
+	t.Run("no run like it", func(t *testing.T) {
+		c, other := run(t, false, true, 0)
 		c.expectReserved("exec-a", other)
 	})
 	for _, tc := range []struct {
-		name    string
-		history int
-		sampled bool
-		gpus    int
-	}{{"two runs like it", 2, true, 0}, {"its use not known", 3, false, 0}, {"holding a GPU", 3, true, 1}} {
+		name             string
+		history, sampled bool
+		gpus             int
+	}{{"a run like it", true, true, 0}, {"its use not known", true, false, 0}, {"holding a GPU", true, true, 1}} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, other := run(t, tc.history, tc.sampled, tc.gpus)
 			if r := c.reserve("exec-a"); r != nil {
-				t.Fatalf("reserved %s", r.Execution.ClientRequestID)
+				t.Fatalf("reserved %s beside a run whose like reached 6 GiB", r.Execution.ClientRequestID)
 			}
-			if w := c.wait(other.ID); w.Reason != "insufficient_ram" {
+			if w := c.wait(other.ID); w.Reason != "insufficient_ram" || !strings.Contains(w.Message, "5.5 GiB ram needed") {
 				t.Fatalf("other waits for %+v", w)
 			}
 		})
 	}
 }
 
-func TestExpectedRAMNeedsThreeRunsOfASpecificKey(t *testing.T) {
+func TestTheRAMPeakComesFromASpecificKeyNotTheQueues(t *testing.T) {
 	keys := estimateKeys("p", "q", "compress-4", []string{"run", "compress-4"})
-	h := &runHistory{ram: map[string][]int64{keys[2]: {1 << 30, 2 << 30}, keys[3]: {1 << 20, 1 << 20, 1 << 20}}}
-	if got, ok := h.expectedRAM(keys); ok {
-		t.Fatalf("from two runs, or a queue's: %d", got)
+	h := &runHistory{ram: map[string][]int64{keys[3]: {1 << 20}}}
+	if got, ok := h.ramPeak(keys); ok {
+		t.Fatalf("from a queue's runs: %d", got)
 	}
-	h.ram[keys[2]] = append(h.ram[keys[2]], 1<<29)
-	if got, ok := h.expectedRAM(keys); !ok || got != 3<<30+ramHeadroom {
-		t.Fatalf("expected %d %v, want %d", got, ok, 3<<30+ramHeadroom)
+	h.ram[keys[2]] = []int64{1 << 30, 2 << 30, 1 << 29}
+	if got, ok := h.ramPeak(keys); !ok || got != 2<<30 {
+		t.Fatalf("peak %d %v, want %d", got, ok, 2<<30)
+	}
+	if got := ramToAdmit(2 << 30); got != 2<<30+512<<20+ramHeadroom {
+		t.Fatalf("admitted at %d", got)
 	}
 }
 

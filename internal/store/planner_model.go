@@ -21,7 +21,7 @@ func loadPlanModel(ctx context.Context, tx *sql.Tx, policy SchedulingPolicy, cal
 	m := &planModel{
 		stamp: time.Now().UTC(), policy: policy, gpus: map[string][]planGPU{}, devices: map[string]*planDevice{},
 		capacity: map[capKey]planCapacity{}, leases: map[string]*planLease{}, lowDisk: map[string][]string{},
-		labels: map[string]string{}, portHolders: map[string]string{},
+		labels: map[string]string{}, portHolders: map[string]string{}, ramTracked: map[string]bool{},
 	}
 	if err := m.loadExecutors(ctx, tx, callerID); err != nil {
 		return nil, err
@@ -262,6 +262,9 @@ func (m *planModel) loadResources(ctx context.Context, tx *sql.Tx) error {
 		if kind == "disk" {
 			filesystem = identity
 		}
+		if kind == "ram" {
+			m.ramTracked[nodeID] = true
+		}
 		key := capKey{nodeID, kind, filesystem}
 		if _, seen := m.capacity[key]; seen || !fresh {
 			continue
@@ -337,8 +340,7 @@ func (m *planModel) loadLeases(ctx context.Context, tx *sql.Tx) error {
 		EXISTS(SELECT 1 FROM gang_members gm WHERE gm.execution_id=e.id),
 		COALESCE((SELECT MIN(CASE WHEN COALESCE(rr.policy_json::jsonb->>'on_unattributed_activity','wait')='allow' THEN 1 ELSE 0 END)
 			FROM resource_requests rr WHERE rr.execution_id=e.id AND rr.request_type='exclusive' AND rr.kind='gpu'),0),
-		COALESCE(u.ram_held_bytes,u.ram_bytes),u.disk_written_bytes,u.cpu_millis,u.observed_at,
-		COALESCE((SELECT (rr.constraints_json::jsonb->>'min_quantity')::bigint FROM resource_requests rr WHERE rr.execution_id=e.id AND rr.request_type='capacity' AND rr.kind='cpu' AND rr.constraints_json::jsonb->>'min_quantity' IS NOT NULL),-1),
+		COALESCE(u.ram_held_bytes,u.ram_bytes),COALESCE(u.ram_held_peak_bytes,u.ram_peak_bytes),u.observed_at,l.ram_unknown,
 		e.queue_scope_id,e.task_scope_id,e.argv_json,COALESCE(a.started_at,''),a.exited_at IS NOT NULL,e.ports_json,COALESCE(l.store_id,'')
 		FROM leases l JOIN executors x ON x.id=l.executor_id JOIN execution_requests e ON e.id=l.execution_id
 		LEFT JOIN attempts a ON a.id=l.attempt_id LEFT JOIN attempt_usage u ON u.attempt_id=l.attempt_id
@@ -347,8 +349,8 @@ func (m *planModel) loadLeases(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 	type usage struct {
-		ram, disk, cpu sql.NullInt64
-		at             sql.NullString
+		ram, peak sql.NullInt64
+		at        sql.NullString
 	}
 	usages := map[string]usage{}
 	running := map[string]bool{}
@@ -360,7 +362,7 @@ func (m *planModel) loadLeases(ctx context.Context, tx *sql.Tx) error {
 		var portsRaw sql.NullString
 		if err = rows.Scan(&l.id, &l.executionID, &l.attemptID, &l.executorID, &l.nodeID, &executorEnabled, &leaseState, &l.epoch, &attemptState,
 			&l.persistent, &checkpointable, &preemptible, &executionState, &l.projectID, &l.label, &started, &l.gang, &l.allowsUnattributed,
-			&u.ram, &u.disk, &u.cpu, &u.at, &l.cpuMin, &l.queueID, &l.taskID, &l.argvJSON, &l.attemptStarted, &l.attemptExited, &portsRaw, &l.storeID); err != nil {
+			&u.ram, &u.peak, &u.at, &l.ramUnknown, &l.queueID, &l.taskID, &l.argvJSON, &l.attemptStarted, &l.attemptExited, &portsRaw, &l.storeID); err != nil {
 			rows.Close()
 			return err
 		}
@@ -395,7 +397,7 @@ func (m *planModel) loadLeases(ctx context.Context, tx *sql.Tx) error {
 			return err
 		}
 		l := m.leases[leaseID]
-		if l == nil {
+		if l == nil || kind == "cpu" || kind == "ram" {
 			continue
 		}
 		if kind == "gpu" {
@@ -420,18 +422,15 @@ func (m *planModel) loadLeases(ctx context.Context, tx *sql.Tx) error {
 			}
 		}
 		u := usages[l.id]
-		at, parseErr := time.Parse(time.RFC3339Nano, u.at.String)
-		if !running[l.id] || !u.at.Valid || parseErr != nil || m.stamp.Sub(at) > usageFreshness {
+		if !running[l.id] {
 			continue
 		}
-		for _, key := range sortedCapKeys(l.capacity) {
-			switch {
-			case key.kind == "ram" && u.ram.Valid:
-				l.used[key] = min(u.ram.Int64, l.capacity[key])
-			case key.kind == "cpu" && u.cpu.Valid:
-				l.used[key] = min(u.cpu.Int64, l.capacity[key])
-			}
+		l.ramPeak = u.peak.Int64
+		at, parseErr := time.Parse(time.RFC3339Nano, u.at.String)
+		if !u.at.Valid || parseErr != nil || m.stamp.Sub(at) > usageFreshness || !u.ram.Valid {
+			continue
 		}
+		l.ramUsed, l.ramMeasured = u.ram.Int64, true
 	}
 	commands, err := tx.QueryContext(ctx, `SELECT c.attempt_id,c.origin,c.id,c.state FROM commands c JOIN leases l ON l.attempt_id=c.attempt_id
 		WHERE c.kind='suspend' AND l.state IN `+liveLeaseStates+` ORDER BY c.created_at`)
@@ -655,7 +654,30 @@ func sortedPlanKeys(capacity map[capKey]planCapacity) []capKey {
 	return keys
 }
 
-func (m *planModel) available(key capKey, c planCapacity, freed func(string) bool, persistent bool) (int64, bool) {
+func (m *planModel) countRAM() {
+	m.speculating = map[string][]string{}
+	for _, id := range m.leaseIDs {
+		l := m.leases[id]
+		if l.attemptExited {
+			continue
+		}
+		key := capKey{l.nodeID, "ram", ""}
+		l.capacity[key] = max(l.ramUsed, l.ramPeak, l.ramHistory)
+		if l.ramMeasured {
+			l.used[key] = l.ramUsed
+		}
+		if l.ramUnknown && m.policy.RAMSettle > 0 && !m.ramSettled(l) {
+			m.speculating[l.nodeID] = append(m.speculating[l.nodeID], id)
+		}
+	}
+}
+
+func (m *planModel) ramSettled(l *planLease) bool {
+	started, err := time.Parse(time.RFC3339Nano, l.attemptStarted)
+	return err == nil && l.ramMeasured && m.stamp.Sub(started) >= m.policy.RAMSettle
+}
+
+func (m *planModel) available(key capKey, c planCapacity, freed func(string) bool) (int64, bool) {
 	var reserved, outstanding, reclaimed int64
 	for _, leaseID := range m.leaseIDs {
 		l := m.leases[leaseID]
@@ -670,16 +692,8 @@ func (m *planModel) available(key capKey, c planCapacity, freed func(string) boo
 			}
 			continue
 		}
-		if key.kind == "cpu" {
-			reserved += l.cpuCounted(quantity, used, measured, persistent)
-			continue
-		}
-		counted := quantity
-		if key.kind == "ram" && l.ramExpected > 0 && measured && len(l.devices) == 0 {
-			counted = min(quantity, max(used, l.ramExpected))
-		}
-		reserved += counted
-		outstanding += counted - used
+		reserved += quantity
+		outstanding += quantity - used
 	}
 	switch key.kind {
 	case "cpu":
@@ -692,24 +706,6 @@ func (m *planModel) available(key capKey, c planCapacity, freed func(string) boo
 	default:
 		return c.free.Int64 - outstanding, c.free.Valid
 	}
-}
-
-const cpuHeadroom = 250
-
-func (l *planLease) cpuCounted(quantity, used int64, measured, persistent bool) int64 {
-	switch {
-	case !persistent && l.persistent:
-		return 0
-	case persistent && !l.persistent:
-		return quantity
-	case l.cpuMin >= 0:
-		return min(l.cpuMin, quantity)
-	case measured:
-		return min(quantity, used+used/4+cpuHeadroom)
-	case l.cpuExpected > 0:
-		return min(quantity, l.cpuExpected)
-	}
-	return quantity
 }
 
 func noneFreed(string) bool { return false }
@@ -748,6 +744,12 @@ func (m *planModel) fit(node string, demand planDemand, ov planOverlay, freed fu
 	if kinds := m.owners[node]; len(kinds) != 0 {
 		f.fail("owner_use", node+": its owner is using its "+strings.Join(kinds, " and "), false)
 		return f
+	}
+	for _, id := range m.speculating[node] {
+		if !freed(id) {
+			f.fail("ram_unknown", fmt.Sprintf("%s: how much RAM %s uses is not known yet, so nothing else is placed there until it has run %s", node, m.leaseLabel(id), formatAbout(m.policy.RAMSettle)), false)
+			return f
+		}
 	}
 	taken := map[string]bool{}
 	for _, d := range demand.gpus {
@@ -852,24 +854,13 @@ func (m *planModel) fit(node string, demand planDemand, ov planOverlay, freed fu
 			f.fail("insufficient_"+c.kind, fmt.Sprintf("%s: no observed %s", node, name), false)
 			continue
 		}
-		available, known := m.available(key, row, freed, demand.persistent)
+		available, known := m.available(key, row, freed)
 		if !known {
 			f.fail("insufficient_"+c.kind, fmt.Sprintf("%s: %s is not observed", node, name), false)
 			continue
 		}
 		available -= ov.capacity[key] + f.chosen(key)
-		heldNote := ""
-		if held := ov.capacity[key]; held > 0 {
-			amount := formatBytes(held)
-			if c.kind == "cpu" {
-				amount = formatMillis(held) + " CPU"
-			}
-			var by []string
-			for _, id := range ov.takers[key] {
-				by = append(by, m.waiterLabel(id))
-			}
-			heldNote = " (" + amount + " held for " + strings.Join(unique(by), ", ") + ")"
-		}
+		heldNote := m.heldNote(key, ov)
 		floor := int64(0)
 		if c.kind == "disk" {
 			floor = max(c.minFreeAfter, m.watermark(row)) + m.growthOf(row)
@@ -882,20 +873,73 @@ func (m *planModel) fit(node string, demand planDemand, ov planOverlay, freed fu
 			f.capacity = append(f.capacity, planCapacityChoice{resourceID: row.resourceID, key: key, quantity: part})
 		}
 		have := max(0, available-floor)
-		if c.kind == "cpu" {
-			f.fail("insufficient_cpu", fmt.Sprintf("%s: %s CPU needed, %s free%s", node, formatMillis(c.quantity), formatMillis(have), heldNote), false)
-		} else if c.kind == "ram" && row.floor > 0 {
-			f.fail("insufficient_ram", fmt.Sprintf("%s: %s ram needed, %s free (%s kept free on the node)%s", node, formatBytes(c.quantity), formatBytes(have), formatBytes(row.floor), heldNote), false)
-		} else if c.kind == "disk" && row.growth > 0 {
+		if c.kind == "disk" && row.growth > 0 {
 			f.fail("insufficient_disk", fmt.Sprintf("%s: %s %s needed, %s free (%s kept free for what runs there: its writes in the last hour)%s", node, formatBytes(c.quantity), name, formatBytes(have), formatBytes(row.growth), heldNote), false)
 		} else {
 			f.fail("insufficient_"+c.kind, fmt.Sprintf("%s: %s %s needed, %s free%s", node, formatBytes(c.quantity), name, formatBytes(have), heldNote), false)
 		}
 	}
+	if demand.ramNeed > 0 {
+		m.fitRAM(&f, node, demand, ov, freed)
+	}
 	if demand.chooseStore {
 		m.chooseStore(&f, node, demand, ov, freed)
 	}
 	return f
+}
+
+func (m *planModel) heldNote(key capKey, ov planOverlay) string {
+	held := ov.capacity[key]
+	if held <= 0 {
+		return ""
+	}
+	var by []string
+	for _, id := range ov.takers[key] {
+		by = append(by, m.waiterLabel(id))
+	}
+	return " (" + formatBytes(held) + " held for " + strings.Join(unique(by), ", ") + ")"
+}
+
+func (m *planModel) fitRAM(f *planFit, node string, demand planDemand, ov planOverlay, freed func(string) bool) {
+	key := capKey{node, "ram", ""}
+	row, registered := m.capacity[key]
+	if !registered && !m.ramTracked[node] {
+		return
+	}
+	if !registered {
+		f.fail("insufficient_ram", node+": its ram is not observed now", false)
+		return
+	}
+	available, known := m.available(key, row, freed)
+	if !known {
+		f.fail("insufficient_ram", node+": ram is not observed", false)
+		return
+	}
+	available -= ov.capacity[key] + f.chosen(key)
+	if available >= demand.ramNeed {
+		take := demand.ramNeed
+		if demand.ramUnknown && m.policy.RAMSettle > 0 {
+			take = available
+		}
+		f.capacity = append(f.capacity, planCapacityChoice{resourceID: row.resourceID, key: key, quantity: take})
+		f.ramUnknown = demand.ramUnknown
+		return
+	}
+	if part := min(demand.ramNeed, available); part > 0 {
+		f.capacity = append(f.capacity, planCapacityChoice{resourceID: row.resourceID, key: key, quantity: part})
+	}
+	why := "the most runs like it used, and a margin"
+	switch {
+	case demand.ramOOM > 0:
+		why = "it ran out of memory at " + formatBytes(demand.ramOOM) + ", and a margin"
+	case demand.ramUnknown:
+		why = "the least a run is tried with: no run like it has ended yet"
+	}
+	kept := ""
+	if row.floor > 0 {
+		kept = " (" + formatBytes(row.floor) + " kept free on the node)"
+	}
+	f.fail("insufficient_ram", fmt.Sprintf("%s: %s ram needed (%s), %s free%s%s", node, formatBytes(demand.ramNeed), why, formatBytes(max(0, available)), kept, m.heldNote(key, ov)), false)
 }
 
 func (m *planModel) capacityDemands(node string, demand planDemand) []capDemand {
@@ -945,21 +989,20 @@ func (m *planModel) better(a, b planFit, ov planOverlay) bool {
 	if fa, fb := m.freeGPUs(a.node, ov, a.devices), m.freeGPUs(b.node, ov, b.devices); fa != fb {
 		return fa < fb
 	}
-	if ca, cb := m.cpuLeft(a, ov), m.cpuLeft(b, ov); ca != cb {
-		return ca > cb
+	if ra, rb := m.ramRoom(a.node, ov), m.ramRoom(b.node, ov); ra != rb {
+		return ra > rb
 	}
 	return a.node < b.node
 }
 
-func (m *planModel) cpuLeft(f planFit, ov planOverlay) float64 {
-	key := capKey{f.node, "cpu", ""}
+func (m *planModel) ramRoom(node string, ov planOverlay) int64 {
+	key := capKey{node, "ram", ""}
 	row, ok := m.capacity[key]
-	if !ok || !row.total.Valid || row.total.Int64 <= 0 {
+	if !ok {
 		return 0
 	}
-	available, _ := m.available(key, row, noneFreed, true)
-	available -= ov.capacity[key] + f.chosen(key)
-	return float64(available) / float64(row.total.Int64)
+	available, _ := m.available(key, row, noneFreed)
+	return available - ov.capacity[key]
 }
 
 func (m *planModel) neverHolds(node string, demand planDemand) string {
@@ -977,16 +1020,13 @@ func (m *planModel) neverHolds(node string, demand planDemand) string {
 			return fmt.Sprintf("%s: %d GPUs it can use, %d needed", node, usable, d.count)
 		}
 	}
-	for _, c := range m.capacityDemands(node, demand) {
-		if c.kind != "cpu" && c.kind != "ram" {
-			continue
-		}
-		row, registered := m.capacity[capKey{node, c.kind, c.filesystem}]
+	if demand.ramNeed > 0 && m.ramTracked[node] {
+		row, registered := m.capacity[capKey{node, "ram", ""}]
 		if !registered {
-			return node + ": no observed " + c.kind
+			return node + ": its ram is not observed now"
 		}
-		if row.total.Valid && c.quantity > row.total.Int64-row.floor {
-			return fmt.Sprintf("%s: %d %s needed, %d in all", node, c.quantity, c.kind, row.total.Int64-row.floor)
+		if row.total.Valid && demand.ramNeed > row.total.Int64-row.floor {
+			return fmt.Sprintf("%s: %s ram needed, %s in all", node, formatBytes(demand.ramNeed), formatBytes(row.total.Int64-row.floor))
 		}
 	}
 	if m.lacksWorkStore(node, demand) {

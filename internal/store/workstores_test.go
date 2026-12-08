@@ -48,11 +48,11 @@ func withDisk(spec ExecutionSpec, bytes int64) ExecutionSpec {
 
 func TestAnExecutionThatNamesNoStoreGetsTheStoreWithTheMostRoom(t *testing.T) {
 	c := storeChoiceCluster(t)
-	c.submit(planSpec("small", "p1", 0, 1000, 1))
+	c.submit(planSpec("small", "p1", 0))
 	if launch := c.start("exec-a"); launch.Store != "a-d" {
 		t.Fatalf("small went to %q", launch.Store)
 	}
-	c.submit(withDisk(planSpec("big", "p1", 0, 1000, 1), 500*gib))
+	c.submit(withDisk(planSpec("big", "p1", 0), 500*gib))
 	if launch := c.start("exec-a"); launch.Store != "a-e" {
 		t.Fatalf("big went to %q", launch.Store)
 	}
@@ -60,7 +60,7 @@ func TestAnExecutionThatNamesNoStoreGetsTheStoreWithTheMostRoom(t *testing.T) {
 	if err := c.store.db.QueryRowContext(c.ctx, `SELECT l.store_id FROM leases l JOIN execution_requests e ON e.id=l.execution_id WHERE e.client_request_id='big'`).Scan(&store); err != nil || store != "a-e" {
 		t.Fatalf("big's lease holds store %q: %v", store, err)
 	}
-	huge := c.submit(withDisk(planSpec("huge", "p1", 0, 1000, 1), 5000*gib))
+	huge := c.submit(withDisk(planSpec("huge", "p1", 0), 5000*gib))
 	if r := c.reserve("exec-a"); r != nil {
 		t.Fatalf("reserved %s", r.Execution.ClientRequestID)
 	}
@@ -71,14 +71,14 @@ func TestAnExecutionThatNamesNoStoreGetsTheStoreWithTheMostRoom(t *testing.T) {
 
 func TestAnExecutionGoesToTheStoreHoldingItsProjectsCache(t *testing.T) {
 	c := storeChoiceCluster(t)
-	first := c.submit(planSpec("first", "p1", 0, 1000, 1))
+	first := c.submit(planSpec("first", "p1", 0))
 	if _, err := c.store.exec(c.ctx, `INSERT INTO project_caches(store_id,project_scope_id,root,executor_id,bytes,state,first_seen_at,measured_at) VALUES('a-c',$1,'C:/vol','exec-a',1073741824,'present',$2,$2)`, first.ProjectScopeID, now()); err != nil {
 		t.Fatal(err)
 	}
 	if launch := c.start("exec-a"); launch.Store != "a-c" {
 		t.Fatalf("first went to %q", launch.Store)
 	}
-	c.submit(planSpec("other", "p2", 0, 1000, 1))
+	c.submit(planSpec("other", "p2", 0))
 	if launch := c.start("exec-a"); launch.Store != "a-d" {
 		t.Fatalf("another project went to %q", launch.Store)
 	}
@@ -110,14 +110,14 @@ func TestALargeOutputGoesToRoomPastASmallerCache(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	first := c.submit(withDisk(planSpec("fetch", "p1", 0, 1000, 1), 114*gib))
+	first := c.submit(withDisk(planSpec("fetch", "p1", 0), 114*gib))
 	if _, err := c.store.exec(c.ctx, `INSERT INTO project_caches(store_id,project_scope_id,root,executor_id,bytes,state,first_seen_at,measured_at) VALUES('a-d',$1,'D:/vol','exec-a',10485760,'present',$2,$2)`, first.ProjectScopeID, now()); err != nil {
 		t.Fatal(err)
 	}
 	if launch := c.start("exec-a"); launch.Store != "a-f" {
 		t.Fatalf("a 114 GiB output went to %q, past F: with 1900 GiB free, for a 10 MiB cache", launch.Store)
 	}
-	c.submit(withDisk(planSpec("small", "p1", 0, 1000, 1), 5<<20))
+	c.submit(withDisk(planSpec("small", "p1", 0), 5<<20))
 	if launch := c.start("exec-a"); launch.Store != "a-d" {
 		t.Fatalf("a 5 MiB scratch went to %q, not to its project's cache", launch.Store)
 	}
@@ -155,7 +155,7 @@ func (c *planCluster) cacheOn(project ExecutionRequest, storeID, root string, by
 
 func TestAStoreWithManyTimesTheRoomIsChosenOverOneHoldingTheProjectsCache(t *testing.T) {
 	c := storeRoomCluster(t, 267*gib, 1900*gib)
-	fetch := c.submit(withDisk(planSpec("fetch", "kairo-inference", 0, 1000, 1), 114*gib))
+	fetch := c.submit(withDisk(planSpec("fetch", "kairo-inference", 0), 114*gib))
 	c.cacheOn(fetch, "windows-d", "D:/_kairo-volatile", 150*gib)
 	if launch := c.start("exec-a"); launch.Store != "windows-f-volatile" {
 		t.Fatalf("114 GB of output went to %q, with D: at 267 GB free and F: at 1.9 TB", launch.Store)
@@ -164,7 +164,7 @@ func TestAStoreWithManyTimesTheRoomIsChosenOverOneHoldingTheProjectsCache(t *tes
 
 func TestAStoreHoldingTheProjectsCacheIsChosenWhenTheRoomIsAlike(t *testing.T) {
 	c := storeRoomCluster(t, 900*gib, 1000*gib)
-	fetch := c.submit(withDisk(planSpec("fetch", "kairo-inference", 0, 1000, 1), 114*gib))
+	fetch := c.submit(withDisk(planSpec("fetch", "kairo-inference", 0), 114*gib))
 	c.cacheOn(fetch, "windows-d", "D:/_kairo-volatile", 150*gib)
 	if launch := c.start("exec-a"); launch.Store != "windows-d" {
 		t.Fatalf("went to %q, not the store with the project's cache and alike room", launch.Store)
