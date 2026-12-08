@@ -1,9 +1,7 @@
 package executor
 
 import (
-	"context"
 	"os/exec"
-	"strconv"
 	"syscall"
 )
 
@@ -15,9 +13,7 @@ func ownProcessGroup(cmd *exec.Cmd) {
 }
 
 func killGroup(cmd *exec.Cmd) error {
-	ctx, cancel := context.WithTimeout(context.Background(), groupKillTimeout)
-	defer cancel()
-	if err := exec.CommandContext(ctx, "taskkill", "/T", "/F", "/PID", strconv.Itoa(cmd.Process.Pid)).Run(); err != nil {
+	if err := killProcessTree(cmd.Process.Pid); err != nil {
 		return cmd.Process.Kill()
 	}
 	return nil

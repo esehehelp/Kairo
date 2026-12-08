@@ -52,3 +52,48 @@ func TestKillProcessTreeStopsDescendants(t *testing.T) {
 		}
 	}
 }
+
+func TestKillProcessTreeOfAnEndedProcessIsNoFailure(t *testing.T) {
+	var cmd *exec.Cmd
+	if runtime.GOOS == "windows" {
+		cmd = exec.Command("cmd", "/c", "exit")
+	} else {
+		cmd = exec.Command("true")
+	}
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if err := killProcessTree(cmd.Process.Pid); err != nil {
+		t.Fatalf("a process that has already ended: %v", err)
+	}
+	if runtime.GOOS == "windows" {
+		for _, pid := range []int{0, -1} {
+			if err := killProcessTree(pid); err != nil {
+				t.Fatalf("non-positive pid %d: %v", pid, err)
+			}
+		}
+	}
+}
+
+func TestKillProcessTreeWhileChildrenComeAndGo(t *testing.T) {
+	for i := 0; i < 10; i++ {
+		cmd := churningTree()
+		prepareProcessTree(cmd)
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(300 * time.Millisecond)
+		err := killProcessTree(cmd.Process.Pid)
+		done := make(chan struct{})
+		go func() { _ = cmd.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(15 * time.Second):
+			_ = cmd.Process.Kill()
+			t.Fatal("launcher still running")
+		}
+		if err != nil {
+			t.Fatalf("round %d: %v", i, err)
+		}
+	}
+}

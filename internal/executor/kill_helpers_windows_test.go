@@ -4,6 +4,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -33,3 +34,9 @@ func hideTestConsole(cmd *exec.Cmd) {
 }
 
 func adoptedTreeOpened(h *treeHandle) bool { return h != nil && h.job != 0 && h.group }
+
+func churningTree() *exec.Cmd {
+	cmd := exec.Command("cmd")
+	cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: `cmd /c "for /l %i in (1,1,100000) do @cmd /c exit"`}
+	return cmd
+}
