@@ -12,6 +12,8 @@ const (
 	NotStartedSignal     = "not_started"
 	notStartedOrigin     = "container_not_started"
 	launchRestartsInARow = 2
+	lostBeforeStart      = "lost_before_start"
+	lostRestartsInARow   = 3
 	maxEngineProblem     = 1000
 )
 
@@ -86,15 +88,15 @@ func failingEnginesTx(ctx context.Context, tx *sql.Tx) (map[string]string, error
 	return out, err
 }
 
-func launchRestartsInARowTx(ctx context.Context, tx *sql.Tx, taskScopeID string) (int, error) {
+func restartsInARowTx(ctx context.Context, tx *sql.Tx, taskScopeID, want string, limit int) (int, error) {
 	n, stop := 0, false
 	err := eachRow(ctx, tx, `SELECT COALESCE(trigger_json::jsonb->>'origin','') FROM orchestration_decisions WHERE task_scope_id=$1 ORDER BY execution_ordinal DESC LIMIT $2`,
-		[]any{taskScopeID, launchRestartsInARow + 1}, func(rows *sql.Rows) error {
+		[]any{taskScopeID, limit + 1}, func(rows *sql.Rows) error {
 			var origin string
 			if err := rows.Scan(&origin); err != nil {
 				return err
 			}
-			if origin != notStartedOrigin {
+			if origin != want {
 				stop = true
 			}
 			if !stop {
@@ -109,18 +111,40 @@ func restartNotStartedTx(ctx context.Context, tx *sql.Tx, task orchestrationTask
 	if current.ExitSignal == nil || *current.ExitSignal != NotStartedSignal || current.AttemptID == nil {
 		return false, nil
 	}
-	n, err := launchRestartsInARowTx(ctx, tx, task.taskScopeID)
+	n, err := restartsInARowTx(ctx, tx, task.taskScopeID, notStartedOrigin, launchRestartsInARow)
 	if err != nil || n >= launchRestartsInARow {
 		return false, err
 	}
-	reason, body := "initial", "{}"
-	err = tx.QueryRowContext(ctx, `SELECT reason,trigger_json FROM orchestration_decisions WHERE execution_id=$1`, current.ExecutionID).Scan(&reason, &body)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	return true, planSameStartTx(ctx, tx, task, current, notStartedOrigin, n)
+}
+
+func restartLostBeforeStartTx(ctx context.Context, tx *sql.Tx, task orchestrationTaskRow, current currentTaskExecution) (bool, error) {
+	if current.AttemptID == nil || current.TerminalCause == nil || *current.TerminalCause != "executor_identity_lost" || current.ExitCode != nil {
+		return false, nil
+	}
+	var never bool
+	if err := tx.QueryRowContext(ctx, `SELECT `+attemptNeverStarted+` FROM attempts a WHERE a.id=$1`, *current.AttemptID).Scan(&never); err != nil || !never {
 		return false, err
+	}
+	n, err := restartsInARowTx(ctx, tx, task.taskScopeID, lostBeforeStart, lostRestartsInARow)
+	if err != nil || n >= lostRestartsInARow {
+		return false, err
+	}
+	if (current.AttemptState != nil && *current.AttemptState == "lost") || (current.LeaseState != nil && *current.LeaseState != "released") {
+		return true, updateTaskState(ctx, tx, task.taskScopeID, "running", map[string]any{"reason": "attempt identity lost before its process started: started again once its lease is released", "execution_id": current.ExecutionID, "attempt_id": current.AttemptID})
+	}
+	return true, planSameStartTx(ctx, tx, task, current, lostBeforeStart, n)
+}
+
+func planSameStartTx(ctx context.Context, tx *sql.Tx, task orchestrationTaskRow, current currentTaskExecution, origin string, n int) error {
+	reason, body := "initial", "{}"
+	err := tx.QueryRowContext(ctx, `SELECT reason,trigger_json FROM orchestration_decisions WHERE execution_id=$1`, current.ExecutionID).Scan(&reason, &body)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
 	}
 	var before map[string]any
 	_ = json.Unmarshal([]byte(body), &before)
-	trigger := map[string]any{"predecessor_execution_id": current.ExecutionID, "attempt_id": *current.AttemptID, "origin": notStartedOrigin, "exit_code": current.ExitCode, "restarts_in_a_row": n + 1}
+	trigger := map[string]any{"predecessor_execution_id": current.ExecutionID, "attempt_id": *current.AttemptID, "origin": origin, "exit_code": current.ExitCode, "restarts_in_a_row": n + 1}
 	var continuation *string
 	switch reason {
 	case "continuation", "loss_continuation", "failure_continuation":
@@ -137,5 +161,5 @@ func restartNotStartedTx(ctx context.Context, tx *sql.Tx, task orchestrationTask
 	default:
 		reason = "launch_restart"
 	}
-	return true, planOrBlock(ctx, tx, task, current.Ordinal+1, reason, trigger, continuation)
+	return planOrBlock(ctx, tx, task, current.Ordinal+1, reason, trigger, continuation)
 }
