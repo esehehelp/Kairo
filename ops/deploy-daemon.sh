@@ -12,14 +12,27 @@ for built in "$win" "$linux"; do
 done
 version=$("$win" version 2>/dev/null | head -1 | awk '{print $3}' || true)
 case $version in "$sha"*) ;; *) echo "$win is $version, not $sha (bash ops/build.sh)" >&2; exit 1 ;; esac
-scp -q -o BatchMode=yes "$linux" "$KAIRO_PVE_HOST:/tmp/kairo-$name"
 dumps=${KAIRO_DB_DUMP_DIR:?site.env: KAIRO_DB_DUMP_DIR, a directory on $KAIRO_PVE_HOST for the dumps (not in the database container)}
-pve "set -e
-ts=\$(date +%Y%m%d-%H%M%S)
+keep=${KAIRO_DB_DUMP_KEEP:-5}
+days=${KAIRO_DB_DUMP_DAYS:-14}
+case $keep in *[!0-9]* | "" | 0) echo "site.env: KAIRO_DB_DUMP_KEEP is a whole number of at least 1, not $keep" >&2; exit 1 ;; esac
+case $days in *[!0-9]* | "") echo "site.env: KAIRO_DB_DUMP_DAYS is a whole number, not $days" >&2; exit 1 ;; esac
+dump=$dumps/kairo-before-$name-$(date +%Y%m%d-%H%M%S).dump
+dumpfns=$(tr -d '\r' < ops/dumps.sh)
+pve "$dumpfns
+set -e
 install -d -m 0700 $dumps
-pct exec $KAIRO_DB_VMID -- su postgres -c \"pg_dump -Fc -d kairo\" > $dumps/kairo-before-$name-\$ts.dump
-test -s $dumps/kairo-before-$name-\$ts.dump
-ls -la $dumps/kairo-before-$name-\$ts.dump
+dumps_room $dumps
+pct exec $KAIRO_DB_VMID -- su postgres -c \"pg_dump -Fc -d kairo\" > $dump.part || { rm -f $dump.part; exit 1; }
+test -s $dump.part || { rm -f $dump.part; exit 1; }
+mv $dump.part $dump
+ls -la $dump"
+pruned=$(pve "$dumpfns
+set -e
+dumps_prune $dumps $keep $days")
+say "$KAIRO_PVE_HOST: $pruned"
+scp -q -o BatchMode=yes "$linux" "$KAIRO_PVE_HOST:/tmp/kairo-$name"
+pve "set -e
 pct push $KAIRO_DAEMON_VMID /tmp/kairo-$name /srv/kairo/bin/kairo.new
 rm /tmp/kairo-$name
 pct exec $KAIRO_DAEMON_VMID -- bash -c 'set -e; cd /srv/kairo/bin; chmod 755 kairo.new; ./kairo.new version | head -1; test -e kairo.before-$name || cp -a kairo kairo.before-$name; mv kairo.new kairo; systemctl restart kairo-daemon; sleep 6; systemctl is-active kairo-daemon; journalctl -u kairo-daemon --since -1min --no-pager | tail -12'"
