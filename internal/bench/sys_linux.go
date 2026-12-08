@@ -99,14 +99,26 @@ func volumeInfo(dir string) map[string]any {
 		return info
 	}
 	info["volume_path"], info["filesystem"], info["mount_source"] = mountPoint, fsType, source
-	sys := "/sys/dev/block/" + majorMinor
-	if _, err := os.Stat(sys); err != nil {
-		return info
+	readSysBlockInfo("/sys/dev/block", majorMinor, info)
+	return info
+}
+
+func readSysBlockInfo(sysDevBlockDir, majorMinor string, info map[string]any) {
+	if majorMinor == "" {
+		return
+	}
+	sys := filepath.Join(sysDevBlockDir, majorMinor)
+	resolved, err := filepath.EvalSymlinks(sys)
+	if err != nil {
+		return
+	}
+	if _, err := os.Stat(resolved); err != nil {
+		return
 	}
 	info["block_device"] = majorMinor
-	disk := sys
-	if _, err := os.Stat(filepath.Join(sys, "partition")); err == nil {
-		disk = filepath.Join(sys, "..")
+	disk := resolved
+	if _, err := os.Stat(filepath.Join(resolved, "partition")); err == nil {
+		disk = filepath.Dir(resolved)
 	}
 	read := func(rel string) string {
 		b, _ := os.ReadFile(filepath.Join(disk, rel))
@@ -131,7 +143,6 @@ func volumeInfo(dir string) map[string]any {
 			info[key] = v
 		}
 	}
-	return info
 }
 
 func findMount(dir string) (mountPoint, fsType, source, majorMinor string) {
