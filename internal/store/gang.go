@@ -373,7 +373,8 @@ func (s *Store) removeEndedGangSegments(ctx context.Context) error {
 
 func (s *Store) abortStalePlacements(ctx context.Context) error {
 	rows, err := s.db.QueryContext(ctx, `SELECT gp.id,gp.created_at,
-		(SELECT COUNT(*) FROM gang_placement_leases gpl JOIN leases l ON l.id=gpl.lease_id WHERE gpl.placement_id=gp.id AND l.state IN('released','stale','revocation_requested'))
+		(SELECT COUNT(*) FROM gang_placement_leases gpl JOIN leases l ON l.id=gpl.lease_id WHERE gpl.placement_id=gp.id AND l.state IN('released','stale','revocation_requested')),
+		(SELECT COUNT(*) FROM gang_placement_leases gpl JOIN leases l ON l.id=gpl.lease_id WHERE gpl.placement_id=gp.id AND (gpl.delivered_at IS NULL OR l.state NOT IN('prepared','active','releasing')))
 		FROM gang_placements gp WHERE gp.state='placed'`)
 	if err != nil {
 		return err
@@ -385,8 +386,8 @@ func (s *Store) abortStalePlacements(ctx context.Context) error {
 	var unprepared []string
 	for rows.Next() {
 		var placementID, created string
-		var lost int
-		if err = rows.Scan(&placementID, &created, &lost); err != nil {
+		var lost, notPrepared int
+		if err = rows.Scan(&placementID, &created, &lost, &notPrepared); err != nil {
 			rows.Close()
 			return err
 		}
@@ -394,7 +395,7 @@ func (s *Store) abortStalePlacements(ctx context.Context) error {
 		switch {
 		case lost != 0:
 			aborts = append(aborts, pending{placementID, "a rank lost its lease before launch"})
-		case time.Since(createdAt) > GangPrepareTimeout:
+		case notPrepared != 0 && time.Since(createdAt) > GangPrepareTimeout:
 			unprepared = append(unprepared, placementID)
 		}
 	}
@@ -456,7 +457,10 @@ func (s *Store) abortPlacement(ctx context.Context, placementID, reason string) 
 	}
 	defer tx.Rollback()
 	stamp := now()
-	res, err := tx.ExecContext(ctx, `UPDATE gang_placements SET state='aborted',abort_reason=$1,updated_at=$2 WHERE id=$3 AND state='placed'`, reason, stamp, placementID)
+	res, err := tx.ExecContext(ctx, `UPDATE gang_placements SET state='aborted',abort_reason=$1,updated_at=$2
+		WHERE id=$3 AND state='placed'
+		AND EXISTS(SELECT 1 FROM gang_placement_leases gpl JOIN leases l ON l.id=gpl.lease_id
+			WHERE gpl.placement_id=$3 AND (gpl.delivered_at IS NULL OR l.state NOT IN('prepared','active','releasing')))`, reason, stamp, placementID)
 	if err != nil {
 		return false, err
 	}

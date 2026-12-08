@@ -419,6 +419,48 @@ func TestGangPlacementNotPreparedInTimeIsAbortedAndPlacedAgain(t *testing.T) {
 	}
 }
 
+func TestGangPlacementWithEveryRankPreparedIsNotAbortedAtPrepareTimeout(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupGangInventory(t, store)
+	gangProject(t, store, false)
+	ctx := context.Background()
+	rb, err := store.ReserveNext(ctx, "exec-b")
+	if err != nil || rb == nil || rb.Gang == nil {
+		t.Fatalf("exec-b reserve: %+v %v", rb, err)
+	}
+	ra, err := store.ReserveNext(ctx, "exec-a")
+	if err != nil || ra == nil || ra.Gang == nil {
+		t.Fatalf("exec-a reserve: %+v %v", ra, err)
+	}
+	for _, r := range []*Reservation{ra, rb} {
+		if err := store.MarkLeasePrepared(ctx, r.Lease.ID, r.Lease.CoordinationEpoch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err = store.testExec(`UPDATE gang_placements SET created_at=$1`, time.Now().UTC().Add(-2*GangPrepareTimeout).Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	if err = store.ReconcileGangs(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var state string
+	if err = store.db.QueryRow(`SELECT state FROM gang_placements WHERE id=$1`, ra.Gang.PlacementID).Scan(&state); err != nil || state != "placed" {
+		t.Fatalf("placement state = %q (%v), want placed", state, err)
+	}
+	for i, r := range []*Reservation{ra, rb} {
+		launch, err := store.AuthorizeLaunch(ctx, r)
+		if err != nil {
+			t.Fatalf("authorize rank %d after prepare timeout elapsed: %v", i, err)
+		}
+		if err = store.ActivateLaunch(ctx, launch.Attempt.ID, launch.Lease.ID, launch.Lease.CoordinationEpoch, launch.AuthorizationToken, 200+i, "launcher"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = store.db.QueryRow(`SELECT state FROM gang_placements WHERE id=$1`, ra.Gang.PlacementID).Scan(&state); err != nil || state != "launched" {
+		t.Fatalf("placement state after launch = %q (%v), want launched", state, err)
+	}
+}
+
 func TestGangSpecIsValidatedAndDigestOnlyChangesWithAGang(t *testing.T) {
 	base := schedulerExecutionSpec("digest")
 	_, _, plain, err := normalizeExecutionSpec(base)
