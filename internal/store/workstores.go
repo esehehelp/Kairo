@@ -167,6 +167,8 @@ func (m *planModel) chooseStore(f *planFit, node string, demand planDemand, ov p
 	}
 	var best *storeOption
 	var short []string
+	staleOnly := true
+	sawStale := false
 	for _, s := range stores {
 		key := capKey{node, "disk", s.filesystem}
 		row, registered := m.capacity[key]
@@ -175,6 +177,7 @@ func (m *planModel) chooseStore(f *planFit, node string, demand planDemand, ov p
 			available, known = m.available(key, row, freed)
 		}
 		if !s.usable && required {
+			staleOnly = false
 			short = append(short, fmt.Sprintf("%s: not reported usable by its executor", s.id))
 			continue
 		}
@@ -183,10 +186,17 @@ func (m *planModel) chooseStore(f *planFit, node string, demand planDemand, ov p
 			kept = max(minFree, m.watermark(row)) + m.growthOf(row)
 			room = available - ov.capacity[key] - f.chosen(key) - kept
 		} else if required {
-			short = append(short, fmt.Sprintf("%s: its filesystem %s is not observed", s.id, s.filesystem))
+			if secs, stale := m.staleSeconds(key); stale {
+				sawStale = true
+				short = append(short, fmt.Sprintf("%s: filesystem %s observation %d s old", s.id, s.filesystem, secs))
+			} else {
+				staleOnly = false
+				short = append(short, fmt.Sprintf("%s: its filesystem %s is not observed", s.id, s.filesystem))
+			}
 			continue
 		}
 		if known && room < need {
+			staleOnly = false
 			short = append(short, fmt.Sprintf("%s: %s free on %s after the %s kept free there (%s of it for the last hour's writes), %s needed", s.id, formatBytes(max(0, room)), s.filesystem, formatBytes(kept), formatBytes(row.growth), formatBytes(need)))
 			continue
 		}
@@ -194,12 +204,19 @@ func (m *planModel) chooseStore(f *planFit, node string, demand planDemand, ov p
 		if poolKey, poolRow, pooled := m.thinPoolOf(key, row); pooled {
 			poolAvailable, poolKnown := m.available(poolKey, poolRow, freed)
 			if !poolKnown {
-				short = append(short, fmt.Sprintf("%s: the thin pool %s under %s is not observed", s.id, poolKey.filesystem, s.filesystem))
+				if secs, stale := m.staleSeconds(poolKey); stale {
+					sawStale = true
+					short = append(short, fmt.Sprintf("%s: thin pool %s under %s observation %d s old", s.id, poolKey.filesystem, s.filesystem, secs))
+				} else {
+					staleOnly = false
+					short = append(short, fmt.Sprintf("%s: the thin pool %s under %s is not observed", s.id, poolKey.filesystem, s.filesystem))
+				}
 				continue
 			}
 			poolKept := minFree + m.growthOf(poolRow)
 			poolRoom := poolAvailable - ov.capacity[poolKey] - f.chosen(poolKey) - poolKept
 			if poolRoom < need {
+				staleOnly = false
 				short = append(short, fmt.Sprintf("%s: %s free in the thin pool %s under %s after the %s kept free there, %s needed", s.id, formatBytes(max(0, poolRoom)), poolKey.filesystem, s.filesystem, formatBytes(poolKept), formatBytes(need)))
 				continue
 			}
@@ -212,7 +229,11 @@ func (m *planModel) chooseStore(f *planFit, node string, demand planDemand, ov p
 		}
 	}
 	if best == nil {
-		f.fail("insufficient_disk", fmt.Sprintf("%s: no volatile store has room (%s)", node, strings.Join(short, "; ")), false)
+		reason := "insufficient_disk"
+		if sawStale && staleOnly {
+			reason = "stale_observation"
+		}
+		f.fail(reason, fmt.Sprintf("%s: no volatile store has room (%s)", node, strings.Join(short, "; ")), false)
 		return
 	}
 	f.store = best.store.id

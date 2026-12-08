@@ -20,7 +20,7 @@ import (
 func loadPlanModel(ctx context.Context, tx *sql.Tx, policy SchedulingPolicy, callerID string) (*planModel, error) {
 	m := &planModel{
 		stamp: time.Now().UTC(), policy: policy, gpus: map[string][]planGPU{}, devices: map[string]*planDevice{},
-		capacity: map[capKey]planCapacity{}, leases: map[string]*planLease{}, lowDisk: map[string][]string{},
+		capacity: map[capKey]planCapacity{}, stale: map[capKey]time.Duration{}, leases: map[string]*planLease{}, lowDisk: map[string][]string{},
 		labels: map[string]string{}, portHolders: map[string]string{}, ramTracked: map[string]bool{},
 	}
 	if err := m.loadExecutors(ctx, tx, callerID); err != nil {
@@ -226,7 +226,7 @@ func (m *planModel) loadResources(ctx context.Context, tx *sql.Tx) error {
 	if err != nil {
 		return err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT ri.id,ri.node_id,ri.kind,ri.stable_identity,o.valid_until,o.total_bytes,o.free_bytes,
+	rows, err := tx.QueryContext(ctx, `SELECT ri.id,ri.node_id,ri.kind,ri.stable_identity,o.observed_at,o.valid_until,o.total_bytes,o.free_bytes,
 		ri.kind<>'gpu' OR `+declaredGPUFilter+`,CASE WHEN ri.kind IN('ram','disk') THEN o.evidence_json END
 		FROM resource_instances ri
 		LEFT JOIN resource_observations o ON o.id=(SELECT id FROM resource_observations WHERE resource_id=ri.id ORDER BY id DESC LIMIT 1)
@@ -237,11 +237,11 @@ func (m *planModel) loadResources(ctx context.Context, tx *sql.Tx) error {
 	defer rows.Close()
 	for rows.Next() {
 		var resourceID, nodeID, kind, identity string
-		var valid sql.NullString
+		var observed, valid sql.NullString
 		var total, free sql.NullInt64
 		var declared bool
 		var evidence sql.NullString
-		if err = rows.Scan(&resourceID, &nodeID, &kind, &identity, &valid, &total, &free, &declared, &evidence); err != nil {
+		if err = rows.Scan(&resourceID, &nodeID, &kind, &identity, &observed, &valid, &total, &free, &declared, &evidence); err != nil {
 			return err
 		}
 		fresh := false
@@ -266,9 +266,24 @@ func (m *planModel) loadResources(ctx context.Context, tx *sql.Tx) error {
 			m.ramTracked[nodeID] = true
 		}
 		key := capKey{nodeID, kind, filesystem}
-		if _, seen := m.capacity[key]; seen || !fresh {
+		if _, seen := m.capacity[key]; seen {
 			continue
 		}
+		if !fresh {
+			if observed.Valid {
+				if at, parseErr := time.Parse(time.RFC3339Nano, observed.String); parseErr == nil {
+					age := max(m.stamp.Sub(at), time.Second)
+					if prev, ok := m.stale[key]; !ok || age < prev {
+						if m.stale == nil {
+							m.stale = map[capKey]time.Duration{}
+						}
+						m.stale[key] = age
+					}
+				}
+			}
+			continue
+		}
+		delete(m.stale, key)
 		row := planCapacity{resourceID: resourceID, total: total, free: free, growth: growths[resourceID]}
 		if evidence.Valid {
 			var e struct {
@@ -851,6 +866,10 @@ func (m *planModel) fit(node string, demand planDemand, ov planOverlay, freed fu
 			name = "disk " + c.filesystem
 		}
 		if !registered {
+			if secs, stale := m.staleSeconds(key); stale {
+				f.fail("stale_observation", fmt.Sprintf("%s: %s observation %d s old", node, name, secs), false)
+				continue
+			}
 			f.fail("insufficient_"+c.kind, fmt.Sprintf("%s: no observed %s", node, name), false)
 			continue
 		}
@@ -907,6 +926,10 @@ func (m *planModel) fitRAM(f *planFit, node string, demand planDemand, ov planOv
 		return
 	}
 	if !registered {
+		if secs, stale := m.staleSeconds(key); stale {
+			f.fail("stale_observation", fmt.Sprintf("%s: ram observation %d s old", node, secs), false)
+			return
+		}
 		f.fail("insufficient_ram", node+": its ram is not observed now", false)
 		return
 	}
@@ -1005,6 +1028,14 @@ func (m *planModel) ramRoom(node string, ov planOverlay) int64 {
 	return available - ov.capacity[key]
 }
 
+func (m *planModel) staleSeconds(key capKey) (int64, bool) {
+	age, ok := m.stale[key]
+	if !ok {
+		return 0, false
+	}
+	return max(int64(age/time.Second), 1), true
+}
+
 func (m *planModel) neverHolds(node string, demand planDemand) string {
 	if problem := m.nodeEngineFailing[node]; problem != "" {
 		return node + ": its container engine fails: " + problem
@@ -1021,11 +1052,13 @@ func (m *planModel) neverHolds(node string, demand planDemand) string {
 		}
 	}
 	if demand.ramNeed > 0 && m.ramTracked[node] {
-		row, registered := m.capacity[capKey{node, "ram", ""}]
+		key := capKey{node, "ram", ""}
+		row, registered := m.capacity[key]
 		if !registered {
-			return node + ": its ram is not observed now"
-		}
-		if row.total.Valid && demand.ramNeed > row.total.Int64-row.floor {
+			if _, stale := m.staleSeconds(key); !stale {
+				return node + ": its ram is not observed now"
+			}
+		} else if row.total.Valid && demand.ramNeed > row.total.Int64-row.floor {
 			return fmt.Sprintf("%s: %s ram needed, %s in all", node, formatBytes(demand.ramNeed), formatBytes(row.total.Int64-row.floor))
 		}
 	}
