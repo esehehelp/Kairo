@@ -120,6 +120,7 @@ func loadPlanCandidates(ctx context.Context, tx *sql.Tx, m *planModel) ([]*planC
 		c.label = m.labels[c.execution.ProjectScopeID] + "/" + m.labels[task]
 		c.demand = demands[c.execution.ID]
 		c.demand.persistent = c.execution.Persistent
+		c.demand.persistentStrong = c.execution.PersistentStrong
 		c.demand.chooseStore = unnamed[c.execution.ID]
 		c.demand.project = c.execution.ProjectScopeID
 		c.demand.container = selectors.Container(c.selectorJSON)
@@ -129,6 +130,7 @@ func loadPlanCandidates(ctx context.Context, tx *sql.Tx, m *planModel) ([]*planC
 		for _, member := range members[c.gangID] {
 			demand := demands[member.candidate.execution.ID]
 			demand.persistent = c.execution.Persistent
+			demand.persistentStrong = c.execution.PersistentStrong
 			demand.chooseStore = unnamed[member.candidate.execution.ID]
 			demand.project = c.execution.ProjectScopeID
 			demand.container = selectors.Container(member.candidate.selectorJSON)

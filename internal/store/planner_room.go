@@ -30,7 +30,7 @@ func (p *planner) overlayAt(c *planCandidate, start time.Time) planOverlay {
 }
 
 func (p *planner) overlayHoldingFrom(c *planCandidate, start time.Time, keep func(planHold) bool) planOverlay {
-	if len(p.holds) == 0 || c != nil && c.execution.Persistent {
+	if len(p.holds) == 0 || c != nil && c.execution.Persistent && !c.execution.PersistentStrong {
 		return p.ov
 	}
 	var end time.Time
@@ -154,7 +154,7 @@ func (p *planner) givesBackFor(id string, run time.Duration) (time.Time, bool) {
 }
 
 func (p *planner) freeFrom(id string, from time.Time, run time.Duration) (time.Time, bool) {
-	if l := p.m.leases[id]; p.persistentStays && l != nil && l.persistent && !l.terminating && !l.suspending {
+	if l := p.m.leases[id]; p.persistentStays && l != nil && l.weakPersistent() && !l.terminating && !l.suspending {
 		return time.Time{}, false
 	}
 	end, known := p.m.leaseEnds[id]
@@ -173,11 +173,14 @@ func (p *planner) freeFrom(id string, from time.Time, run time.Duration) (time.T
 		at = p.m.stamp
 	}
 	for _, w := range claims {
-		if !w.until.After(at) {
+		if !w.forever && !w.until.After(at) {
 			continue
 		}
 		if run > 0 && !at.Add(run).After(w.from) {
 			return at, true
+		}
+		if w.forever {
+			return time.Time{}, false
 		}
 		at = w.until
 	}
@@ -192,11 +195,14 @@ func (c *planCandidate) finiteRun() time.Duration {
 }
 
 func (p *planner) claim(c *planCandidate, start time.Time, gone map[string]bool) {
-	run := c.endsIn
-	if run <= 0 {
-		run = unknownRunTime
+	w := planClaim{from: start, forever: c.execution.PersistentStrong}
+	if !w.forever {
+		run := c.endsIn
+		if run <= 0 {
+			run = unknownRunTime
+		}
+		w.until = start.Add(run)
 	}
-	w := planClaim{from: start, until: start.Add(run)}
 	for id := range gone {
 		at, _ := slices.BinarySearchFunc(p.claimed[id], w, func(a, b planClaim) int { return a.from.Compare(b.from) })
 		p.claimed[id] = slices.Insert(p.claimed[id], at, w)
@@ -205,6 +211,7 @@ func (p *planner) claim(c *planCandidate, start time.Time, gone map[string]bool)
 
 type planClaim struct {
 	from, until time.Time
+	forever     bool
 }
 
 func (p *planner) heldPart(f planFit, demand planDemand, ov planOverlay, gone map[string]bool) planFit {
@@ -317,12 +324,12 @@ func (p *planner) commit(c *planCandidate, slots []planSlot) {
 
 func (p *planner) makeRoom(c *planCandidate, ranks []planRank, target []planSlot, ov planOverlay) ([]*planLease, []planSlot, bool) {
 	held := p.contention(ranks, target, ov)
-	pool := p.contended(p.victimPool(c, target), held)
+	pool := p.contended(c, p.victimPool(c, target), held)
 	p.persistentStays = true
 	start, _, known := p.startFreeing(c, ranks, target)
 	p.persistentStays = false
 	if known && start.Sub(p.m.stamp) <= roomPatience {
-		pool = slices.DeleteFunc(pool, func(l *planLease) bool { return l.persistent && !l.terminating })
+		pool = slices.DeleteFunc(pool, func(l *planLease) bool { return l.weakPersistent() && !l.terminating })
 	}
 	sort.SliceStable(pool, func(a, b int) bool {
 		x, y := pool[a], pool[b]
@@ -386,7 +393,7 @@ func (p *planner) makeRoom(c *planCandidate, ranks []planRank, target []planSlot
 }
 
 func (p *planner) victimPool(c *planCandidate, target []planSlot) []*planLease {
-	if c.execution.Persistent {
+	if c.execution.Persistent && !c.execution.PersistentStrong {
 		return nil
 	}
 	var pool []*planLease
@@ -396,10 +403,10 @@ func (p *planner) victimPool(c *planCandidate, target []planSlot) []*planLease {
 	}
 	for _, id := range p.m.leaseIDs {
 		l := p.m.leases[id]
-		if p.victims[id] || !(l.persistent || l.bench) || l.bench && c.bench || !(l.victim || l.suspending || l.terminating) || !p.reaches(l, nodes) {
+		if p.victims[id] || l.persistentStrong || !(l.weakPersistent() || l.bench) || l.bench && c.bench || !(l.victim || l.suspending || l.terminating) || !p.reaches(l, nodes) {
 			continue
 		}
-		if l.persistent && !l.terminating && p.m.stamp.Before(p.m.roomKills[[2]string{c.execution.ID, l.nodeID}].until()) {
+		if l.weakPersistent() && !l.terminating && p.m.stamp.Before(p.m.roomKills[[2]string{c.execution.ID, l.nodeID}].until()) {
 			continue
 		}
 		pool = append(pool, l)
@@ -465,7 +472,7 @@ func (p *planner) contention(ranks []planRank, target []planSlot, ov planOverlay
 				holds = true
 			}
 			for key, q := range l.capacity {
-				if q <= 0 || key.node != node || !(short[key] || diskShort && key.kind == "disk") || key.kind == "cpu" && l.persistent {
+				if q <= 0 || key.node != node || !(short[key] || diskShort && key.kind == "disk") || key.kind == "cpu" && l.weakPersistent() {
 					continue
 				}
 				holds = true
@@ -486,15 +493,15 @@ func (p *planner) contention(ranks []planRank, target []planSlot, ov planOverlay
 	return out
 }
 
-func (p *planner) contended(pool []*planLease, held map[string]leaseContention) []*planLease {
+func (p *planner) contended(c *planCandidate, pool []*planLease, held map[string]leaseContention) []*planLease {
 	return slices.DeleteFunc(pool, func(l *planLease) bool {
 		k, holds := held[l.id]
-		return !holds || l.persistent && !k.outweighed
+		return !holds || !c.execution.PersistentStrong && l.weakPersistent() && !k.outweighed
 	})
 }
 
 func (p *planner) stillShort(c *planCandidate, ranks []planRank, target []planSlot, ov planOverlay) planWait {
-	pool := p.contended(p.victimPool(c, target), p.contention(ranks, target, ov))
+	pool := p.contended(c, p.victimPool(c, target), p.contention(ranks, target, ov))
 	if len(pool) == 0 {
 		return planWait{}
 	}

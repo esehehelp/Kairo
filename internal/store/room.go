@@ -118,6 +118,9 @@ func enqueueYieldSuspendsTx(ctx context.Context, tx *sql.Tx, waiting ExecutionRe
 		}
 		commandID, stamp := id.New("cmd"), now()
 		reason := "finite execution waiting for its device: " + waiting.ID
+		if waiting.PersistentStrong {
+			reason = "strong persistent execution waiting for its device: " + waiting.ID
+		}
 		if _, err = tx.ExecContext(ctx, `INSERT INTO commands(id,execution_id,attempt_id,lease_id,coordination_epoch,kind,origin,reason,state,created_at,updated_at) VALUES($1,$2,$3,$4,$5,'suspend','yield',$6,'pending',$7,$8)`, commandID, victim.executionID, victim.attemptID, victim.leaseID, victim.epoch, reason, stamp, stamp); err != nil {
 			return nil, false, err
 		}

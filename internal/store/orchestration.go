@@ -296,8 +296,8 @@ func applyProjectTx(ctx context.Context, tx *sql.Tx, spec orchestration.Validate
 		if err != nil {
 			return ApplyResult{}, err
 		}
-		if policy == policyPersistent {
-			return ApplyResult{}, fmt.Errorf("depends on %s, a persistent task (%s), which never succeeds", name, orchestration.PolicyPersistent)
+		if isPersistentPolicy(policy) {
+			return ApplyResult{}, fmt.Errorf("depends on %s, a persistent task (%s@v1), which never succeeds", name, policy)
 		}
 		taskScopes[name] = scopeID
 	}
@@ -474,7 +474,7 @@ func dependenciesFirst(ctx context.Context, tx *sql.Tx, tasks []orchestrationTas
 }
 
 func planProjectTask(ctx context.Context, tx *sql.Tx, task orchestrationTaskRow) error {
-	if task.policyID != policyRunToCompletion && task.policyID != policyPersistent || task.policyVersion != 1 {
+	if task.policyID != policyRunToCompletion && !isPersistentPolicy(task.policyID) || task.policyVersion != 1 {
 		return updateTaskState(ctx, tx, task.taskScopeID, "blocked", map[string]any{"reason": fmt.Sprintf("unsupported journaled policy %s@v%d", task.policyID, task.policyVersion)})
 	}
 	ready, blocked, err := taskDependenciesReady(ctx, tx, task.taskScopeID)
@@ -538,7 +538,7 @@ func planProjectTask(ctx context.Context, tx *sql.Tx, task orchestrationTaskRow)
 		}
 		return nil
 	}
-	if task.policyID == policyPersistent {
+	if isPersistentPolicy(task.policyID) {
 		return planPersistentTask(ctx, tx, task, current)
 	}
 	if current.AttemptID == nil {
@@ -779,7 +779,8 @@ func planTaskExecutionDecision(ctx context.Context, tx *sql.Tx, task orchestrati
 		return plannedOrchestrationDecision{}, unrunnableTask{"the task's stored execution cannot be read: " + err.Error()}
 	}
 	spec, err := taskExecutionSpec(ScopePath{Project: task.project, Queue: task.queue, Task: task.name}, template, orchestrationClientRequestID(decisionKey), continuation)
-	spec.Persistent = task.policyID == policyPersistent
+	spec.Persistent = isPersistentPolicy(task.policyID)
+	spec.PersistentStrong = task.policyID == policyPersistentStrong
 	if err != nil {
 		return plannedOrchestrationDecision{}, err
 	}

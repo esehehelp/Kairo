@@ -30,10 +30,15 @@ const (
 )
 
 const (
-	SchemaVersion         = 1
-	PolicyRunToCompletion = "RunToCompletion@v1"
-	PolicyPersistent      = "Persistent@v1"
+	SchemaVersion          = 1
+	PolicyRunToCompletion  = "RunToCompletion@v1"
+	PolicyPersistent       = "Persistent@v1"
+	PolicyPersistentStrong = "PersistentStrong@v1"
 )
+
+func IsPersistentPolicy(policy string) bool {
+	return policy == PolicyPersistent || policy == PolicyPersistentStrong
+}
 
 var (
 	sourceName = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
@@ -88,7 +93,7 @@ func (t *Task) checkRebuildWhen() error {
 	if t.Execution.Source == "" {
 		return fmt.Errorf("task %q: rebuild_when names paths of its source, and it runs in none (source = \"...\")", t.Name)
 	}
-	if t.Policy == PolicyPersistent {
+	if IsPersistentPolicy(t.Policy) {
 		return fmt.Errorf("task %q: a persistent task never ends, so it is not run again for rebuild_when", t.Name)
 	}
 	if len(t.RebuildWhen) > MaxRebuildWhen {
@@ -362,18 +367,18 @@ func Normalize(manifest Manifest) (Validated, error) {
 			return Validated{}, fmt.Errorf("duplicate task name %q", task.Name)
 		}
 		taskNames[task.Name] = struct{}{}
-		if task.Policy != PolicyRunToCompletion && task.Policy != PolicyPersistent {
-			return Validated{}, fmt.Errorf("task %q has unsupported policy %q (%s or %s)", task.Name, task.Policy, PolicyRunToCompletion, PolicyPersistent)
+		if task.Policy != PolicyRunToCompletion && !IsPersistentPolicy(task.Policy) {
+			return Validated{}, fmt.Errorf("task %q has unsupported policy %q (%s, %s or %s)", task.Name, task.Policy, PolicyRunToCompletion, PolicyPersistent, PolicyPersistentStrong)
 		}
 		if err := normalizeExecution(&task.Execution); err != nil {
 			return Validated{}, fmt.Errorf("task %q execution: %w", task.Name, err)
 		}
-		if task.Policy == PolicyPersistent {
+		if IsPersistentPolicy(task.Policy) {
 			if err := persistentExecution(task.Execution); err != nil {
-				return Validated{}, fmt.Errorf("task %q (%s): %w", task.Name, PolicyPersistent, err)
+				return Validated{}, fmt.Errorf("task %q (%s): %w", task.Name, task.Policy, err)
 			}
 		} else if task.Execution.DurableOutputs {
-			return Validated{}, fmt.Errorf("task %q: durable_outputs is for a persistent task (%s); a task that runs to completion keeps its outputs durable unless they are regenerable", task.Name, PolicyPersistent)
+			return Validated{}, fmt.Errorf("task %q: durable_outputs is for a persistent task (%s or %s); a task that runs to completion keeps its outputs durable unless they are regenerable", task.Name, PolicyPersistent, PolicyPersistentStrong)
 		}
 		if task.Execution.Priority != nil {
 			warnings = append(warnings, fmt.Sprintf("task %q: priority is no longer used (Kairo orders waiting work itself); remove it", task.Name))
@@ -408,9 +413,13 @@ func Normalize(manifest Manifest) (Validated, error) {
 	if err := validateAcyclic(manifest.Tasks); err != nil {
 		return Validated{}, err
 	}
-	persistent := map[string]bool{}
+	persistent := map[string]string{}
 	for _, task := range manifest.Tasks {
-		persistent[task.Name] = task.Policy == PolicyPersistent
+		if IsPersistentPolicy(task.Policy) {
+			persistent[task.Name] = task.Policy
+		} else {
+			persistent[task.Name] = ""
+		}
 	}
 	for _, task := range manifest.Tasks {
 		for _, in := range task.Execution.Inputs {
@@ -424,8 +433,8 @@ func Normalize(manifest Manifest) (Validated, error) {
 	}
 	for _, task := range manifest.Tasks {
 		for _, dependency := range task.DependsOn {
-			if persistent[dependency] {
-				return Validated{}, fmt.Errorf("task %q depends on %q, a persistent task (%s), which never succeeds", task.Name, dependency, PolicyPersistent)
+			if policy := persistent[dependency]; policy != "" {
+				return Validated{}, fmt.Errorf("task %q depends on %q, a persistent task (%s), which never succeeds", task.Name, dependency, policy)
 			}
 		}
 	}

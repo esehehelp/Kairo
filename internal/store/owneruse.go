@@ -123,7 +123,11 @@ func (s *Store) OwnerDone(ctx context.Context, node, actor string) (int, error) 
 	return int(n), tx.Commit()
 }
 
-const yieldableAttempt = `l.state='active' AND a.state='running' AND (e.persistent OR e.checkpointable AND e.preemptible)
+const yieldableAttempt = `l.state='active' AND a.state='running' AND (e.persistent AND NOT e.persistent_strong OR e.checkpointable AND e.preemptible)
+	AND NOT EXISTS(SELECT 1 FROM commands c WHERE c.attempt_id=a.id AND c.kind='suspend' AND c.state<>'rejected')
+	AND NOT EXISTS(SELECT 1 FROM yield_terminations y WHERE y.attempt_id=a.id)`
+
+const manualOwnerYieldableAttempt = `l.state='active' AND a.state='running' AND (e.persistent OR e.checkpointable AND e.preemptible)
 	AND NOT EXISTS(SELECT 1 FROM commands c WHERE c.attempt_id=a.id AND c.kind='suspend' AND c.state<>'rejected')
 	AND NOT EXISTS(SELECT 1 FROM yield_terminations y WHERE y.attempt_id=a.id)`
 
@@ -195,11 +199,15 @@ func (s *Store) ReconcileOwnerUse(ctx context.Context) (int, error) {
 	seen := map[string]bool{}
 	var errs []error
 	for _, u := range uses {
+		yieldable := yieldableAttempt
+		if u.manual {
+			yieldable = manualOwnerYieldableAttempt
+		}
 		var targets []string
 		switch u.kind {
 		case "gpu":
 			err = eachRow(ctx, s.db, `SELECT DISTINCT a.id FROM lease_items li JOIN leases l ON l.id=li.lease_id JOIN attempts a ON a.id=l.attempt_id JOIN execution_requests e ON e.id=a.execution_id
-				WHERE li.resource_id IN `+sameDevice("$1")+` AND `+yieldableAttempt+` ORDER BY a.id`, []any{u.resource}, func(rows *sql.Rows) error {
+				WHERE li.resource_id IN `+sameDevice("$1")+` AND `+yieldable+` ORDER BY a.id`, []any{u.resource}, func(rows *sql.Rows) error {
 				var id string
 				if err := rows.Scan(&id); err != nil {
 					return err
@@ -222,8 +230,8 @@ func (s *Store) ReconcileOwnerUse(ctx context.Context) (int, error) {
 			}
 			err = eachRow(ctx, s.db, `SELECT a.id FROM leases l JOIN attempts a ON a.id=l.attempt_id JOIN execution_requests e ON e.id=a.execution_id
 				JOIN executors x ON x.id=l.executor_id LEFT JOIN attempt_usage u ON u.attempt_id=a.id
-				WHERE x.node_id=$1 AND `+yieldableAttempt+`
-				ORDER BY e.persistent DESC,CASE WHEN $2='ram' THEN COALESCE(u.ram_held_bytes,u.ram_bytes,0) ELSE COALESCE(u.cpu_millis,0) END DESC,a.id`, []any{u.node, u.kind}, func(rows *sql.Rows) error {
+				WHERE x.node_id=$1 AND `+yieldable+`
+				ORDER BY (e.persistent AND NOT e.persistent_strong) DESC,e.persistent DESC,CASE WHEN $2='ram' THEN COALESCE(u.ram_held_bytes,u.ram_bytes,0) ELSE COALESCE(u.cpu_millis,0) END DESC,a.id`, []any{u.node, u.kind}, func(rows *sql.Rows) error {
 				var id string
 				if err := rows.Scan(&id); err != nil {
 					return err
