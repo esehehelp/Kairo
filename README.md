@@ -2605,6 +2605,8 @@ CREATE DATABASE kairo OWNER kairo TEMPLATE template0 ENCODING 'UTF8' LOCALE 'C';
 - `KAIRO_PVE_HOST`: デーモンおよびデータベースのコンテナが動作する Proxmox ホスト
 - `KAIRO_DAEMON_VMID` / `KAIRO_DB_VMID`: デーモンおよびデータベースの VMID
 - `KAIRO_DB_DUMP_DIR`: `ops/deploy-daemon.sh` のダンプを置く、Proxmox ホスト上のディレクトリ。データベースのコンテナの中には置きません（2026-12-02、そこに溜まったダンプでコンテナのディスクが埋まり、PostgreSQL が書けなくなりました）
+- `KAIRO_DB_DUMP_KEEP`: デプロイ時に保持する最新のダンプ数（既定 5）
+- `KAIRO_DB_DUMP_DAYS`: 最新 N 件より古いダンプについて、保持する日数の上限（既定 14）
 - `KAIRO_NODES`: `ops/` でエージェントを入れ替える各 Linux ノード（`NODE=ssh:USER@HOST` または `NODE=pct:USER@HOST:VMID` 形式）
 - `CI_*`: [Kairo 上の CI](#kairo-上の-ci) で使用する各種設定
 
