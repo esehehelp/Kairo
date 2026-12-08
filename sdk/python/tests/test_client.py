@@ -96,6 +96,25 @@ def test_events_refuse_a_non_advancing_cursor():
             list(client.events(after=10, page_size=2))
 
 
+def test_events_clamp_page_size_to_server_limit_and_continue_past_first_1000():
+    first_page = [event(seq) for seq in range(1, 1001)]
+    second_page = [event(seq) for seq in range(1001, 1501)]
+    routes = {
+        ("GET", "/api/events?after=0&limit=1000"): (200, {"events": first_page}),
+        ("GET", "/api/events?after=1000&limit=1000"): (200, {"events": second_page}),
+    }
+    with serve(FakeDaemon(routes)) as daemon:
+        client = KairoClient(daemon.url, token="tok")
+        events = list(client.events(page_size=2500))
+        with pytest.raises(ValueError, match="limit"):
+            list(client.events(page_size=0))
+    assert [item.sequence for item in events] == list(range(1, 1501))
+    assert daemon.paths("GET") == [
+        "/api/events?after=0&limit=1000",
+        "/api/events?after=1000&limit=1000",
+    ]
+
+
 def log_slice(body: bytes, next_offset: int, size: int) -> tuple[int, Raw]:
     return 200, Raw(body, {"Kairo-Log-Next-Offset": str(next_offset), "Kairo-Log-Size": str(size)})
 

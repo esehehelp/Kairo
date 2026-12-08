@@ -14,6 +14,7 @@ from typing import Any
 from . import _http, errors
 
 DEFAULT_API_URL = "https://127.0.0.1:7474"
+MAX_EVENTS_PAGE_SIZE = 1000
 
 
 class TransientControllerError(RuntimeError):
@@ -225,7 +226,7 @@ class KairoClient:
         *,
         page_size: int = 1000,
     ) -> Iterator[CoordinationEvent]:
-        page_size = _limit(page_size)
+        page_size = min(_limit(page_size), MAX_EVENTS_PAGE_SIZE)
         cursor = int(after)
         while True:
             query = _query(project=project, after=cursor, limit=page_size)
