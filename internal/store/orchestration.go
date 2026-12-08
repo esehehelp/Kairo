@@ -560,6 +560,12 @@ func planProjectTask(ctx context.Context, tx *sql.Tx, task orchestrationTaskRow)
 			return nil
 		}
 	}
+	if !gang.gang {
+		restarted, err := restartLostBeforeStartTx(ctx, tx, task, current)
+		if err != nil || restarted {
+			return err
+		}
+	}
 	if !gang.gang && current.TerminalCause != nil && *current.TerminalCause == "executor_identity_lost" {
 		var template orchestration.Execution
 		if err := json.Unmarshal([]byte(task.template), &template); err != nil {
