@@ -50,3 +50,7 @@ func processAlive(pid int) bool {
 func hideTestConsole(*exec.Cmd) {}
 
 func adoptedTreeOpened(*treeHandle) bool { return true }
+
+func churningTree() *exec.Cmd {
+	return exec.Command("sh", "-c", "while :; do sh -c exit; done")
+}

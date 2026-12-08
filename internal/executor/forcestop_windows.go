@@ -102,7 +102,7 @@ func (e *Local) killLauncherTree(ctx context.Context, t processTree) error {
 		if alive, _ := t.launcherAlive(); alive {
 			if err := killProcessTree(t.pid); err != nil {
 				if alive, _ := t.launcherAlive(); alive {
-					errs = append(errs, fmt.Errorf("taskkill %d: %w", t.pid, err))
+					errs = append(errs, fmt.Errorf("kill the process tree of %d: %w", t.pid, err))
 				}
 			}
 		}

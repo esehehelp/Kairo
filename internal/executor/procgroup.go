@@ -9,7 +9,6 @@ import (
 )
 
 const (
-	groupKillTimeout = 10 * time.Second
 	commandWaitDelay = 5 * time.Second
 )
 
