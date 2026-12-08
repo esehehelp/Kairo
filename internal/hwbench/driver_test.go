@@ -265,3 +265,48 @@ func TestAKindWithoutAGridIsMeasuredAtItsOwnSettings(t *testing.T) {
 		t.Fatalf("points: %+v", points)
 	}
 }
+
+func TestSweepWithAnEmptyGridStillMeasuresThreeReferences(t *testing.T) {
+	ctx := context.Background()
+	d := newFakeDaemon(gpuRun("gemm"), gpuCaps())
+	r := &fakeRunner{d: d}
+	driver := testDriver(d, r)
+	if _, err := driver.refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Start(ctx, store.BenchStart{}); err != nil {
+		t.Fatal(err)
+	}
+	proc, err := r.Start(ctx, []string{"/opt/kairo/kairo-bench-gpu", "gemm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = proc.Stop()
+		_ = proc.Wait()
+	}()
+	kind, ok := store.FindBenchKind("gemm")
+	if !ok {
+		t.Fatal("missing gemm bench kind")
+	}
+	k := &kindRun{d: driver, kind: kind, work: workloads["gemm"], s: &stream{proc: proc}}
+	if err := k.s.open(); err != nil {
+		t.Fatal(err)
+	}
+	ref, err := k.sweep(ctx, []store.DeviceSettings{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ref.Valid || ref.Reason != "" || len(ref.WorkPerSecond) != 3 {
+		t.Fatalf("reference: %+v", ref)
+	}
+	points := d.sortedPoints()
+	if len(points) != 3 {
+		t.Fatalf("%d points: %+v", len(points), points)
+	}
+	for _, p := range points {
+		if p.Phase != store.PhaseReference || !p.Valid || p.Metrics.RelPerf == nil || math.Abs(*p.Metrics.RelPerf-1) > 1e-9 {
+			t.Fatalf("point: %+v", p)
+		}
+	}
+}

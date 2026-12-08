@@ -575,10 +575,11 @@ func (k *kindRun) sweep(ctx context.Context, grid []store.DeviceSettings) (store
 	}
 	half := len(grid) / 2
 	steps := []func() error{func() error { return reference(notes) }}
-	for i, s := range grid {
-		if i == half {
-			steps = append(steps, func() error { return reference(nil) })
-		}
+	for _, s := range grid[:half] {
+		steps = append(steps, func() error { _, err := k.point(ctx, store.PhaseSweep, s, d.Timing.Settle, nil); return err })
+	}
+	steps = append(steps, func() error { return reference(nil) })
+	for _, s := range grid[half:] {
 		steps = append(steps, func() error { _, err := k.point(ctx, store.PhaseSweep, s, d.Timing.Settle, nil); return err })
 	}
 	steps = append(steps, func() error { return reference(nil) })
