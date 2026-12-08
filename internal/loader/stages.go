@@ -77,24 +77,31 @@ func runStage(ctx context.Context, st Stage, in <-chan group, errs chan<- error,
 	if workers < 1 {
 		workers = 1
 	}
+	sctx, cancel := context.WithCancel(ctx)
 	out := make(chan group, workers*4)
 	ins := make([]chan group, workers)
 	outs := make([]chan group, workers)
+	var wg sync.WaitGroup
 	for i := range ins {
 		ins[i] = make(chan group, 8)
 		outs[i] = make(chan group, 8)
 		w := &stageWorker{st: st, in: ins[i], out: outs[i], stderr: stderr}
+		wg.Add(1)
 		go func() {
-			if err := w.run(ctx); err != nil {
+			defer wg.Done()
+			if err := w.run(sctx); err != nil && sctx.Err() == nil {
 				select {
 				case errs <- fmt.Errorf("stage %v: %w", st.Argv, err):
 				default:
 				}
+				cancel()
 			}
 			close(w.out)
 		}()
 	}
+	wg.Add(1)
 	go func() {
+		defer wg.Done()
 		defer func() {
 			for _, c := range ins {
 				close(c)
@@ -104,20 +111,24 @@ func runStage(ctx context.Context, st Stage, in <-chan group, errs chan<- error,
 		for g := range in {
 			select {
 			case ins[i%workers] <- g:
-			case <-ctx.Done():
+			case <-sctx.Done():
 				return
 			}
 			i++
 		}
 	}()
 	go func() {
-		defer close(out)
+		defer func() {
+			wg.Wait()
+			cancel()
+			close(out)
+		}()
 		for i := 0; ; i++ {
 			var g group
 			var ok bool
 			select {
 			case g, ok = <-outs[i%workers]:
-			case <-ctx.Done():
+			case <-sctx.Done():
 				return
 			}
 			if !ok {
@@ -125,7 +136,7 @@ func runStage(ctx context.Context, st Stage, in <-chan group, errs chan<- error,
 			}
 			select {
 			case out <- g:
-			case <-ctx.Done():
+			case <-sctx.Done():
 				return
 			}
 		}
