@@ -235,7 +235,16 @@ Task の `depends_on`（およびそれに伴う `task = "T"` 入力）には、
 - **止める**: `kairo task pause` は、走っている永続の Execution を kill します（suspend は待ちません）。次の Execution はゲートが開くまで待ちます。`kairo task pause --force` で止めた Task は `stopped` になり、起動し直しません（`kairo task rerun` で再開します）。
 - **持ち主の使用とメモリ不足**: 持ち主の使用（[所有者の使用](#所有者の使用owner-use)）とメモリ不足では、checkpoint できる仕事より先に永続の Execution を kill します。
 - **並び順**: 待っている永続の Execution は、すべての有限の Execution の後に、投入順で並びます。実行時間の推定は使いません。走っている Execution の Lease と、同じ周回で有限の Execution に割り当てた資源は使いませんが、あとで始まる見込みの有限の Execution のために確保（hold）された資源は使えます。今空いていれば起動し、その有限の Execution が始まるときに GPU・RAM・ホストのポートが要れば kill されます（CPU は上記のとおり有限の Execution から見て空きです）。2026-12-01 まではこの確保も使わなかったため、PC の学習が終わるまでの約 44 時間、チャット用のサーバーが起動しませんでした。
-- **宣言できないもの**: `checkpointable`・`preemptible`・`continue_after_loss`（suspend しないため）、`start_by`・`finish_by`・`regenerable`（終わらないため）、Gang。永続タスクに依存する Task も宣言できません（成功しないため）。
+- **宣言できないもの**: `checkpointable`・`preemptible`・`continue_after_loss`・`continue_after_failure`（suspend しないため）、`start_by`・`finish_by`・`regenerable`・`rebuild_when`（終わらないため）、Gang。永続タスクに依存する Task も宣言できません（成功しないため）。
+
+#### 退避しない永続タスク（`PersistentStrong@v1`）
+
+常駐させておきたい推論サーバーやルーターのように、有限の仕事のために止めたくない永続タスクは、`policy = "PersistentStrong@v1"` で宣言します（issue #96）。終わったら `persistent_restart` で起動し直すこと、短時間で落ち続けるときの間隔、`durable_outputs`、`kairo task pause` / `pause --force` による停止、および宣言できない項目・他 Task から依存できない制約は `Persistent@v1` と同じです。既存の `Persistent@v1` の挙動やダイジェストは変わりません。
+
+- **有限の仕事に譲らない**: 空きを作る処理（`room`）は、`PersistentStrong@v1` の Execution を止めません。逆に、待っている `PersistentStrong@v1` の Execution は、配置を妨げている `Persistent@v1` を kill し、ハードウェアベンチマークをサスペンドして空きを作ります（その間、空けたノードには `room_made` で `Persistent@v1` を 2 分間戻さず、`PersistentStrong@v1` 自身はそのまま入ります）。
+- **並び順と確保**: `start_by` または `finish_by` を持つ有限の Execution の次、通常の有限の Execution・ハードウェアベンチマーク・`Persistent@v1` より先に並びます（投入順）。有限の Lease が終わるのを待つ間は、すでに空いている資源を開始予定時刻以降について確保（hold）し、後から来た小さい有限の仕事に追い越されません。逆に、走っている `PersistentStrong@v1` は自然終了しないため、それを待つ有限の Execution はそのノードの残り資源を確保せず、ほかに動けるノードがあればそちらを見込みます。
+- **CPU の計上**: `Persistent@v1` と違い、有限の Execution からも通常の仕事と同じく CPU が計上されます（`Persistent@v1` からは予約全額で計上され、`PersistentStrong@v1` からは `Persistent@v1` の CPU は空きとして数えます）。
+- **メモリ不足と持ち主の使用**: メモリ不足（`memory_pressure`）と、観測による持ち主の使用（`owner_use`）では kill しません。持ち主が手動で `kairo node owner-use` を実行したときだけ kill し、`owner-done`（または `--for` の期限）までその資源を空けます。
 
 宣言フォーマットの詳細は `examples/project-spec.toml` を参照してください。Task が宣言するのは必要量だけです（`[[tasks.execution.exclusive]]` の GPU の数と `min_total_memory_bytes`、`[tasks.execution.capacity]` の `cpu_millis`・`ram_bytes`、`[[tasks.execution.capacity.disks]]` の `reserve_bytes`）。どこで動かすかは Kairo が決めます。ノード（`[tasks.execution.executor]` の `node`）、Executor のラベル（`labels`）、GPU（`device`）、ストア（`store`）、ディスクのファイルシステム（`filesystem`）を名指しした宣言は、`kairo project validate`・`kairo project apply`・`POST /api/projects`・`POST /api/executions` で、どれを名指ししているかと代わりに書く必要量を示して拒否されます（Gang のランクも同じです）。Kairo 自身の Task（制御スナップショット、`kairo hardware bench`）は自分で配置先を決めます。2026-12-02 までに名指しで宣言された Task は、まだ始まっていないものから名指しが外され（スキーマ 65。そのとき走っていた Task と、Kairo が自分で決めたノードはそのまま）、名指しを外した宣言ファイルを apply し直しても同じ Task として扱われます。
 
@@ -404,7 +413,7 @@ Kairo が使うマシンには持ち主がいます（デスクトップの GPU 
   - **観測しないもの**: GPU と CPU の持ち主の使用は観測しません。譲るのは、手動（`kairo node owner-use`）で伝えたときだけです。
   - **RAM の下限は残します**: 仕事が RAM を使い切ると、マシンごと（その仕事も一緒に）落ちるからです。持ち主がキーボードの前にいても、いないときの下限を使います。
   - **残る claim**: Kairo の外のプロセスが GPU のメモリを持っていることを示す claim（`external_process`、`unattributed_activity`）は残ります。それらは持ち主への遠慮ではなく、置いた仕事がメモリ不足で落ちないためのものです。
-- **譲り方**: 持ち主の使用がある資源には、新しい仕事を置きません（待機理由 `owner_use`。CPU か RAM なら、そのノードに置きません）。今使われている（手動のもの、または 90 秒以内に観測されたもの）間は、その資源を持つ仕事のうち、永続の Execution を kill し（[永続タスク](#永続タスクpersistentv1)）、checkpoint できるもの（`checkpointable` かつ `preemptible`）にサスペンドを送ります（origin `owner_use`）。
+- **譲り方**: 持ち主の使用がある資源には、新しい仕事を置きません（待機理由 `owner_use`。CPU か RAM なら、そのノードに置きません）。今使われている（手動のもの、または 90 秒以内に観測されたもの）間は、その資源を持つ仕事のうち、`Persistent@v1` の Execution（手動の `kairo node owner-use` では `PersistentStrong@v1` も）を kill し（[永続タスク](#永続タスクpersistentv1)）、checkpoint できるもの（`checkpointable` かつ `preemptible`）にサスペンドを送ります（origin `owner_use`）。
   - GPU は、その GPU を持つ仕事すべて。
   - 観測された CPU の使用は、1 つずつ（前の仕事が終わってから、使用がまだ続いていれば次）。永続の Execution が先で、その次が CPU を最も多く持つ仕事です。手動の CPU と RAM は、それを持つ仕事すべて。
   - 続き（continuation）は、ほかのノードへ移るか（[Run の output ディレクトリと配置](#run-の-output-ディレクトリと配置)）、その資源が空くのを待ちます。
@@ -413,7 +422,7 @@ Kairo が使うマシンには持ち主がいます（デスクトップの GPU 
 - **RAM の下限**: 持ち主のために、RAM の一部を空けておきます。下限は `ram_free_mib`（既定は 2 GiB とメモリの 5% の大きい方。持ち主がいるときは `ram_free_mib_present`）です。
   - provider は RAM の観測に、そのときの下限を添えます（evidence の `floor_bytes`）。
   - **新しい仕事**: アドミッションは、観測された空きからこの下限を引いた分だけを空きとして数えます。置けばノードが下限を割る仕事は `insufficient_ram` で待ちます（理由に「kept free on the node」と出ます）。予約の側（総量から予約を引いた分）には下限を引かないので、予約で埋まっているノードで置ける量は変わりません。
-  - **メモリ不足（memory pressure）**: それでも使える量が下限を割ることがあります（仕事が予約より大きく育つ、持ち主のアプリやカーネルの漏れが RAM を取る、など）。そのとき provider は、割り始めた時刻を観測に添えます（evidence の `under_floor_since`）。割った状態が 30 秒続くと、デーモンはそのノードの仕事を 1 つずつ止めます。永続の Execution を先に kill し、その次に checkpoint できるものを RAM を最も多く持つものからサスペンドします（origin `memory_pressure`）。次を止めるのは、前に止めた仕事が終わり、その後の観測でもまだ下限を割っているときだけです（返した RAM がまだ観測に表れていないうちに、止めすぎないため）。原因が何であれ、Kairo が返せるのは自分の仕事の分だけだからです。持ち主の使用の claim は付けず、10 分の保持もないので、空きが戻ればアドミッションの勘定どおりにまた置かれます。
+  - **メモリ不足（memory pressure）**: それでも使える量が下限を割ることがあります（仕事が予約より大きく育つ、持ち主のアプリやカーネルの漏れが RAM を取る、など）。そのとき provider は、割り始めた時刻を観測に添えます（evidence の `under_floor_since`）。割った状態が 30 秒続くと、デーモンはそのノードの仕事を 1 つずつ止めます。`Persistent@v1` の Execution を先に kill し（`PersistentStrong@v1` は対象外）、その次に checkpoint できるものを RAM を最も多く持つものからサスペンドします（origin `memory_pressure`）。次を止めるのは、前に止めた仕事が終わり、その後の観測でもまだ下限を割っているときだけです（返した RAM がまだ観測に表れていないうちに、止めすぎないため）。原因が何であれ、Kairo が返せるのは自分の仕事の分だけだからです。持ち主の使用の claim は付けず、10 分の保持もないので、空きが戻ればアドミッションの勘定どおりにまた置かれます。
 
 ## CLI からの Task 監視とログ確認
 
@@ -792,9 +801,9 @@ Attempt のランチャーは shim です。これは Executor の `kairo` バ�
 #### 並び順と時刻制約
 
 - **並び順（Order）**: 優先度はありません。Kairo は、有限時間で終わる Execution の完了時間の合計が小さくなるように並べます（issue #57）。
-  1. 有限の Execution が先です。その後にハードウェアベンチマーク、最後に永続の Execution（[永続タスク](#永続タスクpersistentv1)、投入順）が並びます。
-  2. 有限の Execution の中では、`start_by` または `finish_by` を持つものが先となり、最も早く開始する必要があるものを優先します（`start_by` と、「`finish_by` から推定実行時間を引いた時刻」のうち早い方）。
-  3. その次は、「投入時刻 + 推定実行時間の残り」が早いものです（[実行時間の推定](#実行時間の推定)。推定がなければ 1 時間とみなします）。同時に投入された仕事は短いものから走り、これが完了時間の合計を最小にする順番です。また、後から投入された仕事の値は必ずその投入時刻より後になるので、長い仕事が後から来た仕事に抜かされ続けるのは、自分の実行時間ぶんまでです。
+  1. `start_by` または `finish_by` を持つ有限の Execution が先となり、最も早く開始する必要があるものを優先します（`start_by` と、「`finish_by` から推定実行時間を引いた時刻」のうち早い方）。
+  2. その次に退避しない永続の Execution（[`PersistentStrong@v1`](#退避しない永続タスクpersistentstrongv1)、投入順）、続いて通常の有限の Execution、ハードウェアベンチマーク、最後に弱い永続の Execution（[`Persistent@v1`](#永続タスクpersistentv1)、投入順）が並びます。
+  3. 通常の有限の Execution の中では、「投入時刻 + 推定実行時間の残り」が早いものです（[実行時間の推定](#実行時間の推定)。推定がなければ 1 時間とみなします）。同時に投入された仕事は短いものから走り、これが完了時間の合計を最小にする順番です。また、後から投入された仕事の値は必ずその投入時刻より後になるので、長い仕事が後から来た仕事に抜かされ続けるのは、自分の実行時間ぶんまでです。
   4. 投入時刻（submission）が早いもの。
 - **開始・完了時刻制約（`not_before` / `start_by` / `finish_by`）**: `[tasks.execution]`（または Execution マニフェスト）で指定する `not_before`、`start_by`、`finish_by` は、タイムゾーンオフセット付きの時刻です。TOML の date-time（例: `not_before = 2026-11-08T06:50:00+09:00`）または同じ形式の文字列で指定します。デーモンと CLI が異なるタイムゾーンにある可能性があるため、オフセットのない時刻は拒否されます。
   - `not_before` に達する前はアドミッションされず、リソースも予約しません（待機理由 `not_before`）。
@@ -866,11 +875,11 @@ Attempt のランチャーは shim です。これは Executor の `kairo` バ�
   - 自身に実行時間の推定値がない Execution や、開始予定時刻を推定できない先行 Execution（妨げとなっている Lease に推定値がない場合）によって確保されているリソースについては、バックフィル実行されません。
   - 待機理由には開始予定時刻が表示されます。
   - 自然終了しない要因で阻まれている場合は確保（hold）を行いません。該当するのは、Kairo 以外が起動した GPU 上のプロセス、プロセスで説明できないアクティビティ、古い観測結果（`stale_observation`）、ノード容量の絶対的不足、ディスクウォーターマーク超過です。
-- **空きを作る処理（Room）**: 走っている有限の Execution は、待っている Execution のために止めません（checkpoint できるものも含めて）。どのノードにも収まらない有限の Execution が止められるのは、自身の配置を妨げている GPU・RAM・ホストのポートを保持している次のものだけで、必要最小限の数を選びます（`store/room.go`）。
-  - 永続の Execution（[永続タスク](#永続タスクpersistentv1)）: kill します。Executor は、隔離による終了と同じ手順でプロセスツリーを止めます（`yield_terminations`）。
+- **空きを作る処理（Room）**: 走っている有限の Execution と `PersistentStrong@v1` の Execution は、待っている Execution のために止めません（checkpoint できるものも含めて）。どのノードにも収まらない有限の Execution（または `PersistentStrong@v1` の Execution）が止められるのは、自身の配置を妨げている GPU・RAM・ホストのポートを保持している次のものだけで、必要最小限の数を選びます（`store/room.go`）。
+  - `Persistent@v1` の Execution（[永続タスク](#永続タスクpersistentv1)）: kill します。Executor は、隔離による終了と同じ手順でプロセスツリーを止めます（`yield_terminations`）。
   - ハードウェアベンチマーク（[ベンチマーク実行](#ベンチマーク実行)）: 次の計測点でサスペンドさせます（origin `yield`）。ベンチマークどうしでは止めません。
 
-  選定順は、すでに止める途中のもの、ベンチマーク（続きから再開できるため）、Gang でないもの、開始時刻が最も新しいもの、の順です。永続の Execution は何も止めません。
+  選定順は、すでに止める途中のもの、ベンチマーク（続きから再開できるため）、Gang でないもの、開始時刻が最も新しいもの、の順です。`Persistent@v1` の Execution は何も止めません。
 
   CPU やディスクの不足は待機対象であり、何かを止める理由にはなりません（永続の Execution の CPU は、有限の Execution からは空いているものとして数えます）。止めるのは、止めれば CPU・ディスクも含めて要求のすべてが収まるときだけです。候補すべてを止めてもなお足りない場合（GPU は空くが、有限の仕事が保持する RAM や CPU、ほかの Execution が確保した CPU が足りない場合など）は 1 つも止めずに待機し、候補が保持しているリソースではなく、止めてもなお不足するリソースを待機理由として示します（例: `insufficient_ram: host-a: 28.0 GiB ram needed, 24.0 GiB free even without infer/serve-r3 (persistent), so none is stopped for it; and host-a: 1 GPU(s) needed, 0 usable; leased by infer/serve-r3 (persistent)`）。2026-12-03 までは GPU・RAM・ポートだけを見て止めていたため、CPU を待つ有限の Execution のために、pve0 の推論サーバーが 1 日に 63 回 kill されては起動し直していました（issue #59）。
 

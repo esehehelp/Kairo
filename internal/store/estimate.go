@@ -317,8 +317,11 @@ func loadEstimates(ctx context.Context, tx *sql.Tx, m *planModel, candidates []*
 	}
 	for _, id := range m.leaseIDs {
 		l := m.leases[id]
-		if l.suspending || l.terminating || l.persistent {
+		if l.suspending || l.terminating || l.weakPersistent() {
 			m.leaseEnds[id] = m.stamp.Add(suspendSettle)
+			continue
+		}
+		if l.persistent {
 			continue
 		}
 		if l.attemptExited {

@@ -66,6 +66,7 @@ type ExecutionSpec struct {
 	CWD                    string                     `json:"cwd"`
 	ExecutorSelector       json.RawMessage            `json:"executor_selector"`
 	Persistent             bool                       `json:"persistent,omitempty"`
+	PersistentStrong       bool                       `json:"persistent_strong,omitempty"`
 	Checkpointable         bool                       `json:"checkpointable"`
 	Preemptible            bool                       `json:"preemptible"`
 	InputContinuationRef   *string                    `json:"input_continuation_ref,omitempty"`
@@ -139,6 +140,7 @@ type ExecutionRequest struct {
 	CWD                  string            `json:"cwd"`
 	ExecutorSelector     json.RawMessage   `json:"executor_selector"`
 	Persistent           bool              `json:"persistent,omitempty"`
+	PersistentStrong     bool              `json:"persistent_strong,omitempty"`
 	Priority             *int              `json:"priority,omitempty"`
 	Checkpointable       bool              `json:"checkpointable"`
 	Preemptible          bool              `json:"preemptible"`

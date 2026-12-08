@@ -73,7 +73,7 @@ type planLease struct {
 	epoch                                                            int64
 	gang                                                             bool
 	startedAt                                                        time.Time
-	persistent, bench                                                bool
+	persistent, persistentStrong, bench                              bool
 	victim, suspending, terminating, allowsUnattributed              bool
 	preemptionCommand                                                string
 	devices                                                          []string
@@ -87,6 +87,10 @@ type planLease struct {
 	attemptExited                                                    bool
 	storeID                                                          string
 	stored                                                           sql.NullInt64
+}
+
+func (l *planLease) weakPersistent() bool {
+	return l.persistent && !l.persistentStrong
 }
 
 type gpuDemand struct {
@@ -103,6 +107,7 @@ type capDemand struct {
 
 type planDemand struct {
 	persistent          bool
+	persistentStrong    bool
 	gpus                []gpuDemand
 	capacity            []capDemand
 	ports               []int
@@ -112,6 +117,10 @@ type planDemand struct {
 	container           bool
 	ramNeed, ramOOM     int64
 	ramUnknown          bool
+}
+
+func (d planDemand) weakPersistent() bool {
+	return d.persistent && !d.persistentStrong
 }
 
 type planRank struct {
@@ -181,12 +190,17 @@ type planModel struct {
 
 	nodeEngineFailing map[string]string
 
-	roomMade  map[string]time.Time
+	roomMade  map[string]roomMade
 	roomKills map[[2]string]roomKills
 	waiters   map[string]string
 
 	speculating map[string][]string
 	ramTracked  map[string]bool
+}
+
+type roomMade struct {
+	at     time.Time
+	strong bool
 }
 
 type roomKills struct {
@@ -413,14 +427,19 @@ func newPlanner(m *planModel, room bool) *planner {
 
 const unknownRunTime = time.Hour
 
-func (c *planCandidate) class() int {
+func (c *planCandidate) class(hasDeadline bool) int {
 	switch {
-	case c.execution.Persistent:
-		return 2
-	case c.bench:
+	case c.execution.PersistentStrong:
 		return 1
+	case c.execution.Persistent:
+		return 4
+	case c.bench:
+		return 3
+	case hasDeadline:
+		return 0
+	default:
+		return 2
 	}
-	return 0
 }
 
 func (c *planCandidate) due() time.Time {
@@ -443,27 +462,22 @@ func (p *planner) order(candidates []*planCandidate, visit func(*planCandidate) 
 		best := 0
 		for i := 1; i < len(remaining); i++ {
 			a, b := remaining[i].execution, remaining[best].execution
-			if ca, cb := remaining[i].class(), remaining[best].class(); ca != cb {
+			la, hasA := latest[remaining[i]]
+			lb, hasB := latest[remaining[best]]
+			ca, cb := remaining[i].class(hasA), remaining[best].class(hasB)
+			if ca != cb {
 				if ca < cb {
 					best = i
 				}
 				continue
 			}
-			if remaining[i].class() == 0 {
-				la, hasA := latest[remaining[i]]
-				lb, hasB := latest[remaining[best]]
-				if hasA != hasB {
-					if hasA {
-						best = i
-					}
-					continue
+			if ca == 0 && !la.Equal(lb) {
+				if la.Before(lb) {
+					best = i
 				}
-				if hasA && !la.Equal(lb) {
-					if la.Before(lb) {
-						best = i
-					}
-					continue
-				}
+				continue
+			}
+			if ca == 0 || ca == 2 {
 				if da, db := remaining[i].due(), remaining[best].due(); !da.Equal(db) {
 					if da.Before(db) {
 						best = i
@@ -586,7 +600,7 @@ func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 	if c.pending {
 		return p.holdForPending(c, ranks, options)
 	}
-	if c.execution.Persistent {
+	if c.execution.Persistent && !c.execution.PersistentStrong {
 		if wait, kept := p.keepOffRoomMade(options); kept {
 			return planPlacement{wait: wait}, time.Time{}
 		}
@@ -624,12 +638,12 @@ func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 	}
 	p.missing = map[[2]string]bool{}
 	p.m.growthGone = true
-	target, transient := p.assign(ranks, options, newOverlay(), allFreed)
+	target, transient := p.assign(ranks, options, newOverlay(), p.m.transientlyFreed)
 	p.m.growthGone = false
 	if !transient && len(ranks) > 1 && p.want != nil {
 		missing, want := p.missing, p.want
 		p.want = nil
-		_, fits := p.assign(ranks, options, newOverlay(), allFreed)
+		_, fits := p.assign(ranks, options, newOverlay(), p.m.transientlyFreed)
 		p.want = want
 		if fits {
 			if len(missing) > 0 {
@@ -643,7 +657,7 @@ func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 	}
 	if !transient && len(ranks) > 1 {
 		p.anyReach = true
-		_, fits := p.assign(ranks, options, newOverlay(), allFreed)
+		_, fits := p.assign(ranks, options, newOverlay(), p.m.transientlyFreed)
 		p.anyReach = false
 		if fits {
 			return planPlacement{wait: planWait{reason: "fabric_partitioned", message: "the nodes that could hold its members do not all reach each other on the fabric now (no fresh handshake both ways)"}}, time.Time{}
@@ -657,7 +671,11 @@ func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 	if !transient {
 		f := p.m.fit(options[0][0].nodeID, ranks[0].demand, ov, noneFreed)
 		if f.ok || f.reason == "held_for_earlier" || f.reason == "gpu_leased" {
-			f = p.m.fit(options[0][0].nodeID, ranks[0].demand, newOverlay(), allFreed)
+			if tf := p.m.fit(options[0][0].nodeID, ranks[0].demand, newOverlay(), p.m.transientlyFreed); !tf.ok {
+				f = tf
+			} else {
+				f = p.m.fit(options[0][0].nodeID, ranks[0].demand, newOverlay(), allFreed)
+			}
 		}
 		message := f.message
 		if f.ok || f.reason == "" {
@@ -773,7 +791,7 @@ func (p *planner) byEarliestStart(c *planCandidate, ranks []planRank, slots []pl
 		}
 		seen[e.nodeID] = true
 		p.m.growthGone = true
-		f := p.m.fit(e.nodeID, ranks[0].demand, newOverlay(), allFreed)
+		f := p.m.fit(e.nodeID, ranks[0].demand, newOverlay(), p.m.transientlyFreed)
 		p.m.growthGone = false
 		if !f.ok {
 			continue
@@ -837,12 +855,19 @@ func (p *planner) keepOffRoomMade(options [][]planExecutor) (planWait, bool) {
 			nodes = unique(nodes)
 			sort.Strings(nodes)
 			until := time.Time{}
+			allStrong := true
 			for _, node := range nodes {
-				if at := p.m.roomMade[node].Add(roomGrace); at.After(until) {
+				made := p.m.roomMade[node]
+				if at := made.at.Add(roomGrace); at.After(until) {
 					until = at
 				}
+				allStrong = allStrong && made.strong
 			}
-			return planWait{reason: "room_made", node: nodes[0], message: strings.Join(nodes, ", ") + ": persistent work there was killed for finite work, which is given the room first; persistent work may start there again from " + formatInstant(until, time.UTC)}, true
+			forWork := "finite work"
+			if allStrong {
+				forWork = "strong persistent work"
+			}
+			return planWait{reason: "room_made", node: nodes[0], message: strings.Join(nodes, ", ") + ": persistent work there was killed for " + forWork + ", which is given the room first; persistent work may start there again from " + formatInstant(until, time.UTC)}, true
 		}
 	}
 	return planWait{}, false
@@ -862,8 +887,12 @@ func (p *planner) notYet(c *planCandidate, ranks []planRank, options [][]planExe
 	}
 	target, ok := p.assign(ranks, options, all, endsBy)
 	if !ok {
-		if target, ok = p.assign(ranks, options, newOverlay(), allFreed); !ok {
-			wait.message += "; no node can hold it, so nothing is held for it"
+		if target, ok = p.assign(ranks, options, newOverlay(), p.m.transientlyFreed); !ok {
+			if _, ever := p.assign(ranks, options, newOverlay(), allFreed); ever {
+				wait.message += "; held by strong persistent work, so nothing is held for it"
+			} else {
+				wait.message += "; no node can hold it, so nothing is held for it"
+			}
 			return planPlacement{wait: wait}, time.Time{}
 		}
 	}

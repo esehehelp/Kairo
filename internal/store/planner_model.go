@@ -351,7 +351,7 @@ func (m *planModel) loadResources(ctx context.Context, tx *sql.Tx) error {
 
 func (m *planModel) loadLeases(ctx context.Context, tx *sql.Tx) error {
 	rows, err := tx.QueryContext(ctx, `SELECT l.id,l.execution_id,COALESCE(l.attempt_id,''),l.executor_id,x.node_id,x.enabled,l.state,l.coordination_epoch,COALESCE(a.state,''),
-		e.persistent,e.checkpointable,e.preemptible,e.state,e.project_scope_id,COALESCE(e.task_scope_id,e.queue_scope_id,e.project_scope_id),COALESCE(e.started_at,''),
+		e.persistent,e.persistent_strong,e.checkpointable,e.preemptible,e.state,e.project_scope_id,COALESCE(e.task_scope_id,e.queue_scope_id,e.project_scope_id),COALESCE(e.started_at,''),
 		EXISTS(SELECT 1 FROM gang_members gm WHERE gm.execution_id=e.id),
 		COALESCE((SELECT MIN(CASE WHEN COALESCE(rr.policy_json::jsonb->>'on_unattributed_activity','wait')='allow' THEN 1 ELSE 0 END)
 			FROM resource_requests rr WHERE rr.execution_id=e.id AND rr.request_type='exclusive' AND rr.kind='gpu'),0),
@@ -376,7 +376,7 @@ func (m *planModel) loadLeases(ctx context.Context, tx *sql.Tx) error {
 		var u usage
 		var portsRaw sql.NullString
 		if err = rows.Scan(&l.id, &l.executionID, &l.attemptID, &l.executorID, &l.nodeID, &executorEnabled, &leaseState, &l.epoch, &attemptState,
-			&l.persistent, &checkpointable, &preemptible, &executionState, &l.projectID, &l.label, &started, &l.gang, &l.allowsUnattributed,
+			&l.persistent, &l.persistentStrong, &checkpointable, &preemptible, &executionState, &l.projectID, &l.label, &started, &l.gang, &l.allowsUnattributed,
 			&u.ram, &u.peak, &u.at, &l.ramUnknown, &l.queueID, &l.taskID, &l.argvJSON, &l.attemptStarted, &l.attemptExited, &portsRaw, &l.storeID); err != nil {
 			rows.Close()
 			return err
@@ -389,7 +389,7 @@ func (m *planModel) loadLeases(ctx context.Context, tx *sql.Tx) error {
 		l.startedAt, _ = time.Parse(time.RFC3339Nano, started)
 		l.bench = m.benchQueue != "" && l.queueID != nil && *l.queueID == m.benchQueue
 		live := l.attemptID != "" && leaseState == "active" && attemptState == "running" && executionState == "started" && executorEnabled
-		l.victim = live && (l.persistent || l.bench && checkpointable && preemptible)
+		l.victim = live && (l.weakPersistent() || l.bench && checkpointable && preemptible)
 		running[l.id] = attemptState == "running" || attemptState == "quiescing"
 		usages[l.id] = u
 		m.leases[l.id] = l
@@ -500,21 +500,22 @@ func (m *planModel) loadLeases(ctx context.Context, tx *sql.Tx) error {
 	if err = terminating.Err(); err != nil {
 		return err
 	}
-	made, err := tx.QueryContext(ctx, `SELECT y.node_id,MAX(y.requested_at::timestamptz) FROM yield_terminations y
+	made, err := tx.QueryContext(ctx, `SELECT y.node_id,MAX(y.requested_at::timestamptz),BOOL_AND(e.persistent_strong) FROM yield_terminations y
 		JOIN execution_requests e ON e.id=substring(y.reason FROM '^`+roomFor+`(\S+)') AND e.state='waiting'
 		WHERE y.requested_at::timestamptz>$1::timestamptz GROUP BY y.node_id`, m.stamp.Add(-roomGrace).Format(time.RFC3339Nano))
 	if err != nil {
 		return err
 	}
 	defer made.Close()
-	m.roomMade = map[string]time.Time{}
+	m.roomMade = map[string]roomMade{}
 	for made.Next() {
 		var node string
 		var at time.Time
-		if err = made.Scan(&node, &at); err != nil {
+		var strong bool
+		if err = made.Scan(&node, &at, &strong); err != nil {
 			return err
 		}
-		m.roomMade[node] = at
+		m.roomMade[node] = roomMade{at: at, strong: strong}
 	}
 	if err = made.Err(); err != nil {
 		return err
@@ -725,6 +726,11 @@ func (m *planModel) available(key capKey, c planCapacity, freed func(string) boo
 
 func noneFreed(string) bool { return false }
 func allFreed(string) bool  { return true }
+
+func (m *planModel) transientlyFreed(leaseID string) bool {
+	l := m.leases[leaseID]
+	return l == nil || !l.persistentStrong || l.terminating || l.suspending
+}
 
 func (m *planModel) fit(node string, demand planDemand, ov planOverlay, freed func(string) bool) planFit {
 	f := planFit{ok: true, node: node}
@@ -983,6 +989,8 @@ func (m *planModel) leaseLabel(leaseID string) string {
 	l := m.leases[leaseID]
 	label := m.labels[l.projectID] + "/" + l.label
 	switch {
+	case l.persistentStrong:
+		label += " (strong persistent)"
 	case l.persistent:
 		label += " (persistent)"
 	case l.bench:

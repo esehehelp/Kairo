@@ -9,9 +9,14 @@ import (
 )
 
 const (
-	policyRunToCompletion = "RunToCompletion"
-	policyPersistent      = "Persistent"
+	policyRunToCompletion  = "RunToCompletion"
+	policyPersistent       = "Persistent"
+	policyPersistentStrong = "PersistentStrong"
 )
+
+func isPersistentPolicy(policyID string) bool {
+	return policyID == policyPersistent || policyID == policyPersistentStrong
+}
 
 func policyID(policy string) string {
 	name, _, _ := strings.Cut(policy, "@")

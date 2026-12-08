@@ -252,7 +252,7 @@ func (p *planner) expectedStart(c *planCandidate, ranks []planRank, e planExecut
 	if p.m.fit(e.nodeID, ranks[0].demand, p.overlayFor(c), noneFreed).ok {
 		return p.m.stamp, true, true
 	}
-	f := p.m.fit(e.nodeID, ranks[0].demand, newOverlay(), allFreed)
+	f := p.m.fit(e.nodeID, ranks[0].demand, newOverlay(), p.m.transientlyFreed)
 	if !f.ok {
 		return time.Time{}, false, false
 	}
