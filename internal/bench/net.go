@@ -416,10 +416,10 @@ func (c *countingConn) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func serveConn(raw net.Conn, limit time.Duration) serveRecord {
+func serveConn(raw net.Conn, limit time.Duration) (rec serveRecord) {
 	began := time.Now()
 	c := &countingConn{Conn: raw}
-	rec := serveRecord{Remote: raw.RemoteAddr().String()}
+	rec = serveRecord{Remote: raw.RemoteAddr().String()}
 	defer func() {
 		rec.BytesIn, rec.BytesOut, rec.DurationNS = c.in.Load(), c.out.Load(), time.Since(began).Nanoseconds()
 	}()

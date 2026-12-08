@@ -98,11 +98,14 @@ func TestNetLatencyAndBandwidthAgainstServe(t *testing.T) {
 		}
 	}
 	deadline := time.Now().Add(5 * time.Second)
+	var conns []map[string]any
 	for {
 		modes := map[string]int{}
+		conns = nil
 		for _, r := range serveOut.lines(t) {
 			if r["type"] == "connection" {
 				modes[r["mode"].(string)]++
+				conns = append(conns, r)
 			}
 		}
 		if modes["echo"] == 1 && modes["sink"] == 4 && modes["source"] == 4 {
@@ -112,6 +115,68 @@ func TestNetLatencyAndBandwidthAgainstServe(t *testing.T) {
 			t.Fatalf("server saw %v", modes)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+	for _, r := range conns {
+		bytesIn, _ := r["bytes_in"].(float64)
+		bytesOut, _ := r["bytes_out"].(float64)
+		durNS, _ := r["duration_ns"].(float64)
+		if bytesIn <= 0 || bytesOut <= 0 || durNS <= 0 {
+			t.Fatalf("connection record lacks non-zero traffic or duration: %v", r)
+		}
+	}
+}
+
+func TestServeConnectionRecordsTrafficAndDuration(t *testing.T) {
+	addr, out, _ := startServer(t, ServeConfig{IdleTimeout: time.Minute, MaxConnDuration: time.Minute})
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	helloLine := []byte(`{"schema":"` + Schema + `","mode":"echo","message_bytes":32}` + "\n")
+	if _, err := conn.Write(helloLine); err != nil {
+		t.Fatal(err)
+	}
+	br := bufio.NewReader(conn)
+	replyLine, err := br.ReadBytes('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := bytes.Repeat([]byte("a"), 32)
+	echoed := make([]byte, len(payload))
+	for range 2 {
+		if _, err := conn.Write(payload); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := br.Read(echoed); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(2 * time.Millisecond)
+	conn.Close()
+
+	var rec map[string]any
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		for _, r := range out.lines(t) {
+			if r["type"] == "connection" {
+				rec = r
+			}
+		}
+		if rec != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("connection record was not emitted")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	wantIn := float64(len(helloLine) + 2*len(payload))
+	wantOut := float64(len(replyLine) + 2*len(payload))
+	if rec["bytes_in"] != wantIn || rec["bytes_out"] != wantOut {
+		t.Fatalf("bytes_in=%v (want %v), bytes_out=%v (want %v): %v", rec["bytes_in"], wantIn, rec["bytes_out"], wantOut, rec)
+	}
+	if dur, _ := rec["duration_ns"].(float64); dur <= 0 {
+		t.Fatalf("duration_ns=%v, want > 0: %v", rec["duration_ns"], rec)
 	}
 }
 
