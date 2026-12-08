@@ -209,6 +209,33 @@ func applyProjectTx(ctx context.Context, tx *sql.Tx, spec orchestration.Validate
 				}
 				continue
 			}
+			if body, ok, err := persistentPolicyChange(existingSpec, task.Policy, spec.TaskDigests[task.Name]); err != nil {
+				return ApplyResult{}, err
+			} else if ok {
+				scopes, err := ensureScopePathTx(ctx, tx, ScopePath{Project: spec.Manifest.Project.Name, Queue: task.Queue, Task: task.Name})
+				if err != nil {
+					return ApplyResult{}, err
+				}
+				if existingScopeID != scopes.Task.ID {
+					conflicts = append(conflicts, spec.Manifest.Project.Name+"/"+task.Name)
+					continue
+				}
+				strong := task.Policy == orchestration.PolicyPersistentStrong
+				if _, err := tx.ExecContext(ctx, `UPDATE orchestration_tasks SET policy_id=$1,spec_digest=$2,spec_json=$3,declared_digest=$4,updated_at=$5 WHERE task_scope_id=$6`,
+					policyID(task.Policy), spec.TaskDigests[task.Name], string(body), nullable(declared), now(), existingScopeID); err != nil {
+					return ApplyResult{}, err
+				}
+				if _, err := tx.ExecContext(ctx, `UPDATE execution_requests SET persistent_strong=$1 WHERE task_scope_id=$2 AND state<>'terminal'`,
+					strong, existingScopeID); err != nil {
+					return ApplyResult{}, err
+				}
+				if _, err := tx.ExecContext(ctx, `UPDATE orchestration_decisions SET execution_spec_json=jsonb_set(execution_spec_json::jsonb,'{persistent_strong}',to_jsonb($1::boolean),true)::text WHERE task_scope_id=$2 AND state='planned'`,
+					strong, existingScopeID); err != nil {
+					return ApplyResult{}, err
+				}
+				applied.Unchanged++
+				continue
+			}
 			conflicts = append(conflicts, spec.Manifest.Project.Name+"/"+task.Name)
 			continue
 		}
@@ -336,6 +363,32 @@ func sameAsReadNow(stored, digest string) ([]byte, bool, error) {
 			return nil, false, err
 		}
 		if sum := sha256.Sum256(body); hex.EncodeToString(sum[:]) == digest {
+			return body, true, nil
+		}
+	}
+	return nil, false, nil
+}
+
+func persistentPolicyChange(stored, targetPolicy, targetDigest string) ([]byte, bool, error) {
+	if !orchestration.IsPersistentPolicy(targetPolicy) {
+		return nil, false, nil
+	}
+	var task orchestration.Task
+	if err := json.Unmarshal([]byte(stored), &task); err != nil {
+		return nil, false, nil
+	}
+	if !orchestration.IsPersistentPolicy(task.Policy) || task.Policy == targetPolicy {
+		return nil, false, nil
+	}
+	task.Policy = targetPolicy
+	task.Execution.Priority = nil
+	for _, read := range []orchestration.Execution{task.Execution, orchestration.Unplaced(task.Execution)} {
+		task.Execution = read
+		body, err := json.Marshal(task)
+		if err != nil {
+			return nil, false, err
+		}
+		if sum := sha256.Sum256(body); hex.EncodeToString(sum[:]) == targetDigest {
 			return body, true, nil
 		}
 	}

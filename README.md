@@ -239,7 +239,7 @@ Task の `depends_on`（およびそれに伴う `task = "T"` 入力）には、
 
 #### 退避しない永続タスク（`PersistentStrong@v1`）
 
-常駐させておきたい推論サーバーやルーターのように、有限の仕事のために止めたくない永続タスクは、`policy = "PersistentStrong@v1"` で宣言します（issue #96）。終わったら `persistent_restart` で起動し直すこと、短時間で落ち続けるときの間隔、`durable_outputs`、`kairo task pause` / `pause --force` による停止、および宣言できない項目・他 Task から依存できない制約は `Persistent@v1` と同じです。既存の `Persistent@v1` の挙動やダイジェストは変わりません。
+常駐させておきたい推論サーバーやルーターのように、有限の仕事のために止めたくない永続タスクは、`policy = "PersistentStrong@v1"` で宣言します（issue #96）。終わったら `persistent_restart` で起動し直すこと、短時間で落ち続けるときの間隔、`durable_outputs`、`kairo task pause` / `pause --force` による停止、および宣言できない項目・他 Task から依存できない制約は `Persistent@v1` と同じです。既存の `Persistent@v1` の挙動やダイジェストは変わりません。なお、ほかの宣言が同じ永続タスクは、名前を変えずに `Persistent@v1` と `PersistentStrong@v1` の間で `project apply` により切り替えられます（固定名のルーターなど）。
 
 - **有限の仕事に譲らない**: 空きを作る処理（`room`）は、`PersistentStrong@v1` の Execution を止めません。逆に、待っている `PersistentStrong@v1` の Execution は、配置を妨げている `Persistent@v1` を kill し、ハードウェアベンチマークをサスペンドして空きを作ります（その間、空けたノードには `room_made` で `Persistent@v1` を 2 分間戻さず、`PersistentStrong@v1` 自身はそのまま入ります）。
 - **並び順と確保**: `start_by` または `finish_by` を持つ有限の Execution の次、通常の有限の Execution・ハードウェアベンチマーク・`Persistent@v1` より先に並びます（投入順）。有限の Lease が終わるのを待つ間は、すでに空いている資源を開始予定時刻以降について確保（hold）し、後から来た小さい有限の仕事に追い越されません。逆に、走っている `PersistentStrong@v1` は自然終了しないため、それを待つ有限の Execution はそのノードの残り資源を確保せず、ほかに動けるノードがあればそちらを見込みます。

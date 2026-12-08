@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -406,5 +407,43 @@ func TestOwnerUseProtectsStrongPersistentFromObservedActivityUntilManualOwnerUse
 	}
 	if _, kills := stopsAsked(t, c.store, strong.Attempt.ID); kills != 1 {
 		t.Fatalf("manual owner-use did not kill strong persistent: %d", kills)
+	}
+}
+
+func TestApplyProjectSwitchesAPersistentTaskBetweenWeakAndStrong(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	ctx := context.Background()
+	if _, err := store.ApplyProject(ctx, projectSpec(t, persistentManifest)); err != nil {
+		t.Fatal(err)
+	}
+	persistentExecutions(t, store)
+	launch := startNextPersistent(t, store)
+	if launch.Execution.PersistentStrong {
+		t.Fatal("started as strong before upgrade")
+	}
+
+	if _, err := store.ApplyProject(ctx, projectSpec(t, persistentStrongManifest)); err != nil {
+		t.Fatalf("upgrade Persistent@v1 -> PersistentStrong@v1: %v", err)
+	}
+	got, err := store.GetExecution(ctx, launch.Execution.ID)
+	if err != nil || !got.PersistentStrong {
+		t.Fatalf("live execution after upgrade: %+v %v", got, err)
+	}
+	submitRoomWaiter(t, store, false)
+	if asked, err := store.EnsureRoom(ctx, "executor"); err != nil || len(asked) != 0 {
+		t.Fatalf("upgraded live execution killed for room: %v %v", asked, err)
+	}
+
+	changedArgv := strings.Replace(persistentStrongManifest, "serve.py", "other.py", 1)
+	if _, err := store.ApplyProject(ctx, projectSpec(t, changedArgv)); !errors.Is(err, ErrOrchestrationConflict) {
+		t.Fatalf("changing argv on persistent task must still conflict: %v", err)
+	}
+
+	if _, err := store.ApplyProject(ctx, projectSpec(t, persistentManifest)); err != nil {
+		t.Fatalf("downgrade PersistentStrong@v1 -> Persistent@v1: %v", err)
+	}
+	if asked, err := store.EnsureRoom(ctx, "executor"); err != nil || len(asked) != 1 || asked[0] != launch.Attempt.ID {
+		t.Fatalf("downgraded execution did not yield: %v %v", asked, err)
 	}
 }
