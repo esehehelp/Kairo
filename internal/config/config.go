@@ -455,11 +455,6 @@ func defaults(c *Config) {
 	if c.Node.Architecture == "" {
 		c.Node.Architecture = runtime.GOARCH
 	}
-	for i := range c.Providers {
-		if c.Providers[i].ObservationTTLSeconds == 0 {
-			c.Providers[i].ObservationTTLSeconds = 15
-		}
-	}
 }
 
 const DefaultLogMinFreeMiB = 1024
@@ -636,11 +631,6 @@ func LoadAgent(path string) (Agent, error) {
 	}
 	if a.Node.Architecture == "" {
 		a.Node.Architecture = runtime.GOARCH
-	}
-	for i := range a.Providers {
-		if a.Providers[i].ObservationTTLSeconds == 0 {
-			a.Providers[i].ObservationTTLSeconds = 15
-		}
 	}
 	if a.Node.ID == "" || a.Node.Name == "" {
 		return a, errors.New("node.id and node.name are required")

@@ -1,9 +1,11 @@
 package store
 
 import (
+	"database/sql"
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"kairo/internal/machine"
 	"kairo/internal/store/data"
@@ -168,5 +170,108 @@ func TestAStoreHoldingTheProjectsCacheIsChosenWhenTheRoomIsAlike(t *testing.T) {
 	c.cacheOn(fetch, "windows-d", "D:/_kairo-volatile", 150*gib)
 	if launch := c.start("exec-a"); launch.Store != "windows-d" {
 		t.Fatalf("went to %q, not the store with the project's cache and alike room", launch.Store)
+	}
+}
+
+func TestStaleCapacityAndStoreObservationsReportAgeInsteadOfInsufficientDisk(t *testing.T) {
+	m := &planModel{
+		stamp: time.Now().UTC(),
+		capacity: map[capKey]planCapacity{
+			{"pve0", "cpu", ""}: {resourceID: "pve0-cpu", total: sql.NullInt64{Int64: 20000, Valid: true}},
+			{"pve0", "ram", ""}: {resourceID: "pve0-ram", total: sql.NullInt64{Int64: 32 * gib, Valid: true}, free: sql.NullInt64{Int64: 24 * gib, Valid: true}},
+		},
+		stale: map[capKey]time.Duration{
+			{"pve0", "disk", "/srv/kairo-volatile"}: 22 * time.Second,
+		},
+		workStores: map[string][]planStore{
+			"pve0": {{id: "pve0-volatile", filesystem: "/srv/kairo-volatile", usable: true}},
+		},
+		rootPools: map[string]rootPool{
+			"pve0": {filesystem: "/srv/kairo-volatile", reserve: 2 * gib},
+		},
+		ramTracked: map[string]bool{"pve0": true},
+	}
+	demand := planDemand{
+		chooseStore: true,
+		container:   true,
+		ramNeed:     gib,
+		capacity: []capDemand{
+			{kind: "disk", quantity: 10 * gib},
+		},
+	}
+	f := m.fit("pve0", demand, newOverlay(), noneFreed)
+	if f.ok || f.reason != "stale_observation" || !strings.Contains(f.message, "observation 22 s old") {
+		t.Fatalf("stale store/root-pool fit: reason=%q message=%q", f.reason, f.message)
+	}
+
+	m.rootPools = nil
+	m.capacity[capKey{"pve0", "disk", "/srv/small"}] = planCapacity{
+		resourceID: "pve0-small",
+		total:      sql.NullInt64{Int64: 20 * gib, Valid: true},
+		free:       sql.NullInt64{Int64: 2 * gib, Valid: true},
+	}
+	m.workStores["pve0"] = []planStore{
+		{id: "pve0-small", filesystem: "/srv/small", usable: true},
+		{id: "pve0-volatile", filesystem: "/srv/kairo-volatile", usable: true},
+	}
+	f2 := m.fit("pve0", demand, newOverlay(), noneFreed)
+	if f2.ok || f2.reason != "insufficient_disk" || !strings.Contains(f2.message, "observation 22 s old") {
+		t.Fatalf("mixed short + stale fit: reason=%q message=%q", f2.reason, f2.message)
+	}
+
+	delete(m.capacity, capKey{"pve0", "ram", ""})
+	m.stale[capKey{"pve0", "ram", ""}] = 19 * time.Second
+	if why := m.neverHolds("pve0", demand); why != "" {
+		t.Fatalf("neverHolds rejected temporarily stale RAM: %q", why)
+	}
+	f3 := m.fit("pve0", planDemand{ramNeed: gib}, newOverlay(), noneFreed)
+	if f3.ok || f3.reason != "stale_observation" || !strings.Contains(f3.message, "ram observation 19 s old") {
+		t.Fatalf("stale RAM fit: reason=%q message=%q", f3.reason, f3.message)
+	}
+
+	delete(m.stale, capKey{"pve0", "ram", ""})
+	if why := m.neverHolds("pve0", demand); !strings.Contains(why, "its ram is not observed now") {
+		t.Fatalf("neverHolds with RAM never observed: %q", why)
+	}
+	f4 := m.fit("pve0", planDemand{ramNeed: gib}, newOverlay(), noneFreed)
+	if f4.ok || f4.reason != "insufficient_ram" || !strings.Contains(f4.message, "its ram is not observed now") {
+		t.Fatalf("unobserved RAM fit: reason=%q message=%q", f4.reason, f4.message)
+	}
+}
+
+func TestAnExpiredVolatileStoreObservationWaitsAsStaleObservation(t *testing.T) {
+	c := newPlanCluster(t)
+	c.node("pve0", 0, 16000, 64, 500)
+	diskID := "pve0-disk-/srv/kairo-volatile"
+	if err := c.store.UpsertResourceInstance(c.ctx, ResourceInstance{ID: diskID, NodeID: "pve0", ProviderID: "pve0-host", Kind: "disk", StableIdentity: "/srv/kairo-volatile", Binding: json.RawMessage(`{}`), AdminState: "enabled"}); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().UTC().Add(-25 * time.Second)
+	total, free := int64(200*gib), int64(120*gib)
+	if err := c.store.RecordObservation(c.ctx, Observation{
+		ResourceID: diskID,
+		ObservedAt: at.Format(time.RFC3339Nano),
+		ValidUntil: at.Add(15 * time.Second).Format(time.RFC3339Nano),
+		TotalBytes: &total,
+		FreeBytes:  &free,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	spec := machine.Spec{
+		Nodes:  []machine.Node{{ID: "pve0"}},
+		Stores: []machine.Store{{ID: "pve0-volatile", Class: machine.StoreVolatile, Node: "pve0", Root: "/srv/kairo-volatile/vol", Filesystem: "/srv/kairo-volatile"}},
+	}
+	if _, err := c.store.ApplyMachines(c.ctx, spec, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.store.RecordStoreObservation(c.ctx, data.StoreObservation{StoreID: "pve0-volatile", ExecutorID: "exec-pve0", Root: "/srv/kairo-volatile/vol", Usable: true, TotalBytes: &total, FreeBytes: &free}); err != nil {
+		t.Fatal(err)
+	}
+	job := c.submit(withDisk(planSpec("job", "p1", 0), 10*gib))
+	if r := c.reserve("exec-pve0"); r != nil {
+		t.Fatalf("reserved %s with expired disk observation", r.Execution.ClientRequestID)
+	}
+	if w := c.wait(job.ID); w.Reason != "stale_observation" || !strings.Contains(w.Message, "observation ") || !strings.Contains(w.Message, " s old") {
+		t.Fatalf("expired volatile store wait: %+v", w)
 	}
 }

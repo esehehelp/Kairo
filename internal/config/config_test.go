@@ -276,3 +276,21 @@ func TestHasPassword(t *testing.T) {
 		}
 	}
 }
+
+func TestObservationTTLSecondsUnsetLeavesKindDefault(t *testing.T) {
+	base := "server_url = \"https://192.0.2.12:7474\"\ntoken = \"kairo_node_x\"\n[node]\nid = \"host-a\"\nname = \"host-a\"\n[[executors]]\nid = \"host-a-linux\"\nkind = \"" + testKind + "\"\n"
+	unset, err := LoadAgent(writeConfig(t, base+"[[providers]]\nid = \"p1\"\nkind = \"host\"\n[[providers]]\nid = \"p2\"\nkind = \"filesystem\"\n[[providers]]\nid = \"p3\"\nkind = \"nvidia\"\nobservation_ttl_seconds = 30\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(unset.Providers) != 3 || unset.Providers[0].ObservationTTLSeconds != 0 || unset.Providers[1].ObservationTTLSeconds != 0 || unset.Providers[2].ObservationTTLSeconds != 30 {
+		t.Fatalf("providers: %+v", unset.Providers)
+	}
+	var c Config
+	defaults(&c)
+	c.Providers = []Provider{{ID: "p1", Kind: "filesystem"}, {ID: "p2", Kind: "host", ObservationTTLSeconds: 45}}
+	defaults(&c)
+	if c.Providers[0].ObservationTTLSeconds != 0 || c.Providers[1].ObservationTTLSeconds != 45 {
+		t.Fatalf("defaults providers: %+v", c.Providers)
+	}
+}

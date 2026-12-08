@@ -153,6 +153,7 @@ type planModel struct {
 	gpus        map[string][]planGPU
 	devices     map[string]*planDevice
 	capacity    map[capKey]planCapacity
+	stale       map[capKey]time.Duration
 	leases      map[string]*planLease
 	leaseIDs    []string
 	lowDisk     map[string][]string
