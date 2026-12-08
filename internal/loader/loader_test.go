@@ -272,6 +272,10 @@ func collectKeeping(t *testing.T, spec Spec, dir string, world int, positions []
 		t.Fatal(err)
 	}
 	srv := &Server{Loader: &Loader{Spec: spec, Fetch: &Fetcher{Origin: DirOrigin{dir}}, OrderState: orderState, UnitsDir: t.TempDir()}, Positions: positions, World: world}
+	t.Cleanup(func() {
+		cancel()
+		quiesce(t, srv.Loader)
+	})
 	go srv.Serve(ctx, ln)
 	out := make([][]string, world)
 	var wg sync.WaitGroup
@@ -481,12 +485,16 @@ func TestATakerComesBackWhereItStands(t *testing.T) {
 	spec, dir := testData(t)
 	full := collect(t, spec, dir, 1, nil)[0]
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	l := &Loader{Spec: spec, Fetch: &Fetcher{Origin: DirOrigin{dir}}}
+	t.Cleanup(func() {
+		cancel()
+		quiesce(t, l)
+	})
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	go (&Server{Loader: &Loader{Spec: spec, Fetch: &Fetcher{Origin: DirOrigin{dir}}}, World: 1}).Serve(ctx, ln)
+	go (&Server{Loader: l, World: 1}).Serve(ctx, ln)
 	take := func(at *Resume, n int) ([]string, Resume) {
 		c, err := Dial(ctx, "tcp", ln.Addr().String(), 0, 1, at)
 		if err != nil {
@@ -543,7 +551,10 @@ func TestAFileIsIdentifiedTheFirstTimeItIsRead(t *testing.T) {
 		mu.Unlock()
 	}}
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	t.Cleanup(func() {
+		cancel()
+		quiesce(t, l)
+	})
 	ln, _ := net.Listen("tcp", "127.0.0.1:0")
 	go (&Server{Loader: l, World: 1}).Serve(ctx, ln)
 	c, err := Dial(ctx, "tcp", ln.Addr().String(), 0, 1, nil)
@@ -614,9 +625,13 @@ func TestAStreamEndsAtItsLastEpochAndSaysSoAgain(t *testing.T) {
 	spec.Epochs = 1
 	origin := &countingOrigin{DirOrigin: DirOrigin{dir}, opened: map[string]int{}}
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	l := &Loader{Spec: spec, Fetch: &Fetcher{Origin: origin}}
+	t.Cleanup(func() {
+		cancel()
+		quiesce(t, l)
+	})
 	ln, _ := net.Listen("tcp", "127.0.0.1:0")
-	go (&Server{Loader: &Loader{Spec: spec, Fetch: &Fetcher{Origin: origin}}, World: 1}).Serve(ctx, ln)
+	go (&Server{Loader: l, World: 1}).Serve(ctx, ln)
 	c, err := Dial(ctx, "tcp", ln.Addr().String(), 0, 1, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -685,7 +700,12 @@ func TestPositionsBehindTheStartOrPastTheEndAreRefused(t *testing.T) {
 	serve := func(positions []Position) (context.CancelFunc, string) {
 		ctx, cancel := context.WithCancel(context.Background())
 		ln, _ := net.Listen("tcp", "127.0.0.1:0")
-		go (&Server{Loader: &Loader{Spec: spec, Fetch: &Fetcher{Origin: DirOrigin{dir}}}, Positions: positions, World: 1}).Serve(ctx, ln)
+		l := &Loader{Spec: spec, Fetch: &Fetcher{Origin: DirOrigin{dir}}}
+		t.Cleanup(func() {
+			cancel()
+			quiesce(t, l)
+		})
+		go (&Server{Loader: l, Positions: positions, World: 1}).Serve(ctx, ln)
 		return cancel, ln.Addr().String()
 	}
 	cancel, addr := serve([]Position{{Record: 40}})
@@ -733,12 +753,16 @@ func TestARankAwayHoldsNoOneUp(t *testing.T) {
 	spec.Epochs = 300
 	want := collect(t, spec, dir, 2, nil)
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	l := &Loader{Spec: spec, Fetch: &Fetcher{Origin: DirOrigin{dir}}}
+	t.Cleanup(func() {
+		cancel()
+		quiesce(t, l)
+	})
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	go (&Server{Loader: &Loader{Spec: spec, Fetch: &Fetcher{Origin: DirOrigin{dir}}}, World: 2}).Serve(ctx, ln)
+	go (&Server{Loader: l, World: 2}).Serve(ctx, ln)
 	takeAll := func(c *Client) []string {
 		var got []string
 		for {
@@ -791,7 +815,12 @@ func TestServedRanksAreKeptAcrossALoadersRestart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		go (&Server{Loader: &Loader{Spec: spec, Fetch: &Fetcher{Origin: DirOrigin{dir}}, StateDir: state}, Session: "s"}).Serve(ctx, ln)
+		l := &Loader{Spec: spec, Fetch: &Fetcher{Origin: DirOrigin{dir}}, StateDir: state}
+		t.Cleanup(func() {
+			cancel()
+			quiesce(t, l)
+		})
+		go (&Server{Loader: l, Session: "s"}).Serve(ctx, ln)
 		return cancel, ln.Addr().String()
 	}
 	cancel, addr := serve()
@@ -834,12 +863,16 @@ func TestARankTakingNothingHoldsNoOneUp(t *testing.T) {
 	spec.Epochs = 300
 	want := collect(t, spec, dir, 2, nil)
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	l := &Loader{Spec: spec, Fetch: &Fetcher{Origin: DirOrigin{dir}}}
+	t.Cleanup(func() {
+		cancel()
+		quiesce(t, l)
+	})
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	go (&Server{Loader: &Loader{Spec: spec, Fetch: &Fetcher{Origin: DirOrigin{dir}}}, World: 2}).Serve(ctx, ln)
+	go (&Server{Loader: l, World: 2}).Serve(ctx, ln)
 	take := func(c *Client, n int) []string {
 		var got []string
 		for n < 0 || len(got) < n {
@@ -886,7 +919,10 @@ func TestALoaderTellsWhereEachRankStands(t *testing.T) {
 	spec.Epochs = 300
 	l := &Loader{Spec: spec, Fetch: &Fetcher{Origin: DirOrigin{dir}}}
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	t.Cleanup(func() {
+		cancel()
+		quiesce(t, l)
+	})
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -897,8 +933,15 @@ func TestALoaderTellsWhereEachRankStands(t *testing.T) {
 	}
 	path := filepath.Join(t.TempDir(), "status.json")
 	wctx, wcancel := context.WithCancel(ctx)
-	defer wcancel()
-	go l.WriteStatus(wctx, path, 20*time.Millisecond, time.Second)
+	statusDone := make(chan struct{})
+	t.Cleanup(func() {
+		wcancel()
+		<-statusDone
+	})
+	go func() {
+		defer close(statusDone)
+		l.WriteStatus(wctx, path, 20*time.Millisecond, time.Second)
+	}()
 	c0, err := Dial(ctx, "tcp", ln.Addr().String(), 0, 2, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -1021,7 +1064,12 @@ func TestRanksAtAFiniteStreamsEndStartThereAgain(t *testing.T) {
 	serve := func(positions []Position) (context.CancelFunc, string) {
 		ctx, cancel := context.WithCancel(context.Background())
 		ln, _ := net.Listen("tcp", "127.0.0.1:0")
-		go (&Server{Loader: &Loader{Spec: spec, Fetch: &Fetcher{Origin: DirOrigin{dir}}}, Positions: positions, World: 2}).Serve(ctx, ln)
+		l := &Loader{Spec: spec, Fetch: &Fetcher{Origin: DirOrigin{dir}}}
+		t.Cleanup(func() {
+			cancel()
+			quiesce(t, l)
+		})
+		go (&Server{Loader: l, Positions: positions, World: 2}).Serve(ctx, ln)
 		return cancel, ln.Addr().String()
 	}
 	cancel, addr := serve(nil)
@@ -1058,5 +1106,53 @@ func TestRanksAtAFiniteStreamsEndStartThereAgain(t *testing.T) {
 			t.Fatalf("rank %d at the end, started again: %v", r, err)
 		}
 		c.Close()
+	}
+}
+
+func TestStoppedLoaderSettlesRestartingStageAndStatusWriter(t *testing.T) {
+	spec, dir := testData(t)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec.Epochs = 100
+	spec.Stages = []Stage{{
+		Argv:    []string{exe},
+		Workers: 2,
+		Env: []string{
+			"KAIRO_LOADER_TEST_STAGE=1",
+			"KAIRO_LOADER_TEST_CRASH_AFTER=3",
+			"KAIRO_LOADER_TEST_CRASHED=" + filepath.Join(t.TempDir(), "crashed"),
+		},
+	}}
+	l := &Loader{Spec: spec, Fetch: &Fetcher{Origin: DirOrigin{dir}}, Stderr: io.Discard}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() {
+		cancel()
+		quiesce(t, l)
+	})
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go (&Server{Loader: l, World: 1}).Serve(ctx, ln)
+	path := filepath.Join(t.TempDir(), "status.json")
+	wctx, wcancel := context.WithCancel(ctx)
+	statusDone := make(chan struct{})
+	t.Cleanup(func() {
+		wcancel()
+		<-statusDone
+	})
+	go func() {
+		defer close(statusDone)
+		l.WriteStatus(wctx, path, time.Millisecond, time.Second)
+	}()
+	c, err := Dial(ctx, "tcp", ln.Addr().String(), 0, 1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, err := c.Next(); err != nil {
+		t.Fatal(err)
 	}
 }

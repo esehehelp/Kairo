@@ -51,6 +51,7 @@ type Loader struct {
 	present   []bool
 	served    []bool
 	gen       *generation
+	done      []chan struct{}
 	stopped   bool
 	hard      error
 	counters  []rankCounters
@@ -175,6 +176,15 @@ func (l *Loader) startLocked(parent context.Context) {
 		gen.queues[r], gen.done[r] = make(chan item, rankQueue), make(chan struct{})
 		gen.budgets = append(gen.budgets, semaphore.NewWeighted(gen.budget))
 	}
+	kept := l.done[:0]
+	for _, d := range l.done {
+		select {
+		case <-d:
+		default:
+			kept = append(kept, d)
+		}
+	}
+	l.done = append(kept, gen.done...)
 	l.gen = gen
 	positions := append([]Position(nil), l.delivered...)
 	for r := range positions {

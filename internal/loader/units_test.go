@@ -513,12 +513,8 @@ func quiesce(t *testing.T, l *Loader) {
 	t.Helper()
 	l.Stop()
 	l.mu.Lock()
-	gen := l.gen
+	done := append([]chan struct{}(nil), l.done...)
 	l.mu.Unlock()
-	var done []chan struct{}
-	if gen != nil {
-		done = append(done, gen.done...)
-	}
 	l.plans.mu.Lock()
 	for _, b := range l.plans.builds {
 		done = append(done, b.done)
