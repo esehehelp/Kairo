@@ -96,7 +96,7 @@ regenerable = true
 	}
 	evictions := func() []string {
 		t.Helper()
-		orders, err := store.EvictionsToMake(ctx, "win-exec")
+		orders, err := store.EvictionsToMake(ctx, "win-exec", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -326,5 +326,17 @@ func TestAnInputPinsItsCopiesOnlyOnTheNodeItsReaderRunsOn(t *testing.T) {
 				t.Fatalf("another raw pinned %q %v", why, err)
 			}
 		})
+	}
+}
+
+func TestRawFilesWaitingForRoomAreRoomToMake(t *testing.T) {
+	store, ctx, ids, evictions, observe := evictionFixture(t, "")
+	observe(1000)
+	if got := evictions(); len(got) != 0 {
+		t.Fatalf("evicted at the floor: %v", got)
+	}
+	orders, err := store.EvictionsToMake(ctx, "win-exec", map[string]int64{"d-scratch": 30, "elsewhere": 1 << 40})
+	if err != nil || len(orders) != 1 || orders[0].Kind != "placement" || orders[0].ObjectID != ids["dur"] {
+		t.Fatalf("evictions for raw files waiting at the floor: %+v: %v", orders, err)
 	}
 }

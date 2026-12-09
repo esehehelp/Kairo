@@ -51,6 +51,62 @@ type rawCache struct {
 	counted  map[string]bool
 	swept    time.Time
 	building map[string]*unitsFlight
+	wants    map[string]rawRoomWant
+}
+
+type rawRoomWant struct {
+	bytes int64
+	at    time.Time
+}
+
+const rawWantLife = 3 * time.Minute
+
+func (c *rawCache) want(url string, bytes int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.wants == nil {
+		c.wants = map[string]rawRoomWant{}
+	}
+	c.wants[url] = rawRoomWant{bytes: max(bytes, 1), at: time.Now()}
+}
+
+func (c *rawCache) wantMet(url string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.wants, url)
+}
+
+func (c *rawCache) wanted() int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var total int64
+	for url, w := range c.wants {
+		if time.Since(w.at) > rawWantLife {
+			delete(c.wants, url)
+			continue
+		}
+		total += w.bytes
+	}
+	return total
+}
+
+func (e *storeWorker) rawWanted() map[string]int64 {
+	e.mu.Lock()
+	caches := make([]*rawCache, 0, len(e.raws))
+	for _, c := range e.raws {
+		caches = append(caches, c)
+	}
+	e.mu.Unlock()
+	var out map[string]int64
+	for _, c := range caches {
+		if n := c.wanted(); n > 0 {
+			if out == nil {
+				out = map[string]int64{}
+			}
+			out[c.storeID] += n
+		}
+	}
+	return out
 }
 
 type unitsFlight struct {
@@ -716,15 +772,18 @@ func (c *rawCache) make(ctx context.Context, declared loader.File) (loader.File,
 		release, known = c.reserve(ctx, size)
 	}
 	if !known {
+		c.want(declared.URL, size)
 		identity, kept, err := c.notKept(ctx, declared, canonical, found)
 		return identity, kept, "", err
 	}
 	defer release()
 	identity, partial, err := c.fetchInto(ctx, declared, canonical, found, size)
 	if errors.Is(err, syscall.ENOSPC) || errors.Is(err, errPastReserved) {
+		c.want(declared.URL, size)
 		identity, kept, err := c.notKept(ctx, declared, canonical, found)
 		return identity, kept, "", err
 	}
+	c.wantMet(declared.URL)
 	if err != nil {
 		return loader.File{}, false, "", err
 	}

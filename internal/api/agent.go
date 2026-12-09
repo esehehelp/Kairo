@@ -350,9 +350,12 @@ func (s *Server) agentOps() []agentOp {
 				ids, err := s.Store.SourcesInUse(ctx, b.ExecutorID)
 				return agentops.SourceIDsAnswer{Sources: ids}, err
 			}),
-		handle(s, agentops.EvictionsToMake, byExecutor,
-			func(ctx context.Context, b agentops.ExecutorRequest) (agentops.EvictionsAnswer, error) {
-				evictions, err := s.Store.EvictionsToMake(ctx, b.ExecutorID)
+		handle(s, agentops.EvictionsToMake,
+			func(ctx context.Context, b agentops.EvictionsRequest) (string, error) {
+				return s.Store.ExecutorNode(ctx, b.ExecutorID)
+			},
+			func(ctx context.Context, b agentops.EvictionsRequest) (agentops.EvictionsAnswer, error) {
+				evictions, err := s.Store.EvictionsToMake(ctx, b.ExecutorID, b.RawWanted)
 				return agentops.EvictionsAnswer{Evictions: evictions}, err
 			}),
 		handle(s, agentops.SettleEviction,

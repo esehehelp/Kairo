@@ -136,6 +136,17 @@ func TestAnObjectsFileIsReadWhereTheObjectIsPlaced(t *testing.T) {
 	if _, _, _, err = cache.make(ctx, declared); err == nil || !strings.Contains(err.Error(), "read from the raw cache only") {
 		t.Fatalf("an object's file with no room for it: %v", err)
 	}
+	if wanted := e.storeWork().rawWanted(); len(wanted) != 1 || wanted["v"] != max(declared.Size, 1) {
+		t.Fatalf("room wanted for the file not kept: %v", wanted)
+	}
+	cache.floor = func() int64 { return 0 }
+	if _, kept, path, err = cache.make(ctx, declared); err != nil || !kept {
+		t.Fatalf("with room again: kept %v: %v", kept, err)
+	}
+	unpinRaw(path)
+	if wanted := e.storeWork().rawWanted(); len(wanted) != 0 {
+		t.Fatalf("room still wanted for a file kept: %v", wanted)
+	}
 
 	if _, err := openPlacedFile(root, objectID, "../escape"); !errors.Is(err, errOutsideRoot) {
 		t.Fatalf("a path out of the object: %v", err)

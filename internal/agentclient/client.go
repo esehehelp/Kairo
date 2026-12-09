@@ -319,8 +319,8 @@ func (c *Client) SettleDeletion(ctx context.Context, settled store.ObjectDeletio
 	return done(ctx, c, agentops.SettleDeletion, agentops.SettleDeletionRequest{Settled: settled})
 }
 
-func (c *Client) EvictionsToMake(ctx context.Context, executorID string) ([]store.EvictionOrder, error) {
-	out, err := do(ctx, c, agentops.EvictionsToMake, agentops.ExecutorRequest{ExecutorID: executorID})
+func (c *Client) EvictionsToMake(ctx context.Context, executorID string, rawWanted map[string]int64) ([]store.EvictionOrder, error) {
+	out, err := do(ctx, c, agentops.EvictionsToMake, agentops.EvictionsRequest{ExecutorID: executorID, RawWanted: rawWanted})
 	return out.Evictions, err
 }
 

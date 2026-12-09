@@ -317,6 +317,10 @@ type (
 	SourceIDsAnswer struct {
 		Sources []string `json:"sources"`
 	}
+	EvictionsRequest struct {
+		ExecutorID string           `json:"executor_id"`
+		RawWanted  map[string]int64 `json:"raw_wanted,omitempty"`
+	}
 	EvictionsAnswer struct {
 		Evictions []store.EvictionOrder `json:"evictions"`
 	}
@@ -465,7 +469,7 @@ var (
 	DeletionsToMake      = Op[ExecutorRequest, DeletionsAnswer]{Name: "deletions-to-make", Observe: Empty, Empty: DeletionsAnswer{Deletions: []store.DeletionOrder{}}}
 	SettleDeletion       = Op[SettleDeletionRequest, OK]{Name: "settle-deletion", Observe: Refused}
 	SourcesInUse         = Op[ExecutorRequest, SourceIDsAnswer]{Name: "sources-in-use", Observe: Allowed}
-	EvictionsToMake      = Op[ExecutorRequest, EvictionsAnswer]{Name: "evictions-to-make", Observe: Empty, Empty: EvictionsAnswer{Evictions: []store.EvictionOrder{}}}
+	EvictionsToMake      = Op[EvictionsRequest, EvictionsAnswer]{Name: "evictions-to-make", Observe: Empty, Empty: EvictionsAnswer{Evictions: []store.EvictionOrder{}}}
 	SettleEviction       = Op[SettleEvictionRequest, OK]{Name: "settle-eviction", Observe: Refused}
 	ScrubsToMake         = Op[ExecutorRequest, ScrubsAnswer]{Name: "scrubs-to-make", Observe: Empty, Empty: ScrubsAnswer{Scrubs: []store.ScrubOrder{}}}
 	RecordScrub          = Op[RecordScrubRequest, OK]{Name: "record-scrub", Observe: Refused}

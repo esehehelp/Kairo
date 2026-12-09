@@ -58,7 +58,7 @@ func TestAProjectsCacheGoesWhenUnusedOrShortOfRoom(t *testing.T) {
 	}
 	evictions := func() string {
 		t.Helper()
-		orders, err := store.EvictionsToMake(ctx, "vol-exec")
+		orders, err := store.EvictionsToMake(ctx, "vol-exec", nil)
 		if err != nil {
 			t.Fatal(err)
 		}

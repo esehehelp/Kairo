@@ -127,7 +127,7 @@ func TestAFetchTheStoreCannotHoldIsNotOrderedNorEvictedFor(t *testing.T) {
 	}
 
 	observe(100)
-	evictions, err := store.EvictionsToMake(ctx, "exec2")
+	evictions, err := store.EvictionsToMake(ctx, "exec2", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

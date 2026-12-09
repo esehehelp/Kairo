@@ -171,7 +171,7 @@ func TestTemporalDataIsBroughtFromWhereItIs(t *testing.T) {
 		}
 	}
 	observe(10)
-	if evictions, err := store.EvictionsToMake(ctx, "win-exec"); err != nil || len(evictions) != 0 {
+	if evictions, err := store.EvictionsToMake(ctx, "win-exec", nil); err != nil || len(evictions) != 0 {
 		t.Fatalf("evicted while it is moved: %+v %v", evictions, err)
 	}
 	observe(900)

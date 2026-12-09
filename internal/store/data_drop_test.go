@@ -134,7 +134,7 @@ func TestDroppedDataKeepsOnlyItsFileList(t *testing.T) {
 		}
 	}
 
-	evictions, err := store.EvictionsToMake(ctx, "durable-exec")
+	evictions, err := store.EvictionsToMake(ctx, "durable-exec", nil)
 	if err != nil || len(evictions) != 1 || evictions[0].ObjectID != "obj_mix" || evictions[0].Kind != data.EvictPlacement {
 		t.Fatalf("evictions %+v %v", evictions, err)
 	}

@@ -71,7 +71,7 @@ type Coordinator interface {
 	AuthorizeBenchNet(ctx context.Context, nodeID, runID, token string) error
 	DeletionsToMake(ctx context.Context, executorID string) ([]store.DeletionOrder, error)
 	SettleDeletion(ctx context.Context, settled store.ObjectDeletion) error
-	EvictionsToMake(ctx context.Context, executorID string) ([]store.EvictionOrder, error)
+	EvictionsToMake(ctx context.Context, executorID string, rawWanted map[string]int64) ([]store.EvictionOrder, error)
 	SettleEviction(ctx context.Context, settled store.EvictionSettled) error
 	ScrubsToMake(ctx context.Context, executorID string) ([]store.ScrubOrder, error)
 	RecordScrub(ctx context.Context, result store.ScrubResult) error

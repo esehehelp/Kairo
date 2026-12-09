@@ -35,7 +35,7 @@ func (e *storeWorker) evictDue(ctx context.Context) {
 }
 
 func (e *storeWorker) evictOrdered(ctx context.Context, keptBefore map[string]bool) (kept int) {
-	orders, err := e.Store.EvictionsToMake(ctx, e.ID)
+	orders, err := e.Store.EvictionsToMake(ctx, e.ID, e.rawWanted())
 	if err != nil {
 		e.roundProblem(&e.evictions, "", "evictions to make not read", err)
 		return 0

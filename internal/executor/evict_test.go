@@ -22,7 +22,7 @@ type fakeEvictions struct {
 	asked     int
 }
 
-func (f *fakeEvictions) EvictionsToMake(context.Context, string) ([]store.EvictionOrder, error) {
+func (f *fakeEvictions) EvictionsToMake(context.Context, string, map[string]int64) ([]store.EvictionOrder, error) {
 	f.emu.Lock()
 	defer f.emu.Unlock()
 	f.asked++

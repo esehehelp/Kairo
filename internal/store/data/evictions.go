@@ -53,7 +53,7 @@ func later(a, b string) bool {
 	return err1 == nil && (err2 != nil || at.After(bt))
 }
 
-func (s *Store) EvictionsToMake(ctx context.Context, executorID string) ([]EvictionOrder, error) {
+func (s *Store) EvictionsToMake(ctx context.Context, executorID string, rawWanted map[string]int64) ([]EvictionOrder, error) {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
 		return nil, err
@@ -127,7 +127,7 @@ func (s *Store) EvictionsToMake(ctx context.Context, executorID string) ([]Evict
 			WHERE l.store_id=$1 AND l.state='bringing'`, d.ID).Scan(&bringing); err != nil {
 			return nil, err
 		}
-		need := evictionFloor(d, total.Int64) + growth + fetching + packing + bringing - free.Int64
+		need := evictionFloor(d, total.Int64) + growth + fetching + packing + bringing + min(max(rawWanted[d.ID], 0), total.Int64) - free.Int64
 		for _, o := range claimed {
 			need -= o.Bytes
 		}

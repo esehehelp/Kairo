@@ -323,20 +323,20 @@ func TestATaskIsLaunchedWithItsStreams(t *testing.T) {
 	if err := store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: "vol", ExecutorID: "ctr", Root: "D:/kairo-vol", Usable: true, FreeBytes: &freeBytes, TotalBytes: &totalBytes}); err != nil {
 		t.Fatal(err)
 	}
-	evictions, err := store.EvictionsToMake(ctx, "ctr")
+	evictions, err := store.EvictionsToMake(ctx, "ctr", nil)
 	if err != nil || len(evictions) != 1 || evictions[0].Kind != data.EvictRaw || evictions[0].ObjectID != f.SHA256 {
 		t.Fatalf("evictions %+v %v", evictions, err)
 	}
 	if err := store.SettleEviction(ctx, data.EvictionSettled{ObjectID: f.SHA256, Kind: data.EvictRaw, StoreID: "vol", ExecutorID: "ctr", Reason: "not evicted: raw file is held by 1 attempts"}); err != nil {
 		t.Fatal(err)
 	}
-	if evictions, err = store.EvictionsToMake(ctx, "ctr"); err != nil || len(evictions) != 0 {
+	if evictions, err = store.EvictionsToMake(ctx, "ctr", nil); err != nil || len(evictions) != 0 {
 		t.Fatalf("a raw file kept lately ordered again: %+v %v", evictions, err)
 	}
 	if _, err := store.testExec(`UPDATE raw_placements SET kept_at='2000-01-01T00:00:00Z'`); err != nil {
 		t.Fatal(err)
 	}
-	if evictions, err = store.EvictionsToMake(ctx, "ctr"); err != nil || len(evictions) != 1 {
+	if evictions, err = store.EvictionsToMake(ctx, "ctr", nil); err != nil || len(evictions) != 1 {
 		t.Fatalf("a raw file kept long ago: %+v %v", evictions, err)
 	}
 	if err := store.SettleEviction(ctx, data.EvictionSettled{ObjectID: f.SHA256, Kind: data.EvictRaw, StoreID: "vol", ExecutorID: "ctr", Evicted: true}); err != nil {
