@@ -156,10 +156,6 @@ func (c *Client) CopiesToMake(ctx context.Context, executorID string) ([]store.C
 	return out.Copies, err
 }
 
-func (c *Client) RecordCoverage(ctx context.Context, executorID, objectID, storeID, outputID string, dropped int, covered bool) error {
-	return done(ctx, c, agentops.RecordCoverage, agentops.CoverageRequest{ExecutorID: executorID, ObjectID: objectID, StoreID: storeID, OutputID: outputID, Dropped: dropped, Covered: covered})
-}
-
 func (c *Client) RecordSupersession(ctx context.Context, executorID, objectID, storeID string, later []string, dropped int, covered bool) error {
 	return done(ctx, c, agentops.RecordSupersession, agentops.SupersessionRequest{ExecutorID: executorID, ObjectID: objectID, StoreID: storeID, Later: later, Dropped: dropped, Covered: covered})
 }

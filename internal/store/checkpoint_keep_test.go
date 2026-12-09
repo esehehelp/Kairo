@@ -170,7 +170,7 @@ func TestATaskKeepsItsLastCheckpointsAndTheOthersAreRemovedFromItsRun(t *testing
 		return out
 	}
 	got := checks()
-	if len(got) != 3 || got["obj_s1"].OutputID != "" || strings.Join(got["obj_s1"].Dropped, ",") != "ckpt/step_1" {
+	if len(got) != 3 || strings.Join(got["obj_s1"].Dropped, ",") != "ckpt/step_1" {
 		t.Fatalf("checks %+v", got)
 	}
 	if later := got["obj_s2"].Later; len(later) != 1 || later[0].ObjectID != "obj_s10" || later[0].Month != "202612" || later[0].ManifestSHA256 != sha {

@@ -251,14 +251,6 @@ type (
 		StoreID    string `json:"store_id"`
 		List       string `json:"list"`
 	}
-	CoverageRequest struct {
-		ExecutorID string `json:"executor_id"`
-		ObjectID   string `json:"object_id"`
-		StoreID    string `json:"store_id"`
-		OutputID   string `json:"output_id,omitempty"`
-		Dropped    int    `json:"dropped,omitempty"`
-		Covered    bool   `json:"covered"`
-	}
 	SupersessionRequest struct {
 		ExecutorID string   `json:"executor_id"`
 		ObjectID   string   `json:"object_id"`
@@ -453,7 +445,6 @@ var (
 	InputIsFile          = Op[InputPathRequest, OK]{Name: "input-is-file", Observe: Refused}
 	ClaimShed            = Op[ObjectStoreRequest, OK]{Name: "claim-shed", Observe: Refused}
 	KeepIdentity         = Op[KeepIdentityRequest, OK]{Name: "keep-identity", Observe: Refused, MaxBody: MaxIdentityList * 2}
-	RecordCoverage       = Op[CoverageRequest, OK]{Name: "record-coverage", Observe: Refused}
 	RecordSupersession   = Op[SupersessionRequest, OK]{Name: "record-supersession", Observe: Refused}
 	RemovalsToMake       = Op[ExecutorRequest, RemovalsAnswer]{Name: "checkpoint-removals-to-make", Observe: Empty, Empty: RemovalsAnswer{Removals: []store.CheckpointRemoval{}}}
 	SettleRemoval        = Op[SettleRemovalRequest, OK]{Name: "settle-checkpoint-removal", Observe: Refused}
@@ -523,7 +514,7 @@ const ServicePathPrefix = "/services/"
 var All = []Named{
 	Register, Observations, ReserveNext, EnsurePreemption, Stores, StoreObservation, AttemptScratch, ScratchToSettle,
 	SettleScratch, RunOutput, PacksToMake, RecordPack, CopiesToMake, RecordDescribed, AbandonPack, PackProblem, EngineHealth, InPlaceSources,
-	InputGone, InputIsFile, ClaimShed, KeepIdentity, RecordCoverage, RecordSupersession, RemovalsToMake, SettleRemoval, RawPlaced, RawIdentity, RawSources, RawRead, ObjectSources, ObjectRead, DatabaseChecked, RawRecords, InventoryDurable, AdoptCopies, RecordCopy, FetchesToMake, RecordFetch, RefuseFetch,
+	InputGone, InputIsFile, ClaimShed, KeepIdentity, RecordSupersession, RemovalsToMake, SettleRemoval, RawPlaced, RawIdentity, RawSources, RawRead, ObjectSources, ObjectRead, DatabaseChecked, RawRecords, InventoryDurable, AdoptCopies, RecordCopy, FetchesToMake, RecordFetch, RefuseFetch,
 	DeletionsToMake, SettleDeletion, SourcesInUse, EvictionsToMake, SettleEviction, ScrubsToMake, RecordScrub,
 	PackRead, ServiceAuthorize, NetBenches, NetBenchStatus, NetBenchStart, NetBenchPoints, NetBenchKind, NetBenchFinish, NetBenchAuthorize, UnlaunchedLeases, ValidateReservation, MarkLeasePrepared, ReleaseReservation, AuthorizeLaunch,
 	ActivateLaunch, SetLogPaths, LogProblem, MarkProcessExited, RecordTerminal, QuiescenceCandidates,

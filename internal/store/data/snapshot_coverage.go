@@ -31,12 +31,9 @@ func snapshotWall(run, seq string) string {
 const noWall = "9223372036854775807"
 
 type CoverCheck struct {
-	OutputID             string          `json:"output_id"`
-	OutputMonth          string          `json:"output_month"`
-	ManifestSHA256       string          `json:"manifest_sha256,omitempty"`
-	OutputManifestSHA256 string          `json:"output_manifest_sha256,omitempty"`
-	Dropped              []string        `json:"dropped,omitempty"`
-	Later                []LaterSnapshot `json:"later,omitempty"`
+	ManifestSHA256 string          `json:"manifest_sha256,omitempty"`
+	Dropped        []string        `json:"dropped,omitempty"`
+	Later          []LaterSnapshot `json:"later,omitempty"`
 }
 
 type LaterSnapshot struct {
@@ -45,13 +42,71 @@ type LaterSnapshot struct {
 	ManifestSHA256 string `json:"manifest_sha256"`
 }
 
-func coverageOrdersTx(ctx context.Context, tx *sql.Tx, me executorInfo, executorID string, declared []machine.Store) ([]CopyOrder, error) {
-	var ids, roots []string
+func servedDurable(me executorInfo, executorID string, declared []machine.Store) (ids, roots []string) {
 	for _, d := range declared {
 		if d.Class == machine.StoreDurable && d.MovedFrom == "" && me.Serves(d, executorID) {
 			ids, roots = append(ids, d.ID), append(roots, d.Root)
 		}
 	}
+	return ids, roots
+}
+
+func dropOutlivedSnapshotsTx(ctx context.Context, tx *sql.Tx, me executorInfo, executorID string, declared []machine.Store) error {
+	ids, roots := servedDurable(me, executorID, declared)
+	if len(ids) == 0 {
+		return nil
+	}
+	type outlived struct {
+		run       string
+		projectID sql.NullString
+		packBytes int64
+	}
+	found := map[string]outlived{}
+	var objects []string
+	err := dbtx.EachRow(ctx, tx, `SELECT s.id,snapshot_run(s.source_id),s.project_scope_id,COALESCE(s.pack_bytes,0) FROM data_objects s
+		WHERE s.kind='run-snapshot' AND s.state='packed' AND s.lifecycle='durable' AND s.dropped_at IS NULL
+		AND EXISTS(SELECT 1 FROM data_objects o
+			JOIN object_copies co ON co.object_id=o.id AND co.state='verified' AND co.check_problem IS NULL
+			JOIN unnest($1::text[],$2::text[]) AS st(store_id,root) ON st.store_id=co.store_id AND st.root=co.root
+			WHERE o.kind='output' AND o.source_id=snapshot_run(s.source_id) AND o.state='packed' AND o.lifecycle='durable' AND o.dropped_at IS NULL)
+		AND `+snapshotWall("snapshot_run(s.source_id)", "snapshot_seq(s.source_id)")+` IS NULL
+		AND NOT EXISTS(SELECT 1 FROM object_placements p WHERE p.object_id=s.id AND p.state='fetching')
+		ORDER BY s.id LIMIT $3 FOR UPDATE OF s SKIP LOCKED`, []any{ids, roots, coverageBatch}, func(rows *sql.Rows) error {
+		var id string
+		var x outlived
+		if err := rows.Scan(&id, &x.run, &x.projectID, &x.packBytes); err != nil {
+			return err
+		}
+		found[id] = x
+		objects = append(objects, id)
+		return nil
+	})
+	if err != nil || len(objects) == 0 {
+		return err
+	}
+	pins, err := loadPinsTx(ctx, tx)
+	if err != nil {
+		return err
+	}
+	pinned, err := pins.objectsTx(ctx, tx, objects, "")
+	if err != nil {
+		return err
+	}
+	t := dbtx.Now()
+	for _, id := range objects {
+		if pinned[id] != "" {
+			continue
+		}
+		x := found[id]
+		if err = dropSnapshotTx(ctx, tx, id, x.projectID, x.packBytes, "its run's output is copied ("+x.run+")", t); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func supersessionOrdersTx(ctx context.Context, tx *sql.Tx, me executorInfo, executorID string, declared []machine.Store) ([]CopyOrder, error) {
+	ids, roots := servedDurable(me, executorID, declared)
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -61,34 +116,8 @@ func coverageOrdersTx(ctx context.Context, tx *sql.Tx, me executorInfo, executor
 		run, source string
 		seq         int64
 	}
-	var covering []sourced
-	err := dbtx.EachRow(ctx, tx, `SELECT DISTINCT ON (s.id) s.id,cs.store_id,cs.root,cs.month,o.id,co.month,COALESCE(s.manifest_sha256,''),COALESCE(o.manifest_sha256,''),snapshot_run(s.source_id),s.store_id FROM data_objects s
-		JOIN object_copies cs ON cs.object_id=s.id AND cs.state='verified' AND cs.check_problem IS NULL
-		JOIN unnest($1::text[],$2::text[]) AS st(store_id,root) ON st.store_id=cs.store_id AND st.root=cs.root
-		JOIN data_objects o ON o.kind='output' AND o.source_id=snapshot_run(s.source_id) AND o.state='packed' AND o.lifecycle='durable' AND o.dropped_at IS NULL
-		JOIN object_copies co ON co.object_id=o.id AND co.store_id=cs.store_id AND co.root=cs.root AND co.state='verified' AND co.check_problem IS NULL
-		WHERE s.kind='run-snapshot' AND s.state='packed' AND s.lifecycle='durable' AND s.dropped_at IS NULL AND s.coverage_checked_at IS NULL
-		AND `+snapshotWall("snapshot_run(s.source_id)", "snapshot_seq(s.source_id)")+` IS NULL
-		ORDER BY s.id,o.packed_at DESC LIMIT $3`, []any{ids, roots, coverageBatch}, func(rows *sql.Rows) error {
-		x := sourced{order: CopyOrder{CoveredBy: &CoverCheck{}}}
-		o := &x.order
-		if err := rows.Scan(&o.ObjectID, &o.StoreID, &o.Root, &o.Month, &o.CoveredBy.OutputID, &o.CoveredBy.OutputMonth, &o.CoveredBy.ManifestSHA256, &o.CoveredBy.OutputManifestSHA256, &x.run, &x.source); err != nil {
-			return err
-		}
-		covering = append(covering, x)
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	for _, x := range covering {
-		if x.order.CoveredBy.Dropped, err = RemovedCheckpointFilesTx(ctx, tx, x.run, x.source); err != nil {
-			return nil, err
-		}
-		out = append(out, x.order)
-	}
 	var superseding []sourced
-	err = dbtx.EachRow(ctx, tx, `SELECT DISTINCT ON (s.id) s.id,cs.store_id,cs.root,cs.month,COALESCE(s.manifest_sha256,''),snapshot_run(s.source_id),s.store_id,snapshot_seq(s.source_id) FROM data_objects s
+	err := dbtx.EachRow(ctx, tx, `SELECT DISTINCT ON (s.id) s.id,cs.store_id,cs.root,cs.month,COALESCE(s.manifest_sha256,''),snapshot_run(s.source_id),s.store_id,snapshot_seq(s.source_id) FROM data_objects s
 		JOIN object_copies cs ON cs.object_id=s.id AND cs.state='verified' AND cs.check_problem IS NULL
 		JOIN unnest($1::text[],$2::text[]) AS st(store_id,root) ON st.store_id=cs.store_id AND st.root=cs.root
 		WHERE s.kind='run-snapshot' AND s.state='packed' AND s.lifecycle='durable' AND s.dropped_at IS NULL AND snapshot_seq(s.source_id) IS NOT NULL
@@ -138,91 +167,6 @@ func laterSnapshotsTx(ctx context.Context, q dbtx.Queryer, run, source, storeID,
 }
 
 var ErrCoverageRefused = errors.New("coverage not recorded")
-
-func (s *Store) RecordCoverage(ctx context.Context, executorID, objectID, storeID, outputID string, dropped int, covered bool) error {
-	tx, err := s.beginWrite(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	me, err := ExecutorInfoTx(ctx, tx, executorID)
-	if err != nil {
-		return err
-	}
-	declared, err := DeclaredStores(ctx, tx)
-	if err != nil {
-		return err
-	}
-	served := false
-	for _, d := range declared {
-		served = served || d.ID == storeID && d.Class == machine.StoreDurable && me.Serves(d, executorID)
-	}
-	if !served {
-		return fmt.Errorf("%w: executor %s does not serve durable store %s", ErrCoverageRefused, executorID, storeID)
-	}
-	var kind, sourceID, sourceStore string
-	var gone, checked bool
-	var projectID sql.NullString
-	var packBytes int64
-	err = tx.QueryRowContext(ctx, `SELECT kind,source_id,store_id,dropped_at IS NOT NULL,coverage_checked_at IS NOT NULL,project_scope_id,COALESCE(pack_bytes,0) FROM data_objects WHERE id=$1 FOR UPDATE`, objectID).
-		Scan(&kind, &sourceID, &sourceStore, &gone, &checked, &projectID, &packBytes)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && kind != ObjectRunSnapshot {
-		return fmt.Errorf("%w: %s is no run snapshot", ErrCoverageRefused, objectID)
-	}
-	if err != nil {
-		return err
-	}
-	if gone || checked {
-		return tx.Commit()
-	}
-	if seq, numbered := snapshotSeq(sourceID); numbered {
-		var walled bool
-		if err = tx.QueryRowContext(ctx, `SELECT `+snapshotWall("$1", "$2::bigint")+` IS NOT NULL`, RunOfSnapshot(sourceID), seq).Scan(&walled); err != nil {
-			return err
-		}
-		if walled {
-			return tx.Commit()
-		}
-	}
-	removed, err := RemovedCheckpointFilesTx(ctx, tx, RunOfSnapshot(sourceID), sourceStore)
-	if err != nil {
-		return err
-	}
-	if !covered && dropped != len(removed) {
-		return tx.Commit()
-	}
-	t := dbtx.Now()
-	if _, err = tx.ExecContext(ctx, `UPDATE data_objects SET coverage_checked_at=$1 WHERE id=$2`, t, objectID); err != nil {
-		return err
-	}
-	if covered {
-		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM data_objects o JOIN object_copies c ON c.object_id=o.id AND c.store_id=$3 AND c.state='verified' AND c.check_problem IS NULL
-			WHERE o.id=$1 AND o.kind='output' AND o.source_id=$2 AND o.state='packed' AND o.lifecycle='durable' AND o.dropped_at IS NULL)`, outputID, RunOfSnapshot(sourceID), storeID).Scan(&covered)
-		if err != nil {
-			return err
-		}
-	}
-	if covered {
-		why, err := PinnedSourceTx(ctx, tx, objectID)
-		if err != nil {
-			return err
-		}
-		var fetching int
-		if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM object_placements WHERE object_id=$1 AND state='fetching'`, objectID).Scan(&fetching); err != nil {
-			return err
-		}
-		if why == "" && fetching == 0 {
-			reason := "every file of it is in its run's output (" + RunOfSnapshot(sourceID) + ")"
-			if len(removed) > 0 {
-				reason = "every file of it is in its run's output (" + RunOfSnapshot(sourceID) + ") or a checkpoint dropped from it"
-			}
-			if err = dropSnapshotTx(ctx, tx, objectID, projectID, packBytes, reason, t); err != nil {
-				return err
-			}
-		}
-	}
-	return tx.Commit()
-}
 
 func dropEmptySnapshotsTx(ctx context.Context, tx *sql.Tx, executorID string) error {
 	type empty struct {

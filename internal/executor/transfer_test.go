@@ -211,35 +211,6 @@ func TestHashUncachedReadsWhatWasWritten(t *testing.T) {
 	}
 }
 
-func TestASnapshotListIsCoveredByItsOutputs(t *testing.T) {
-	header := manifestHeader + "\n"
-	output := header + "ckpt/step_10.pt\t100\taaaa\t1\nlog.txt\t5\tbbbb\t2\n"
-	if !listCovers(output, header+"ckpt/step_10.pt\t100\taaaa\t9\n", nil) {
-		t.Fatal("a file in the output, touched since, not covered")
-	}
-	if listCovers(output, header+"ckpt/step_10.pt\t100\tcccc\t1\n", nil) {
-		t.Fatal("a file overwritten since covered")
-	}
-	if listCovers(output, header+"ckpt/step_5.pt\t100\taaaa\t1\n", nil) {
-		t.Fatal("a file removed since covered")
-	}
-	if !listCovers(output, header+"ckpt/step_5.pt/model.bin\t100\taaaa\t1\nlog.txt\t5\tbbbb\t2\n", []string{"ckpt/step_5.pt"}) {
-		t.Fatal("a file of a checkpoint dropped from the run not covered")
-	}
-	if listCovers(output, header+"ckpt/step_5.ptx\t100\taaaa\t1\n", []string{"ckpt/step_5.pt"}) {
-		t.Fatal("a file beside a dropped checkpoint covered")
-	}
-	if !listCovers(output, header, nil) || !listCovers(output, manifestHeader, nil) {
-		t.Fatal("a list of no file not covered")
-	}
-	if listCovers(output, "", nil) || listCovers(output, "ckpt/step_10.pt\t100\taaaa\t9\n", nil) {
-		t.Fatal("a list with no header covered")
-	}
-	if listSHA("x") != "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881" {
-		t.Fatal("list sha256")
-	}
-}
-
 func TestASnapshotIsSupersededByLaterOnesAndDroppedCheckpoints(t *testing.T) {
 	header := manifestHeader + "\n"
 	snapshot := header + "ckpt/step_10/model.bin\t100\taaaa\t1\nlog.txt\t5\tbbbb\t2\n"
@@ -258,5 +229,11 @@ func TestASnapshotIsSupersededByLaterOnesAndDroppedCheckpoints(t *testing.T) {
 	}
 	if !listSuperseded(header+"a\\tb\t5\tbbbb\t2\n", []string{header + "a\\tb\t6\tffff\t3\n"}, nil) {
 		t.Fatal("an escaped name not matched")
+	}
+	if listSuperseded(header+"ckpt/step_5.ptx\t100\taaaa\t1\n", nil, []string{"ckpt/step_5.pt"}) {
+		t.Fatal("a file beside a dropped checkpoint superseded")
+	}
+	if listSHA("x") != "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881" {
+		t.Fatal("list sha256")
 	}
 }

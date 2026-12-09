@@ -273,13 +273,6 @@ func (s *Server) agentOps() []agentOp {
 			func(ctx context.Context, b agentops.KeepIdentityRequest) (agentops.OK, error) {
 				return recorded(s.Store.KeepIdentity(ctx, b.ExecutorID, b.ObjectID, b.StoreID, b.List))
 			}),
-		handle(s, agentops.RecordCoverage,
-			func(ctx context.Context, b agentops.CoverageRequest) (string, error) {
-				return s.Store.ExecutorNode(ctx, b.ExecutorID)
-			},
-			func(ctx context.Context, b agentops.CoverageRequest) (agentops.OK, error) {
-				return recorded(s.Store.RecordCoverage(ctx, b.ExecutorID, b.ObjectID, b.StoreID, b.OutputID, b.Dropped, b.Covered))
-			}),
 		handle(s, agentops.RecordSupersession,
 			func(ctx context.Context, b agentops.SupersessionRequest) (string, error) {
 				return s.Store.ExecutorNode(ctx, b.ExecutorID)

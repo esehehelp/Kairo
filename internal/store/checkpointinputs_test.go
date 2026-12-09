@@ -217,4 +217,33 @@ func TestATaskAtACheckpointIsReadAsItsSnapshotsUpToIt(t *testing.T) {
 	if _, err := store.AuthorizePackRead(ctx, "remote", "obj_s1", part.Source.Token); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("a part's token reads after the fetch: %v", err)
 	}
+	insertPacked(t, store, "obj_out", "executor", "d-scratch", "D:/kairo", sha)
+	if _, err := store.testExec(`UPDATE data_objects SET source_id=$1,project_scope_id=$2 WHERE id='obj_out'`, train.RunID, projectID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`INSERT INTO object_copies(object_id,store_id,executor_id,root,month,state,created_at,updated_at,verified_at)
+		VALUES('obj_out','e-durable','executor','E:/kairo','202611','verified',$1,$1,$1)`, now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`INSERT INTO checkpoint_removals(command_id,run_id,store_id,executor_id,path,state,created_at,updated_at)
+		VALUES($1,$2,'d-scratch','executor','ckpt','removed',$3,$3)`, checkpoint, train.RunID, now()); err != nil {
+		t.Fatal(err)
+	}
+	insertPacked(t, store, "obj_s4", "executor", "d-scratch", "D:/kairo", sha)
+	if _, err := store.testExec(`UPDATE data_objects SET kind='run-snapshot',source_id=$1,project_scope_id=$2 WHERE id='obj_s4'`, train.RunID+"~4", projectID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`INSERT INTO object_copies(object_id,store_id,executor_id,root,month,state,created_at,updated_at,verified_at)
+		VALUES('obj_s4','e-durable','executor','E:/kairo','202611','verified',$1,$1,$1)`, now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CopiesToMake(ctx, "executor"); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]bool{"obj_s1": false, "obj_s2": false, "obj_s3": false, "obj_s4": true} {
+		var dropped bool
+		if err := store.db.QueryRowContext(ctx, `SELECT dropped_at IS NOT NULL FROM data_objects WHERE id=$1`, id).Scan(&dropped); err != nil || dropped != want {
+			t.Fatalf("%s, its run's output copied and its checkpoint removed: dropped %v, want %v (the snapshots an execution reads stay) %v", id, dropped, want, err)
+		}
+	}
 }

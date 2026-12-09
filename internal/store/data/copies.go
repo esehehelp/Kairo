@@ -179,6 +179,9 @@ func (s *Store) CopiesToMake(ctx context.Context, executorID string) ([]CopyOrde
 		byID[d.ID] = d
 	}
 	t := dbtx.Now()
+	if err = dropOutlivedSnapshotsTx(ctx, tx, me, executorID, declared); err != nil {
+		return nil, err
+	}
 	targets, err := CopyTargetsTx(ctx, tx, declared)
 	if err != nil {
 		return nil, err
@@ -379,11 +382,11 @@ func (s *Store) CopiesToMake(ctx context.Context, executorID string) ([]CopyOrde
 		}
 		out = append(out, shed...)
 	}
-	covers, err := coverageOrdersTx(ctx, tx, me, executorID, declared)
+	superseded, err := supersessionOrdersTx(ctx, tx, me, executorID, declared)
 	if err != nil {
 		return nil, err
 	}
-	out = append(out, covers...)
+	out = append(out, superseded...)
 	lists, err := listOrdersTx(ctx, tx, me, executorID, declared)
 	if err != nil {
 		return nil, err

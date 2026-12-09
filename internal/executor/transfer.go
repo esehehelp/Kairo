@@ -74,7 +74,7 @@ func (e *storeWorker) copyDue(ctx context.Context) {
 			}
 			if o.CoveredBy != nil {
 				tried[key] = true
-				e.checkCoverage(ctx, s, o)
+				e.checkSupersession(ctx, s, o)
 				continue
 			}
 			if !o.DescribeOnly {
@@ -158,28 +158,6 @@ func (e *storeWorker) shedCopy(ctx context.Context, s servedStore, o store.CopyO
 	e.Logger.Info("copy shed: its store is below its reserve", "object_id", o.ObjectID, "store_id", o.StoreID, "pack_bytes", o.PackBytes)
 }
 
-func (e *storeWorker) checkCoverage(ctx context.Context, s servedStore, o store.CopyOrder) {
-	by := o.CoveredBy
-	if by.OutputID == "" {
-		e.checkSupersession(ctx, s, o)
-		return
-	}
-	snapshot, err := readCopyList(s.decl.Root, o.Month, o.ObjectID)
-	var output string
-	if err == nil {
-		output, err = readCopyList(s.decl.Root, by.OutputMonth, by.OutputID)
-	}
-	if err == nil {
-		covered := listSHA(snapshot) == by.ManifestSHA256 && listSHA(output) == by.OutputManifestSHA256 && listCovers(output, snapshot, by.Dropped)
-		err = e.Store.RecordCoverage(ctx, e.ID, o.ObjectID, o.StoreID, by.OutputID, len(by.Dropped), covered)
-	}
-	if err != nil {
-		e.copyProblem(o.ObjectID, "run snapshot not checked against its run's output", err)
-		return
-	}
-	e.copyProblem(o.ObjectID, "", nil)
-}
-
 func (e *storeWorker) checkSupersession(ctx context.Context, s servedStore, o store.CopyOrder) {
 	by := o.CoveredBy
 	snapshot, err := readCopyList(s.decl.Root, o.Month, o.ObjectID)
@@ -209,36 +187,6 @@ func (e *storeWorker) checkSupersession(ctx context.Context, s servedStore, o st
 func listSHA(list string) string {
 	sum := sha256.Sum256([]byte(list))
 	return hex.EncodeToString(sum[:])
-}
-
-func listCovers(outer, inner string, dropped []string) bool {
-	key := func(line string) (string, bool) {
-		fields := strings.Split(line, "\t")
-		if len(fields) < 3 {
-			return "", false
-		}
-		return fields[0] + "\t" + fields[1] + "\t" + fields[2], true
-	}
-	have := map[string]bool{}
-	for i, line := range strings.Split(strings.TrimSuffix(outer, "\n"), "\n") {
-		if k, ok := key(line); ok && i > 0 {
-			have[k] = true
-		}
-	}
-	lines := strings.Split(strings.TrimSuffix(inner, "\n"), "\n")
-	if lines[0] != manifestHeader {
-		return false
-	}
-	for _, line := range lines[1:] {
-		if line == "" {
-			continue
-		}
-		k, ok := key(line)
-		if !ok || !have[k] && !underDropped(listedPath(line), dropped) {
-			return false
-		}
-	}
-	return true
 }
 
 func listSuperseded(snapshot string, later []string, dropped []string) bool {
