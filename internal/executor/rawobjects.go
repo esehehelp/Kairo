@@ -65,6 +65,7 @@ func (c *rawCache) readObjectFile(ctx context.Context, fileURL string, offset in
 		failures = append(failures, err.Error())
 	}
 	if sources.Wait != "" {
+		c.w.soon(&c.w.fetches)
 		return nil, errors.New(sources.Wait)
 	}
 	return nil, fmt.Errorf("%s: no node gave it: %s", fileURL, strings.Join(failures, "; "))

@@ -63,11 +63,12 @@ const rawWantLife = 3 * time.Minute
 
 func (c *rawCache) want(url string, bytes int64) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.wants == nil {
 		c.wants = map[string]rawRoomWant{}
 	}
 	c.wants[url] = rawRoomWant{bytes: max(bytes, 1), at: time.Now()}
+	c.mu.Unlock()
+	c.w.soon(&c.w.evictions)
 }
 
 func (c *rawCache) wantMet(url string) {

@@ -30,6 +30,7 @@ const (
 
 type round struct {
 	at       time.Time
+	soonAt   time.Time
 	running  bool
 	interval time.Duration
 	problems map[string]string
@@ -38,6 +39,16 @@ type round struct {
 }
 
 const maxRetryDelay = time.Hour
+
+const roundSoonEvery = 10 * time.Second
+
+func (e *storeWorker) soon(r *round) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if time.Since(r.soonAt) >= roundSoonEvery {
+		r.soonAt, r.at = time.Now(), time.Time{}
+	}
+}
 
 func (e *storeWorker) startRound(r *round, interval, timeout time.Duration, fn func(context.Context)) {
 	e.mu.Lock()
