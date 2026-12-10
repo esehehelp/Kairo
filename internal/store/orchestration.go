@@ -712,6 +712,11 @@ func planProjectTask(ctx context.Context, tx *sql.Tx, task orchestrationTaskRow)
 		if err != nil || continued {
 			return err
 		}
+		if !suspended {
+			if restarted, err = restartTryAgainTx(ctx, tx, task, current); err != nil || restarted {
+				return err
+			}
+		}
 	}
 	if suspended {
 		return updateTaskState(ctx, tx, task.taskScopeID, "failed", map[string]any{"reason": "suspend did not publish a continuation", "execution_id": current.ExecutionID, "attempt_id": *current.AttemptID, "command_id": commandID, "origin": commandOrigin, "command_state": commandState})
@@ -724,7 +729,14 @@ func planProjectTask(ctx context.Context, tx *sql.Tx, task orchestrationTaskRow)
 
 func continueAfterFailureTx(ctx context.Context, tx *sql.Tx, task orchestrationTaskRow, current currentTaskExecution) (bool, error) {
 	var template orchestration.Execution
-	if err := json.Unmarshal([]byte(task.template), &template); err != nil || template.ContinueAfterFailure <= 0 {
+	if err := json.Unmarshal([]byte(task.template), &template); err != nil {
+		return false, nil
+	}
+	most := template.ContinueAfterFailure
+	if most <= 0 && exitedTryAgain(current) {
+		most = tryAgainsInARow
+	}
+	if most <= 0 {
 		return false, nil
 	}
 	checkpoint, found, err := taskCheckpointTx(ctx, tx, task.taskScopeID, "")
@@ -748,7 +760,7 @@ func continueAfterFailureTx(ctx context.Context, tx *sql.Tx, task orchestrationT
 	if err != nil {
 		return false, err
 	}
-	if stuck >= template.ContinueAfterFailure {
+	if stuck >= most {
 		return false, nil
 	}
 	trigger := map[string]any{"predecessor_execution_id": current.ExecutionID, "attempt_id": *current.AttemptID, "origin": "attempt_failed", "command_id": checkpoint.commandID,

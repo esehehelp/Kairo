@@ -100,3 +100,42 @@ func TestAFailedTaskWithoutACheckpointOrTheDeclarationFails(t *testing.T) {
 		}
 	}
 }
+
+func TestATaskThatExitsAskingToBeTriedAgainIsRunAgainThreeTimesInARow(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	train := failureProject(t, store, "")
+	for i := 1; i <= tryAgainsInARow; i++ {
+		finishLaunch(t, store, train, tryAgainExit)
+		if state := projectTasks(t, store, "orchestrated")["train"].State; state == "failed" {
+			t.Fatalf("failed at exit %d (%d)", tryAgainExit, i)
+		}
+		if got := trainExecutions(t, store); got[0].reason != "launch_restart" || len(got) != i+1 {
+			t.Fatalf("executions %+v", got)
+		}
+		train = launchNext(t, store)
+	}
+	finishLaunch(t, store, train, tryAgainExit)
+	if state := projectTasks(t, store, "orchestrated")["train"].State; state != "failed" {
+		t.Fatalf("train %s after exit %d %d times in a row", state, tryAgainExit, tryAgainsInARow+1)
+	}
+}
+
+func TestATaskThatExitsAskingToBeTriedAgainGoesOnFromItsLatestCheckpoint(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	train := failureProject(t, store, "")
+	run := train.RunID
+	publishCheckpoint(t, store, train, "/srv/ckpt/step-200")
+	finishLaunch(t, store, train, tryAgainExit)
+	if state := projectTasks(t, store, "orchestrated")["train"].State; state == "failed" {
+		t.Fatalf("failed at exit %d past a checkpoint", tryAgainExit)
+	}
+	if got := trainExecutions(t, store); got[0].reason != "failure_continuation" || got[0].continuation != "/srv/ckpt/step-200" {
+		t.Fatalf("executions %+v", got)
+	}
+	second := launchNext(t, store)
+	if second.Execution.InputContinuationRef == nil || *second.Execution.InputContinuationRef != "/srv/ckpt/step-200" || second.RunID != run {
+		t.Fatalf("continuation %v in run %s, want the checkpoint in run %s", second.Execution.InputContinuationRef, second.RunID, run)
+	}
+}

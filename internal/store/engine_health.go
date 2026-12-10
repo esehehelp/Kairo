@@ -14,6 +14,9 @@ const (
 	launchRestartsInARow = 2
 	lostBeforeStart      = "lost_before_start"
 	lostRestartsInARow   = 3
+	tryAgainExit         = 75
+	tryAgainOrigin       = "exit_try_again"
+	tryAgainsInARow      = 3
 	maxEngineProblem     = 1000
 )
 
@@ -116,6 +119,22 @@ func restartNotStartedTx(ctx context.Context, tx *sql.Tx, task orchestrationTask
 		return false, err
 	}
 	return true, planSameStartTx(ctx, tx, task, current, notStartedOrigin, n)
+}
+
+func exitedTryAgain(current currentTaskExecution) bool {
+	return current.ExitCode != nil && *current.ExitCode == tryAgainExit && (current.ExitSignal == nil || *current.ExitSignal == "") &&
+		current.TerminalCause != nil && *current.TerminalCause == "process_exit"
+}
+
+func restartTryAgainTx(ctx context.Context, tx *sql.Tx, task orchestrationTaskRow, current currentTaskExecution) (bool, error) {
+	if !exitedTryAgain(current) || current.AttemptID == nil {
+		return false, nil
+	}
+	n, err := restartsInARowTx(ctx, tx, task.taskScopeID, tryAgainOrigin, tryAgainsInARow)
+	if err != nil || n >= tryAgainsInARow {
+		return false, err
+	}
+	return true, planSameStartTx(ctx, tx, task, current, tryAgainOrigin, n)
 }
 
 func restartLostBeforeStartTx(ctx context.Context, tx *sql.Tx, task orchestrationTaskRow, current currentTaskExecution) (bool, error) {
