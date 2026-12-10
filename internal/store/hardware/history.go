@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"kairo/internal/store/data"
 	"kairo/internal/store/dbtx"
 	"math"
 	"slices"
@@ -14,7 +15,7 @@ import (
 const HistoryInterval = 30 * time.Second
 
 func RecordHistoryTx(ctx context.Context, tx *sql.Tx, o Observation) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO resource_history(resource_id,sampled_at,total_bytes,free_bytes,utilization,reserved,temperature_c)
+	added, err := tx.ExecContext(ctx, `INSERT INTO resource_history(resource_id,sampled_at,total_bytes,free_bytes,utilization,reserved,temperature_c)
 		SELECT $1,$2::timestamptz,$3,$4,$5,
 			(SELECT CASE WHEN r.kind IN('cpu','ram') THEN
 				(SELECT COALESCE(SUM(CASE WHEN r.kind='ram' THEN COALESCE(u.ram_held_bytes,u.ram_bytes,0) ELSE COALESCE(u.cpu_millis,0) END),0)
@@ -25,6 +26,35 @@ func RecordHistoryTx(ctx context.Context, tx *sql.Tx, o Observation) error {
 		WHERE NOT EXISTS(SELECT 1 FROM resource_history WHERE resource_id=$1 AND sampled_at>$2::timestamptz-$6*interval '1 second' AND sampled_at<$2::timestamptz+$6*interval '1 second')
 		ON CONFLICT DO NOTHING`,
 		o.ResourceID, o.ObservedAt, o.TotalBytes, o.FreeBytes, o.Utilization, HistoryInterval.Seconds(), o.TemperatureC)
+	if err != nil {
+		return err
+	}
+	if n, _ := added.RowsAffected(); n != 1 {
+		return nil
+	}
+	return recordRawToBringTx(ctx, tx, o)
+}
+
+func recordRawToBringTx(ctx context.Context, tx *sql.Tx, o Observation) error {
+	var kind, node, filesystem string
+	if err := tx.QueryRowContext(ctx, `SELECT kind,node_id,stable_identity FROM resource_instances WHERE id=$1`, o.ResourceID).Scan(&kind, &node, &filesystem); err != nil || kind != "disk" {
+		return nil
+	}
+	raws, err := data.LoadRawNeedsTx(ctx, tx)
+	if err != nil {
+		return err
+	}
+	declared, err := data.DeclaredStores(ctx, tx)
+	if err != nil {
+		return err
+	}
+	var total int64
+	for _, d := range declared {
+		if d.Node == node && d.Filesystem == filesystem {
+			total += raws.ToBring(d.ID)
+		}
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE resource_history SET raw_to_bring=$1 WHERE resource_id=$2 AND sampled_at=$3::timestamptz`, total, o.ResourceID, o.ObservedAt)
 	return err
 }
 
@@ -86,7 +116,7 @@ var metricsOf = map[string][]string{
 	"gpu":      {"util", "mem_used", "mem_total", "power_w", "power_limit_w", "sm_clock_mhz", "mem_util", "temperature_max_c"},
 	"cpu":      {"total", "reserved", "power_w"},
 	"ram":      {"used", "total", "reserved"},
-	"disk":     {"used", "total", "reserved", "temperature_max_c"},
+	"disk":     {"used", "total", "reserved", "raw_to_bring", "temperature_max_c"},
 	"host_cpu": {"power_w"},
 }
 
@@ -136,14 +166,14 @@ func (s *Store) HardwareSamples(ctx context.Context, since, until time.Time, ste
 	}
 	interval := fmt.Sprintf("%d seconds", int64(step/time.Second))
 	err = dbtx.EachRow(ctx, s.db, `SELECT `+deviceKey+`,date_bin($3::interval,h.sampled_at,$1::timestamptz),
-			AVG(h.utilization),AVG(h.total_bytes-h.free_bytes),AVG(h.total_bytes),AVG(h.reserved),MAX(h.temperature_c)
+			AVG(h.utilization),AVG(h.total_bytes-h.free_bytes),AVG(h.total_bytes),AVG(h.reserved),MAX(h.temperature_c),AVG(h.raw_to_bring)
 		FROM resource_history h JOIN resource_instances r ON r.id=h.resource_id
 		WHERE h.sampled_at>=$1::timestamptz AND h.sampled_at<$2::timestamptz AND r.kind IN('gpu','cpu','ram','disk')
 		GROUP BY 1,2`, []any{out.Since, out.Until, interval}, func(rows *sql.Rows) error {
 		var key string
 		var bucket time.Time
-		var util, used, total, reserved, temperature sql.NullFloat64
-		if err := rows.Scan(&key, &bucket, &util, &used, &total, &reserved, &temperature); err != nil {
+		var util, used, total, reserved, temperature, rawToBring sql.NullFloat64
+		if err := rows.Scan(&key, &bucket, &util, &used, &total, &reserved, &temperature, &rawToBring); err != nil {
 			return err
 		}
 		b := builders[key]
@@ -160,6 +190,7 @@ func (s *Store) HardwareSamples(ctx context.Context, since, until time.Time, ste
 			set(b, bucket, "used", used)
 			set(b, bucket, "total", total)
 			set(b, bucket, "reserved", reserved)
+			set(b, bucket, "raw_to_bring", rawToBring)
 		}
 		return nil
 	})

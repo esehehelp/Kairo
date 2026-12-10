@@ -61,6 +61,8 @@ type rawRoomWant struct {
 
 const rawWantLife = 3 * time.Minute
 
+const rawFloorMost = 16 << 30
+
 func (c *rawCache) want(url string, bytes int64) {
 	c.mu.Lock()
 	if c.wants == nil {
@@ -224,7 +226,7 @@ func (e *storeWorker) rawCacheFor(s servedStore) (*rawCache, error) {
 			if err != nil {
 				return 1 << 30
 			}
-			return total / 10
+			return min(total/10, rawFloorMost)
 		},
 		again: rawPeersAgain,
 		fetch: &loader.Fetcher{Origin: loader.HTTPOrigin{}, GiveUp: rawFlightGiveUp, Problem: func(f loader.File, err error) {

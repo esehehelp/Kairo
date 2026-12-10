@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"kairo/internal/instant"
+	"kairo/internal/orchestration"
 	"kairo/internal/store/data"
 	"kairo/internal/store/dbtx"
 	"kairo/internal/store/selectors"
@@ -115,6 +116,7 @@ type planDemand struct {
 	project             string
 	homeNode, homeStore string
 	container           bool
+	streams             []orchestration.StreamDecl
 	ramNeed, ramOOM     int64
 	ramUnknown          bool
 }
@@ -156,6 +158,8 @@ type planCandidate struct {
 }
 
 type planModel struct {
+	raws        *data.RawNeeds
+	evictable   map[string]int64
 	stamp       time.Time
 	policy      SchedulingPolicy
 	executors   []planExecutor

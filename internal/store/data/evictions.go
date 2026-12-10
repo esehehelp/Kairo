@@ -67,6 +67,10 @@ func (s *Store) EvictionsToMake(ctx context.Context, executorID string, rawWante
 	if err != nil {
 		return nil, err
 	}
+	raws, err := LoadRawNeedsTx(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
 	out := []EvictionOrder{}
 	for _, d := range declared {
 		if d.Class != machine.StoreVolatile || !me.Serves(d, executorID) {
@@ -127,7 +131,7 @@ func (s *Store) EvictionsToMake(ctx context.Context, executorID string, rawWante
 			WHERE l.store_id=$1 AND l.state='bringing'`, d.ID).Scan(&bringing); err != nil {
 			return nil, err
 		}
-		need := evictionFloor(d, total.Int64) + growth + fetching + packing + bringing + min(max(rawWanted[d.ID], 0), total.Int64) - free.Int64
+		need := evictionFloor(d, total.Int64) + growth + fetching + packing + bringing + min(max(rawWanted[d.ID], raws.ToBring(d.ID), 0), total.Int64) - free.Int64
 		for _, o := range claimed {
 			need -= o.Bytes
 		}

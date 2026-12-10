@@ -182,9 +182,11 @@ func (m *planModel) chooseStore(f *planFit, node string, demand planDemand, ov p
 			continue
 		}
 		room, kept := int64(-1), int64(0)
+		toBring := m.raws.Missing(s.id, demand.streams)
+		rawShort := m.rawShort(s.id, toBring)
 		if known {
 			kept = max(minFree, m.watermark(row)) + m.growthOf(row)
-			room = available - ov.capacity[key] - f.chosen(key) - kept
+			room = available - ov.capacity[key] - f.chosen(key) - kept - rawShort
 		} else if required {
 			if secs, stale := m.staleSeconds(key); stale {
 				sawStale = true
@@ -197,7 +199,11 @@ func (m *planModel) chooseStore(f *planFit, node string, demand planDemand, ov p
 		}
 		if known && room < need {
 			staleOnly = false
-			short = append(short, fmt.Sprintf("%s: %s free on %s after the %s kept free there (%s of it for the last hour's writes), %s needed", s.id, formatBytes(max(0, room)), s.filesystem, formatBytes(kept), formatBytes(row.growth), formatBytes(need)))
+			message := fmt.Sprintf("%s: %s free on %s after the %s kept free there (%s of it for the last hour's writes), %s needed", s.id, formatBytes(max(0, room)), s.filesystem, formatBytes(kept), formatBytes(row.growth), formatBytes(need))
+			if rawShort > 0 {
+				message += fmt.Sprintf("; %s more than it could evict is kept for stream files not there yet (%s of them this execution's)", formatBytes(rawShort), formatBytes(toBring))
+			}
+			short = append(short, message)
 			continue
 		}
 		reserveKey, reserveRow := key, row
@@ -214,7 +220,7 @@ func (m *planModel) chooseStore(f *planFit, node string, demand planDemand, ov p
 				continue
 			}
 			poolKept := minFree + m.growthOf(poolRow)
-			poolRoom := poolAvailable - ov.capacity[poolKey] - f.chosen(poolKey) - poolKept
+			poolRoom := poolAvailable - ov.capacity[poolKey] - f.chosen(poolKey) - poolKept - rawShort
 			if poolRoom < need {
 				staleOnly = false
 				short = append(short, fmt.Sprintf("%s: %s free in the thin pool %s under %s after the %s kept free there, %s needed", s.id, formatBytes(max(0, poolRoom)), poolKey.filesystem, s.filesystem, formatBytes(poolKept), formatBytes(need)))

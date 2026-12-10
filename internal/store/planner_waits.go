@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"kairo/internal/orchestration"
 	"kairo/internal/store/selectors"
 )
 
@@ -102,6 +103,19 @@ func loadPlanCandidates(ctx context.Context, tx *sql.Tx, m *planModel) ([]*planC
 	if err != nil {
 		return nil, err
 	}
+	streams, err := loadStreamsTx(ctx, tx, ids)
+	if err != nil {
+		return nil, err
+	}
+	if len(streams) != 0 {
+		waiting := make([][]orchestration.StreamDecl, 0, len(streams))
+		for _, decls := range streams {
+			waiting = append(waiting, decls)
+		}
+		if err = m.loadRawRoom(ctx, tx, waiting...); err != nil {
+			return nil, err
+		}
+	}
 	var scopes []string
 	for _, c := range candidates {
 		scopes = append(scopes, c.execution.ProjectScopeID)
@@ -124,6 +138,7 @@ func loadPlanCandidates(ctx context.Context, tx *sql.Tx, m *planModel) ([]*planC
 		c.demand.chooseStore = unnamed[c.execution.ID]
 		c.demand.project = c.execution.ProjectScopeID
 		c.demand.container = selectors.Container(c.selectorJSON)
+		c.demand.streams = streams[c.execution.ID]
 		if c.output != nil && c.output.home != nil {
 			c.demand.homeNode, c.demand.homeStore = c.output.home.NodeID, c.output.home.StoreID
 		}
@@ -134,6 +149,7 @@ func loadPlanCandidates(ctx context.Context, tx *sql.Tx, m *planModel) ([]*planC
 			demand.chooseStore = unnamed[member.candidate.execution.ID]
 			demand.project = c.execution.ProjectScopeID
 			demand.container = selectors.Container(member.candidate.selectorJSON)
+			demand.streams = streams[member.candidate.execution.ID]
 			c.ranks = append(c.ranks, planRank{rank: member.rank, candidate: member.candidate, demand: demand})
 		}
 	}

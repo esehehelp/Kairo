@@ -283,6 +283,11 @@ func nodesThatMayHoldTx(ctx context.Context, tx *sql.Tx, projectScopeID string, 
 	demand := demandOf(requests)
 	demand.container = selectors.Container(string(spec.ExecutorSelector))
 	demand.chooseStore = spec.Store == ""
+	if demand.streams = spec.Streams; len(spec.Streams) != 0 {
+		if err = m.loadRawRoom(ctx, tx, spec.Streams); err != nil {
+			return nil, err
+		}
+	}
 	inputs, err := json.Marshal(spec.Inputs)
 	if err != nil {
 		return nil, err

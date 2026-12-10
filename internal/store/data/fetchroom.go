@@ -73,24 +73,62 @@ func storeRoomTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, 
 		return r, nil
 	}
 	r.Known = true
+	raws, err := LoadRawNeedsTx(ctx, q)
+	if err != nil {
+		return r, err
+	}
+	r.Free -= raws.ToBring(d.ID)
+	r.Evictable, err = storeEvictableTx(ctx, q, declared, d, executorID, objectID)
+	return r, err
+}
+
+func storeEvictableTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, d machine.Store, executorID, objectID string) (int64, error) {
 	var nodeID string
 	if err := q.QueryRowContext(ctx, `SELECT node_id FROM executors WHERE id=$1`, executorID).Scan(&nodeID); err != nil {
-		return r, err
+		return 0, err
 	}
 	candidates, err := evictionsOnStoreTx(ctx, q, d, executorID, false)
 	if err != nil {
-		return r, err
+		return 0, err
 	}
 	evictable, err := evictablesTx(ctx, q, declared, nodeID, d, candidates)
 	if err != nil {
-		return r, err
+		return 0, err
 	}
+	var total int64
 	for i, o := range candidates {
 		if evictable[i] && o.ObjectID != objectID {
-			r.Evictable += o.Bytes
+			total += o.Bytes
 		}
 	}
-	return r, nil
+	return total, nil
+}
+
+func EvictableTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, stores []string) (map[string]int64, error) {
+	out := map[string]int64{}
+	byNode := map[string][]placementStore{}
+	for _, d := range declared {
+		if !slices.Contains(stores, d.ID) || d.Class != machine.StoreVolatile {
+			continue
+		}
+		if _, ok := byNode[d.Node]; !ok {
+			served, err := placementStoresTx(ctx, q, declared, d.Node)
+			if err != nil {
+				return nil, err
+			}
+			byNode[d.Node] = served
+		}
+		for _, s := range byNode[d.Node] {
+			if s.store.ID == d.ID {
+				n, err := storeEvictableTx(ctx, q, declared, s.store, s.executor, "")
+				if err != nil {
+					return nil, err
+				}
+				out[d.ID] = n
+			}
+		}
+	}
+	return out, nil
 }
 
 func NodeRoomTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, nodeID string) (StoreRoom, bool, error) {

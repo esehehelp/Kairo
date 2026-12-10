@@ -73,6 +73,9 @@ func loadPlanModel(ctx context.Context, tx *sql.Tx, policy SchedulingPolicy, cal
 		return nil, err
 	}
 	m.countStored()
+	if err := m.loadRawRoom(ctx, tx); err != nil {
+		return nil, err
+	}
 	return m, nil
 }
 
