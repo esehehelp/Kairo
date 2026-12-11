@@ -243,6 +243,29 @@ func demandOf(requests []requestRow) planDemand {
 
 const waitRefresh = 30 * time.Second
 
+const waitHistoryDetail = 240
+
+func endWaitHistoryTx(ctx context.Context, tx *sql.Tx, executionID, at string) error {
+	_, err := tx.ExecContext(ctx, `UPDATE admission_wait_history SET ended_at=GREATEST($2::timestamptz,started_at) WHERE execution_id=$1 AND ended_at IS NULL`, executionID, at)
+	return err
+}
+
+func startWaitHistoryTx(ctx context.Context, tx *sql.Tx, executionID string, w planWait, at string) error {
+	if err := endWaitHistoryTx(ctx, tx, executionID, at); err != nil {
+		return err
+	}
+	detail := w.message
+	if len(detail) > waitHistoryDetail {
+		detail = strings.ToValidUTF8(detail[:waitHistoryDetail], "")
+	}
+	var node any
+	if w.node != "" {
+		node = w.node
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO admission_wait_history(execution_id,reason_code,node_id,detail,started_at) VALUES($1,$2,$3,$4,$5::timestamptz)`, executionID, w.reason, node, detail, at)
+	return err
+}
+
 func saveWaitsTx(ctx context.Context, tx *sql.Tx, waits map[string]planWait, complete bool) error {
 	rows, err := tx.QueryContext(ctx, `SELECT execution_id,reason_code,COALESCE(node_id,''),detail_json,updated_at FROM admission_waits`)
 	if err != nil {
@@ -274,11 +297,19 @@ func saveWaitsTx(ctx context.Context, tx *sql.Tx, waits map[string]planWait, com
 			if _, err = tx.ExecContext(ctx, `DELETE FROM admission_waits WHERE execution_id=$1`, executionID); err != nil {
 				return err
 			}
+			if err = endWaitHistoryTx(ctx, tx, executionID, stamp); err != nil {
+				return err
+			}
 		}
 	}
 	for executionID, w := range waits {
 		if old, ok := existing[executionID]; ok && (old == w || fresh[executionID] && old.reason == w.reason && old.node == w.node) {
 			continue
+		}
+		if old, ok := existing[executionID]; !ok || old.reason != w.reason || old.node != w.node {
+			if err = startWaitHistoryTx(ctx, tx, executionID, w, stamp); err != nil {
+				return err
+			}
 		}
 		detail, _ := json.Marshal(map[string]string{"message": w.message})
 		var node any

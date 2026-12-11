@@ -177,6 +177,7 @@ func init() {
 		{name: "resource", summary: "resource status, quarantine, enable, reconcile", group: &commandGroup{
 			subs: []command{
 				{"status", "[--all] [--json]", "per node: GPUs, cpu, ram, disk, holders and external claims (--all: also disabled nodes')", bind(resourceAction, "status")},
+				{"waits", "[--since D] [--json]", "how long executions waited for admission over the last D (default 24h), by reason, node, project and queue", bind(resourceAction, "waits")},
 				{"quarantine", "RESOURCE_ID [--reason R]", "stop placing work on a resource", bind(resourceAction, "quarantine")},
 				{"enable", "RESOURCE_ID", "release a quarantined resource", bind(resourceAction, "enable")},
 				{"reconcile", "RESOURCE_ID [--confirm-process-absent]", "clear a resource held by stale attempts", bind(resourceAction, "reconcile")},

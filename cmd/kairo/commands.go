@@ -316,10 +316,14 @@ func resourceAction(action string, args []string) error {
 	api := apiFlag(fs)
 	var reason *string
 	var confirmAbsent, asJSON, all *bool
+	var since *time.Duration
 	switch action {
 	case "status":
 		asJSON = fs.Bool("json", false, "print the daemon's response")
 		all = fs.Bool("all", false, "also the resources of disabled nodes (retired or replaced) and the disks their providers no longer report, as last observed")
+	case "waits":
+		asJSON = fs.Bool("json", false, "print the daemon's response")
+		since = fs.Duration("since", 24*time.Hour, "how far back (the waits of the last D)")
 	case "quarantine":
 		reason = fs.String("reason", "operator request", "quarantine reason")
 	case "reconcile":
@@ -339,6 +343,19 @@ func resourceAction(action string, args []string) error {
 		}
 		printAlerts(client)
 		return printResources(client, *asJSON, *all)
+	}
+	if action == "waits" {
+		if len(positional) != 0 {
+			return usageError("resource waits accepts no arguments")
+		}
+		if *since <= 0 {
+			return usageError("--since is a positive duration, not %s", *since)
+		}
+		client, err := newAPIClient(*api)
+		if err != nil {
+			return err
+		}
+		return printWaits(client, time.Now().Add(-*since), *asJSON)
 	}
 	if len(positional) != 1 {
 		return usageError("resource %s requires RESOURCE_ID", action)

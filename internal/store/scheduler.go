@@ -239,7 +239,9 @@ func (s *Store) reserveNext(ctx context.Context, executorID string) (*Reservatio
 		err = saveNodeAlertsTx(ctx, tx, m)
 	}
 	if err == nil && reservation != nil {
-		_, err = tx.ExecContext(ctx, `DELETE FROM admission_waits WHERE execution_id=$1`, reservation.Execution.ID)
+		if _, err = tx.ExecContext(ctx, `DELETE FROM admission_waits WHERE execution_id=$1`, reservation.Execution.ID); err == nil {
+			err = endWaitHistoryTx(ctx, tx, reservation.Execution.ID, now())
+		}
 	}
 	if err != nil {
 		return nil, err
