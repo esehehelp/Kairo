@@ -27,7 +27,7 @@ type CancelResult struct {
 	DryRun    bool     `json:"dry_run"`
 }
 
-const persistentNotPaused = "a persistent task is not paused: cancel it (kairo task cancel) and declare it again to run it"
+const persistentNotPaused = "a persistent task is not paused: cancel it (kairo task cancel) and run it again (kairo task rerun), which opens a task gate closed before"
 
 func persistentTaskOfScopeTx(ctx context.Context, q queryer, scopeID string) (string, bool, error) {
 	var name, policy string
@@ -314,6 +314,9 @@ func (s *Store) RerunTaskWith(ctx context.Context, project, name, actor, request
 			return RerunResult{}, taskConflict{fmt.Sprintf("checkpoint %s of task %s was dropped at %s (%s); a task goes on only from a checkpoint it keeps", commandID, name, cp.droppedAt.String, cp.dropReason.String)}
 		}
 		checkpoint = &RerunCheckpoint{CommandID: cp.commandID, ContinuationRef: cp.ref, Node: cp.node}
+	}
+	if err = openPersistentTaskGateTx(ctx, tx, task.scopeID, actor); err != nil {
+		return RerunResult{}, err
 	}
 	ordinal, err := markTaskRerunTx(ctx, tx, task.scopeID, requestID, actor, checkpoint, snapshot)
 	if err != nil {

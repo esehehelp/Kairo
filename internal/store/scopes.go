@@ -351,22 +351,42 @@ func (s *Store) ResumeScope(ctx context.Context, scopeID, actor string) (Admissi
 	} else if persistent {
 		return AdmissionGate{}, taskConflict{fmt.Sprintf("task %s is persistent, so nothing of it is paused to resume: %s", name, persistentNotPaused)}
 	}
-	if gate.State == "closed" {
-		gate.State = "open"
-		gate.Generation++
-		gate.UpdatedAt = now()
-		if _, err = tx.ExecContext(ctx, `UPDATE admission_gates SET state='open',generation=$1,updated_at=$2 WHERE scope_id=$3`, gate.Generation, gate.UpdatedAt, scopeID); err != nil {
-			return AdmissionGate{}, err
-		}
-		projectID, projectErr := projectScopeIDTx(ctx, tx, scopeID)
-		if projectErr != nil {
-			return AdmissionGate{}, projectErr
-		}
-		if err = appendCoordinationEventTx(ctx, tx, "admission_gate_opened", &projectID, "scope", scopeID, nil, map[string]any{"generation": gate.Generation, "actor": actor}); err != nil {
-			return AdmissionGate{}, err
-		}
+	if err = openGateTx(ctx, tx, &gate, actor); err != nil {
+		return AdmissionGate{}, err
 	}
 	return gate, tx.Commit()
+}
+
+func openGateTx(ctx context.Context, tx *sql.Tx, gate *AdmissionGate, actor string) error {
+	if gate.State != "closed" {
+		return nil
+	}
+	gate.State = "open"
+	gate.Generation++
+	gate.UpdatedAt = now()
+	if _, err := tx.ExecContext(ctx, `UPDATE admission_gates SET state='open',generation=$1,updated_at=$2 WHERE scope_id=$3`, gate.Generation, gate.UpdatedAt, gate.ScopeID); err != nil {
+		return err
+	}
+	projectID, err := projectScopeIDTx(ctx, tx, gate.ScopeID)
+	if err != nil {
+		return err
+	}
+	return appendCoordinationEventTx(ctx, tx, "admission_gate_opened", &projectID, "scope", gate.ScopeID, nil, map[string]any{"generation": gate.Generation, "actor": actor})
+}
+
+func openPersistentTaskGateTx(ctx context.Context, tx *sql.Tx, taskScopeID, actor string) error {
+	if _, persistent, err := persistentTaskOfScopeTx(ctx, tx, taskScopeID); err != nil || !persistent {
+		return err
+	}
+	var gate AdmissionGate
+	err := tx.QueryRowContext(ctx, `SELECT scope_id,state,generation,updated_at FROM admission_gates WHERE scope_id=$1`, taskScopeID).Scan(&gate.ScopeID, &gate.State, &gate.Generation, &gate.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return openGateTx(ctx, tx, &gate, actor)
 }
 
 func discoverPauseTargetsTx(ctx context.Context, tx *sql.Tx, operationID, scopeID, stamp string) error {

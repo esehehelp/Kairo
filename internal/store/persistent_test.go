@@ -179,6 +179,24 @@ func TestAPersistentTaskLeftBehindAClosedTaskGateIsAlertedAndCancelled(t *testin
 			t.Fatalf("still alerted after the cancel: %+v", a)
 		}
 	}
+	rerun, err := store.RerunTaskWith(ctx, "infer", "serve", "operator", "", RerunOptions{})
+	if err != nil || len(rerun.Paused) != 0 {
+		t.Fatalf("a rerun of the cancelled persistent task: %+v %v", rerun, err)
+	}
+	var state string
+	if err := store.db.QueryRow(`SELECT state FROM admission_gates WHERE scope_id=$1`, scopes.Task.ID).Scan(&state); err != nil || state != "open" {
+		t.Fatalf("its task gate after the rerun: %s %v", state, err)
+	}
+	var opened int
+	if err := store.db.QueryRow(`SELECT COUNT(*) FROM coordination_events WHERE event_type='admission_gate_opened' AND aggregate_id=$1`, scopes.Task.ID).Scan(&opened); err != nil || opened != 1 {
+		t.Fatalf("%d gate openings %v", opened, err)
+	}
+	if err := store.ReconcileProjectTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := reserveOn(t, store, "executor"); got == nil {
+		t.Fatal("the persistent task not started again after its rerun")
+	}
 }
 
 func TestPersistentRestartDelayGrows(t *testing.T) {
