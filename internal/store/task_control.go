@@ -23,7 +23,44 @@ type CancelResult struct {
 	Task      string   `json:"task"`
 	State     string   `json:"state"`
 	Withdrawn []string `json:"withdrawn"`
+	Stopping  []string `json:"stopping,omitempty"`
 	DryRun    bool     `json:"dry_run"`
+}
+
+const persistentNotPaused = "a persistent task is not paused: cancel it (kairo task cancel) and declare it again to run it"
+
+func persistentTaskOfScopeTx(ctx context.Context, q queryer, scopeID string) (string, bool, error) {
+	var name, policy string
+	err := q.QueryRowContext(ctx, `SELECT name,policy_id FROM orchestration_tasks WHERE task_scope_id=$1`, scopeID).Scan(&name, &policy)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return name, isPersistentPolicy(policy), nil
+}
+
+func stopPersistentExecutionTx(ctx context.Context, tx *sql.Tx, executionID, reason string) error {
+	type running struct{ attempt, executor, node string }
+	var attempts []running
+	err := eachRow(ctx, tx, `SELECT a.id,a.executor_id,x.node_id FROM attempts a JOIN executors x ON x.id=a.executor_id WHERE a.execution_id=$1 AND a.state IN('authorized','running') ORDER BY a.id`, []any{executionID}, func(rows *sql.Rows) error {
+		var r running
+		if err := rows.Scan(&r.attempt, &r.executor, &r.node); err != nil {
+			return err
+		}
+		attempts = append(attempts, r)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, r := range attempts {
+		if _, err := requestYieldTerminationTx(ctx, tx, r.attempt, executionID, r.executor, r.node, reason); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type RerunResult struct {
@@ -111,18 +148,33 @@ func (s *Store) CancelTask(ctx context.Context, project, name, actor string, dry
 	if err != nil {
 		return CancelResult{}, err
 	}
+	_, persistent, err := persistentTaskOfScopeTx(ctx, tx, task.scopeID)
+	if err != nil {
+		return CancelResult{}, err
+	}
 	for _, e := range live {
-		if e.started {
+		if e.started && !persistent {
 			return CancelResult{}, taskConflict{fmt.Sprintf("execution %s of %s/%s/%s is running (%s); pause the task first, or end it with task pause --force", e.id, task.project, task.queue, task.name, e.state)}
 		}
 	}
 	if dryRun {
 		for _, e := range live {
-			out.Withdrawn = append(out.Withdrawn, e.id)
+			if e.started {
+				out.Stopping = append(out.Stopping, e.id)
+			} else {
+				out.Withdrawn = append(out.Withdrawn, e.id)
+			}
 		}
 		return out, nil
 	}
 	for _, e := range live {
+		if e.started {
+			if err := stopPersistentExecutionTx(ctx, tx, e.id, "task "+task.project+"/"+task.name+" cancelled by "+actor); err != nil {
+				return CancelResult{}, fmt.Errorf("stop %s: %w", e.id, err)
+			}
+			out.Stopping = append(out.Stopping, e.id)
+			continue
+		}
 		withdrawn, err := withdrawExecutionTx(ctx, tx, e.id)
 		if err != nil {
 			return CancelResult{}, fmt.Errorf("withdraw %s: %w", e.id, err)
@@ -134,10 +186,15 @@ func (s *Store) CancelTask(ctx context.Context, project, name, actor string, dry
 	if err = abandonPlannedDecisionsTx(ctx, tx, task.scopeID); err != nil {
 		return CancelResult{}, err
 	}
-	if err = updateTaskState(ctx, tx, task.scopeID, "cancelled", map[string]any{"reason": "cancelled", "actor": actor, "withdrawn": out.Withdrawn}); err != nil {
+	result := map[string]any{"reason": "cancelled", "actor": actor, "withdrawn": out.Withdrawn}
+	event := map[string]any{"task": name, "actor": actor, "withdrawn": out.Withdrawn}
+	if len(out.Stopping) > 0 {
+		result["stopping"], event["stopping"] = out.Stopping, out.Stopping
+	}
+	if err = updateTaskState(ctx, tx, task.scopeID, "cancelled", result); err != nil {
 		return CancelResult{}, err
 	}
-	if err = appendCoordinationEventTx(ctx, tx, "task_cancelled", &task.projectID, "task", task.scopeID, nil, map[string]any{"task": name, "actor": actor, "withdrawn": out.Withdrawn}); err != nil {
+	if err = appendCoordinationEventTx(ctx, tx, "task_cancelled", &task.projectID, "task", task.scopeID, nil, event); err != nil {
 		return CancelResult{}, err
 	}
 	return out, tx.Commit()

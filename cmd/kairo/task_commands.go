@@ -299,6 +299,13 @@ func taskCancel(args []string) error {
 			fmt.Println("withdrawn", execution)
 		}
 	}
+	for _, execution := range result.Stopping {
+		if *dryRun {
+			fmt.Println("would stop", execution)
+		} else {
+			fmt.Println("stopping", execution)
+		}
+	}
 	if *dryRun {
 		fmt.Println("would cancel", result.Task)
 	} else {

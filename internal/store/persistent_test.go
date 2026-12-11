@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -109,15 +110,74 @@ func TestAPersistentTaskStartsAgainWheneverItEnds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = store.ForcePauseScope(ctx, scopes.Task.ID, "operator", "stop-serve", ForceStopSpec{GraceSeconds: 1}); err != nil {
+	if _, err = store.ForcePauseScope(ctx, scopes.Task.ID, "operator", "stop-serve", ForceStopSpec{GraceSeconds: 1}); !errors.Is(err, ErrTaskConflict) || !strings.Contains(err.Error(), "a persistent task is not paused") {
+		t.Fatalf("a forced pause of a persistent task: %v", err)
+	}
+	if _, err = store.PauseScope(ctx, scopes.Task.ID, "operator", "pause-serve"); !errors.Is(err, ErrTaskConflict) {
+		t.Fatalf("a pause of a persistent task: %v", err)
+	}
+	if _, err = store.ResumeScope(ctx, scopes.Task.ID, "operator"); !errors.Is(err, ErrTaskConflict) {
+		t.Fatalf("a resume of a persistent task: %v", err)
+	}
+	if dry, err := store.CancelTask(ctx, "infer", "serve", "operator", true); err != nil || len(dry.Stopping) != 1 || dry.Stopping[0] != third.Execution.ID || len(dry.Withdrawn) != 0 {
+		t.Fatalf("a dry cancel of a running persistent task: %+v %v", dry, err)
+	}
+	cancelled, err := store.CancelTask(ctx, "infer", "serve", "operator", false)
+	if err != nil || cancelled.State != "cancelled" || len(cancelled.Stopping) != 1 || cancelled.Stopping[0] != third.Execution.ID {
+		t.Fatalf("a cancel of a running persistent task: %+v %v", cancelled, err)
+	}
+	terminations, err := store.ListQuarantineTerminations(ctx, "executor")
+	if err != nil || len(terminations) != 1 || terminations[0].AttemptID != third.Attempt.ID {
+		t.Fatalf("terminations %+v %v", terminations, err)
+	}
+	if err = store.MarkQuarantineTerminated(ctx, third.Attempt.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err = store.ReconcilePauseOperations(ctx, true); err != nil {
+	endPersistent(t, store, third, 143)
+	if reasons, state, _ := persistentExecutions(t, store); len(reasons) != 3 || state != "cancelled" {
+		t.Fatalf("after a cancel: %v %s", reasons, state)
+	}
+}
+
+func TestAPersistentTaskLeftBehindAClosedTaskGateIsAlertedAndCancelled(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	ctx := context.Background()
+	if _, err := store.ApplyProject(ctx, projectSpec(t, persistentManifest)); err != nil {
 		t.Fatal(err)
 	}
-	endPersistent(t, store, third, 137)
-	if reasons, state, _ := persistentExecutions(t, store); len(reasons) != 3 || state != "stopped" {
-		t.Fatalf("after a forced pause: %v %s", reasons, state)
+	persistentExecutions(t, store)
+	scopes, err := store.GetScopeByPath(ctx, ScopePath{Project: "infer", Queue: "serve", Task: "serve"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`UPDATE admission_gates SET state='closed',generation=generation+1 WHERE scope_id=$1`, scopes.Task.ID); err != nil {
+		t.Fatal(err)
+	}
+	alerts, err := store.ControlAlerts(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found []ControlAlert
+	for _, a := range alerts {
+		if a.Kind == AlertPersistentPaused {
+			found = append(found, a)
+		}
+	}
+	if len(found) != 1 || found[0].Subject != "infer/serve" || !strings.Contains(found[0].Message, "kairo task cancel infer serve") {
+		t.Fatalf("alerts %+v", alerts)
+	}
+	cancelled, err := store.CancelTask(ctx, "infer", "serve", "operator", false)
+	if err != nil || len(cancelled.Withdrawn) != 1 || len(cancelled.Stopping) != 0 {
+		t.Fatalf("a cancel of a waiting persistent task: %+v %v", cancelled, err)
+	}
+	if alerts, err = store.ControlAlerts(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range alerts {
+		if a.Kind == AlertPersistentPaused {
+			t.Fatalf("still alerted after the cancel: %+v", a)
+		}
 	}
 }
 

@@ -49,6 +49,7 @@ type ControlAlert struct {
 const (
 	AlertDatabaseIntegrity = "database_integrity"
 	AlertImportsKept       = "imports_kept"
+	AlertPersistentPaused  = "persistent_paused"
 	segmentPages           = 131072
 )
 
@@ -237,6 +238,22 @@ func (s *Store) ControlAlerts(ctx context.Context) ([]ControlAlert, error) {
 		}
 		a.Kind, a.Subject = AlertImportsKept, a.NodeID
 		a.Message = fmt.Sprintf("%d director%s imported with --delete-source kept on its disk (%s), %s among them: kairo data list shows why; kairo data release --all --confirm deletes them", n, map[bool]string{true: "y", false: "ies"}[n == 1], formatBytes(bytes), path)
+		out = append(out, a)
+		return nil
+	})
+	if err != nil {
+		return out, err
+	}
+	err = eachRow(ctx, s.db, `SELECT p.external_key,o.name,g.updated_at FROM orchestration_tasks o JOIN coordination_scopes p ON p.id=o.project_scope_id
+		JOIN admission_gates g ON g.scope_id=o.task_scope_id AND g.state='closed'
+		WHERE o.state IN('pending','running') AND o.policy_id IN($1,$2) ORDER BY 1,2`, []any{policyPersistent, policyPersistentStrong}, func(rows *sql.Rows) error {
+		var project, task string
+		var a ControlAlert
+		if err := rows.Scan(&project, &task, &a.Since); err != nil {
+			return err
+		}
+		a.Kind, a.Subject = AlertPersistentPaused, project+"/"+task
+		a.Message = fmt.Sprintf("persistent task %s/%s waits behind its closed task gate, pinning what it reads: %s (kairo task cancel %s %s)", project, task, persistentNotPaused, project, task)
 		out = append(out, a)
 		return nil
 	})

@@ -277,6 +277,11 @@ func (s *Store) pauseScope(ctx context.Context, scopeID, actor, requestID string
 	} else if err != nil {
 		return PauseOperation{}, err
 	}
+	if name, persistent, err := persistentTaskOfScopeTx(ctx, tx, scopeID); err != nil {
+		return PauseOperation{}, err
+	} else if persistent {
+		return PauseOperation{}, taskConflict{fmt.Sprintf("task %s is persistent, and %s", name, persistentNotPaused)}
+	}
 	t := now()
 	gateChanged := gate.State == "open"
 	if gateChanged {
@@ -340,6 +345,11 @@ func (s *Store) ResumeScope(ctx context.Context, scopeID, actor string) (Admissi
 		return AdmissionGate{}, ErrNotFound
 	} else if err != nil {
 		return AdmissionGate{}, err
+	}
+	if name, persistent, err := persistentTaskOfScopeTx(ctx, tx, scopeID); err != nil {
+		return AdmissionGate{}, err
+	} else if persistent {
+		return AdmissionGate{}, taskConflict{fmt.Sprintf("task %s is persistent, so nothing of it is paused to resume: %s", name, persistentNotPaused)}
 	}
 	if gate.State == "closed" {
 		gate.State = "open"
