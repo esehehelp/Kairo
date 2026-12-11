@@ -148,9 +148,11 @@ func inputsFit(c *planCandidate, node string) (bool, string) {
 		if in.Nodes[node] {
 			continue
 		}
-		need += in.Bring
 		if refused := c.inputRefusals[in.ObjectID][node]; refused != "" {
 			return false, fmt.Sprintf("%s cannot take input %s: %s", node, in.Name, refused)
+		}
+		if !in.Fetching[node] {
+			need += in.Bring
 		}
 	}
 	if need == 0 || c.inputRooms == nil {

@@ -389,3 +389,64 @@ func TestAnInputsNodeIsNotPinnedWhereThePlannerCouldNeverPlaceIt(t *testing.T) {
 		t.Fatalf("pinned to %s", got)
 	}
 }
+
+func TestAnInputBeingFetchedToANodeIsNotCountedTwiceAgainstItsRoom(t *testing.T) {
+	c := &planCandidate{
+		inputCosts: []data.InputCost{{Nodes: map[string]bool{"windows-host-1": true}, Fetching: map[string]bool{"pve0": true}, Bytes: 30_000_000_000, Bring: 30_000_000_000, Movable: true, ObjectID: "obj_w", Name: "weights"}},
+		inputRooms: map[string]data.StoreRoom{
+			"pve0": {StoreID: "pve0-volatile", Free: 20_000_000_000, Known: true},
+			"far":  {StoreID: "far-volatile", Free: 20_000_000_000, Known: true},
+		},
+	}
+	if fits, why := inputsFit(c, "pve0"); !fits {
+		t.Fatalf("the node its input is being brought to, its room already less that input: %q", why)
+	}
+	if fits, _ := inputsFit(c, "far"); fits {
+		t.Fatal("a node it is not brought to, with less room than it needs")
+	}
+	c.inputRefusals = map[string]map[string]string{"obj_w": {"pve0": "a fetch of it to pve0-volatile was refused"}}
+	if fits, why := inputsFit(c, "pve0"); fits || !strings.Contains(why, "was refused") {
+		t.Fatalf("a node that refused it while it is brought there: %v %q", fits, why)
+	}
+}
+
+func TestAnInputCostSaysWhereItIsBeingFetched(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	ctx := context.Background()
+	addTestDisk(t, store, "node", "D:")
+	if err := store.UpsertNode(ctx, Node{ID: "far", Name: "far", OS: "linux", Architecture: "amd64", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertExecutor(ctx, Executor{ID: "far-exec", NodeID: "far", Kind: "linux", Attributes: json.RawMessage(`{"pack_addr":"10.0.0.2:7475"}`), Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	addTestDisk(t, store, "far", "/")
+	declareTestStore(t, store,
+		machine.Store{ID: "d-scratch", Class: machine.StoreVolatile, Node: "node", Executor: "executor", Root: "D:/kairo", Filesystem: "D:"},
+		machine.Store{ID: "far-v", Class: machine.StoreVolatile, Node: "far", Root: "/far", Filesystem: "/"},
+	)
+	scopes, err := store.EnsureScopePath(ctx, ScopePath{Project: "p"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	insertPacked(t, store, "obj_in", "executor", "d-scratch", "D:/kairo", strings.Repeat("ab", 32))
+	if _, err := store.testExec(`UPDATE data_objects SET project_scope_id=$1,lifecycle='durable' WHERE id='obj_in'`, scopes.Project.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`INSERT INTO object_placements(object_id,store_id,executor_id,root,path,state,bytes,created_at,updated_at)
+		VALUES('obj_in','far-v','far-exec','/far','/far/inputs/obj_in','fetching',0,$1,$1)`, now()); err != nil {
+		t.Fatal(err)
+	}
+	declared, err := data.DeclaredStores(ctx, store.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	costs, chosen, err := data.InputCostsTx(ctx, store.db, declared, scopes.Project.ID, `[{"name":"MODEL","object":"obj_in"}]`)
+	if err != nil || !chosen || len(costs) != 1 {
+		t.Fatalf("costs %+v %v %v", costs, chosen, err)
+	}
+	if !costs[0].Fetching["far"] || costs[0].Fetching["node"] || len(costs[0].Fetching) != 1 {
+		t.Fatalf("being fetched to %v (on %v)", costs[0].Fetching, costs[0].Nodes)
+	}
+}
