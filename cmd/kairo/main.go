@@ -297,6 +297,26 @@ func serve(args []string) error {
 			}
 		}()
 	}
+	if !daemonConfig.ObserveOnly {
+		go func() {
+			ticker := time.NewTicker(10 * time.Minute)
+			defer ticker.Stop()
+			for {
+				cancelled, err := st.CancelPausedTasks(ctx, time.Now())
+				if err != nil && ctx.Err() == nil {
+					logger.Error("tasks paused for a day not cancelled", "error", err)
+				}
+				for _, task := range cancelled {
+					logger.Info("task cancelled after a day paused", "task", task, "after", store.PausedCancelAfter)
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+				}
+			}
+		}()
+	}
 	if every := daemonConfig.ControlSnapshotEvery(); every > 0 && !daemonConfig.ObserveOnly {
 		go func() {
 			ticker := time.NewTicker(time.Minute)
