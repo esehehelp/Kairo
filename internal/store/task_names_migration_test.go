@@ -24,6 +24,7 @@ func TestTheMigrationKeepsTheOldestTaskOfANameAlreadyShared(t *testing.T) {
 		`UPDATE orchestration_tasks SET created_at='2026-01-01T00:00:00Z' WHERE name='prepare-second'`,
 		`UPDATE orchestration_tasks SET created_at='2026-01-02T00:00:00Z' WHERE name='prepare-third'`,
 		`UPDATE orchestration_tasks SET name='prepare' WHERE name LIKE 'prepare-%'`,
+		`DROP TABLE project_removals`,
 		`DELETE FROM schema_version WHERE version>=100`,
 	} {
 		if _, err := store.testExec(statement); err != nil {

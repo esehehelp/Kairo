@@ -83,6 +83,8 @@ var errorCodes = []struct {
 	{"idempotency_conflict", http.StatusConflict, store.ErrIdempotencyConflict},
 	{"orchestration_conflict", http.StatusConflict, store.ErrOrchestrationConflict},
 	{"task_name_taken", http.StatusConflict, store.ErrTaskNameTaken},
+	{"project_removal_refused", http.StatusConflict, store.ErrProjectRemovalRefused},
+	{"project_removing", http.StatusConflict, store.ErrProjectRemoving},
 	{"spec_file_refused", http.StatusConflict, store.ErrSpecFileRefused},
 	{"not_abandonable", http.StatusConflict, store.ErrNotAbandonable},
 	{"task_conflict", http.StatusConflict, store.ErrTaskConflict},

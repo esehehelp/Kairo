@@ -22,6 +22,7 @@ func (s *Server) routes() []route {
 		{"GET", "/api/projects/{project}", roleRead, s.getProject},
 		{"GET", "/api/projects/{project}/tasks/{task}", roleRead, s.getTask},
 		{"POST", "/api/projects/{project}/merge", roleAdmin, s.mergeProject},
+		{"POST", "/api/projects/{project}/remove", roleAdmin, s.removeProject},
 		{"GET", "/api/projects/{project}/files", roleRead, s.projectSpecFiles},
 		{"GET", "/api/projects/{project}/object-files", roleRead, s.projectObjectFiles},
 		{"GET", "/api/alerts", roleRead, s.controlAlerts},

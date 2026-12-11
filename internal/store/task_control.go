@@ -219,6 +219,9 @@ func (s *Store) RerunTaskWith(ctx context.Context, project, name, actor, request
 	if err != nil {
 		return RerunResult{}, err
 	}
+	if err = projectRemovingTx(ctx, tx, project); err != nil {
+		return RerunResult{}, err
+	}
 	if requestID != "" {
 		var previous string
 		err = tx.QueryRowContext(ctx, `SELECT response_json FROM orchestration_task_reruns WHERE task_scope_id=$1 AND request_id=$2 AND response_json IS NOT NULL`, task.scopeID, requestID).Scan(&previous)

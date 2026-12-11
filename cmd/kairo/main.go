@@ -316,6 +316,24 @@ func serve(args []string) error {
 				}
 			}
 		}()
+		go func() {
+			ticker := time.NewTicker(time.Minute)
+			defer ticker.Stop()
+			for {
+				removed, err := st.FinishProjectRemovals(ctx)
+				if err != nil && ctx.Err() == nil {
+					logger.Error("projects being removed not removed", "error", err)
+				}
+				for _, project := range removed {
+					logger.Info("project removed once the copies of its data were deleted", "project", project)
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+				}
+			}
+		}()
 	}
 	if every := daemonConfig.ControlSnapshotEvery(); every > 0 && !daemonConfig.ObserveOnly {
 		go func() {

@@ -60,6 +60,39 @@ func TestProjectApplyAnswersCompactly(t *testing.T) {
 	}
 }
 
+func TestTaskNamesAndProjectRemovalOverTheAPI(t *testing.T) {
+	d := newTestDaemon(t, false)
+	if status, raw := d.call(t, http.MethodPost, "/api/projects", d.admin, projectBody("uv", "run", "train")); status != http.StatusCreated {
+		t.Fatalf("apply: %d %s", status, raw)
+	}
+	other := projectBody("uv", "run", "train")
+	other["project"] = map[string]any{"name": "other-app"}
+	other["spec_files"] = []any{map[string]any{"role": "spec", "host": "operator-pc", "path": "D:/other/kairo.toml"}}
+	status, raw := d.call(t, http.MethodPost, "/api/projects", d.admin, other)
+	if e := expectError(t, "a task name another project declares", status, raw, http.StatusConflict, "task_name_taken"); !strings.Contains(e.Error, "train (in example-app)") {
+		t.Fatalf("the refusal does not name the project: %s", e.Error)
+	}
+	status, raw = d.call(t, http.MethodPost, "/api/projects/example-app/remove", d.admin, map[string]any{})
+	if e := expectError(t, "removing a project with a task pending", status, raw, http.StatusConflict, "project_removal_refused"); !strings.Contains(e.Error, "tasks not ended") {
+		t.Fatalf("the refusal does not say why: %s", e.Error)
+	}
+	if _, err := d.store.CancelTask(t.Context(), "example-app", "train", "tester", false); err != nil {
+		t.Fatal(err)
+	}
+	read := d.token(t, "dashboard", store.RoleRead, "")
+	if status, raw := d.call(t, http.MethodPost, "/api/projects/example-app/remove", read, map[string]any{}); status != http.StatusForbidden {
+		t.Fatalf("a reader removed a project: %d %s", status, raw)
+	}
+	var removed store.RemoveProjectResult
+	status, raw = d.call(t, http.MethodPost, "/api/projects/example-app/remove", d.admin, map[string]any{})
+	if status != http.StatusOK || json.Unmarshal(raw, &removed) != nil || removed.Project != "example-app" || removed.Tasks != 1 || !removed.Removed || removed.DryRun {
+		t.Fatalf("remove: %d %s", status, raw)
+	}
+	if status, raw := d.call(t, http.MethodPost, "/api/projects", d.admin, other); status != http.StatusCreated {
+		t.Fatalf("the name declared once its project is removed: %d %s", status, raw)
+	}
+}
+
 func TestProjectStatusFiltersOverTheAPI(t *testing.T) {
 	d := newTestDaemon(t, false)
 	if status, raw := d.call(t, http.MethodPost, "/api/projects", d.admin, twoTaskBody()); status != http.StatusCreated {

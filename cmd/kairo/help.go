@@ -117,6 +117,7 @@ func init() {
 				{"pause", "PROJECT [--force [--grace D] [--reason R]] [--no-wait]", "pause every task of the project", scope("project", "pause")},
 				{"resume", "PROJECT", "resume the project", scope("project", "resume")},
 				{"merge", "FROM INTO [--rename OLD=NEW]... [--dry-run]", "move everything of project FROM into project INTO, ids unchanged (nothing of FROM may run or wait)", projectMerge},
+				{"remove", "PROJECT [--dry-run]", "remove a project nothing of which ran (its tasks ended): its data is dropped, and once the copies are deleted everything Kairo keeps of it goes", projectRemove},
 			},
 			aliases: map[string]string{
 				"get": "status", "show": "status", "describe": "status", "info": "status",

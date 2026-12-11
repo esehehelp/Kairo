@@ -1,0 +1,161 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestAProjectIsRemovedOnceTheCopiesOfItsDataAreDeleted(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	ctx := context.Background()
+	for _, m := range []string{
+		mergeManifest("gone", [2]string{"hold", "hold"}, [2]string{"other", "data"}),
+		mergeManifest("stays", [2]string{"kept", "data"}),
+	} {
+		if _, err := store.ApplyProject(ctx, projectSpec(t, m)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	queue, err := store.GetScopeByPath(ctx, ScopePath{Project: "gone", Queue: "data"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PauseScope(ctx, queue.Queue.ID, "tester", "pause-gone-data"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReconcileProjectTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RemoveProject(ctx, RemoveProjectRequest{Project: "gone", Actor: "tester"}); !errors.Is(err, ErrProjectRemovalRefused) || !strings.Contains(err.Error(), "tasks not ended") {
+		t.Fatalf("a project with tasks waiting: %v", err)
+	}
+	for _, task := range []string{"hold", "other"} {
+		if _, err := store.CancelTask(ctx, "gone", task, "tester", false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"obj_copied", "obj_bare"} {
+		if _, err := store.testExec(`INSERT INTO data_objects(id,kind,source_id,store_id,executor_id,root,source_path,project_scope_id,state,name,created_at,updated_at)
+			SELECT $1,'import',$1,'s','executor','/r','/p/'||$1,id,'packed',$1,'2026-11-26','2026-11-26' FROM coordination_scopes WHERE kind='project' AND external_key='gone'`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.testExec(`INSERT INTO object_copies(object_id,store_id,executor_id,root,month,state,created_at,updated_at)
+		VALUES('obj_copied','e-durable','executor','E:/kairo','202611','copying',$1,$1)`, now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RemoveProject(ctx, RemoveProjectRequest{Project: "gone", Actor: "tester"}); !errors.Is(err, ErrProjectRemovalRefused) || !strings.Contains(err.Error(), "obj_copied is being copied") {
+		t.Fatalf("a project with data being copied: %v", err)
+	}
+	if _, err := store.testExec(`UPDATE object_copies SET state='verified',verified_at=updated_at WHERE object_id='obj_copied'`); err != nil {
+		t.Fatal(err)
+	}
+	dry, err := store.RemoveProject(ctx, RemoveProjectRequest{Project: "gone", Actor: "tester", DryRun: true})
+	if err != nil || dry.Removed || dry.Dropped != 1 || dry.Waiting != 1 || dry.Tasks != 2 || dry.Objects != 2 || !dry.DryRun {
+		t.Fatalf("dry run %+v %v", dry, err)
+	}
+	var dropped, removals int
+	count := func() {
+		t.Helper()
+		if err := store.db.QueryRow(`SELECT (SELECT COUNT(*) FROM data_objects WHERE dropped_at IS NOT NULL),(SELECT COUNT(*) FROM project_removals)`).Scan(&dropped, &removals); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if count(); dropped != 0 || removals != 0 {
+		t.Fatalf("a dry run dropped %d objects and asked %d removals", dropped, removals)
+	}
+	got, err := store.RemoveProject(ctx, RemoveProjectRequest{Project: "gone", Actor: "tester"})
+	if err != nil || got.Removed || got.Dropped != 1 || got.Waiting != 1 {
+		t.Fatalf("removal %+v %v", got, err)
+	}
+	if count(); dropped != 1 || removals != 1 {
+		t.Fatalf("the removal dropped %d objects and asked %d removals", dropped, removals)
+	}
+	if _, err := store.ApplyProject(ctx, projectSpec(t, mergeManifest("gone", [2]string{"more", "data"}))); !errors.Is(err, ErrProjectRemoving) {
+		t.Fatalf("an apply to a project being removed: %v", err)
+	}
+	if _, err := store.RerunTask(ctx, "gone", "hold", "tester", "rerun-hold"); !errors.Is(err, ErrProjectRemoving) {
+		t.Fatalf("a rerun in a project being removed: %v", err)
+	}
+	again, err := store.RemoveProject(ctx, RemoveProjectRequest{Project: "gone", Actor: "tester"})
+	if err != nil || again.Removed || again.Dropped != 0 || again.Waiting != 1 {
+		t.Fatalf("removed again while waiting %+v %v", again, err)
+	}
+	if removed, err := store.FinishProjectRemovals(ctx); err != nil || len(removed) != 0 {
+		t.Fatalf("removed with a copy left: %v %v", removed, err)
+	}
+	if _, err := store.testExec(`DELETE FROM object_copies WHERE object_id='obj_copied'`); err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := store.FinishProjectRemovals(ctx); err != nil || !slices.Equal(removed, []string{"gone"}) {
+		t.Fatalf("removed once its copies are deleted: %v %v", removed, err)
+	}
+	if _, err := store.GetProjectStatus(ctx, "gone"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("the removed project: %v", err)
+	}
+	var scopes, objects int
+	if err := store.db.QueryRow(`SELECT (SELECT COUNT(*) FROM coordination_scopes WHERE external_key IN('gone','hold','other') OR kind='queue' AND external_key='hold'),
+		(SELECT COUNT(*) FROM data_objects WHERE id IN('obj_copied','obj_bare'))`).Scan(&scopes, &objects); err != nil || scopes != 0 || objects != 0 {
+		t.Fatalf("left of the removed project: %d scopes, %d objects, %v", scopes, objects, err)
+	}
+	if count(); removals != 0 {
+		t.Fatalf("%d removals left", removals)
+	}
+	if status, err := store.GetProjectStatus(ctx, "stays"); err != nil || len(status.Tasks) != 1 {
+		t.Fatalf("the other project: %+v %v", status, err)
+	}
+	applied, err := store.ApplyProject(ctx, projectSpec(t, mergeManifest("elsewhere", [2]string{"hold", "hold"})))
+	if err != nil || len(applied.Created) != 1 {
+		t.Fatalf("a task of a removed project's name declared again: %+v %v", applied, err)
+	}
+	if _, err := store.RemoveProject(ctx, RemoveProjectRequest{Project: "gone"}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("removed twice: %v", err)
+	}
+	if _, err := store.RemoveProject(ctx, RemoveProjectRequest{Project: ControlProject}); !errors.Is(err, ErrProjectRemovalRefused) {
+		t.Fatalf("Kairo's own project: %v", err)
+	}
+}
+
+func TestAProjectWithNoDataLeftIsRemovedAtOnce(t *testing.T) {
+	store := openCoordinationStore(t)
+	ctx := context.Background()
+	if _, err := store.ApplyProject(ctx, projectSpec(t, mergeManifest("empty", [2]string{"idle", "data"}))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CancelTask(ctx, "empty", "idle", "tester", false); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.RemoveProject(ctx, RemoveProjectRequest{Project: "empty", Actor: "tester"})
+	if err != nil || !got.Removed || got.Tasks != 1 || got.Waiting != 0 {
+		t.Fatalf("removal %+v %v", got, err)
+	}
+	if _, err := store.GetProjectStatus(ctx, "empty"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("the removed project: %v", err)
+	}
+}
+
+func TestAProjectThatRanIsNotRemoved(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	ctx := context.Background()
+	if _, err := store.ApplyProject(ctx, projectSpec(t, mergeManifest("ran", [2]string{"once", "data"}))); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReconcileProjectTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	completeNextOrchestrationExecution(t, store, 0)
+	if err := store.ReconcileProjectTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RemoveProject(ctx, RemoveProjectRequest{Project: "ran"}); !errors.Is(err, ErrProjectRemovalRefused) || !strings.Contains(err.Error(), "executions that ran") {
+		t.Fatalf("a project that ran: %v", err)
+	}
+	if _, err := store.GetProjectStatus(ctx, "ran"); err != nil {
+		t.Fatal(err)
+	}
+}

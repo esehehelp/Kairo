@@ -126,6 +126,9 @@ func (s *Store) ApplyProject(ctx context.Context, spec orchestration.Validated) 
 }
 
 func applyProjectTx(ctx context.Context, tx *sql.Tx, spec orchestration.Validated) (ApplyResult, error) {
+	if err := projectRemovingTx(ctx, tx, spec.Manifest.Project.Name); err != nil {
+		return ApplyResult{}, err
+	}
 	projectScope, _, err := ensureScopeTx(ctx, tx, "project", nil, spec.Manifest.Project.Name)
 	if err != nil {
 		return ApplyResult{}, err
