@@ -26,6 +26,7 @@ type Config struct {
 	AdvertiseURL               string       `toml:"advertise_url"`
 	LogDirectory               string       `toml:"log_directory"`
 	SourceDirectory            string       `toml:"source_directory"`
+	TempDirectory              string       `toml:"temp_directory"`
 	Fabric                     DaemonFabric `toml:"fabric"`
 	ControlSnapshotMinutes     int          `toml:"control_snapshot_minutes"`
 	PGDump                     string       `toml:"pg_dump"`
@@ -442,7 +443,10 @@ func defaults(c *Config) {
 	if c.SourceDirectory == "" {
 		c.SourceDirectory = filepath.Join(filepath.Dir(filepath.Clean(c.LogDirectory)), "sources")
 	}
-	c.LogDirectory, c.SourceDirectory = absPath(c.LogDirectory), absPath(c.SourceDirectory)
+	if c.TempDirectory == "" {
+		c.TempDirectory = filepath.Join(filepath.Dir(filepath.Clean(c.LogDirectory)), "tmp")
+	}
+	c.LogDirectory, c.SourceDirectory, c.TempDirectory = absPath(c.LogDirectory), absPath(c.SourceDirectory), absPath(c.TempDirectory)
 	if c.LogMinFreeMiB == 0 {
 		c.LogMinFreeMiB = DefaultLogMinFreeMiB
 	}

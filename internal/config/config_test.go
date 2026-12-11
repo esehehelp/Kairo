@@ -161,6 +161,22 @@ func TestAgentRefusesAnExecutorThatRunsNoContainers(t *testing.T) {
 	}
 }
 
+func TestADaemonsTemporaryFilesAreBesideItsLogsUnlessNamed(t *testing.T) {
+	logs := filepath.Join(t.TempDir(), "srv", "attempts")
+	c, err := Load(writeConfig(t, "log_directory = "+tomlLiteral(logs)+"\n"+daemonBase))
+	if err != nil || c.TempDirectory != filepath.Join(filepath.Dir(logs), "tmp") {
+		t.Fatalf("default: %q %v", c.TempDirectory, err)
+	}
+	named := filepath.Join(t.TempDir(), "scratch")
+	if c, err = Load(writeConfig(t, "temp_directory = "+tomlLiteral(named)+"\n"+daemonBase)); err != nil || c.TempDirectory != named {
+		t.Fatalf("named: %q %v", c.TempDirectory, err)
+	}
+}
+
+func tomlLiteral(s string) string {
+	return "'" + s + "'"
+}
+
 func TestLogMinFreeDefaultsAndRefusesNegative(t *testing.T) {
 	agentBase := "server_url = \"https://192.0.2.12:7474\"\ntoken = \"kairo_node_x\"\n[node]\nid = \"host-a\"\nname = \"host-a\"\n[[executors]]\nid = \"host-a-linux\"\nkind = \"" + testKind + "\"\n"
 	c, err := Load(writeConfig(t, daemonBase))

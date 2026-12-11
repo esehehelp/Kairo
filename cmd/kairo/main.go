@@ -173,7 +173,10 @@ func serve(args []string) error {
 			return err
 		}
 	}
-	controlTemp := daemonTempDirectory(os.TempDir(), daemonConfig.Listen, logger)
+	if err := os.MkdirAll(daemonConfig.TempDirectory, 0o700); err != nil {
+		logger.Warn("temp_directory not made", "directory", daemonConfig.TempDirectory, "error", err)
+	}
+	controlTemp := daemonTempDirectory(daemonConfig.TempDirectory, daemonConfig.Listen, logger)
 	if controlTemp != "" {
 		defer os.RemoveAll(controlTemp)
 	}
