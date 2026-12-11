@@ -571,6 +571,9 @@ func copiesNote(c *planCandidate) string {
 }
 
 func (p *planner) pinNote(c *planCandidate) string {
+	if h := c.followsOutput(); h != nil && h.NodeID == selectors.Node(c.selectorJSON) {
+		return "; on " + h.NodeID + ", where its run's output directory (its checkpoint) is"
+	}
 	note := "; on " + selectors.Node(c.selectorJSON) + " for its inputs: other nodes are weighed by when it would end there"
 	if next := c.replannedAt.Add(replanSettle); next.After(p.m.stamp) {
 		note += " again in about " + formatAbout(next.Sub(p.m.stamp))
@@ -609,7 +612,10 @@ func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 			return planPlacement{wait: wait}, time.Time{}
 		}
 	}
-	if placement, done := p.planOutput(c, ranks, options); done {
+	if placement, done := p.planOutput(c, ranks, p.outputOptions(c, options)); done {
+		return placement, time.Time{}
+	}
+	if placement, done := p.followOutput(c); done {
 		return placement, time.Time{}
 	}
 	if placement, done := p.planInputsNode(c, ranks); done {

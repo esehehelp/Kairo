@@ -17,6 +17,7 @@ import (
 	"kairo/internal/loader"
 	"kairo/internal/orchestration"
 	"kairo/internal/store/data"
+	"kairo/internal/store/selectors"
 )
 
 type ProjectStatus struct {
@@ -922,15 +923,7 @@ func planTaskExecutionDecision(ctx context.Context, tx *sql.Tx, task orchestrati
 	if reason == "loss_continuation" || reason == "failure_continuation" {
 		node, _ := trigger["node"].(string)
 		if pred, _ := trigger["predecessor_execution_id"].(string); pred != "" {
-			runID, err := data.RunIDTx(ctx, tx, pred)
-			if err != nil {
-				return plannedOrchestrationDecision{}, err
-			}
-			declared, err := data.DeclaredStores(ctx, tx)
-			if err != nil {
-				return plannedOrchestrationDecision{}, err
-			}
-			if home, ok, err := data.RunOutputHomeTx(ctx, tx, declared, runID); err != nil {
+			if home, ok, err := predecessorOutputHomeTx(ctx, tx, pred); err != nil {
 				return plannedOrchestrationDecision{}, err
 			} else if ok {
 				node = home.NodeID
@@ -940,6 +933,16 @@ func planTaskExecutionDecision(ctx context.Context, tx *sql.Tx, task orchestrati
 			if err = pinNodeSpec(&spec, node); err != nil {
 				return plannedOrchestrationDecision{}, err
 			}
+		}
+	}
+	if pred, _ := trigger["predecessor_execution_id"].(string); reason == "continuation" && pred != "" && spec.Gang == nil && spec.Store == "" && len(spec.Inputs) > 0 && selectors.Node(string(spec.ExecutorSelector)) == "" {
+		if home, ok, err := predecessorOutputHomeTx(ctx, tx, pred); err != nil {
+			return plannedOrchestrationDecision{}, err
+		} else if ok {
+			if err = pinNodeSpec(&spec, home.NodeID); err != nil {
+				return plannedOrchestrationDecision{}, err
+			}
+			spec.NodeFromInputs = true
 		}
 	}
 	if err = applyGangContinuation(&spec, trigger); err != nil {
@@ -957,6 +960,18 @@ func planTaskExecutionDecision(ctx context.Context, tx *sql.Tx, task orchestrati
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO orchestration_decisions(decision_key,task_scope_id,execution_ordinal,reason,trigger_json,execution_spec_json,state,created_at) VALUES($1,$2,$3,$4,$5,$6,'planned',$7) ON CONFLICT DO NOTHING`, decisionKey, task.taskScopeID, ordinal, reason, string(triggerBody), string(specBody), now())
 	return plannedOrchestrationDecision{DecisionKey: decisionKey, TaskScopeID: task.taskScopeID, Ordinal: ordinal, Reason: reason, Spec: spec}, err
+}
+
+func predecessorOutputHomeTx(ctx context.Context, tx *sql.Tx, predecessor string) (data.OutputHome, bool, error) {
+	runID, err := data.RunIDTx(ctx, tx, predecessor)
+	if err != nil {
+		return data.OutputHome{}, false, err
+	}
+	declared, err := data.DeclaredStores(ctx, tx)
+	if err != nil {
+		return data.OutputHome{}, false, err
+	}
+	return data.RunOutputHomeTx(ctx, tx, declared, runID)
 }
 
 type unrunnableTask struct{ reason string }

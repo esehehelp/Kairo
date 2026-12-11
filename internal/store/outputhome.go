@@ -3,11 +3,13 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"time"
 
 	"kairo/internal/machine"
 	"kairo/internal/store/data"
+	"kairo/internal/store/selectors"
 )
 
 const moveMinGain = 10 * time.Minute
@@ -224,6 +226,42 @@ func (p *planner) planOutput(c *planCandidate, ranks []planRank, options [][]pla
 	return planPlacement{}, false
 }
 
+func (c *planCandidate) followsOutput() *data.OutputHome {
+	if !c.nodeFromInputs || c.gangID != "" || c.output == nil {
+		return nil
+	}
+	return c.output.home
+}
+
+func (p *planner) outputOptions(c *planCandidate, options [][]planExecutor) [][]planExecutor {
+	if c.followsOutput() == nil {
+		return options
+	}
+	free, err := selectors.PinNode(json.RawMessage(c.selectorJSON), "")
+	if err != nil {
+		return options
+	}
+	slots := p.slotsFor(string(free), false)
+	if len(slots) == 0 {
+		return options
+	}
+	return [][]planExecutor{slots}
+}
+
+func (p *planner) followOutput(c *planCandidate) (planPlacement, bool) {
+	h := c.followsOutput()
+	here := selectors.Node(c.selectorJSON)
+	if h == nil || here == h.NodeID {
+		return planPlacement{}, false
+	}
+	pinned, err := selectors.PinNode(json.RawMessage(c.selectorJSON), h.NodeID)
+	if err != nil {
+		return planPlacement{}, false
+	}
+	return planPlacement{replan: &inputsReplan{From: here, To: h.NodeID, selector: string(pinned)}, wait: planWait{reason: "replanned", node: h.NodeID,
+		message: fmt.Sprintf("planned again from %s onto %s, where its run's output directory (its checkpoint) is (its inputs brought there if they are not)", here, h.NodeID)}}, true
+}
+
 func landingMessage(o *candidateOutput, l *landingView) string {
 	switch {
 	case l.state == data.LandingWaiting:
@@ -269,15 +307,22 @@ func (p *planner) chooseNode(c *planCandidate, ranks []planRank, options [][]pla
 			continue
 		}
 		seen[e.nodeID] = true
+		var transfer time.Duration
+		if e.nodeID != h.NodeID {
+			transfer = p.m.transferTime(h.Bytes, h.NodeID, e.nodeID)
+		}
+		if c.nodeFromInputs {
+			inputs, ok := p.inputsTransfer(c.inputCosts, e.nodeID)
+			if fits, _ := inputsFit(c, e.nodeID); !ok || !fits {
+				continue
+			}
+			transfer = max(transfer, inputs)
+		}
 		start, known, possible := p.expectedStart(c, ranks, e)
 		if !possible {
 			continue
 		}
 		n := nodeEstimate{Node: e.nodeID}
-		var transfer time.Duration
-		if e.nodeID != h.NodeID {
-			transfer = p.m.transferTime(h.Bytes, h.NodeID, e.nodeID)
-		}
 		n.TransferSeconds = transfer.Seconds()
 		if known {
 			if s := p.m.speed(e.nodeID, ranks[0].demand); s > 0 && homeSpeed > 0 {
