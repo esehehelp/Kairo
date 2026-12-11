@@ -1,7 +1,9 @@
 package orchestration
 
 import (
+	"encoding/json"
 	"fmt"
+	"kairo/internal/datainput"
 	"kairo/internal/loader"
 	"net/url"
 	"path"
@@ -94,11 +96,25 @@ type StreamStage struct {
 }
 
 type StreamDecl struct {
-	Name    string               `json:"name"`
-	Stream  Stream               `json:"stream"`
-	Files   map[string][]RawFile `json:"files"`
-	Order   int                  `json:"order,omitempty"`
-	Records int64                `json:"records,omitempty"`
+	Name            string               `json:"name"`
+	Stream          Stream               `json:"stream"`
+	Files           map[string][]RawFile `json:"files"`
+	Order           int                  `json:"order,omitempty"`
+	Records         int64                `json:"records,omitempty"`
+	StartCheckpoint string               `json:"start_checkpoint,omitempty"`
+}
+
+func SameReading(a, b StreamDecl) bool {
+	key := func(d StreamDecl) string {
+		s := d.Stream
+		s.MemoryBytes = 0
+		body, _ := json.Marshal(struct {
+			Stream Stream               `json:"stream"`
+			Files  map[string][]RawFile `json:"files"`
+		}{s, d.Files})
+		return string(body)
+	}
+	return a.Name == b.Name && key(a) == key(b)
 }
 
 var (
@@ -326,6 +342,15 @@ func normalizeStreams(m *Manifest) error {
 			}
 			if n < 1 {
 				return fmt.Errorf("task %q: stream_records of %q: %d (the records the task takes from it, 1 or more)", m.Tasks[i].Name, name, n)
+			}
+		}
+		for name, input := range ex.StreamStarts {
+			if !slices.Contains(ex.Streams, name) {
+				return fmt.Errorf("task %q: stream_starts names stream %q, which the task does not read", m.Tasks[i].Name, name)
+			}
+			at := slices.IndexFunc(ex.Inputs, func(in datainput.Input) bool { return in.Name == input })
+			if at < 0 || ex.Inputs[at].Task == "" || ex.Inputs[at].Checkpoint == "" {
+				return fmt.Errorf("task %q: stream_starts of %q: %q is no input of the task that reads a task's checkpoint (an input with task = \"...\" and checkpoint = \"latest\" or a checkpoint's command id)", m.Tasks[i].Name, name, input)
 			}
 		}
 		names := append([]string(nil), ex.Streams...)

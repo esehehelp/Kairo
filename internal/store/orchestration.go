@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -899,6 +900,11 @@ func planTaskExecutionDecision(ctx context.Context, tx *sql.Tx, task orchestrati
 	if id, _ := trigger["source_snapshot_id"].(string); reason == "rerun" && id != "" {
 		spec.SourceSnapshot = id
 	}
+	if spec.InputCheckpointCommand == "" && len(template.StreamStarts) > 0 {
+		if stages, err = planStreamStartsTx(ctx, tx, &spec, template.StreamStarts); err != nil {
+			return plannedOrchestrationDecision{}, err
+		}
+	}
 	if stages != "" && stages != spec.SourceSnapshot {
 		spec.StreamSnapshot = stages
 	}
@@ -987,6 +993,64 @@ func streamsInOrder(decls []orchestration.StreamDecl, kept map[string]int) []orc
 		out[i] = d
 	}
 	return out
+}
+
+func planStreamStartsTx(ctx context.Context, tx *sql.Tx, spec *ExecutionSpec, starts map[string]string) (string, error) {
+	stages, stagesFrom := "", ""
+	for _, name := range slices.Sorted(maps.Keys(starts)) {
+		input := starts[name]
+		at := slices.IndexFunc(spec.Streams, func(d orchestration.StreamDecl) bool { return d.Name == name })
+		in := slices.IndexFunc(spec.Inputs, func(i datainput.Input) bool { return i.Name == input })
+		if at < 0 || in < 0 || spec.Inputs[in].Task == "" {
+			return "", unrunnableTask{fmt.Sprintf("stream %s starts at the checkpoint of input %s, which is no input of the task reading a task's checkpoint", name, input)}
+		}
+		task, commandID := spec.Inputs[in].Task, spec.Inputs[in].Checkpoint
+		if commandID == datainput.LatestCheckpoint {
+			return "", unrunnableTask{fmt.Sprintf("stream %s starts at the checkpoint of input %s, and task %s has no checkpoint with a snapshot yet", name, input, task)}
+		}
+		var payload, streams, source, streamSnapshot string
+		err := tx.QueryRowContext(ctx, `SELECT c.payload_json,COALESCE(e.streams_json,''),COALESCE(e.source_snapshot_id,''),COALESCE(e.stream_snapshot_id,'')
+			FROM commands c JOIN execution_requests e ON e.id=c.execution_id
+			JOIN orchestration_task_executions te ON te.execution_id=c.execution_id JOIN orchestration_tasks t ON t.task_scope_id=te.task_scope_id
+			JOIN coordination_scopes p ON p.id=t.project_scope_id
+			WHERE c.id=$1 AND c.state='checkpointed' AND t.name=$2 AND p.kind='project' AND p.external_key=$3`, commandID, task, spec.Scope.Project).Scan(&payload, &streams, &source, &streamSnapshot)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", unrunnableTask{fmt.Sprintf("stream %s starts at checkpoint %s of input %s, which is no checkpoint of task %s", name, commandID, input, task)}
+		}
+		if err != nil {
+			return "", err
+		}
+		var read []orchestration.StreamDecl
+		if streams != "" {
+			if err := json.Unmarshal([]byte(streams), &read); err != nil {
+				return "", fmt.Errorf("streams of the execution checkpoint %s is of: %w", commandID, err)
+			}
+		}
+		was := slices.IndexFunc(read, func(d orchestration.StreamDecl) bool { return d.Name == name })
+		switch {
+		case was < 0:
+			return "", unrunnableTask{fmt.Sprintf("stream %s starts at checkpoint %s of task %s, whose execution read no stream %s", name, commandID, task, name)}
+		case !orchestration.SameReading(read[was], spec.Streams[at]):
+			return "", unrunnableTask{fmt.Sprintf("stream %s starts at checkpoint %s of task %s, which read it as declared otherwise (its sources, files, weights, shuffle, epochs and stages are to be the same)", name, commandID, task)}
+		}
+		if _, err := data.StreamStart(spec.Streams[at], []byte(payload)); err != nil {
+			return "", unrunnableTask{fmt.Sprintf("stream %s cannot start at checkpoint %s of task %s: %v", name, commandID, task, err)}
+		}
+		spec.Streams[at].Order = max(read[was].Order, loader.FileOrder)
+		spec.Streams[at].StartCheckpoint = commandID
+		if len(spec.Streams[at].Stream.Stages) == 0 {
+			continue
+		}
+		ran := source
+		if streamSnapshot != "" {
+			ran = streamSnapshot
+		}
+		if stages != "" && ran != stages {
+			return "", unrunnableTask{fmt.Sprintf("streams %s and %s start at checkpoints whose stages ran on other snapshots (%s, %s): one execution runs its stages on one", stagesFrom, name, stages, ran)}
+		}
+		stages, stagesFrom = ran, name
+	}
+	return stages, nil
 }
 
 func checkpointStreamOrdersTx(ctx context.Context, tx *sql.Tx, commandID string) (map[string]int, error) {

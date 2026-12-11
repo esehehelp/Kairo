@@ -53,3 +53,13 @@ func TestAnInputLineSaysWhenTheCopyReadWasMadeAgainSince(t *testing.T) {
 		t.Fatalf("%q, want %q", got, want)
 	}
 }
+
+func TestWhereAStreamStartsIsShown(t *testing.T) {
+	st := store.StreamStart{Stream: "mix", Task: "trunk", Checkpoint: "cmd_1", World: 2, Positions: []loader.Position{{Rank: 0, Record: 5, Sub: 1}, {Rank: 1, Record: 4}}}
+	if got := streamStartText(st); got != "mix starts at checkpoint cmd_1 of task trunk (world 2): rank 0 at record 5 sub 1, rank 1 at record 4 sub 0" {
+		t.Fatalf("%q", got)
+	}
+	if got := streamStartText(store.StreamStart{Stream: "mix", Checkpoint: "cmd_2", Problem: "Kairo no longer knows the checkpoint"}); got != "mix starts at checkpoint cmd_2 of task ?: Kairo no longer knows the checkpoint" {
+		t.Fatalf("%q", got)
+	}
+}

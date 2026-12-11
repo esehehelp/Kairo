@@ -4,12 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"kairo/internal/loader"
+	"kairo/internal/orchestration"
 	"kairo/internal/store/data"
 	"kairo/internal/store/dbtx"
 )
@@ -298,6 +300,64 @@ type TaskExecutionDetail struct {
 	Outputs        []TaskOutput    `json:"outputs,omitempty"`
 	Waiting        []WaitReason    `json:"waiting,omitempty"`
 	FromCheckpoint *CheckpointView `json:"from_checkpoint,omitempty"`
+	StreamStarts   []StreamStart   `json:"stream_starts,omitempty"`
+}
+
+type StreamStart struct {
+	Stream     string            `json:"stream"`
+	Task       string            `json:"task"`
+	Checkpoint string            `json:"checkpoint"`
+	World      int               `json:"world,omitempty"`
+	Positions  []loader.Position `json:"positions,omitempty"`
+	Problem    string            `json:"problem,omitempty"`
+}
+
+func (s *Store) taskStreamStarts(ctx context.Context, taskScopeID string) (map[string][]StreamStart, error) {
+	type started struct {
+		execution string
+		decl      orchestration.StreamDecl
+	}
+	var found []started
+	err := eachRow(ctx, s.db, `SELECT id,streams_json FROM execution_requests WHERE task_scope_id=$1 AND streams_json LIKE '%"start_checkpoint"%' ORDER BY id`, []any{taskScopeID}, func(rows *sql.Rows) error {
+		var id, body string
+		if err := rows.Scan(&id, &body); err != nil {
+			return err
+		}
+		var decls []orchestration.StreamDecl
+		if err := json.Unmarshal([]byte(body), &decls); err != nil {
+			return fmt.Errorf("streams of execution %s: %w", id, err)
+		}
+		for _, d := range decls {
+			if d.StartCheckpoint != "" {
+				found = append(found, started{id, d})
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := map[string][]StreamStart{}
+	for _, f := range found {
+		v := StreamStart{Stream: f.decl.Name, Checkpoint: f.decl.StartCheckpoint}
+		var payload string
+		err := s.db.QueryRowContext(ctx, `SELECT c.payload_json,COALESCE(t.name,'') FROM commands c LEFT JOIN orchestration_task_executions te ON te.execution_id=c.execution_id
+			LEFT JOIN orchestration_tasks t ON t.task_scope_id=te.task_scope_id WHERE c.id=$1`, v.Checkpoint).Scan(&payload, &v.Task)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			v.Problem = "Kairo no longer knows the checkpoint"
+		case err != nil:
+			return nil, err
+		default:
+			if cp, err := data.StreamStart(f.decl, []byte(payload)); err != nil {
+				v.Problem = err.Error()
+			} else {
+				v.World, v.Positions = cp.World, cp.Positions
+			}
+		}
+		out[f.execution] = append(out[f.execution], v)
+	}
+	return out, nil
 }
 
 type CheckpointView struct {
@@ -466,8 +526,12 @@ func (s *Store) GetTaskDetail(ctx context.Context, project, name string) (TaskDe
 	if err != nil {
 		return TaskDetail{}, err
 	}
+	starts, err := s.taskStreamStarts(ctx, task.scopeID)
+	if err != nil {
+		return TaskDetail{}, err
+	}
 	for _, execution := range detail.TaskStatus.Executions {
-		item := TaskExecutionDetail{TaskExecution: execution, Attempts: attempts[execution.ExecutionID], Gang: gangs[execution.ExecutionID], Outputs: outputs[execution.ExecutionID]}
+		item := TaskExecutionDetail{TaskExecution: execution, Attempts: attempts[execution.ExecutionID], Gang: gangs[execution.ExecutionID], Outputs: outputs[execution.ExecutionID], StreamStarts: starts[execution.ExecutionID]}
 		if item.Attempts == nil {
 			item.Attempts = []AttemptDetail{}
 		}

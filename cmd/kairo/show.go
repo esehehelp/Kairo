@@ -118,6 +118,9 @@ func renderExecution(w io.Writer, e taskExecution, now time.Time) {
 	if cp := e.FromCheckpoint; cp != nil {
 		line("from", "%s", checkpointText(*cp))
 	}
+	for _, st := range e.StreamStarts {
+		line("stream", "%s", streamStartText(st))
+	}
 	for _, output := range e.Outputs {
 		text := fmt.Sprintf("%s  %s  %s  verified copies: %d", output.ID, output.State, output.Lifecycle, output.Copies)
 		if output.ExecutionID != e.ExecutionID {
@@ -377,6 +380,22 @@ func checkpointText(cp store.CheckpointView) string {
 		text += fmt.Sprintf("; stream %s (world %d): %s", name, streams[name].World, strings.Join(at, ", "))
 	}
 	return text
+}
+
+func streamStartText(st store.StreamStart) string {
+	task := st.Task
+	if task == "" {
+		task = "?"
+	}
+	text := fmt.Sprintf("%s starts at checkpoint %s of task %s", st.Stream, st.Checkpoint, task)
+	if st.Problem != "" {
+		return text + ": " + st.Problem
+	}
+	var at []string
+	for _, p := range st.Positions {
+		at = append(at, fmt.Sprintf("rank %d at record %d sub %d", p.Rank, p.Record, p.Sub))
+	}
+	return text + fmt.Sprintf(" (world %d): %s", st.World, strings.Join(at, ", "))
 }
 
 func energyText(e store.AttemptEnergy) string {

@@ -104,6 +104,22 @@ func streamPositions(decls []orchestration.StreamDecl, payload []byte) (map[stri
 	return out, nil
 }
 
+func StreamStart(decl orchestration.StreamDecl, payload []byte) (StreamCheckpoint, error) {
+	positions, err := streamPositions([]orchestration.StreamDecl{decl}, payload)
+	if err != nil {
+		return StreamCheckpoint{}, err
+	}
+	return positions[decl.Name], nil
+}
+
+func checkpointPayloadTx(ctx context.Context, q dbtx.Queryer, commandID string) ([]byte, error) {
+	var payload string
+	if err := q.QueryRowContext(ctx, `SELECT payload_json FROM commands WHERE id=$1 AND state='checkpointed'`, commandID).Scan(&payload); err != nil {
+		return nil, err
+	}
+	return []byte(payload), nil
+}
+
 func CheckStreamPositionsTx(ctx context.Context, q dbtx.Queryer, executionID string, payload []byte) error {
 	decls, err := ExecutionStreamsTx(ctx, q, executionID)
 	if err != nil || len(decls) == 0 {
@@ -127,12 +143,25 @@ func LaunchStreamsTx(ctx context.Context, q dbtx.Queryer, executionID string) ([
 		if !command.Valid {
 			return nil, fmt.Errorf("%w: execution %s goes on from %s, not from a checkpoint Kairo knows: where its streams start is not known", ErrStreamPositions, executionID, continuation.String)
 		}
-		var payload string
-		if err := q.QueryRowContext(ctx, `SELECT payload_json FROM commands WHERE id=$1 AND state='checkpointed'`, command.String).Scan(&payload); err != nil {
+		payload, err := checkpointPayloadTx(ctx, q, command.String)
+		if err != nil {
 			return nil, fmt.Errorf("checkpoint %s of execution %s: %w", command.String, executionID, err)
 		}
-		if positions, err = streamPositions(decls, []byte(payload)); err != nil {
+		if positions, err = streamPositions(decls, payload); err != nil {
 			return nil, err
+		}
+	} else {
+		for _, d := range decls {
+			if d.StartCheckpoint == "" {
+				continue
+			}
+			payload, err := checkpointPayloadTx(ctx, q, d.StartCheckpoint)
+			if err != nil {
+				return nil, fmt.Errorf("checkpoint %s, where stream %s of execution %s starts: %w", d.StartCheckpoint, d.Name, executionID, err)
+			}
+			if positions[d.Name], err = StreamStart(d, payload); err != nil {
+				return nil, err
+			}
 		}
 	}
 	out := make([]LaunchStream, 0, len(decls))

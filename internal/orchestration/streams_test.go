@@ -230,3 +230,56 @@ func TestInputWeightsOverTheMixersLimitsAreRefusedWhenApplied(t *testing.T) {
 		}
 	}
 }
+
+func TestAStreamStartsAtTheCheckpointAnInputReads(t *testing.T) {
+	other := "[[tasks]]\nname = \"trunk\"\nqueue = \"q\"\ndepends_on = []\npolicy = \"RunToCompletion@v1\"\n[tasks.execution]\nschema_version = 2\nargv = [\"x\"]\ncwd = \"/w\"\n"
+	trunk := "[[tasks.execution.inputs]]\nname = \"TRUNK\"\ntask = \"trunk\"\ncheckpoint = \"latest\"\n" + other
+	parsed, err := parseWithListing(streamManifest+"stream_starts = { mix = \"TRUNK\" }\n"+trunk, webListing())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := parsed.Manifest.Tasks[0].Execution.StreamStarts; len(got) != 1 || got["mix"] != "TRUNK" {
+		t.Fatalf("stream_starts %v", got)
+	}
+	plain, err := parseWithListing(streamManifest+trunk, webListing())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed.TaskDigests["train"] == plain.TaskDigests["train"] {
+		t.Fatal("where a stream starts is not part of the task's declaration")
+	}
+	for _, bad := range []struct{ body, want string }{
+		{"stream_starts = { other = \"TRUNK\" }\n" + trunk, "does not read"},
+		{"stream_starts = { mix = \"NONE\" }\n" + trunk, "is no input of the task"},
+		{"stream_starts = { mix = \"DATA\" }\n[[tasks.execution.inputs]]\nname = \"DATA\"\ndata = \"corpus\"\n" + other, "is no input of the task"},
+	} {
+		if _, err := parseWithListing(streamManifest+bad.body, webListing()); err == nil || !strings.Contains(err.Error(), bad.want) {
+			t.Errorf("%q: %v", bad.body, err)
+		}
+	}
+}
+
+func TestTheSameReadingOfAStreamLeavesOutItsMemoryAndWhereItStarts(t *testing.T) {
+	parsed, err := parseWithListing(streamManifest, webListing())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := parsed.Manifest.Tasks[0].Execution.StreamDecls[0]
+	other := d
+	other.Stream.MemoryBytes, other.Order, other.Records, other.StartCheckpoint = 1, 3, 99, "cmd_x"
+	if !SameReading(d, other) {
+		t.Fatal("memory, order, records and the start are not how a stream is read")
+	}
+	reseeded := d
+	reseeded.Stream.Shuffle.Seed++
+	renamed := d
+	renamed.Name = "mix2"
+	weighted := d
+	weighted.Stream.Sources = append([]StreamSource(nil), d.Stream.Sources...)
+	weighted.Stream.Sources[0].Weight++
+	for _, changed := range []StreamDecl{reseeded, renamed, weighted} {
+		if SameReading(d, changed) {
+			t.Errorf("read the same: %+v", changed.Stream)
+		}
+	}
+}

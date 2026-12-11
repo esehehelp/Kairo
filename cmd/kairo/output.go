@@ -64,6 +64,7 @@ type taskExecution struct {
 	Waiting          []map[string]any                 `json:"waiting"`
 	Outputs          []store.TaskOutput               `json:"outputs"`
 	FromCheckpoint   *store.CheckpointView            `json:"from_checkpoint"`
+	StreamStarts     []store.StreamStart              `json:"stream_starts"`
 }
 
 type attemptInfo struct {
