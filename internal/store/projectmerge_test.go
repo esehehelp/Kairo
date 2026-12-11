@@ -27,17 +27,38 @@ labels = { environment = "wsl2" }
 	return m
 }
 
+func nameAsDeclaredBeforeNamesWereUnique(t *testing.T, store *Store, project, task, shared string) {
+	t.Helper()
+	var scope string
+	if err := store.db.QueryRow(`SELECT t.task_scope_id FROM orchestration_tasks t JOIN coordination_scopes p ON p.id=t.project_scope_id WHERE p.external_key=$1 AND t.name=$2`, project, task).Scan(&scope); err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{
+		`UPDATE orchestration_tasks SET name=$2,name_shared=TRUE,created_at='2099-01-01T00:00:00Z',spec_json=jsonb_set(spec_json::jsonb,'{name}',to_jsonb($2::text))::text WHERE task_scope_id=$1`,
+		`UPDATE coordination_scopes SET external_key=$2 WHERE id=$1`,
+	} {
+		if _, err := store.testExec(statement, scope, shared); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+}
+
 func TestAProjectMergesIntoAnother(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
 	ctx := context.Background()
 	for _, m := range []string{
 		mergeManifest("from", [2]string{"shared", "data"}, [2]string{"mine", "extra"}),
-		mergeManifest("into", [2]string{"shared", "data"}, [2]string{"theirs", "data"}),
+		mergeManifest("into", [2]string{"shared-into", "data"}, [2]string{"theirs", "data"}),
+		mergeManifest("third", [2]string{"elsewhere", "data"}),
 	} {
 		if _, err := store.ApplyProject(ctx, projectSpec(t, m)); err != nil {
 			t.Fatal(err)
 		}
+	}
+	nameAsDeclaredBeforeNamesWereUnique(t, store, "into", "shared-into", "shared")
+	if _, err := store.CancelTask(ctx, "third", "elsewhere", "tester", false); err != nil {
+		t.Fatal(err)
 	}
 	if err := store.ReconcileProjectTasks(ctx); err != nil {
 		t.Fatal(err)
@@ -63,6 +84,9 @@ func TestAProjectMergesIntoAnother(t *testing.T) {
 	}
 	if _, err := store.MergeProject(ctx, MergeRequest{From: "from", Into: "into", Renames: map[string]string{"shared": "theirs"}}); !errors.Is(err, ErrMergeRefused) {
 		t.Fatalf("renamed onto a name in use: %v", err)
+	}
+	if _, err := store.MergeProject(ctx, MergeRequest{From: "from", Into: "into", Renames: map[string]string{"shared": "elsewhere"}}); !errors.Is(err, ErrMergeRefused) || !strings.Contains(err.Error(), "project third") {
+		t.Fatalf("renamed onto a name a third project declares: %v", err)
 	}
 	dry, err := store.MergeProject(ctx, MergeRequest{From: "from", Into: "into", Renames: map[string]string{"shared": "shared-from"}, DryRun: true})
 	if err != nil || dry.Tasks != 2 || dry.Objects != 2 || dry.Renamed["shared"] != "shared-from" || dry.Queues["data"] != "merged" || dry.Queues["extra"] != "moved" ||
@@ -98,6 +122,24 @@ func TestAProjectMergesIntoAnother(t *testing.T) {
 	if left, err := store.GetProjectStatus(ctx, "from"); err == nil && len(left.Tasks) != 0 {
 		t.Fatalf("left in from: %+v", left.Tasks)
 	}
+	var unique []string
+	rows, err := store.db.Query(`SELECT name FROM orchestration_tasks WHERE name IN('shared','shared-from') AND NOT name_shared ORDER BY name`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		unique = append(unique, name)
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(unique, []string{"shared", "shared-from"}) {
+		t.Fatalf("names kept unique after the merge: %v", unique)
+	}
 	again, err := store.ApplyProject(ctx, projectSpec(t, mergeManifest("into", [2]string{"shared-from", "data"}, [2]string{"mine", "extra"})))
 	if err != nil || len(again.Created) != 0 || again.Unchanged != 2 {
 		t.Fatalf("declared again: %+v %v", again, err)
@@ -123,11 +165,12 @@ labels = { environment = "wsl2" }
 name = "made"
 task = "shared"
 `
-	for _, m := range []string{uses, mergeManifest("into", [2]string{"shared", "data"})} {
+	for _, m := range []string{uses, mergeManifest("into", [2]string{"shared-into", "data"})} {
 		if _, err := store.ApplyProject(ctx, projectSpec(t, m)); err != nil {
 			t.Fatal(err)
 		}
 	}
+	nameAsDeclaredBeforeNamesWereUnique(t, store, "into", "shared-into", "shared")
 	for _, p := range []string{"from", "into"} {
 		for _, task := range []string{"shared", "uses"} {
 			if _, err := store.CancelTask(ctx, p, task, "tester", false); err != nil && !errors.Is(err, ErrNotFound) {

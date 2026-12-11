@@ -1,0 +1,70 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestTheMigrationKeepsTheOldestTaskOfANameAlreadyShared(t *testing.T) {
+	store := openCoordinationStore(t)
+	ctx := context.Background()
+	projects := []string{"first", "second", "third"}
+	for _, project := range projects {
+		if _, err := store.ApplyProject(ctx, projectSpec(t, orchestrationManifestOf(project))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, statement := range []string{
+		`DROP INDEX orchestration_tasks_name_unique`,
+		`ALTER TABLE orchestration_tasks DROP COLUMN name_shared`,
+		`UPDATE orchestration_tasks SET created_at='2026-01-03T00:00:00Z' WHERE name='prepare-first'`,
+		`UPDATE orchestration_tasks SET created_at='2026-01-01T00:00:00Z' WHERE name='prepare-second'`,
+		`UPDATE orchestration_tasks SET created_at='2026-01-02T00:00:00Z' WHERE name='prepare-third'`,
+		`UPDATE orchestration_tasks SET name='prepare' WHERE name LIKE 'prepare-%'`,
+		`DELETE FROM schema_version WHERE version>=100`,
+	} {
+		if _, err := store.testExec(statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	tx, err := store.beginWrite(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := MigrateTx(ctx, tx); err != nil {
+		tx.Rollback()
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	var kept []string
+	rows, err := store.db.Query(`SELECT p.external_key||'/'||t.name FROM orchestration_tasks t JOIN coordination_scopes p ON p.id=t.project_scope_id WHERE NOT t.name_shared ORDER BY 1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		kept = append(kept, name)
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"first/train-first", "second/prepare", "second/train-second", "third/train-third"}; !slices.Equal(kept, want) {
+		t.Fatalf("tasks counted unique %v, want %v", kept, want)
+	}
+	fourth := strings.ReplaceAll(orchestrationManifest(), `name = "orchestrated"`, `name = "fourth"`)
+	fourth = strings.ReplaceAll(fourth, `"train"`, `"train-fourth"`)
+	if _, err := store.ApplyProject(ctx, projectSpec(t, fourth)); !errors.Is(err, ErrTaskNameTaken) || !strings.Contains(err.Error(), "prepare (in first, second, third)") {
+		t.Fatalf("a fourth task of a name three projects share err=%v", err)
+	}
+	if _, err := store.testExec(`UPDATE orchestration_tasks SET name='train-first' WHERE name='train-third'`); err == nil || !strings.Contains(err.Error(), "orchestration_tasks_name_unique") {
+		t.Fatalf("a task renamed to a name another project declares err=%v", err)
+	}
+}

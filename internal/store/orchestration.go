@@ -162,6 +162,11 @@ func applyProjectTx(ctx context.Context, tx *sql.Tx, spec orchestration.Validate
 		}
 	}
 
+	elsewhere, err := tasksNamedElsewhereTx(ctx, tx, projectScope.ID, spec.Manifest.Tasks)
+	if err != nil {
+		return ApplyResult{}, err
+	}
+	var taken []string
 	taskScopes := make(map[string]string, len(spec.Manifest.Tasks))
 	for _, task := range spec.Manifest.Tasks {
 		declared := spec.Manifest.DeclaredDigests[task.Name]
@@ -244,6 +249,10 @@ func applyProjectTx(ctx context.Context, tx *sql.Tx, spec orchestration.Validate
 		if !errors.Is(err, sql.ErrNoRows) {
 			return ApplyResult{}, err
 		}
+		if projects := elsewhere[task.Name]; len(projects) > 0 {
+			taken = append(taken, fmt.Sprintf("%s (in %s)", task.Name, strings.Join(projects, ", ")))
+			continue
+		}
 		for _, in := range task.Execution.Inputs {
 			if in.Checkpoint == "" {
 				continue
@@ -314,6 +323,9 @@ func applyProjectTx(ctx context.Context, tx *sql.Tx, spec orchestration.Validate
 	if len(conflicts) > 0 {
 		return ApplyResult{}, fmt.Errorf("%w: %s", ErrOrchestrationConflict, strings.Join(conflicts, ", "))
 	}
+	if len(taken) > 0 {
+		return ApplyResult{}, fmt.Errorf("%w: %s", ErrTaskNameTaken, strings.Join(taken, "; "))
+	}
 	var unknown []string
 	for _, name := range spec.ExternalDependencies() {
 		var scopeID, policy string
@@ -350,6 +362,27 @@ func applyProjectTx(ctx context.Context, tx *sql.Tx, spec orchestration.Validate
 	applied.Warnings = append(applied.Warnings, rebuildReaderWarnings(spec.Manifest)...)
 	applied.Idempotent = inserted == 0 && len(applied.Rebuilt) == 0
 	return applied, nil
+}
+
+func tasksNamedElsewhereTx(ctx context.Context, tx *sql.Tx, projectScopeID string, tasks []orchestration.Task) (map[string][]string, error) {
+	names := make([]string, 0, len(tasks))
+	for _, task := range tasks {
+		names = append(names, task.Name)
+	}
+	elsewhere := map[string][]string{}
+	if len(names) == 0 {
+		return elsewhere, nil
+	}
+	err := eachRow(ctx, tx, `SELECT t.name,p.external_key FROM orchestration_tasks t JOIN coordination_scopes p ON p.id=t.project_scope_id
+		WHERE t.name=ANY($1::text[]) AND t.project_scope_id<>$2 ORDER BY t.name,p.external_key`, []any{names, projectScopeID}, func(rows *sql.Rows) error {
+		var name, project string
+		if err := rows.Scan(&name, &project); err != nil {
+			return err
+		}
+		elsewhere[name] = append(elsewhere[name], project)
+		return nil
+	})
+	return elsewhere, err
 }
 
 func sameAsReadNow(stored, digest string) ([]byte, bool, error) {

@@ -35,6 +35,14 @@ type MergeResult struct {
 
 var ErrMergeRefused = errors.New("project merge refused")
 
+func keepOneTaskOfNameUniqueTx(ctx context.Context, tx *sql.Tx, name string) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE orchestration_tasks SET name_shared=TRUE WHERE name=$1 AND NOT name_shared`, name); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE orchestration_tasks SET name_shared=FALSE WHERE task_scope_id=(SELECT task_scope_id FROM orchestration_tasks WHERE name=$1 ORDER BY created_at,task_scope_id LIMIT 1)`, name)
+	return err
+}
+
 func (s *Store) MergeProject(ctx context.Context, req MergeRequest) (MergeResult, error) {
 	out := MergeResult{From: req.From, Into: req.Into, Queues: map[string]string{}, Renamed: map[string]string{}, DryRun: req.DryRun}
 	if req.From == "" || req.Into == "" || req.From == req.Into {
@@ -115,6 +123,16 @@ func (s *Store) MergeProject(ctx context.Context, req MergeRequest) (MergeResult
 			out.Renamed[t.name] = renamed
 		}
 	}
+	for name, renamed := range out.Renamed {
+		var other string
+		err := tx.QueryRowContext(ctx, `SELECT p.external_key FROM orchestration_tasks t JOIN coordination_scopes p ON p.id=t.project_scope_id WHERE t.name=$1 ORDER BY p.external_key LIMIT 1`, renamed).Scan(&other)
+		if err == nil {
+			return out, fmt.Errorf("%w: task %s cannot be renamed %s: project %s has a task of that name", ErrMergeRefused, name, renamed, other)
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return out, err
+		}
+	}
 	if len(unnamed) > 0 {
 		return out, fmt.Errorf("%w: project %s has tasks of these names too; give each a new name (--rename OLD=NEW): %s", ErrMergeRefused, req.Into, strings.Join(unnamed, ", "))
 	}
@@ -162,7 +180,7 @@ func (s *Store) MergeProject(ctx context.Context, req MergeRequest) (MergeResult
 			return out, err
 		}
 		sum := sha256.Sum256(spec)
-		if _, err = tx.ExecContext(ctx, `UPDATE orchestration_tasks SET name=$1,spec_json=$2,spec_digest=$3,execution_template_json=$4,declared_digest=NULL WHERE task_scope_id=$5`,
+		if _, err = tx.ExecContext(ctx, `UPDATE orchestration_tasks SET name=$1,spec_json=$2,spec_digest=$3,execution_template_json=$4,declared_digest=NULL,name_shared=name_shared AND name=$1 WHERE task_scope_id=$5`,
 			declared.Name, string(spec), hex.EncodeToString(sum[:]), string(template), t.scope); err != nil {
 			return out, err
 		}
@@ -170,6 +188,11 @@ func (s *Store) MergeProject(ctx context.Context, req MergeRequest) (MergeResult
 			if _, err = tx.ExecContext(ctx, `UPDATE coordination_scopes SET external_key=$1,updated_at=$2 WHERE id=$3`, declared.Name, now(), t.scope); err != nil {
 				return out, err
 			}
+		}
+	}
+	for name := range out.Renamed {
+		if err = keepOneTaskOfNameUniqueTx(ctx, tx, name); err != nil {
+			return out, err
 		}
 	}
 	type queue struct{ id, name, intoID string }

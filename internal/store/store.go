@@ -32,6 +32,7 @@ var (
 	ErrExecutionStarted      = errors.New("execution has already started")
 	ErrStaleEpoch            = dbtx.ErrStaleEpoch
 	ErrOrchestrationConflict = errors.New("logical task was already declared with different immutable content")
+	ErrTaskNameTaken         = errors.New("a task of this name is already declared in another project")
 	ErrNoSchema              = errors.New("the database holds no Kairo schema")
 	ErrForeignDatabase       = errors.New("the database is not empty and holds no Kairo schema; use an empty database")
 	ErrGangNotReady          = errors.New("gang placement is not prepared on every rank yet")

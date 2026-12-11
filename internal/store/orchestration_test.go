@@ -19,6 +19,11 @@ func projectSpec(t *testing.T, source string) orchestration.Validated {
 	return parsed
 }
 
+func orchestrationManifestOf(project string) string {
+	m := strings.ReplaceAll(orchestrationManifest(), `name = "orchestrated"`, `name = "`+project+`"`)
+	return strings.ReplaceAll(strings.ReplaceAll(m, `"prepare"`, `"prepare-`+project+`"`), `"train"`, `"train-`+project+`"`)
+}
+
 func orchestrationManifest() string {
 	return `schema_version = 1
 [project]
@@ -241,20 +246,49 @@ func TestTaskDeclarationIsImmutable(t *testing.T) {
 	}
 }
 
+func TestATaskNameIsDeclaredInOneProjectOnly(t *testing.T) {
+	store := openCoordinationStore(t)
+	ctx := context.Background()
+	source := orchestrationManifest()
+	if _, err := store.ApplyProject(ctx, projectSpec(t, source)); err != nil {
+		t.Fatal(err)
+	}
+	other := strings.ReplaceAll(source, `name = "orchestrated"`, `name = "other"`)
+	_, err := store.ApplyProject(ctx, projectSpec(t, other))
+	if !errors.Is(err, ErrTaskNameTaken) || !strings.Contains(err.Error(), "prepare (in orchestrated)") || !strings.Contains(err.Error(), "train (in orchestrated)") {
+		t.Fatalf("tasks of names another project declares error=%v", err)
+	}
+	var declared int
+	if err := store.db.QueryRow(`SELECT COUNT(*) FROM orchestration_tasks t JOIN coordination_scopes p ON p.id=t.project_scope_id WHERE p.external_key='other'`).Scan(&declared); err != nil || declared != 0 {
+		t.Fatalf("other declares %d task(s) err=%v", declared, err)
+	}
+	renamed := strings.ReplaceAll(strings.ReplaceAll(other, `"prepare"`, `"prepare-r2"`), `"train"`, `"train-r2"`)
+	applied, err := store.ApplyProject(ctx, projectSpec(t, renamed))
+	if err != nil || len(applied.Created) != 2 {
+		t.Fatalf("renamed tasks applied=%+v err=%v", applied, err)
+	}
+	again, err := store.ApplyProject(ctx, projectSpec(t, source))
+	if err != nil || len(again.Created) != 0 || again.Unchanged != 2 {
+		t.Fatalf("the project that declares them applied again=%+v err=%v", again, err)
+	}
+	if _, err := store.testExec(`UPDATE orchestration_tasks SET name='prepare' WHERE name='prepare-r2'`); err == nil || !strings.Contains(err.Error(), "orchestration_tasks_name_unique") {
+		t.Fatalf("a task renamed to a name another project declares err=%v", err)
+	}
+}
+
 func TestAnInvalidTaskIsBlockedNotThePass(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
 	ctx := context.Background()
 	for _, project := range []string{"orchestrated", "planned-before", "refused", "other"} {
-		m := strings.ReplaceAll(orchestrationManifest(), `name = "orchestrated"`, `name = "`+project+`"`)
-		if _, err := store.ApplyProject(ctx, projectSpec(t, m)); err != nil {
+		if _, err := store.ApplyProject(ctx, projectSpec(t, orchestrationManifestOf(project))); err != nil {
 			t.Fatal(err)
 		}
 	}
 	scope := func(project, task string) string {
 		t.Helper()
 		var id string
-		if err := store.db.QueryRow(`SELECT t.task_scope_id FROM orchestration_tasks t JOIN coordination_scopes p ON p.id=t.project_scope_id WHERE p.external_key=$1 AND t.name=$2`, project, task).Scan(&id); err != nil {
+		if err := store.db.QueryRow(`SELECT t.task_scope_id FROM orchestration_tasks t JOIN coordination_scopes p ON p.id=t.project_scope_id WHERE p.external_key=$1 AND t.name=$2`, project, task+"-"+project).Scan(&id); err != nil {
 			t.Fatal(err)
 		}
 		return id
@@ -264,7 +298,7 @@ func TestAnInvalidTaskIsBlockedNotThePass(t *testing.T) {
 	}
 	if _, err := store.testExec(`INSERT INTO orchestration_decisions(decision_key,task_scope_id,execution_ordinal,reason,trigger_json,execution_spec_json,state,created_at)
 		VALUES('bad-plan',$1,0,'initial','{}',$2,'planned','2026-11-28T00:00:00Z')`, scope("planned-before", "prepare"),
-		`{"client_request_id":"bad-plan","scope":{"project":"planned-before","queue":"data","task":"prepare"},"argv":["python","prepare.py"],"cwd":"/work","executor_selector":{"labels":{"environment":"wsl2"}},"capacity":{"strength":"granted","disks":null}}`); err != nil {
+		`{"client_request_id":"bad-plan","scope":{"project":"planned-before","queue":"data","task":"prepare-planned-before"},"argv":["python","prepare.py"],"cwd":"/work","executor_selector":{"labels":{"environment":"wsl2"}},"capacity":{"strength":"granted","disks":null}}`); err != nil {
 		t.Fatal(err)
 	}
 	for _, query := range []string{
@@ -287,7 +321,7 @@ func TestAnInvalidTaskIsBlockedNotThePass(t *testing.T) {
 		}
 		out := map[string]TaskStatus{}
 		for _, task := range got.Tasks {
-			out[task.Name] = task
+			out[strings.TrimSuffix(task.Name, "-"+project)] = task
 		}
 		return out
 	}

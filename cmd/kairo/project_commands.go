@@ -107,6 +107,8 @@ func shortDigest(digest string) string {
 
 const immutableHint = "a task's content is immutable once declared: give the changed task a new name, or use 'kairo task rerun' to run the same declaration again"
 
+const nameTakenHint = "a task's name is declared once across every project: give the task a name no project has declared (such as one ending -r2), or use 'kairo task rerun' to run the one declared again"
+
 func projectApply(args []string) error {
 	fs := newFlags("project apply")
 	api := apiFlag(fs)
@@ -145,6 +147,9 @@ func projectApply(args []string) error {
 	if err != nil {
 		if ae := (*apiError)(nil); errors.As(err, &ae) && ae.Status == http.StatusConflict && ae.Code == "orchestration_conflict" {
 			return fmt.Errorf("%w\nhint: %s", err, immutableHint)
+		}
+		if ae := (*apiError)(nil); errors.As(err, &ae) && ae.Status == http.StatusConflict && ae.Code == "task_name_taken" {
+			return fmt.Errorf("%w\nhint: %s", err, nameTakenHint)
 		}
 		return err
 	}
