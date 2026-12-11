@@ -160,7 +160,7 @@ func (s *Store) ThinControlSnapshots(ctx context.Context, now time.Time) ([]data
 	if err := s.db.QueryRowContext(ctx, `SELECT MAX(d.created_at) FROM data_objects d JOIN coordination_scopes p ON p.id=d.project_scope_id
 		JOIN execution_requests e ON e.id=d.source_id JOIN coordination_scopes t ON t.id=e.task_scope_id
 		WHERE p.kind='project' AND p.external_key=$1 AND d.kind='output' AND d.dropped_at IS NULL AND starts_with(t.external_key,$2)
-		AND NOT EXISTS(SELECT 1 FROM control_dumps c WHERE c.execution_id=e.id)`, ControlProject, controlSnapshotPrefix).Scan(&lastWithCode); err != nil {
+		AND NOT EXISTS(SELECT 1 FROM control_dumps c WHERE c.execution_id=e.id) AND `+fmt.Sprintf(controlRunSucceededSQL, "e.id"), ControlProject, controlSnapshotPrefix).Scan(&lastWithCode); err != nil {
 		return nil, err
 	}
 	if lastWithCode.Valid {
@@ -174,7 +174,8 @@ func (s *Store) ThinControlSnapshots(ctx context.Context, now time.Time) ([]data
 	err := eachRow(ctx, s.db, `SELECT d.id,d.created_at,e.id,COALESCE(c.base_execution_id,'') FROM data_objects d JOIN coordination_scopes p ON p.id=d.project_scope_id
 		JOIN execution_requests e ON e.id=d.source_id JOIN coordination_scopes t ON t.id=e.task_scope_id
 		LEFT JOIN control_dumps c ON c.execution_id=e.id
-		WHERE p.kind='project' AND p.external_key=$1 AND d.kind='output' AND d.dropped_at IS NULL AND d.state='packed' AND starts_with(t.external_key,$2)`,
+		WHERE p.kind='project' AND p.external_key=$1 AND d.kind='output' AND d.dropped_at IS NULL AND d.state='packed' AND starts_with(t.external_key,$2)
+		AND `+fmt.Sprintf(controlRunSucceededSQL, "e.id"),
 		[]any{ControlProject, controlSnapshotPrefix}, func(rows *sql.Rows) error {
 			var id, at, run, base string
 			if err := rows.Scan(&id, &at, &run, &base); err != nil {

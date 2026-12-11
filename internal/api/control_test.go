@@ -70,6 +70,27 @@ func TestControlSnapshotHoldsTheDumpSourcesAndControlFiles(t *testing.T) {
 	}
 }
 
+func TestControlSnapshotKeepsItsDumpInItsTemporaryDirectoryUntilSent(t *testing.T) {
+	dir := t.TempDir()
+	var during []string
+	s := &Server{TempDirectory: dir, DumpDatabase: func(_ context.Context, w io.Writer) error {
+		if _, err := io.WriteString(w, "PGDMP"); err != nil {
+			return err
+		}
+		during, _ = filepath.Glob(filepath.Join(dir, "kairo-control-*.dump"))
+		return nil
+	}}
+	rec := httptest.NewRecorder()
+	s.controlSnapshot(rec, httptest.NewRequest(http.MethodGet, "/api/worker/control-snapshot", nil), false, "")
+	if rec.Code != http.StatusOK || len(during) != 1 {
+		t.Fatalf("%d, while dumping %v: %s", rec.Code, during, rec.Body.String())
+	}
+	left, err := os.ReadDir(dir)
+	if err != nil || len(left) != 0 {
+		t.Fatalf("left %v %v", left, err)
+	}
+}
+
 func TestControlSnapshotPartsHoldWhatTheirTasksKeep(t *testing.T) {
 	sources := t.TempDir()
 	for _, name := range []string{"src_a.tar.zst", "src_a.tar.zst.files.tsv", "src_b.tar.zst", "src_b.tar.zst.files.tsv"} {

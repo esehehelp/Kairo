@@ -3,7 +3,10 @@ package main
 import (
 	"archive/tar"
 	"bytes"
+	"errors"
 	"io"
+	"io/fs"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +16,42 @@ import (
 
 	"kairo/internal/dumpdelta"
 )
+
+func TestADaemonTakesANewTemporaryDirectoryAndRemovesItsPredecessorsOnly(t *testing.T) {
+	root := t.TempDir()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	earlier := filepath.Join(root, "kairo-daemon-7474-123")
+	if err := os.MkdirAll(earlier, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(earlier, "kairo-control-1.dump"), []byte("PGDMP"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(root, "kairo-daemon-17474-123")
+	if err := os.MkdirAll(other, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dir := daemonTempDirectory(root, "0.0.0.0:7474", logger)
+	if dir == "" || filepath.Dir(dir) != root || !strings.HasPrefix(filepath.Base(dir), "kairo-daemon-7474-") {
+		t.Fatalf("took %q", dir)
+	}
+	if _, err := os.Stat(earlier); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the earlier daemon's directory: %v", err)
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Fatalf("the directory of a daemon on another port: %v", err)
+	}
+	again := daemonTempDirectory(root, "0.0.0.0:7474", logger)
+	if again == "" || again == dir {
+		t.Fatalf("took %q after %q", again, dir)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the directory before it: %v", err)
+	}
+	if none := daemonTempDirectory(filepath.Join(root, "missing"), ":7474", logger); none != "" {
+		t.Fatalf("under a missing directory: %q", none)
+	}
+}
 
 func controlTar(t *testing.T, files map[string]string) []byte {
 	t.Helper()

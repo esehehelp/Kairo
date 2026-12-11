@@ -33,6 +33,7 @@ type Server struct {
 	FabricSegmentPrefix string
 	LogDirectory        string
 	SourceDirectory     string
+	TempDirectory       string
 	DumpDatabase        func(ctx context.Context, w io.Writer) error
 	ControlFiles        []string
 	SlowRequest         time.Duration

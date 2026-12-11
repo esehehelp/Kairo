@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -190,6 +192,28 @@ func checkControlSnapshot(p, part string) error {
 		}
 	}
 	return nil
+}
+
+func daemonTempDirectory(root, listen string, logger *slog.Logger) string {
+	prefix := "kairo-daemon-"
+	if _, port, err := net.SplitHostPort(listen); err == nil && port != "" {
+		prefix += port + "-"
+	}
+	earlier, err := filepath.Glob(filepath.Join(root, prefix+"*"))
+	if err != nil {
+		logger.Warn("temporary directories of earlier daemons not looked for", "directory", root, "error", err)
+	}
+	for _, p := range earlier {
+		if err := os.RemoveAll(p); err != nil {
+			logger.Warn("a temporary directory of an earlier daemon not removed", "path", p, "error", err)
+		}
+	}
+	dir, err := os.MkdirTemp(root, prefix)
+	if err != nil {
+		logger.Warn("control snapshots keep their temporary files in the system's temporary directory", "error", err)
+		return ""
+	}
+	return dir
 }
 
 func pgDumpTo(ctx context.Context, pgDump, dsn string, w io.Writer) error {

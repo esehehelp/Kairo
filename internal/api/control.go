@@ -112,7 +112,7 @@ func (s *Server) controlSnapshot(w http.ResponseWriter, r *http.Request, sources
 	var base *store.DumpBase
 	if executionID != "" {
 		var err error
-		if base, err = s.Store.CurrentDumpBase(ctx, time.Now()); err != nil {
+		if base, err = s.Store.DumpBaseFor(ctx, executionID, time.Now()); err != nil {
 			writeError(w, err)
 			return
 		}
@@ -124,7 +124,7 @@ func (s *Server) controlSnapshot(w http.ResponseWriter, r *http.Request, sources
 		}
 	}()
 	temp := func(pattern string) (*os.File, error) {
-		f, err := os.CreateTemp("", pattern)
+		f, err := os.CreateTemp(s.TempDirectory, pattern)
 		if err == nil {
 			temps = append(temps, f.Name())
 		}

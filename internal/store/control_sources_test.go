@@ -182,6 +182,9 @@ func TestThinningKeepsWhatTheCodeNeeds(t *testing.T) {
 			VALUES($1,'e-durable','node-ctr','D:/durable','202611','verified','p','p.files.tsv',$2,$2,$2)`, id, slot.Format(time.RFC3339Nano)); err != nil {
 			t.Fatal(err)
 		}
+		if _, err := store.testExec(`INSERT INTO attempts(id,execution_id,state,executor_id,exit_code,exited_at) VALUES($1,$2,'quiesced','node-ctr',0,$3)`, "att_"+id, run, slot.Format(time.RFC3339Nano)); err != nil {
+			t.Fatal(err)
+		}
 		objects = append(objects, id)
 	}
 	addSourceSnapshot(t, store, "src_a", "2026-11-01T00:00:00Z")
@@ -291,5 +294,104 @@ func TestAnHourlyDumpIsTheDifferenceFromItsBase(t *testing.T) {
 	}
 	if strings.Join(gone, ",") != "obj_earlier" {
 		t.Fatalf("dropped %v (%+v)", gone, dropped)
+	}
+}
+
+func endControlRun(t *testing.T, store *Store, run string, exit int, at time.Time) {
+	t.Helper()
+	if _, err := store.testExec(`UPDATE execution_requests SET state='terminal',terminal_cause='process_exit',terminal_at=$2 WHERE id=$1`, run, at.Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	if exit == 0 {
+		return
+	}
+	if _, err := store.testExec(`INSERT INTO attempts(id,execution_id,state,executor_id,exit_code,exited_at) VALUES($1,$2,'quiesced','node-ctr',$3,$4)`, "att_"+run, run, exit, at.Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestADueBaseThatFailedGivesWayToADeltaOfTheLastBase(t *testing.T) {
+	store := controlStore(t)
+	ctx := context.Background()
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	run := func(age time.Duration) string {
+		t.Helper()
+		name, err := store.ControlSnapshotTask(ctx, now.Add(-age), time.Hour)
+		if err != nil || name == "" {
+			t.Fatalf("declared %q %v", name, err)
+		}
+		return controlExecution(t, store, name)
+	}
+	base := run(26 * time.Hour)
+	if err := store.RecordControlDump(ctx, ControlDump{ExecutionID: base, Kind: ControlDumpBase, SHA256: "bb", Bytes: 1000, Chunks: []byte{}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`UPDATE control_dumps SET created_at=$1 WHERE execution_id=$2`, now.Add(-25*time.Hour).Format(time.RFC3339Nano), base); err != nil {
+		t.Fatal(err)
+	}
+	keepRun(t, store, base, "obj_base", now.Add(-25*time.Hour))
+	endControlRun(t, store, base, 0, now.Add(-25*time.Hour))
+	first := run(2 * time.Hour)
+	if b, err := store.DumpBaseFor(ctx, first, now); err != nil || b != nil {
+		t.Fatalf("a base a day old after a run that made one: %+v %v", b, err)
+	}
+	second := run(time.Hour)
+	if b, err := store.DumpBaseFor(ctx, second, now); err != nil || b != nil {
+		t.Fatalf("while the run before is not over: %+v %v", b, err)
+	}
+	endControlRun(t, store, first, 1, now.Add(-90*time.Minute))
+	b, err := store.DumpBaseFor(ctx, second, now)
+	if err != nil || b == nil || b.ExecutionID != base {
+		t.Fatalf("after a run that made no dump: %+v %v", b, err)
+	}
+	if b, err := store.CurrentDumpBase(ctx, now); err != nil || b != nil {
+		t.Fatalf("the base is still due: %+v %v", b, err)
+	}
+	if err := store.RecordControlDump(ctx, ControlDump{ExecutionID: second, Kind: ControlDumpDelta, BaseExecutionID: base, SHA256: "cc", Bytes: 1000, NewBytes: 900}); err != nil {
+		t.Fatal(err)
+	}
+	keepRun(t, store, second, "obj_second", now.Add(-time.Hour))
+	endControlRun(t, store, second, 0, now.Add(-time.Hour))
+	third := run(0)
+	if b, err := store.DumpBaseFor(ctx, third, now); err != nil || b != nil {
+		t.Fatalf("after a delta in its place: %+v %v", b, err)
+	}
+	if b, err := store.DumpBaseFor(ctx, "exe_none", now); err != nil || b != nil {
+		t.Fatalf("for no run: %+v %v", b, err)
+	}
+}
+
+func TestAFailedSnapshotTakesNoPlaceOfOneThatSucceeded(t *testing.T) {
+	store := controlStore(t)
+	ctx := context.Background()
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	snapshot := func(age time.Duration, exit int, object string) {
+		t.Helper()
+		slot := now.Add(-age)
+		name, err := store.ControlSnapshotTask(ctx, slot, time.Hour)
+		if err != nil || name == "" {
+			t.Fatalf("declared %q %v", name, err)
+		}
+		run := controlExecution(t, store, name)
+		if exit == 0 {
+			keepRun(t, store, run, object, slot)
+		} else if _, err := store.testExec(`INSERT INTO data_objects(id,kind,source_id,store_id,executor_id,root,source_path,project_scope_id,state,lifecycle,created_at,updated_at)
+			SELECT $1,'output',$2,'d-scratch','node-ctr','D:/kairo','D:/kairo/out',e.project_scope_id,'packed','durable',$3,$3 FROM execution_requests e WHERE e.id=$2`,
+			object, run, slot.Format(time.RFC3339Nano)); err != nil {
+			t.Fatal(err)
+		}
+		endControlRun(t, store, run, exit, slot)
+	}
+	snapshot(time.Hour, 0, "obj_recent")
+	snapshot(2*time.Hour, 1, "obj_failed_recent")
+	snapshot(37*time.Hour, 1, "obj_failed_day")
+	snapshot(39*time.Hour, 0, "obj_day")
+	snapshot(40*time.Hour, 0, "obj_day_earlier")
+	dropped, err := store.ThinControlSnapshots(ctx, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dropped) != 1 || dropped[0].ObjectID != "obj_day_earlier" || !dropped[0].Dropped {
+		t.Fatalf("dropped %+v", dropped)
 	}
 }
