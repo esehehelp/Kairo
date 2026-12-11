@@ -47,11 +47,11 @@ func TestAContainerAttemptIsOnTheServiceSegmentAndReachedAtItsAddress(t *testing
 	if err != nil || len(services) != 1 || services[0].Address != "10.210.0.3" || len(services[0].Ports) != 1 || services[0].Ports[0] != 8300 || services[0].Task != "serve" {
 		t.Fatalf("running services: %+v %v", services, err)
 	}
-	endpoint, err := c.store.ServiceEndpoint(c.ctx, "p1", "serve", 8300)
-	if err != nil {
-		t.Fatal(err)
+	endpoints, err := c.store.ServiceEndpoints(c.ctx, "p1", "serve", 8300)
+	if err != nil || len(endpoints) != 1 || endpoints[0].Task != "serve" {
+		t.Fatalf("endpoints %+v %v", endpoints, err)
 	}
-	token, err := c.store.GrantService(c.ctx, endpoint)
+	token, err := c.store.GrantService(c.ctx, endpoints[0])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,11 +91,11 @@ func TestAContainerAttemptIsOnTheServiceSegmentAndReachedAtItsAddress(t *testing
 	if onWindows.Service == nil {
 		t.Fatal("the Windows attempt is not on the segment")
 	}
-	relayed, err := c.store.ServiceEndpoint(c.ctx, "p1", "serve-w", 8400)
-	if err != nil || relayed.NodeID != "a" || relayed.PackAddr != "192.0.2.1:7475" {
+	relayed, err := c.store.ServiceEndpoints(c.ctx, "p1", "serve-w", 8400)
+	if err != nil || len(relayed) != 1 || relayed[0].NodeID != "a" || relayed[0].PackAddr != "192.0.2.1:7475" {
 		t.Fatalf("a Windows attempt's port is relayed by %+v (%v)", relayed, err)
 	}
-	token, err = c.store.GrantService(c.ctx, relayed)
+	token, err = c.store.GrantService(c.ctx, relayed[0])
 	if err != nil {
 		t.Fatal(err)
 	}

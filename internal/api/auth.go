@@ -36,6 +36,9 @@ const attemptTokenPrefix = "kairo_worker_"
 
 func (s *Server) authenticate(r *http.Request) (Principal, error) {
 	header := r.Header.Get("Authorization")
+	if v, ok := serviceCredential(r); ok {
+		header = v
+	}
 	token, ok := strings.CutPrefix(header, "Bearer ")
 	if !ok || token == "" {
 		return Principal{}, store.ErrUnauthorized

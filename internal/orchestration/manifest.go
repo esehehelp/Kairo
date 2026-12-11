@@ -43,7 +43,12 @@ func IsPersistentPolicy(policy string) bool {
 var (
 	sourceName = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 	snapshotID = regexp.MustCompile(`^src_[0-9a-f]{32}$`)
+	dnsLabel   = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 )
+
+func ValidDNSLabel(label string) bool {
+	return dnsLabel.MatchString(label)
+}
 
 type Manifest struct {
 	SchemaVersion   int                  `toml:"schema_version" json:"schema_version"`
@@ -130,6 +135,7 @@ type Execution struct {
 	Env                  map[string]string  `toml:"env" json:"env,omitempty"`
 	ScratchTmpdir        bool               `toml:"scratch_tmpdir" json:"scratch_tmpdir,omitempty"`
 	Ports                []Port             `toml:"ports" json:"ports,omitempty"`
+	DNS                  string             `toml:"dns" json:"dns,omitempty"`
 	NotBefore            instant.Instant    `toml:"not_before" json:"not_before,omitempty"`
 	StartBy              instant.Instant    `toml:"start_by" json:"start_by,omitempty"`
 	FinishBy             instant.Instant    `toml:"finish_by" json:"finish_by,omitempty"`
@@ -568,6 +574,16 @@ func normalizeExecution(value *Execution) error {
 		hosts[p.Host] = true
 	}
 	sort.Slice(value.Ports, func(i, j int) bool { return value.Ports[i].Host < value.Ports[j].Host })
+	if value.DNS != "" {
+		switch {
+		case !ValidDNSLabel(value.DNS):
+			return fmt.Errorf("dns %q: one DNS label of lowercase letters, digits and -, neither starting nor ending with -, at most 63 characters", value.DNS)
+		case len(value.Ports) == 0:
+			return errors.New("dns names a service the execution publishes: give it ports")
+		case value.Gang != nil:
+			return errors.New("dns is for a single execution, not a gang (a gang has its own segments)")
+		}
+	}
 	secrets, err := selectors.NormalizeSecrets(value.Secrets)
 	if err != nil {
 		return err

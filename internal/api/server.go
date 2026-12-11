@@ -40,9 +40,10 @@ type Server struct {
 	ServiceCA           []byte
 	ServiceTransport    http.RoundTripper
 
-	serviceOnce sync.Once
-	serviceRT   http.RoundTripper
-	serviceErr  error
+	serviceOnce  sync.Once
+	serviceRT    http.RoundTripper
+	serviceErr   error
+	serviceLoads serviceLoads
 
 	logMu    sync.Mutex
 	sourceMu sync.Mutex

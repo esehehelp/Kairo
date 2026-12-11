@@ -100,6 +100,39 @@ func TestPortsOfATask(t *testing.T) {
 	}
 }
 
+func TestTheDNSATaskDeclaresNamesAPortItPublishes(t *testing.T) {
+	base := "schema_version = 1\n[project]\nname = \"p\"\n[[tasks]]\nname = \"svc\"\nqueue = \"q\"\npolicy = \"Persistent@v1\"\ndepends_on = []\n[tasks.execution]\nschema_version = 2\nargv = [\"serve\"]\ncwd = \"/w\"\n"
+	port := "[[tasks.execution.ports]]\ncontainer = 8080\n"
+	named, err := Parse([]byte(base + "dns = \"qwen4-35b-a3b\"\n" + port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := named.Manifest.Tasks[0].Execution.DNS; got != "qwen4-35b-a3b" {
+		t.Fatalf("dns %q", got)
+	}
+	unnamed, err := Parse([]byte(base + port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if named.TaskDigests["svc"] == unnamed.TaskDigests["svc"] {
+		t.Fatal("the dns is not part of the task's declaration")
+	}
+	if body, _ := json.Marshal(unnamed.Manifest.Tasks[0]); strings.Contains(string(body), "dns") {
+		t.Fatalf("a task with no dns names one: %s", body)
+	}
+	for _, label := range []string{"Foo_bar", strings.Repeat("a", 64), " a", "-a", "a-", "a.b"} {
+		if _, err := Parse([]byte(base + "dns = \"" + label + "\"\n" + port)); err == nil || !strings.Contains(err.Error(), "dns") {
+			t.Errorf("%q: %v", label, err)
+		}
+	}
+	if _, err := Parse([]byte(base + "dns = \"" + strings.Repeat("a", 63) + "\"\n" + port)); err != nil {
+		t.Errorf("63 characters: %v", err)
+	}
+	if _, err := Parse([]byte(base + "dns = \"svc\"\n")); err == nil || !strings.Contains(err.Error(), "ports") {
+		t.Errorf("without ports: %v", err)
+	}
+}
+
 func TestSecretsOfATask(t *testing.T) {
 	base := "schema_version = 1\n[project]\nname = \"p\"\n[[tasks]]\nname = \"svc\"\nqueue = \"q\"\npolicy = \"RunToCompletion@v1\"\ndepends_on = []\n[tasks.execution]\nschema_version = 2\nargv = [\"serve\"]\ncwd = \"/w\"\n"
 	v, err := Parse([]byte(base + "secrets = [\"zeta\", \"alpha\", \"zeta\"]\n"))

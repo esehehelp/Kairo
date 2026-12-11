@@ -9,6 +9,7 @@ import (
 type RunningService struct {
 	Project   string `json:"project"`
 	Task      string `json:"task"`
+	DNS       string `json:"dns,omitempty"`
 	AttemptID string `json:"attempt_id"`
 	NodeID    string `json:"node_id"`
 	Address   string `json:"address"`
@@ -17,14 +18,15 @@ type RunningService struct {
 
 func (s *Store) RunningServices(ctx context.Context) ([]RunningService, error) {
 	out := []RunningService{}
-	err := eachRow(ctx, s.db, `SELECT p.external_key,COALESCE(t.external_key,e.client_request_id),a.id,x.node_id,sa.address,e.ports_json
+	err := eachRow(ctx, s.db, `SELECT p.external_key,COALESCE(t.external_key,e.client_request_id),`+serviceDNSSQL+`,a.id,x.node_id,sa.address,e.ports_json
 		FROM fabric_service_addresses sa JOIN attempts a ON a.id=sa.owner AND a.state IN('authorized','running','quiescing')
 		JOIN execution_requests e ON e.id=a.execution_id JOIN coordination_scopes p ON p.id=e.project_scope_id
 		LEFT JOIN coordination_scopes t ON t.id=e.task_scope_id JOIN executors x ON x.id=a.executor_id
+		LEFT JOIN orchestration_tasks o ON o.task_scope_id=e.task_scope_id
 		WHERE sa.kind='attempt' ORDER BY 1,2,a.id`, nil, func(rows *sql.Rows) error {
 		var r RunningService
 		var ports sql.NullString
-		if err := rows.Scan(&r.Project, &r.Task, &r.AttemptID, &r.NodeID, &r.Address, &ports); err != nil {
+		if err := rows.Scan(&r.Project, &r.Task, &r.DNS, &r.AttemptID, &r.NodeID, &r.Address, &ports); err != nil {
 			return err
 		}
 		if p, err := netip.ParsePrefix(r.Address); err == nil {

@@ -1,6 +1,13 @@
 from . import provenance
 from .atomic import atomic_publish
-from .client import KairoClient, OperatorSettings, resolve_operator_settings
+from .client import (
+    KAIRO_AUTHORIZATION_HEADER,
+    SERVICE_AUTHORIZATION_HEADER,
+    KairoClient,
+    OperatorSettings,
+    ServiceResponse,
+    resolve_operator_settings,
+)
 from .controller import (
     ControllerAPI,
     ControllerConfigurationError,
@@ -19,6 +26,7 @@ from .errors import (
     AttemptRetired,
     KairoAPIError,
     NoContinuationError,
+    ServiceUnavailable,
     classify,
 )
 from .journal import CommandJournal
@@ -35,6 +43,8 @@ from .runtime import (
 from .torch import DistributedAdapter
 
 __all__ = [
+    "KAIRO_AUTHORIZATION_HEADER",
+    "SERVICE_AUTHORIZATION_HEADER",
     "AttemptFenced",
     "AttemptRetired",
     "AttemptSession",
@@ -57,6 +67,8 @@ __all__ = [
     "ProgressReporter",
     "ProjectController",
     "ResumeAfterKairoPreemption",
+    "ServiceResponse",
+    "ServiceUnavailable",
     "SuspendResult",
     "TransientControllerError",
     "atomic_publish",

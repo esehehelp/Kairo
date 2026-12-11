@@ -186,8 +186,8 @@ func init() {
 		{name: "service", summary: "reach a port a running task publishes, through the daemon", group: &commandGroup{
 			subs: []command{
 				{"list", "[--json]", "the attempts on the service segment: their address and the ports they serve", serviceList},
-				{"url", "PROJECT TASK PORT", "the URL of the task's port at the daemon (with a read token as Bearer, and the Kairo CA)", serviceURL},
-				{"forward", "PROJECT TASK PORT [--listen ADDR]", "serve the task's port on this machine (default 127.0.0.1:PORT), through the daemon", serviceForward},
+				{"url", "PROJECT NAME PORT", "the URL of a port at the daemon, NAME a task or the dns its tasks declare (each request goes to one of their running attempts; Kairo's token as Bearer in Authorization, or in Kairo-Authorization with the service's own in Authorization; the Kairo CA)", serviceURL},
+				{"forward", "PROJECT NAME PORT [--listen ADDR]", "serve the port of a task or a dns on this machine (default 127.0.0.1:PORT), through the daemon", serviceForward},
 			},
 		}},
 		{name: "machine", summary: "declare which node holds which GPU and which host holds which node (apply), and show it", group: &commandGroup{

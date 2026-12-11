@@ -17,7 +17,7 @@ import (
 	"kairo/internal/store"
 )
 
-func serviceBase(client *apiClient, project, task, port string) (*url.URL, error) {
+func serviceBase(client *apiClient, project, name, port string) (*url.URL, error) {
 	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
 		return nil, usageError("%q is no port", port)
 	}
@@ -25,7 +25,7 @@ func serviceBase(client *apiClient, project, task, port string) (*url.URL, error
 	if err != nil {
 		return nil, err
 	}
-	base.Path += "/api/services/" + url.PathEscape(project) + "/" + url.PathEscape(task) + "/" + port + "/"
+	base.Path += "/api/services/" + url.PathEscape(project) + "/" + url.PathEscape(name) + "/" + port + "/"
 	return base, nil
 }
 
@@ -63,7 +63,7 @@ func serviceList(args []string) error {
 		return nil
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "PROJECT\tTASK\tNODE\tADDRESS\tPORTS")
+	fmt.Fprintln(w, "PROJECT\tTASK\tDNS\tNODE\tADDRESS\tPORTS")
 	for _, s := range out.Services {
 		ports := make([]string, len(s.Ports))
 		for i, p := range s.Ports {
@@ -72,7 +72,11 @@ func serviceList(args []string) error {
 		if len(ports) == 0 {
 			ports = []string{"-"}
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", s.Project, s.Task, s.NodeID, s.Address, strings.Join(ports, ","))
+		dns := s.DNS
+		if dns == "" {
+			dns = "-"
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", s.Project, s.Task, dns, s.NodeID, s.Address, strings.Join(ports, ","))
 	}
 	return w.Flush()
 }
@@ -85,7 +89,7 @@ func serviceURL(args []string) error {
 		return err
 	}
 	if len(positional) != 3 {
-		return usageError("service url takes PROJECT TASK PORT")
+		return usageError("service url takes PROJECT NAME PORT (NAME: a task, or the dns its tasks declare)")
 	}
 	client, err := newAPIClient(*api)
 	if err != nil {
@@ -108,7 +112,7 @@ func serviceForward(args []string) error {
 		return err
 	}
 	if len(positional) != 3 {
-		return usageError("service forward takes PROJECT TASK PORT")
+		return usageError("service forward takes PROJECT NAME PORT (NAME: a task, or the dns its tasks declare)")
 	}
 	client, err := newAPIClient(*api)
 	if err != nil {

@@ -9,12 +9,78 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"kairo/internal/agentops"
+	"kairo/internal/executor"
+	"kairo/internal/store"
 )
 
-const servicesRoute = "/api/services/"
+const (
+	servicesRoute            = "/api/services/"
+	KairoAuthorizationHeader = "Kairo-Authorization"
+)
+
+func serviceCredential(r *http.Request) (string, bool) {
+	if !strings.HasPrefix(r.URL.Path, servicesRoute) {
+		return "", false
+	}
+	v := r.Header.Get(KairoAuthorizationHeader)
+	return v, v != ""
+}
+
+func kairoCredential(header string) bool {
+	token, ok := strings.CutPrefix(header, "Bearer ")
+	if !ok {
+		return false
+	}
+	for _, prefix := range []string{"kairo_" + store.RoleAdmin + "_", "kairo_" + store.RoleRead + "_", "kairo_" + store.RoleNode + "_", attemptTokenPrefix} {
+		if strings.HasPrefix(token, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+type serviceLoads struct {
+	mu       sync.Mutex
+	inflight map[string]int
+	next     int
+}
+
+func (l *serviceLoads) pick(endpoints []store.ServiceEndpoint) (store.ServiceEndpoint, func()) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.inflight == nil {
+		l.inflight = map[string]int{}
+	}
+	start := l.next % len(endpoints)
+	l.next++
+	chosen := endpoints[start]
+	for i := 1; i < len(endpoints); i++ {
+		e := endpoints[(start+i)%len(endpoints)]
+		if l.inflight[e.AttemptID] < l.inflight[chosen.AttemptID] {
+			chosen = e
+		}
+	}
+	l.inflight[chosen.AttemptID]++
+	return chosen, func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if l.inflight[chosen.AttemptID]--; l.inflight[chosen.AttemptID] <= 0 {
+			delete(l.inflight, chosen.AttemptID)
+		}
+	}
+}
+
+func serviceRetryAfter(reason string) time.Duration {
+	if reason == store.ServiceStarting {
+		return 5 * time.Second
+	}
+	return 30 * time.Second
+}
 
 func (s *Server) serviceTransport() (http.RoundTripper, error) {
 	s.serviceOnce.Do(func() {
@@ -48,6 +114,7 @@ func (s *Server) listServices(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) serviceProxy(w http.ResponseWriter, r *http.Request) {
+	project, name := r.PathValue("project"), r.PathValue("name")
 	port, err := strconv.Atoi(r.PathValue("port"))
 	if err != nil || port < 1 || port > 65535 {
 		writeError(w, fmt.Errorf("%q is no port", r.PathValue("port")))
@@ -58,15 +125,26 @@ func (s *Server) serviceProxy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	endpoint, err := s.Store.ServiceEndpoint(r.Context(), r.PathValue("project"), r.PathValue("task"), port)
+	endpoints, err := s.Store.ServiceEndpoints(r.Context(), project, name, port)
+	if wait, ok := errors.AsType[*store.ServiceWait](err); ok {
+		w.Header().Set("Retry-After", strconv.Itoa(int(serviceRetryAfter(wait.Reason).Seconds())))
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"code": "service_unavailable", "error": wait.Error(), "reason": wait.Reason, "task": wait.Task, "since": wait.Since})
+		return
+	}
 	if err != nil {
 		writeError(w, err)
 		return
 	}
+	endpoint, done := s.serviceLoads.pick(endpoints)
+	defer done()
 	token, err := s.Store.GrantService(r.Context(), endpoint)
 	if err != nil {
 		writeError(w, err)
 		return
+	}
+	serviceAuth := r.Header.Get(executor.ServiceAuthorizationHeader)
+	if _, ok := serviceCredential(r); ok && serviceAuth == "" && !kairoCredential(r.Header.Get("Authorization")) {
+		serviceAuth = r.Header.Get("Authorization")
 	}
 	target := &url.URL{Scheme: "https", Host: endpoint.PackAddr}
 	path := agentops.ServicePathPrefix + endpoint.AttemptID + "/" + strconv.Itoa(endpoint.HostPort) + "/" + r.PathValue("path")
@@ -75,6 +153,11 @@ func (s *Server) serviceProxy(w http.ResponseWriter, r *http.Request) {
 			pr.SetURL(target)
 			pr.Out.URL.Path = path
 			pr.Out.URL.RawPath = ""
+			pr.Out.Header.Del(KairoAuthorizationHeader)
+			pr.Out.Header.Del(executor.ServiceAuthorizationHeader)
+			if serviceAuth != "" {
+				pr.Out.Header.Set(executor.ServiceAuthorizationHeader, serviceAuth)
+			}
 			pr.Out.Header.Set("Authorization", "Bearer "+token)
 		},
 		Transport:     transport,
@@ -82,7 +165,7 @@ func (s *Server) serviceProxy(w http.ResponseWriter, r *http.Request) {
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadGateway)
-			fmt.Fprintf(w, "{\"code\":\"bad_gateway\",\"error\":%q}\n", fmt.Sprintf("%s/%s port %d on node %s: %v", r.PathValue("project"), r.PathValue("task"), port, endpoint.NodeID, err))
+			fmt.Fprintf(w, "{\"code\":\"bad_gateway\",\"error\":%q}\n", fmt.Sprintf("%s/%s port %d on node %s: %v", project, endpoint.Task, port, endpoint.NodeID, err))
 		},
 	}
 	proxy.ServeHTTP(w, r)

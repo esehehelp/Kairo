@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import socket
 import ssl
 import urllib.error
@@ -9,12 +10,14 @@ import pytest
 from fake_daemon import FakeDaemon, Raw, serve
 
 from kairo_sdk import (
+    KAIRO_AUTHORIZATION_HEADER,
     ControllerConfigurationError,
     ControllerJournal,
     KairoAPIError,
     KairoClient,
     KairoControllerClient,
     ProjectController,
+    ServiceUnavailable,
     TransientControllerError,
     classify,
 )
@@ -282,3 +285,66 @@ def test_all_executions_refuse_a_cursor_that_does_not_move():
         client = KairoClient(daemon.url, token="tok")
         with pytest.raises(RuntimeError, match="did not advance"):
             list(client.all_executions(page_size=1))
+
+
+def test_service_url_names_a_task_or_a_dns_at_the_daemon():
+    client = KairoClient("https://daemon:7474", token="tok")
+    assert (
+        client.service_url("kairo-inference", "qwen", 8080, "/v1/chat/completions")
+        == "https://daemon:7474/api/services/kairo-inference/qwen/8080/v1/chat/completions"
+    )
+    assert client.service_url("a/b", "x y", "80") == "https://daemon:7474/api/services/a%2Fb/x%20y/80/"
+    assert client.service_headers() == {KAIRO_AUTHORIZATION_HEADER: "Bearer tok"}
+    for port in (0, 65536):
+        with pytest.raises(ValueError, match="no port"):
+            client.service_url("p", "t", port)
+
+
+def test_service_request_carries_kairos_token_beside_the_services_own():
+    path = "/api/services/kairo-inference/qwen/8080/v1/chat/completions"
+    routes = {
+        ("POST", path): (200, {"id": "chat_1"}),
+        ("GET", "/api/services/kairo-inference/qwen/8080/v1/missing"): (404, {"detail": "no such route"}),
+    }
+    with serve(FakeDaemon(routes)) as daemon:
+        client = KairoClient(daemon.url, token="tok")
+        response = client.service_request(
+            "POST",
+            "kairo-inference",
+            "qwen",
+            8080,
+            "v1/chat/completions",
+            body=b'{"model":"qwen"}',
+            headers={"Authorization": "Bearer the-service-key", "Content-Type": "application/json"},
+        )
+        assert response.status == 200 and response.json() == {"id": "chat_1"}
+        missing = client.service_request("GET", "kairo-inference", "qwen", 8080, "v1/missing")
+        assert missing.status == 404 and missing.json() == {"detail": "no such route"}
+    sent = daemon.requests[0]
+    assert sent.headers[KAIRO_AUTHORIZATION_HEADER] == "Bearer tok"
+    assert sent.headers["Authorization"] == "Bearer the-service-key"
+    assert sent.body == {"model": "qwen"}
+
+
+def test_service_request_waits_for_a_service_that_is_not_running_yet():
+    path = "/api/services/kairo-inference/qwen/8080/v1/models"
+    waiting = Raw(
+        json.dumps(
+            {
+                "code": "service_unavailable",
+                "error": "kairo-inference/qwen has no running attempt: task r0 is gpu_leased",
+                "reason": "gpu_leased",
+                "task": "r0",
+            }
+        ).encode(),
+        {"Content-Type": "application/json", "Retry-After": "0"},
+    )
+    with serve(FakeDaemon({("GET", path): [(503, waiting), (503, waiting), (200, {"data": []})]})) as daemon:
+        client = KairoClient(daemon.url, token="tok")
+        with pytest.raises(ServiceUnavailable) as raised:
+            client.service_request("GET", "kairo-inference", "qwen", 8080, "v1/models")
+        assert raised.value.reason == "gpu_leased" and raised.value.task == "r0"
+        assert raised.value.retry_after == 0.0 and classify(raised.value) == "transient"
+        response = client.service_request("GET", "kairo-inference", "qwen", 8080, "v1/models", wait=5)
+        assert response.status == 200 and response.json() == {"data": []}
+    assert len(daemon.requests) == 3

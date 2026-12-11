@@ -62,6 +62,56 @@ class NoContinuationError(ValueError):
     pass
 
 
+class ServiceUnavailable(KairoAPIError):
+
+    def __init__(
+        self,
+        status: int,
+        code: str = "",
+        message: str = "",
+        *,
+        detail: str | None = None,
+        role: str = OPERATOR,
+        reason: str = "",
+        task: str = "",
+        retry_after: float | None = None,
+    ) -> None:
+        super().__init__(status, code, message, detail=detail, role=role)
+        self.reason = reason
+        self.task = task
+        self.retry_after = retry_after
+
+
+def service_unavailable(
+    status: int, body: bytes, headers: Any = None
+) -> ServiceUnavailable | None:
+    if status != 503:
+        return None
+    detail = body.decode("utf-8", errors="replace")
+    try:
+        decoded: Any = json.loads(detail) if detail else None
+    except ValueError:
+        return None
+    if not isinstance(decoded, dict) or decoded.get("code") != "service_unavailable":
+        return None
+    retry_after = None
+    raw = headers.get("Retry-After") if headers is not None else None
+    if raw is not None:
+        try:
+            retry_after = max(0.0, float(raw))
+        except ValueError:
+            retry_after = None
+    return ServiceUnavailable(
+        status,
+        "service_unavailable",
+        str(decoded.get("error") or ""),
+        detail=detail,
+        reason=str(decoded.get("reason") or ""),
+        task=str(decoded.get("task") or ""),
+        retry_after=retry_after,
+    )
+
+
 def api_error(status: int, body: bytes | str, *, role: str = OPERATOR) -> KairoAPIError:
     detail = body.decode("utf-8", errors="replace") if isinstance(body, bytes) else body
     code = message = ""

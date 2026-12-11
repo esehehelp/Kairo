@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import http.client
+import json
 import os
 import ssl
 import sys
+import time
 import urllib.error
 import urllib.parse
+import urllib.request
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
+from email.message import Message
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +19,19 @@ from . import _http, errors
 
 DEFAULT_API_URL = "https://127.0.0.1:7474"
 MAX_EVENTS_PAGE_SIZE = 1000
+KAIRO_AUTHORIZATION_HEADER = "Kairo-Authorization"
+SERVICE_AUTHORIZATION_HEADER = "Kairo-Service-Authorization"
+DEFAULT_SERVICE_RETRY_SECONDS = 5.0
+
+
+@dataclass(frozen=True)
+class ServiceResponse:
+    status: int
+    headers: Message
+    body: bytes
+
+    def json(self) -> Any:
+        return json.loads(self.body)
 
 
 class TransientControllerError(RuntimeError):
@@ -270,6 +287,63 @@ class KairoClient:
             raise RuntimeError("Kairo log response lacks valid Kairo-Log-* headers") from error
         return data, next_offset, size
 
+    def service_url(self, project: str, name: str, port: int, path: str = "") -> str:
+        number = int(port)
+        if not 1 <= number <= 65535:
+            raise ValueError(f"{port!r} is no port")
+        return (
+            f"{self.api_url}/api/services/{urllib.parse.quote(project, safe='')}/"
+            f"{urllib.parse.quote(name, safe='')}/{number}/{path.lstrip('/')}"
+        )
+
+    def service_headers(self) -> dict[str, str]:
+        return {KAIRO_AUTHORIZATION_HEADER: f"Bearer {self._require_token()}"}
+
+    def ssl_context(self) -> ssl.SSLContext:
+        return _http.ssl_context(ca_file=self.ca_file)
+
+    def service_request(
+        self,
+        method: str,
+        project: str,
+        name: str,
+        port: int,
+        path: str = "",
+        *,
+        body: bytes | None = None,
+        headers: Mapping[str, str] | None = None,
+        timeout: float | None = None,
+        wait: float = 0.0,
+    ) -> ServiceResponse:
+        url = self.service_url(project, name, port, path)
+        _http.require_token_transport(url)
+        sent = {**(headers or {}), **self.service_headers()}
+        deadline = time.monotonic() + max(0.0, float(wait))
+        while True:
+            request = urllib.request.Request(url, data=body, headers=sent, method=method)
+            try:
+                with self._opener.open(
+                    request, timeout=self.timeout_seconds if timeout is None else timeout
+                ) as response:
+                    return ServiceResponse(response.status, response.headers, response.read())
+            except urllib.error.HTTPError as error:
+                try:
+                    payload = error.read()
+                except OSError:
+                    payload = b""
+                unavailable = errors.service_unavailable(error.code, payload, error.headers)
+                if unavailable is None:
+                    return ServiceResponse(error.code, error.headers, payload)
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise unavailable from error
+                pause = unavailable.retry_after
+                time.sleep(min(left, DEFAULT_SERVICE_RETRY_SECONDS if pause is None else pause))
+            except urllib.error.URLError as error:
+                raise self._transport_error(error.reason) from error
+            except (OSError, http.client.HTTPException) as error:
+                raise self._transport_error(error) from error
+
     def _request(
         self, method: str, path: str, body: Mapping[str, Any] | None = None
     ) -> dict[str, Any]:
@@ -286,14 +360,18 @@ class KairoClient:
             path,
         )
 
-    def _call[T](self, send: Callable[[str, str], T], path: str) -> T:
+    def _require_token(self) -> str:
         if self._token is None:
             raise ControllerConfigurationError(
                 "no Kairo API token: pass token or token_file, set KAIRO_TOKEN or "
                 "KAIRO_TOKEN_FILE, or provide <user config dir>/kairo/token"
             )
+        return self._token
+
+    def _call[T](self, send: Callable[[str, str], T], path: str) -> T:
+        token = self._require_token()
         try:
-            return send(self.api_url + path, self._token)
+            return send(self.api_url + path, token)
         except urllib.error.URLError as error:
             raise self._transport_error(error.reason) from error
         except (OSError, http.client.HTTPException) as error:
