@@ -314,7 +314,7 @@ func agentCommand(args []string) error {
 	}
 	select {
 	case <-ctx.Done():
-		shipper.Sweep(context.Background())
+		shipper.SweepLast()
 		return nil
 	case err := <-errCh:
 		return err

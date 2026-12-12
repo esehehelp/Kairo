@@ -516,6 +516,7 @@ type LogShipper struct {
 	Chunk       int
 	ReportAfter time.Duration
 	Keep        time.Duration
+	LastTimeout time.Duration
 	Clock       func() time.Time
 
 	mu      sync.Mutex
@@ -540,9 +541,7 @@ func (s *LogShipper) Run(ctx context.Context) error {
 		s.Sweep(ctx)
 		select {
 		case <-ctx.Done():
-			last, cancel := context.WithTimeout(context.Background(), shipLastTimeout)
-			s.Sweep(last)
-			cancel()
+			s.SweepLast()
 			return ctx.Err()
 		case <-ticker.C:
 		}
@@ -553,6 +552,16 @@ const (
 	shipLastTimeout = 10 * time.Second
 	defaultLogKeep  = 7 * 24 * time.Hour
 )
+
+func (s *LogShipper) SweepLast() {
+	limit := s.LastTimeout
+	if limit <= 0 {
+		limit = shipLastTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	s.Sweep(ctx)
+}
 
 func unreachable(err error) bool {
 	var netErr net.Error

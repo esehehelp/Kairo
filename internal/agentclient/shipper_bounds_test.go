@@ -3,6 +3,7 @@ package agentclient
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,6 +20,7 @@ type fakeLogDaemon struct {
 	sizes     map[string]int64
 	calls     int
 	stall     bool
+	slow      time.Duration
 	failAfter int64
 }
 
@@ -39,6 +41,7 @@ func (f *fakeLogDaemon) serve(t *testing.T) *httptest.Server {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in api.AgentLogAppend
 		_ = json.NewDecoder(r.Body).Decode(&in)
+		time.Sleep(f.slow)
 		f.mu.Lock()
 		f.calls++
 		stall := f.stall
@@ -125,6 +128,23 @@ func TestASweepStopsAtADaemonThatDoesNotAnswer(t *testing.T) {
 	s.Sweep(ctx)
 	if f.count() != 1 || time.Since(at) > 3*time.Second {
 		t.Fatalf("%d calls in %s: the rest of the sweep was not given up", f.count(), time.Since(at))
+	}
+}
+
+func TestTheLastSweepEndsInTimeAtASlowDaemon(t *testing.T) {
+	f := &fakeLogDaemon{sizes: map[string]int64{}, slow: 200 * time.Millisecond}
+	ts := f.serve(t)
+	dir := t.TempDir()
+	for i := range 30 {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("att_%02d.stdout.log", i)), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := &LogShipper{Client: New(ts.URL, "token", nil), Dir: dir, LastTimeout: time.Second}
+	at := time.Now()
+	s.SweepLast()
+	if took := time.Since(at); took > 3*time.Second || f.count() == 0 {
+		t.Fatalf("the last sweep took %s, %d calls", took, f.count())
 	}
 }
 
