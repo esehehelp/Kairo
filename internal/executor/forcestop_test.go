@@ -25,6 +25,7 @@ const (
 	helperOrphanStub = "__test-orphan-stub"
 	helperPrint      = "__test-print"
 	helperExitWhen   = "__test-exit-when"
+	helperGoAhead    = "KAIRO_TEST_GO_AHEAD"
 )
 
 func TestMain(m *testing.M) {
@@ -42,6 +43,10 @@ func TestMain(m *testing.M) {
 	if len(os.Args) == 2 {
 		switch os.Args[1] {
 		case helperTree, helperStubborn, helperOrphan, helperOrphanStub:
+			if os.Getenv(helperGoAhead) != "" {
+				var b [1]byte
+				_, _ = os.Stdin.Read(b[:])
+			}
 			child := helperSleep
 			if os.Args[1] == helperStubborn || os.Args[1] == helperOrphanStub {
 				signal.Notify(make(chan os.Signal, 1), os.Interrupt, syscall.SIGTERM)
@@ -75,10 +80,14 @@ func TestMain(m *testing.M) {
 func startTestTree(t *testing.T, mode string) (*exec.Cmd, *treeHandle, int) {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], mode)
-	cmd.Env = append(os.Environ(), "KAIRO_ATTEMPT_ID=att-"+mode)
+	cmd.Env = append(os.Environ(), "KAIRO_ATTEMPT_ID=att-"+mode, helperGoAhead+"=1")
 	prepareProcessTree(cmd)
 	hideTestConsole(cmd)
 	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	goAhead, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,6 +96,9 @@ func startTestTree(t *testing.T, mode string) (*exec.Cmd, *treeHandle, int) {
 	}
 	tree, err := attachTree(cmd, "")
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = goAhead.Write([]byte{'\n'}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
