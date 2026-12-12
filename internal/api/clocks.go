@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"log/slog"
 	"sync"
 	"time"
@@ -11,6 +12,7 @@ import (
 
 const (
 	clockSamples   = 8
+	clockSettled   = 2
 	clockTolerance = time.Second
 )
 
@@ -28,11 +30,15 @@ func (c *agentClocks) behind(provider string, lag time.Duration) time.Duration {
 	}
 	lags := append(c.lags[provider], lag)
 	lags = lags[max(0, len(lags)-clockSamples):]
-	c.lags[provider] = lags
 	least := lags[0]
 	for _, l := range lags[1:] {
 		least = min(least, l)
 	}
+	if n := len(lags); n > clockSettled && lags[n-1]-least >= clockTolerance && lags[n-2]-least >= clockTolerance {
+		lags = lags[n-clockSettled:]
+		least = min(lags[0], lags[1])
+	}
+	c.lags[provider] = lags
 	if least.Abs() < clockTolerance {
 		least = 0
 	}
@@ -51,6 +57,29 @@ func shifted(stamp string, by time.Duration) string {
 	return at.Add(by).UTC().Format(time.RFC3339Nano)
 }
 
+var evidenceTimes = []string{"under_floor_since"}
+
+func shiftedEvidence(evidence json.RawMessage, by time.Duration) json.RawMessage {
+	var fields map[string]any
+	if len(evidence) == 0 || json.Unmarshal(evidence, &fields) != nil {
+		return evidence
+	}
+	changed := false
+	for _, key := range evidenceTimes {
+		if at, ok := fields[key].(string); ok {
+			fields[key], changed = shifted(at, by), true
+		}
+	}
+	if !changed {
+		return evidence
+	}
+	out, err := json.Marshal(fields)
+	if err != nil {
+		return evidence
+	}
+	return out
+}
+
 func (c *agentClocks) atDaemonTime(b agentops.ObservationRequest, received time.Time) agentops.ObservationRequest {
 	sent, err := time.Parse(time.RFC3339Nano, b.SentAt)
 	if err != nil {
@@ -64,6 +93,7 @@ func (c *agentClocks) atDaemonTime(b agentops.ObservationRequest, received time.
 	for i := range b.Observations {
 		o := &b.Observations[i]
 		o.ObservedAt, o.ValidUntil = shifted(o.ObservedAt, by), shifted(o.ValidUntil, by)
+		o.Evidence = shiftedEvidence(o.Evidence, by)
 	}
 	b.Claims = append([]store.ExternalClaim(nil), b.Claims...)
 	for i := range b.Claims {

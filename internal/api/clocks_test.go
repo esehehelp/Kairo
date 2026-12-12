@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -46,5 +47,28 @@ func TestObservationsOfAnAgentWhoseClockIsOffAreTakenAtTheDaemonsTime(t *testing
 	}
 	if got := clocks.atDaemonTime(batch("p", base, 0), base); got.Observations[0].ObservedAt != stamp(base) {
 		t.Fatalf("a clock set right again is still shifted: %s", got.Observations[0].ObservedAt)
+	}
+	var ahead agentClocks
+	at := base
+	for range clockSamples {
+		at = at.Add(15 * time.Second)
+		ahead.atDaemonTime(batch("q", at, 10*time.Minute), at)
+	}
+	for i := range clockSettled {
+		at = at.Add(15 * time.Second)
+		got := ahead.atDaemonTime(batch("q", at, 0), at)
+		if i == clockSettled-1 && got.Observations[0].ObservedAt != stamp(at) {
+			t.Fatalf("a clock that was ahead and is set right is still shifted after %d batches: %s, not %s", clockSettled, got.Observations[0].ObservedAt, stamp(at))
+		}
+	}
+	var low agentClocks
+	floor := batch("r", base, -10*time.Minute)
+	floor.Observations[0].Evidence = []byte(`{"under_floor_since":"` + stamp(base.Add(-10*time.Minute-time.Minute)) + `","free":1}`)
+	got := low.atDaemonTime(floor, base)
+	var evidence struct {
+		Since string `json:"under_floor_since"`
+	}
+	if err := json.Unmarshal(got.Observations[0].Evidence, &evidence); err != nil || evidence.Since != stamp(base.Add(-time.Minute)) {
+		t.Fatalf("under_floor_since kept on the agent's clock: %s %v", got.Observations[0].Evidence, err)
 	}
 }
