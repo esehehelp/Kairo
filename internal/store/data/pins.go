@@ -94,7 +94,7 @@ func loadPinsTx(ctx context.Context, q dbtx.Queryer) (*pinIndex, error) {
 	}
 	err = dbtx.EachRow(ctx, q, `SELECT e.id,COALESCE(e.project_scope_id,''),COALESCE(e.inputs_json,''),COALESCE(e.streams_json,''),COALESCE(e.executor_selector_json::jsonb->>'node',''),
 		COALESCE((SELECT string_agg(DISTINCT x.node_id,',') FROM leases l JOIN executors x ON x.id=l.executor_id WHERE l.execution_id=e.id AND l.state IN('reserved','prepared','active','releasing')),'')
-		FROM execution_requests e WHERE e.state<>'terminal' AND (e.inputs_json IS NOT NULL OR e.streams_json IS NOT NULL) ORDER BY e.id`, nil, func(rows *sql.Rows) error {
+		FROM execution_requests e WHERE e.state IN('waiting','authorized','started') AND (e.inputs_json IS NOT NULL OR e.streams_json IS NOT NULL) ORDER BY e.id`, nil, func(rows *sql.Rows) error {
 		var id, project, inputs, streams, node, leased string
 		if err := rows.Scan(&id, &project, &inputs, &streams, &node, &leased); err != nil {
 			return err
