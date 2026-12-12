@@ -266,6 +266,46 @@ func TestAnExecutionPinnedForItsInputsStaysOnANodeUnheardForAMoment(t *testing.T
 	}
 }
 
+func TestAnExecutionPinnedForItsInputsLeavesAtOnceWhenOnlyAnExecutorItCannotUseWasHeardFromLately(t *testing.T) {
+	store := inputsFixture(t)
+	ctx := context.Background()
+	madeInputOnNode(t, store)
+	if err := store.UpsertExecutor(ctx, Executor{ID: "host-exec", NodeID: "node", Kind: "local", Attributes: json.RawMessage(`{"environment":"host"}`), Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`UPDATE executors SET last_seen_at=$1 WHERE id='host-exec'`, time.Now().UTC().Add(-2*time.Minute).Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`UPDATE executors SET enabled=FALSE WHERE id='executor'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertProvider(ctx, "gpu-provider-2", "node2", "nvidia", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertResourceInstance(ctx, ResourceInstance{ID: "gpu-1", NodeID: "node2", ProviderID: "gpu-provider-2", Kind: "gpu", StableIdentity: "GPU-1", Binding: json.RawMessage(`{"index":0}`), AdminState: "enabled"}); err != nil {
+		t.Fatal(err)
+	}
+	applyInputsMachines(t, store, true)
+	observeGPU(t, store, "gpu-1")
+	if got := reserveOn(t, store, "exec2"); got != nil {
+		t.Fatalf("launched on node2 before its input is there: %s", got.Execution.ID)
+	}
+	moved := 0
+	err := eachRow(ctx, store.db, `SELECT e.executor_selector_json FROM execution_requests e JOIN orchestration_tasks t ON t.task_scope_id=e.task_scope_id WHERE t.name IN('train','train2')`, nil, func(rows *sql.Rows) error {
+		var selector string
+		if err := rows.Scan(&selector); err != nil {
+			return err
+		}
+		if selectors.Node(selector) == "node2" {
+			moved++
+		}
+		return nil
+	})
+	if err != nil || moved == 0 {
+		t.Fatalf("kept on node for host-exec, which it cannot use: %d moved %v", moved, err)
+	}
+}
+
 func TestAnExecutionPlannedWhereItsInputsAreGoesWhereItEndsSooner(t *testing.T) {
 	store := inputsFixture(t)
 	ctx := context.Background()

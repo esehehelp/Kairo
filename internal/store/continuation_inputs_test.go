@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"kairo/internal/store/data"
 	"kairo/internal/store/selectors"
 )
 
-func TestAContinuationWithInputsIsPlannedWhereItsRunsCheckpointIs(t *testing.T) {
+func continuationPinnedForInputs(t *testing.T) (*Store, string, string, string) {
+	t.Helper()
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
 	ctx := context.Background()
@@ -175,6 +177,11 @@ task = "make"
 	if node := selectors.Node(selector); node != "node2" || !fromInputs {
 		t.Fatalf("the continuation planned onto %q (from its inputs: %v), not node2 where its run's checkpoint is", node, fromInputs)
 	}
+	return store, continuation, selector, runID
+}
+
+func TestAContinuationWithInputsIsPlannedWhereItsRunsCheckpointIs(t *testing.T) {
+	store, continuation, selector, runID := continuationPinnedForInputs(t)
 
 	stuck, err := selectors.PinNode(json.RawMessage(selector), "node")
 	if err != nil {
@@ -199,5 +206,22 @@ task = "make"
 	var landings int
 	if err := store.db.QueryRow(`SELECT COUNT(*) FROM output_landings`).Scan(&landings); err != nil || landings != 0 {
 		t.Fatalf("its run's output moved: %d landings %v", landings, err)
+	}
+}
+
+func TestAContinuationWhoseCheckpointIsMovingKeepsWhatIsHeldForItWhenItsNodeIsUnheardForAMoment(t *testing.T) {
+	store, continuation, _, runID := continuationPinnedForInputs(t)
+	if _, err := store.testExec(`INSERT INTO output_landings(execution_id,run_id,reason,from_run_id,from_store_id,node_id,state,bytes,created_at,updated_at)
+		VALUES($1,$2,'move',$2,'b-scratch','node','bringing',1000,$3,$3)`, continuation, runID, now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`UPDATE executors SET last_seen_at=$1 WHERE id='exec2'`, time.Now().UTC().Add(-2*time.Minute).Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	if got := reserveOn(t, store, "executor"); got != nil {
+		t.Fatalf("launched on node while its checkpoint is still being brought: %s", got.Execution.ID)
+	}
+	if reason, detail := waitOf(t, store, continuation); reason != "output_moving" {
+		t.Fatalf("wait %s %s", reason, detail)
 	}
 }

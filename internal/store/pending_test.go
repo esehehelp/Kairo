@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -216,5 +217,50 @@ func TestADeviceADependencyReleasesIsHeldOnAFreeGPUNotOnAServers(t *testing.T) {
 	}
 	if _, kills := stopsAsked(t, c.store, serve.Attempt.ID); kills != 0 {
 		t.Fatalf("serve killed %d times with a GPU free for decay", kills)
+	}
+}
+
+func TestWorkADependencyReleasesNeedingTwoGPUsHoldsTheFreeOneBesideAServers(t *testing.T) {
+	c := newPlanCluster(t)
+	c.node("a", 3, 16000, 64, 500)
+	c.ran(historySpec("train-0", "train", "x"), time.Hour)
+	c.ran(historySpec("decay-0", "decay", "x"), 10*time.Minute)
+	c.ran(historySpec("long-0", "long", "x"), 5*time.Hour)
+	c.ranHolding(persistent(planSpec("serve-1", "s1", 1)), 4*gib)
+	c.ranHolding(persistent(planSpec("serve-2", "s2", 1)), 4*gib)
+	for _, name := range []string{"serve-1", "serve-2"} {
+		c.submit(persistent(planSpec(name, "s"+name[len(name)-1:], 1)))
+		c.start("exec-a")
+	}
+	manifest := strings.Replace(pendingManifest, "argv = [\"decay\", \"x\"]\ncwd = \"/work\"\n[tasks.execution.executor]\nlabels = { pool = \"all\" }\n[[tasks.execution.exclusive]]\nkind = \"gpu\"\ncount = 1", "argv = [\"decay\", \"x\"]\ncwd = \"/work\"\n[tasks.execution.executor]\nlabels = { pool = \"all\" }\n[[tasks.execution.exclusive]]\nkind = \"gpu\"\ncount = 2", 1)
+	if manifest == pendingManifest {
+		t.Fatal("decay not made to need two GPUs")
+	}
+	if _, err := c.store.ApplyProject(c.ctx, projectSpec(t, manifest)); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.store.ReconcileProjectTasks(c.ctx); err != nil {
+		t.Fatal(err)
+	}
+	train := c.start("exec-a")
+	c.started(train, 50*time.Minute)
+	epoch := train.Lease.CoordinationEpoch
+	if err := c.store.RecordTerminal(c.ctx, train.Attempt.ID, train.Lease.ID, epoch, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 3 {
+		c.observe(fmt.Sprintf("gpu-GPU-a-%d", i), 24*gib, 23*gib)
+	}
+	if err := c.store.FinalizeQuiescence(c.ctx, train.Attempt.ID, train.Lease.ID, epoch); err != nil {
+		t.Fatal(err)
+	}
+	long := planSpec("long-1", "p", 1)
+	long.Argv = []string{"long", "x"}
+	waiting := c.submit(long)
+	if r := c.reserve("exec-a"); r != nil {
+		t.Fatalf("reserved %s on the free GPU decay is to take", r.Execution.ClientRequestID)
+	}
+	if w := c.wait(waiting.ID); w.Reason != "held_for_earlier" {
+		t.Fatalf("long-1 waits for %+v", w)
 	}
 }

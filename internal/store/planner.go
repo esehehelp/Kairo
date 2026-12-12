@@ -164,7 +164,7 @@ type planModel struct {
 	stamp       time.Time
 	policy      SchedulingPolicy
 	executors   []planExecutor
-	unheard     map[string]time.Time
+	unheard     []unheardExecutor
 	gpus        map[string][]planGPU
 	devices     map[string]*planDevice
 	capacity    map[capKey]planCapacity
@@ -585,6 +585,41 @@ func (p *planner) pinNote(c *planCandidate) string {
 	return note
 }
 
+type unheardExecutor struct {
+	planExecutor
+	at time.Time
+}
+
+func (m *planModel) lastHeard(selector string) (time.Time, bool) {
+	var latest time.Time
+	found := false
+	for _, u := range m.unheard {
+		if selectors.Matches(selector, u.nodeID, u.attributes) && (!found || u.at.After(latest)) {
+			latest, found = u.at, true
+		}
+	}
+	return latest, found
+}
+
+func (l *landingView) moving() bool {
+	return l != nil && (l.state == data.LandingWaiting || l.state == data.LandingPacking || l.state == data.LandingBringing)
+}
+
+func (p *planner) fitYielding(node string, demand planDemand, ov planOverlay) (planFit, bool) {
+	freed := map[string]bool{}
+	for _, id := range p.m.leaseIDs {
+		l := p.m.leases[id]
+		if l == nil || !l.weakPersistent() || l.nodeID != node {
+			continue
+		}
+		freed[id] = true
+		if f := p.m.fit(node, demand, ov, func(x string) bool { return freed[x] }); f.ok {
+			return f, true
+		}
+	}
+	return planFit{}, false
+}
+
 func (p *planner) planElsewhere(c *planCandidate, ranks []planRank, options [][]planExecutor, none planPlacement) planPlacement {
 	if placement, done := p.planOutput(c, ranks, p.outputOptions(c, options)); done {
 		return placement
@@ -619,7 +654,12 @@ func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 			none := planPlacement{wait: planWait{reason: "no_executor", message: rankPrefix(c, r) + message}}
 			if c.gangID == "" && c.nodeFromInputs && !c.pending {
 				node := selectors.Node(c.selectorJSON)
-				if heard, ok := p.m.unheard[node]; ok && p.m.stamp.Sub(heard) < unheardReplanAfter {
+				if heard, ok := p.m.lastHeard(c.selectorJSON); ok && p.m.stamp.Sub(heard) < unheardReplanAfter {
+					if c.output != nil && c.output.landing.moving() {
+						if placement, done := p.planOutput(c, ranks, p.outputOptions(c, options)); done {
+							return placement, time.Time{}
+						}
+					}
 					none.wait.message += fmt.Sprintf("; %s was last heard from %s ago, and what is planned there for its inputs goes elsewhere once that is %s", node, formatAbout(p.m.stamp.Sub(heard)), formatAbout(unheardReplanAfter))
 					return none, time.Time{}
 				}
@@ -935,15 +975,13 @@ func (p *planner) notYet(c *planCandidate, ranks []planRank, options [][]planExe
 		start = notBefore
 	}
 	all = p.overlayAt(c, start)
-	yields := func(id string) bool {
-		l := p.m.leases[id]
-		return l != nil && l.weakPersistent()
-	}
 	whole := true
 	for i, slot := range target {
 		f := p.m.fit(slot.fit.node, ranks[i].demand, all, noneFreed)
 		if !f.ok {
-			f = p.m.fit(slot.fit.node, ranks[i].demand, all, yields)
+			if g, ok := p.fitYielding(slot.fit.node, ranks[i].demand, all); ok {
+				f = g
+			}
 		}
 		whole = whole && f.ok
 		node := map[string]bool{slot.fit.node: true}

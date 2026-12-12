@@ -231,6 +231,21 @@ func (p *planner) heldPart(f planFit, demand planDemand, ov planOverlay, gone ma
 	keep := int(min(int64(len(f.devices)), max(0, count-coming)))
 	held := f
 	held.devices, held.gpus = f.devices[:keep:keep], f.gpus[:keep:keep]
+	if len(f.gpus) == len(f.devices) {
+		order := make([]int, len(f.devices))
+		for i := range order {
+			order[i] = i
+		}
+		leased := func(i int) bool {
+			d := p.m.devices[f.devices[order[i]]]
+			return d != nil && d.lease != ""
+		}
+		sort.SliceStable(order, func(a, b int) bool { return !leased(a) && leased(b) })
+		held.devices, held.gpus = make([]string, keep), make([]string, keep)
+		for i := range keep {
+			held.devices[i], held.gpus[i] = f.devices[order[i]], f.gpus[order[i]]
+		}
+	}
 	need := map[capKey]int64{}
 	for _, c := range p.m.capacityDemands(f.node, demand) {
 		need[capKey{f.node, c.kind, c.filesystem}] += c.quantity
