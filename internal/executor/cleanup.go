@@ -114,6 +114,9 @@ func (e *Local) sweepUnlaunched(ctx context.Context) {
 		_, cleaning := e.pendingCleanups[u.Lease.ID]
 		_, bringing := e.bringing[u.Lease.ID]
 		e.mu.Unlock()
+		if bringing && u.Lease.State == "revocation_requested" {
+			e.callOffBring(u.AttemptID, "its lease is to be revoked")
+		}
 		if held || cleaning || bringing {
 			continue
 		}

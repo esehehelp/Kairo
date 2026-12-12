@@ -70,13 +70,13 @@ func (e *Local) launchOnceBrought(ctx context.Context, reservation *store.Reserv
 		defer cancel()
 		err := errors.New("bringing its code snapshot panicked")
 		e.runGuarded(ctx, "bring-sources", func(ctx context.Context) {
-			err = nil
 			for _, src := range missing {
 				if _, bringErr := e.storeWork().ensureSource(ctx, src, launch.Store); bringErr != nil {
 					err = fmt.Errorf("code snapshot %s: %w", src.ID, bringErr)
 					return
 				}
 			}
+			err = nil
 		})
 		e.mu.Lock()
 		b.done, b.err = true, err

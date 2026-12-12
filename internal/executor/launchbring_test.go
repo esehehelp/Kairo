@@ -18,6 +18,7 @@ type bringStore struct {
 	sources   *fakeSources
 	gate      chan struct{}
 	fetchErr  error
+	panics    bool
 	launch    *store.Launch
 	authErr   error
 	asked     int
@@ -32,11 +33,16 @@ func (b *bringStore) FetchSource(ctx context.Context, id, file string, w io.Writ
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+	if b.panics {
+		panic("fetch failed in an unforeseen way")
+	}
 	if b.fetchErr != nil {
 		return b.fetchErr
 	}
 	return b.sources.FetchSource(ctx, id, file, w)
 }
+
+func (b *bringStore) RecordEngineHealth(context.Context, string, string) error { return nil }
 
 func (b *bringStore) AuthorizeLaunch(context.Context, *store.Reservation) (*store.Launch, error) {
 	b.asked++
@@ -66,7 +72,9 @@ func TestALaunchWaitsForItsCodeSnapshotBesideTheTick(t *testing.T) {
 		name      string
 		authErr   error
 		fetchErr  error
+		panics    bool
 		forceStop bool
+		revoked   bool
 		activated string
 		counted   int
 	}{
@@ -75,6 +83,8 @@ func TestALaunchWaitsForItsCodeSnapshotBesideTheTick(t *testing.T) {
 		{name: "gate closed meanwhile", authErr: store.ErrGateClosed},
 		{name: "stopped meanwhile", forceStop: true},
 		{name: "not brought", fetchErr: store.ErrNotFound, counted: 1},
+		{name: "panicked while brought", panics: true, counted: 1},
+		{name: "lease revoked meanwhile", revoked: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -91,7 +101,7 @@ func TestALaunchWaitsForItsCodeSnapshotBesideTheTick(t *testing.T) {
 				Source:    src,
 			}
 			fake := &bringStore{sources: sources, fakeReleases: &fakeReleases{unlaunched: []store.UnlaunchedLease{{Lease: launch.Lease, AttemptID: "att"}}},
-				gate: make(chan struct{}), launch: launch, authErr: c.authErr, fetchErr: c.fetchErr}
+				gate: make(chan struct{}), launch: launch, authErr: c.authErr, fetchErr: c.fetchErr, panics: c.panics}
 			e.Store = fake
 			e.launchOnceBrought(ctx, &store.Reservation{Lease: launch.Lease}, launch)
 			e.launchBrought(ctx)
@@ -99,10 +109,17 @@ func TestALaunchWaitsForItsCodeSnapshotBesideTheTick(t *testing.T) {
 			if got := fake.released(); len(got) != 0 || fake.asked != 0 || len(fake.activated) != 0 {
 				t.Fatalf("while its snapshot is brought: released %v, authorized %d times, activated %v", got, fake.asked, fake.activated)
 			}
-			if c.forceStop {
+			switch {
+			case c.forceStop:
 				fake.forced = []store.ForceStopOrder{{AttemptID: "att", ExecutionID: "exe", State: "held"}}
 				e.carryOutForceStops(ctx)
-			} else {
+			case c.revoked:
+				fake.mu.Lock()
+				fake.unlaunched[0].Lease.State = "revocation_requested"
+				fake.mu.Unlock()
+				e.lastUnlaunchedSweep = time.Time{}
+				e.sweepUnlaunched(ctx)
+			default:
 				close(fake.gate)
 			}
 			deadline := time.Now().Add(20 * time.Second)
@@ -128,7 +145,7 @@ func TestALaunchWaitsForItsCodeSnapshotBesideTheTick(t *testing.T) {
 			if got := len(fake.released()) + len(e.pendingCleanups); got != 1 {
 				t.Fatalf("%d reservations given back\n%s", got, logs.String())
 			}
-			if c.fetchErr == nil && !c.forceStop && !e.storeWork().sourceHere(src, "") {
+			if c.fetchErr == nil && !c.panics && !c.forceStop && !c.revoked && !e.storeWork().sourceHere(src, "") {
 				t.Fatal("the snapshot is not there")
 			}
 		})
