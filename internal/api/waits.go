@@ -10,7 +10,7 @@ const defaultWaitSpan = 24 * time.Hour
 
 func (s *Server) waitTimes(w http.ResponseWriter, r *http.Request) {
 	until := time.Now().UTC()
-	since := until.Add(-defaultWaitSpan)
+	var since time.Time
 	for name, target := range map[string]*time.Time{"since": &since, "until": &until} {
 		text := r.URL.Query().Get(name)
 		if text == "" {
@@ -22,6 +22,9 @@ func (s *Server) waitTimes(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		*target = at
+	}
+	if since.IsZero() {
+		since = until.Add(-defaultWaitSpan)
 	}
 	waits, err := s.Store.WaitTimes(r.Context(), since, until)
 	if err != nil {
