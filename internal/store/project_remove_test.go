@@ -138,6 +138,35 @@ func TestAProjectWithNoDataLeftIsRemovedAtOnce(t *testing.T) {
 	}
 }
 
+func TestAProjectWhoseWaitingExecutionAForcedPauseWithdrewIsRemoved(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	forceProject(t, store, false)
+	ctx := context.Background()
+	scope := taskScopeID(t, store, "orchestrated", "work", "job")
+	op, err := store.ForcePauseScope(ctx, scope, "tester", "force-1", ForceStopSpec{GraceSeconds: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reconcilePauses(t, store)
+	if stops, err := store.ListForceStops(ctx, op.ID); err != nil || len(stops) != 1 || stops[0].State != "withdrawn" {
+		t.Fatalf("force stops %+v %v", stops, err)
+	}
+	for _, task := range []string{"job", "after"} {
+		if _, err := store.CancelTask(ctx, "orchestrated", task, "tester", false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := store.RemoveProject(ctx, RemoveProjectRequest{Project: "orchestrated", Actor: "tester"})
+	if err != nil || !got.Removed || got.Executions != 1 {
+		t.Fatalf("removal %+v %v", got, err)
+	}
+	var stops int
+	if err := store.db.QueryRow(`SELECT COUNT(*) FROM force_stops`).Scan(&stops); err != nil || stops != 0 {
+		t.Fatalf("force stops left %d %v", stops, err)
+	}
+}
+
 func TestAProjectThatRanIsNotRemoved(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)

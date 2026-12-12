@@ -268,6 +268,8 @@ func deleteProjectTx(ctx context.Context, tx *sql.Tx, project, name, actor strin
 		`DELETE FROM admission_waits WHERE execution_id IN(` + projectExecutionsSQL + `)`,
 		`DELETE FROM admission_wait_history WHERE execution_id IN(` + projectExecutionsSQL + `)`,
 		`DELETE FROM resource_requests WHERE execution_id IN(` + projectExecutionsSQL + `)`,
+		`DELETE FROM force_stops WHERE execution_id IN(` + projectExecutionsSQL + `)`,
+		`DELETE FROM pause_targets WHERE execution_id IN(` + projectExecutionsSQL + `)`,
 		`DELETE FROM orchestration_task_executions WHERE execution_id IN(` + projectExecutionsSQL + `) OR task_scope_id IN(` + ownTasks + `)`,
 		`DELETE FROM orchestration_task_reruns WHERE predecessor_execution_id IN(` + projectExecutionsSQL + `) OR task_scope_id IN(` + ownTasks + `)`,
 		`DELETE FROM orchestration_decisions WHERE execution_id IN(` + projectExecutionsSQL + `) OR task_scope_id IN(` + ownTasks + `)`,
