@@ -355,6 +355,9 @@ func (s *Store) SubmitExecution(ctx context.Context, input ExecutionSpec) (Execu
 		return ExecutionRequest{}, false, err
 	}
 	defer tx.Rollback()
+	if err = projectRemovingTx(ctx, tx, spec.Scope.Project); err != nil {
+		return ExecutionRequest{}, false, err
+	}
 	executionID, idempotent, err := submitExecutionTx(ctx, tx, spec, digest)
 	if err != nil {
 		return ExecutionRequest{}, false, err
