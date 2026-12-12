@@ -174,6 +174,7 @@ func (s *Store) reserveNext(ctx context.Context, executorID string) (*Reservatio
 	waits := map[string]planWait{}
 	var reservation *Reservation
 	gangPlaced := false
+	var reserved []string
 	err = p.order(candidates, func(c *planCandidate) (bool, error) {
 		placement := p.place(c)
 		if c.pending {
@@ -206,6 +207,9 @@ func (s *Store) reserveNext(ctx context.Context, executorID string) (*Reservatio
 			placed, placeErr := placeGangTx(ctx, tx, c.gangID, placement.slots, m.policy.GangSegmentPrefix)
 			if placeErr != nil || placed {
 				gangPlaced = placed
+				for _, r := range c.ranks {
+					reserved = append(reserved, r.candidate.execution.ID)
+				}
 				return true, placeErr
 			}
 		case m.onNode(placement.slots[0], caller, c.selectorJSON).id != executorID:
@@ -238,13 +242,19 @@ func (s *Store) reserveNext(ctx context.Context, executorID string) (*Reservatio
 	if err = saveWaitsTx(ctx, tx, waits, complete); err == nil && complete {
 		err = saveNodeAlertsTx(ctx, tx, m)
 	}
-	if err == nil && reservation != nil {
-		if _, err = tx.ExecContext(ctx, `DELETE FROM admission_waits WHERE execution_id=$1`, reservation.Execution.ID); err == nil {
-			err = endWaitHistoryTx(ctx, tx, reservation.Execution.ID, now())
-		}
-	}
 	if err != nil {
 		return nil, err
+	}
+	if reservation != nil {
+		reserved = append(reserved, reservation.Execution.ID)
+	}
+	for _, id := range reserved {
+		if _, err = tx.ExecContext(ctx, `DELETE FROM admission_waits WHERE execution_id=$1`, id); err != nil {
+			return nil, err
+		}
+		if err = endWaitHistoryTx(ctx, tx, id, now()); err != nil {
+			return nil, err
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return nil, err

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"testing"
 	"time"
@@ -122,5 +123,49 @@ func TestAWaitEndsWhenItsExecutionIsReserved(t *testing.T) {
 	var open int
 	if err := c.store.db.QueryRowContext(c.ctx, `SELECT COUNT(*) FROM admission_wait_history WHERE execution_id=$1 AND ended_at IS NULL`, execution.ID).Scan(&open); err != nil || open != 0 {
 		t.Fatalf("open waits of a reserved execution: %d %v", open, err)
+	}
+}
+
+func TestTheWaitsOfAGangEndWhenItIsPlaced(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupGangInventory(t, store)
+	gangProject(t, store, false)
+	ctx := context.Background()
+	count := func(query string) (n int) {
+		t.Helper()
+		if err := store.db.QueryRowContext(ctx, query).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	tx, err := store.beginWrite(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	waits := map[string]planWait{}
+	if err := eachRow(ctx, tx, `SELECT id FROM execution_requests WHERE state='waiting'`, nil, func(rows *sql.Rows) error {
+		var id string
+		err := rows.Scan(&id)
+		waits[id] = planWait{reason: "gpu_leased"}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveWaitsTx(ctx, tx, waits, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	const open, shown = `SELECT COUNT(*) FROM admission_wait_history WHERE ended_at IS NULL`, `SELECT COUNT(*) FROM admission_waits`
+	if count(open) != 2 || count(shown) != 2 {
+		t.Fatalf("%d waits open, %d shown, want both ranks'", count(open), count(shown))
+	}
+	if r, err := store.ReserveNext(ctx, "exec-b"); err != nil || r == nil || r.Gang == nil {
+		t.Fatalf("gang not placed: %+v %v", r, err)
+	}
+	if count(open) != 0 || count(shown) != 0 {
+		t.Fatalf("%d waits open, %d shown once the gang is placed", count(open), count(shown))
 	}
 }
