@@ -5,9 +5,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 
+	"kairo/internal/orchestration"
 	"kairo/internal/store/dbtx"
 )
 
@@ -17,6 +20,7 @@ type pinReader struct {
 	streams string
 	node    string
 	leased  []string
+	raws    map[string]bool
 	task    bool
 }
 
@@ -60,6 +64,7 @@ type pinIndex struct {
 
 func loadPinsTx(ctx context.Context, q dbtx.Queryer) (*pinIndex, error) {
 	p := &pinIndex{readers: map[string][]pinReader{}, keys: map[string]map[string]bool{}, latest: map[[2]string]string{}}
+	unknown := map[string][]map[string]bool{}
 	add := func(project string, r pinReader) {
 		p.readers[project] = append(p.readers[project], r)
 		if p.keys[project] == nil {
@@ -101,6 +106,17 @@ func loadPinsTx(ctx context.Context, q dbtx.Queryer) (*pinIndex, error) {
 		if streams != "" {
 			s := r
 			s.who, s.streams = "execution "+id+" streams it", streams
+			if len(s.leased) != 0 {
+				s.raws = map[string]bool{}
+				var decls []orchestration.StreamDecl
+				if err := json.Unmarshal([]byte(streams), &decls); err == nil {
+					for _, f := range streamNeeds(decls) {
+						if f.sha256 == "" {
+							unknown[f.url] = append(unknown[f.url], s.raws)
+						}
+					}
+				}
+			}
 			p.streamers = append(p.streamers, s)
 		}
 		if inputs != "" && project != "" {
@@ -114,12 +130,28 @@ func loadPinsTx(ctx context.Context, q dbtx.Queryer) (*pinIndex, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(unknown) == 0 {
+		return p, nil
+	}
+	err = dbtx.EachRow(ctx, q, `SELECT url,sha256 FROM raw_identities WHERE url=ANY($1::text[])`, []any{slices.Collect(maps.Keys(unknown))}, func(rows *sql.Rows) error {
+		var url, sha string
+		if err := rows.Scan(&url, &sha); err != nil {
+			return err
+		}
+		for _, raws := range unknown[url] {
+			raws[sha] = true
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
 	return p, nil
 }
 
 func (p *pinIndex) raw(sha256, nodeID string) string {
 	for _, r := range p.streamers {
-		if strings.Contains(r.streams, sha256) && r.on(nodeID) {
+		if (r.raws[sha256] || strings.Contains(r.streams, sha256)) && r.on(nodeID) {
 			return r.who
 		}
 	}

@@ -324,6 +324,18 @@ func TestATaskIsLaunchedWithItsStreams(t *testing.T) {
 		t.Fatal(err)
 	}
 	evictions, err := store.EvictionsToMake(ctx, "ctr", nil)
+	if err != nil || len(evictions) != 0 {
+		t.Fatalf("a raw file declared by its URL alone evicted under the execution streaming it: %+v %v", evictions, err)
+	}
+	for node, pinned := range map[string]bool{"node": true, "far": false} {
+		if why, err := data.RawPinnedOnNodeTx(ctx, store.db, f.SHA256, node); err != nil || (why != "") != pinned {
+			t.Fatalf("a raw file declared by its URL alone pinned on %s: %q %v", node, why, err)
+		}
+	}
+	if _, err := store.testExec(`UPDATE execution_requests SET state='terminal' WHERE id=$1`, launch.Execution.ID); err != nil {
+		t.Fatal(err)
+	}
+	evictions, err = store.EvictionsToMake(ctx, "ctr", nil)
 	if err != nil || len(evictions) != 1 || evictions[0].Kind != data.EvictRaw || evictions[0].ObjectID != f.SHA256 {
 		t.Fatalf("evictions %+v %v", evictions, err)
 	}
@@ -347,6 +359,9 @@ func TestATaskIsLaunchedWithItsStreams(t *testing.T) {
 		t.Fatalf("placements left %d %v", left, err)
 	}
 
+	if _, err := store.testExec(`UPDATE execution_requests SET state='authorized' WHERE id=$1`, launch.Execution.ID); err != nil {
+		t.Fatal(err)
+	}
 	addTestDisk(t, store, "node", "E:")
 	declareTestStore(t, store, machine.Store{ID: "vol", Class: machine.StoreVolatile, Node: "node", Executor: "ctr", Root: "E:/_kairo-vol", Filesystem: "E:", MovedFrom: "D:/kairo-vol"})
 	if err := store.RawPlaced(ctx, "ctr", "vol", "D:/kairo-vol", f); err != nil {
