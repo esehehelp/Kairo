@@ -76,11 +76,14 @@ func tlsDaemon(t *testing.T, st *store.Store, logDir string) (*httptest.Server, 
 	return ts, caPEM
 }
 
-type fakeGPU struct{ node string }
+type fakeGPU struct {
+	node string
+	off  time.Duration
+}
 
 func (p *fakeGPU) ID() string { return "remote-gpu" }
 func (p *fakeGPU) Observe(context.Context) (provider.Snapshot, error) {
-	stamp := time.Now().UTC()
+	stamp := time.Now().UTC().Add(p.off)
 	total, free := int64(12_000), int64(12_000)
 	binding := json.RawMessage(`{"cuda_index":"0"}`)
 	return provider.Snapshot{
@@ -233,6 +236,12 @@ func TestLogAppendIsIdempotentAndReportsGaps(t *testing.T) {
 }
 
 func TestRemoteExecutorRunsAttemptToRelease(t *testing.T) {
+	for name, off := range map[string]time.Duration{"clocks in step": 0, "agent's clock behind": -10 * time.Minute, "agent's clock ahead": 10 * time.Minute} {
+		t.Run(name, func(t *testing.T) { runAttemptToRelease(t, off) })
+	}
+}
+
+func runAttemptToRelease(t *testing.T, off time.Duration) {
 	st, _, token, daemonLogs := newDaemon(t)
 	ts, caPEM := tlsDaemon(t, st, daemonLogs)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -246,6 +255,7 @@ func TestRemoteExecutorRunsAttemptToRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := New(ts.URL, token, tlsConfig)
+	c.Clock = func() time.Time { return time.Now().Add(off) }
 	registerRemote(t, c)
 	if _, err := st.ApplyMachines(ctx, machine.Spec{Nodes: []machine.Node{{ID: "remote", GPUs: []string{"GPU-remote-0"}}}}, false); err != nil {
 		t.Fatal(err)
@@ -277,7 +287,7 @@ func TestRemoteExecutorRunsAttemptToRelease(t *testing.T) {
 	shipper := &LogShipper{Client: c, Dir: nodeLogs}
 	exec.FlushLogs = shipper.ShipAttempt
 	exec.ObservationInterval = 50 * time.Millisecond
-	exec.Providers = map[string]provider.Provider{"remote-gpu": &fakeGPU{node: "remote"}}
+	exec.Providers = map[string]provider.Provider{"remote-gpu": &fakeGPU{node: "remote", off: off}}
 	runCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	go func() { _ = exec.Run(runCtx) }()

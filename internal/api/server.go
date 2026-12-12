@@ -45,6 +45,7 @@ type Server struct {
 	serviceRT    http.RoundTripper
 	serviceErr   error
 	serviceLoads serviceLoads
+	clocks       agentClocks
 
 	logMu    sync.Mutex
 	sourceMu sync.Mutex

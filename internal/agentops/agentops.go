@@ -77,6 +77,7 @@ type (
 		Resources    []store.ResourceInstance `json:"resources"`
 		Observations []store.Observation      `json:"observations"`
 		Claims       []store.ExternalClaim    `json:"claims"`
+		SentAt       string                   `json:"sent_at,omitempty"`
 	}
 )
 

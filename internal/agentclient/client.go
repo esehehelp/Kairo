@@ -28,6 +28,7 @@ type Client struct {
 	BaseURL string
 	Token   string
 	HTTP    *http.Client
+	Clock   func() time.Time
 }
 
 func New(baseURL, token string, tlsConfig *tls.Config) *Client {
@@ -112,7 +113,12 @@ func (c *Client) RegisterAdopting(ctx context.Context, node store.Node, executor
 }
 
 func (c *Client) ApplyObservationBatch(ctx context.Context, providerID string, resources []store.ResourceInstance, observations []store.Observation, claims []store.ExternalClaim) error {
-	return done(ctx, c, agentops.Observations, agentops.ObservationRequest{ProviderID: providerID, Resources: resources, Observations: observations, Claims: claims})
+	clock := c.Clock
+	if clock == nil {
+		clock = time.Now
+	}
+	return done(ctx, c, agentops.Observations, agentops.ObservationRequest{ProviderID: providerID, Resources: resources, Observations: observations, Claims: claims,
+		SentAt: clock().UTC().Format(time.RFC3339Nano)})
 }
 
 func (c *Client) ReserveNext(ctx context.Context, executorID string) (*store.Reservation, error) {

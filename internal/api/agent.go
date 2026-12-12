@@ -95,6 +95,7 @@ func (s *Server) agentOps() []agentOp {
 				return s.Store.ProviderNode(ctx, b.ProviderID)
 			},
 			func(ctx context.Context, b agentops.ObservationRequest) (agentops.OK, error) {
+				b = s.clocks.atDaemonTime(b, receivedAt(ctx))
 				return recorded(s.Store.ApplyObservationBatch(ctx, b.ProviderID, b.Resources, b.Observations, b.Claims))
 			}),
 		handle(s, agentops.ReserveNext, byExecutor,

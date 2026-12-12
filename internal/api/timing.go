@@ -1,12 +1,22 @@
 package api
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"time"
 )
 
 const defaultSlowRequest = 2 * time.Second
+
+type receivedKey struct{}
+
+func receivedAt(ctx context.Context) time.Time {
+	if at, ok := ctx.Value(receivedKey{}).(time.Time); ok {
+		return at
+	}
+	return time.Now()
+}
 
 func (s *Server) timed(pattern string, next http.HandlerFunc) http.HandlerFunc {
 	slow := s.SlowRequest
@@ -16,7 +26,7 @@ func (s *Server) timed(pattern string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
-		next(sw, r)
+		next(sw, r.WithContext(context.WithValue(r.Context(), receivedKey{}, started)))
 		if took := time.Since(started); took >= slow {
 			logger := s.Logger
 			if logger == nil {
