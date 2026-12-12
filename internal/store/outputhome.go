@@ -51,6 +51,7 @@ type nodeEstimate struct {
 	TransferSeconds float64 `json:"transfer_seconds"`
 	SpeedRatio      float64 `json:"speed_ratio,omitempty"`
 	Finish          string  `json:"finish,omitempty"`
+	Unavailable     string  `json:"unavailable,omitempty"`
 	start           time.Time
 	finish          time.Time
 	known           bool

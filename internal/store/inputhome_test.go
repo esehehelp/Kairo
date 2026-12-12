@@ -298,3 +298,99 @@ func TestAnExecutionPlannedWhereItsInputsAreGoesWhereItEndsSooner(t *testing.T) 
 		t.Fatalf("its input (%s, %s) not brought to node2: %+v %v", objectID, lifecycle, fetches, err)
 	}
 }
+
+func TestAnExecutionIsNotTradedBetweenNodesThatCannotStartItForAMoment(t *testing.T) {
+	store := inputsFixture(t)
+	ctx := context.Background()
+	madeInputOnNode(t, store)
+	if err := store.UpsertProvider(ctx, "gpu-provider-2", "node2", "nvidia", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertResourceInstance(ctx, ResourceInstance{ID: "gpu-1", NodeID: "node2", ProviderID: "gpu-provider-2", Kind: "gpu", StableIdentity: "GPU-1", Binding: json.RawMessage(`{"index":0}`), AdminState: "enabled"}); err != nil {
+		t.Fatal(err)
+	}
+	applyInputsMachines(t, store, true)
+	pass := func(stale string) {
+		t.Helper()
+		for _, gpu := range []string{"gpu-0", "gpu-1"} {
+			observeGPU(t, store, gpu)
+			if gpu == stale {
+				if _, err := store.testExec(`UPDATE resource_observations SET valid_until='2000-01-01T00:00:00Z' WHERE resource_id=$1`, gpu); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if got, err := store.ReserveNext(ctx, "exec2"); err != nil || got != nil {
+			t.Fatalf("reserved %+v: %v", got, err)
+		}
+	}
+	moves := func() (n int, id, at string) {
+		t.Helper()
+		if err := store.db.QueryRow(`SELECT COUNT(*),COALESCE(MAX(aggregate_id),'') FROM coordination_events WHERE event_type='execution_replanned'`).Scan(&n, &id); err != nil {
+			t.Fatal(err)
+		}
+		if id != "" {
+			var selector string
+			if err := store.db.QueryRow(`SELECT executor_selector_json FROM execution_requests WHERE id=$1`, id).Scan(&selector); err != nil {
+				t.Fatal(err)
+			}
+			at = selectors.Node(selector)
+		}
+		return n, id, at
+	}
+	pass("")
+	n, id, at := moves()
+	if n != 1 || at != "node2" {
+		t.Fatalf("%d moves, %s on %q, want one onto node2", n, id, at)
+	}
+	for range 3 {
+		for _, stale := range []string{"gpu-1", "gpu-0"} {
+			pass(stale)
+			if n, _, at := moves(); n != 1 || at != "node2" {
+				t.Fatalf("moved %d times, now on %q, with %s's observation out of date for a moment", n, at, stale)
+			}
+		}
+	}
+	pass("gpu-1")
+	if reason, detail := waitOf(t, store, id); reason != "inputs_not_ready" && reason != "stale_observation" {
+		t.Fatalf("wait %s %s", reason, detail)
+	}
+}
+
+func TestAnExecutionLeavesANodeWhoseGPUStrongPersistentWorkKeeps(t *testing.T) {
+	store := inputsFixture(t)
+	ctx := context.Background()
+	madeInputOnNode(t, store)
+	if err := store.UpsertProvider(ctx, "gpu-provider-2", "node2", "nvidia", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertResourceInstance(ctx, ResourceInstance{ID: "gpu-1", NodeID: "node2", ProviderID: "gpu-provider-2", Kind: "gpu", StableIdentity: "GPU-1", Binding: json.RawMessage(`{"index":0}`), AdminState: "enabled"}); err != nil {
+		t.Fatal(err)
+	}
+	applyInputsMachines(t, store, true)
+	observeGPU(t, store, "gpu-0")
+	observeGPU(t, store, "gpu-1")
+	if _, err := store.testExec(`UPDATE execution_requests SET persistent=TRUE,persistent_strong=TRUE WHERE id IN(SELECT execution_id FROM leases WHERE state<>'released')`); err != nil {
+		t.Fatal(err)
+	}
+	other := schedulerExecutionSpec("hog2")
+	other.Scope = ScopePath{Project: "hogs", Queue: "q", Task: "hog2"}
+	other.ExecutorSelector = json.RawMessage(`{"node":"node2"}`)
+	hog, _, err := store.SubmitExecution(ctx, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`INSERT INTO leases(id,execution_id,executor_id,coordination_epoch,state,created_at) VALUES('lea_hog2',$1,'exec2',1,'active',$2)`, hog.ID, now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`INSERT INTO lease_items(lease_id,resource_id,kind,quantity) VALUES('lea_hog2','gpu-1','gpu',1)`); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.ReserveNext(ctx, "exec2"); err != nil || got != nil {
+		t.Fatalf("reserved %+v: %v", got, err)
+	}
+	var moved int
+	if err := store.db.QueryRow(`SELECT COUNT(*) FROM coordination_events WHERE event_type='execution_replanned' AND payload_json::jsonb->>'to'='node2'`).Scan(&moved); err != nil || moved == 0 {
+		t.Fatalf("%d moved off a node whose GPU strong persistent work keeps: %v", moved, err)
+	}
+}

@@ -47,11 +47,17 @@ func (p *planner) planInputsNode(c *planCandidate, ranks []planRank) (planPlacem
 			}
 			continue
 		}
+		n := nodeEstimate{Node: e.nodeID, TransferSeconds: transfer.Seconds()}
 		start, known, possible := p.expectedStart(c, ranks, e)
 		if !possible {
+			if e.nodeID == here && p.m.neverHolds(here, ranks[0].demand) == "" {
+				if f := p.m.fit(here, ranks[0].demand, newOverlay(), allFreed); !f.ok {
+					n.Unavailable = f.reason
+					est.Nodes = append(est.Nodes, n)
+				}
+			}
 			continue
 		}
-		n := nodeEstimate{Node: e.nodeID, TransferSeconds: transfer.Seconds()}
 		if known {
 			if s := p.m.speed(e.nodeID, ranks[0].demand); s > 0 && hereSpeed > 0 {
 				n.SpeedRatio = s / hereSpeed
@@ -90,6 +96,9 @@ func (p *planner) holdForInputs(c *planCandidate, ranks []planRank, node string,
 	for _, n := range nodes {
 		if n.Node != node {
 			continue
+		}
+		if n.Unavailable != "" {
+			return
 		}
 		from := p.m.stamp.Add(time.Duration(n.TransferSeconds * float64(time.Second)))
 		if n.known && n.start.After(from) {
