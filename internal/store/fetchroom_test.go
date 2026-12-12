@@ -198,12 +198,22 @@ func TestInputsFitCountsWhatMustBeBrought(t *testing.T) {
 			"near":  {StoreID: "n", Free: 600, Evictable: 400, Known: true},
 			"small": {StoreID: "s", Free: 5000, Evictable: 5000, Known: true},
 			"blind": {StoreID: "b"},
+			"roomy": {StoreID: "r", Free: 20000, Known: true},
 		},
 	}
 	for node, want := range map[string]bool{"home": true, "near": true, "small": false, "blind": false, "storeless": false} {
 		if got, why := inputsFit(c, node); got != want || got != (why == "") {
 			t.Errorf("%s: %v %q, want %v", node, got, why, want)
 		}
+	}
+	if got, why := inputsFitWith(c, "near", 1); got || !strings.Contains(why, "near cannot hold its inputs and its run's output directory: 1001 bytes to bring") {
+		t.Errorf("near with a checkpoint to bring as well: %v %q", got, why)
+	}
+	if got, _ := inputsFitWith(c, "roomy", 9000); !got {
+		t.Error("roomy holds its inputs and a 9000 byte checkpoint")
+	}
+	if got, _ := inputsFitWith(c, "roomy", 9001); got {
+		t.Error("roomy holds its inputs and a 9001 byte checkpoint")
 	}
 	c.inputRefusals = map[string]map[string]string{"obj_big": {"near": "a fetch of it to n was refused"}}
 	c.inputCosts[0].ObjectID, c.inputCosts[0].Name = "obj_big", "model"

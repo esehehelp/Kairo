@@ -143,7 +143,11 @@ func nearestPossible(nodes []nodeEstimate) string {
 }
 
 func inputsFit(c *planCandidate, node string) (bool, string) {
-	var need int64
+	return inputsFitWith(c, node, 0)
+}
+
+func inputsFitWith(c *planCandidate, node string, output int64) (bool, string) {
+	need := output
 	for _, in := range c.inputCosts {
 		if in.Nodes[node] {
 			continue
@@ -164,6 +168,8 @@ func inputsFit(c *planCandidate, node string) (bool, string) {
 		return false, node + " has no volatile store to bring its inputs to"
 	case !room.Known:
 		return false, fmt.Sprintf("%s cannot be known to hold its inputs (%d bytes to bring): its %s", node, need, room)
+	case !room.Holds(need) && output > 0:
+		return false, fmt.Sprintf("%s cannot hold its inputs and its run's output directory: %d bytes to bring; its %s", node, need, room)
 	case !room.Holds(need):
 		return false, fmt.Sprintf("%s cannot hold its inputs: %d bytes to bring; its %s", node, need, room)
 	}

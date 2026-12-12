@@ -312,11 +312,15 @@ func (p *planner) chooseNode(c *planCandidate, ranks []planRank, options [][]pla
 			transfer = p.m.transferTime(h.Bytes, h.NodeID, e.nodeID)
 		}
 		if c.nodeFromInputs {
+			var moved int64
+			if e.nodeID != h.NodeID {
+				moved = h.Bytes
+			}
 			inputs, ok := p.inputsTransfer(c.inputCosts, e.nodeID)
-			if fits, _ := inputsFit(c, e.nodeID); !ok || !fits {
+			if fits, _ := inputsFitWith(c, e.nodeID, moved); !ok || !fits {
 				continue
 			}
-			transfer = max(transfer, inputs)
+			transfer += inputs
 		}
 		start, known, possible := p.expectedStart(c, ranks, e)
 		if !possible {
