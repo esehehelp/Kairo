@@ -50,9 +50,8 @@ func (p *planner) planInputsNode(c *planCandidate, ranks []planRank) (planPlacem
 		n := nodeEstimate{Node: e.nodeID, TransferSeconds: transfer.Seconds()}
 		start, known, possible := p.expectedStart(c, ranks, e)
 		if !possible {
-			if e.nodeID == here && p.m.neverHolds(here, ranks[0].demand) == "" {
-				if f := p.m.fit(here, ranks[0].demand, newOverlay(), allFreed); !f.ok {
-					n.Unavailable = f.reason
+			if e.nodeID == here {
+				if n.Unavailable = p.unavailableNow(here, ranks[0].demand); n.Unavailable != "" {
 					est.Nodes = append(est.Nodes, n)
 				}
 			}

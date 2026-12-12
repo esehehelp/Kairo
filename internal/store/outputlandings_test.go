@@ -353,6 +353,76 @@ func TestAContinuationStaysWhereItsRunsOutputIsWhenItFits(t *testing.T) {
 	}
 }
 
+func TestACheckpointIsNotMovedOffANodeThatCannotStartItsRunForAMoment(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		strong       bool
+		node2Minutes float64
+		moves        int
+	}{
+		{"node2 free in three hours", false, 180, 0},
+		{"node2 free within the hour", false, 20, 1},
+		{"strong persistent work keeps its GPU, node2 free in three hours", true, 180, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := landingFixture(t)
+			ctx := context.Background()
+			c := &planCluster{t: t, store: store, ctx: ctx}
+			hog := func(name, node, executorID string) *Launch {
+				t.Helper()
+				spec := schedulerExecutionSpec(name)
+				spec.Scope = ScopePath{Project: "hogs", Queue: "q", Task: name}
+				spec.ExecutorSelector = json.RawMessage(`{"node":"` + node + `"}`)
+				execution := c.submit(spec)
+				launch := c.start(executorID)
+				if launch.Execution.ID != execution.ID {
+					t.Fatalf("%s started, not %s", launch.Execution.ID, name)
+				}
+				return launch
+			}
+			first := reserveOn(t, store, "executor")
+			if err := store.RecordRunOutput(ctx, data.RunOutput{AttemptID: first.Attempt.ID, LeaseID: first.Lease.ID, Epoch: first.Lease.CoordinationEpoch, RunID: first.RunID,
+				StoreID: "a-scratch", ExecutorID: "executor", Root: "D:/kairo", Path: "D:/kairo/outputs/" + first.RunID}); err != nil {
+				t.Fatal(err)
+			}
+			suspendWith(t, store, first, "/kairo/output/ckpt/step-100")
+			addNode2GPU(t, store)
+			busy := hog("busy", "node2", "exec2")
+			c.started(busy, time.Hour)
+			at := time.Now().UTC()
+			c.progressed(busy.Attempt.ID, at.Add(-20*time.Minute), 100, 120+tc.node2Minutes)
+			c.progressed(busy.Attempt.ID, at, 120, 120+tc.node2Minutes)
+			if tc.strong {
+				hog("server", "node", "executor")
+				if _, err := store.testExec(`UPDATE execution_requests SET persistent=TRUE,persistent_strong=TRUE WHERE task_scope_id IN(SELECT id FROM coordination_scopes WHERE external_key='server')`); err != nil {
+					t.Fatal(err)
+				}
+				observeGPU(t, store, "gpu-0")
+			} else if _, err := store.testExec(`UPDATE resource_observations SET valid_until='2000-01-01T00:00:00Z' WHERE resource_id='gpu-0'`); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.ReconcileProjectTasks(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if got := c.reserve("exec2"); got != nil {
+				t.Fatalf("reserved %s", got.Execution.ID)
+			}
+			var continuation string
+			if err := store.db.QueryRow(`SELECT id FROM execution_requests WHERE state='waiting' AND input_continuation_ref='/kairo/output/ckpt/step-100'`).Scan(&continuation); err != nil {
+				t.Fatal(err)
+			}
+			reason, detail := waitOf(t, store, continuation)
+			var landings int
+			if err := store.db.QueryRow(`SELECT COUNT(*) FROM output_landings WHERE execution_id=$1 AND node_id='node2'`, continuation).Scan(&landings); err != nil || landings != tc.moves {
+				t.Fatalf("%d moves ordered, want %d: %s %s %v", landings, tc.moves, reason, detail, err)
+			}
+			if want := map[int]string{0: "stale_observation", 1: "output_moving"}[tc.moves]; reason != want {
+				t.Fatalf("waits for %s (%s), want %s", reason, detail, want)
+			}
+		})
+	}
+}
+
 func checkpointRerun(t *testing.T) (*Store, string, string) {
 	t.Helper()
 	store := landingFixture(t)

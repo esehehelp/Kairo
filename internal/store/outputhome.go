@@ -299,6 +299,13 @@ func (p *planner) expectedStart(c *planCandidate, ranks []planRank, e planExecut
 	return start, known, true
 }
 
+func (p *planner) unavailableNow(node string, demand planDemand) string {
+	if p.m.neverHolds(node, demand) != "" {
+		return ""
+	}
+	return p.m.fit(node, demand, newOverlay(), allFreed).reason
+}
+
 func (p *planner) chooseNode(c *planCandidate, ranks []planRank, options [][]planExecutor, h data.OutputHome) (moveEstimate, bool) {
 	est := moveEstimate{RunID: h.RunID, Bytes: h.Bytes, From: h.NodeID, RemainingSeconds: c.endsIn.Seconds()}
 	homeSpeed := p.m.speed(h.NodeID, ranks[0].demand)
@@ -323,12 +330,16 @@ func (p *planner) chooseNode(c *planCandidate, ranks []planRank, options [][]pla
 			}
 			transfer += inputs
 		}
+		n := nodeEstimate{Node: e.nodeID, TransferSeconds: transfer.Seconds()}
 		start, known, possible := p.expectedStart(c, ranks, e)
 		if !possible {
+			if e.nodeID == h.NodeID {
+				if n.Unavailable = p.unavailableNow(h.NodeID, ranks[0].demand); n.Unavailable != "" {
+					est.Nodes = append(est.Nodes, n)
+				}
+			}
 			continue
 		}
-		n := nodeEstimate{Node: e.nodeID}
-		n.TransferSeconds = transfer.Seconds()
 		if known {
 			if s := p.m.speed(e.nodeID, ranks[0].demand); s > 0 && homeSpeed > 0 {
 				n.SpeedRatio = s / homeSpeed
