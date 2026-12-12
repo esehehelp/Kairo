@@ -109,8 +109,8 @@ func applyInputsMachines(t *testing.T, store *Store, node2GPU bool) {
 	}
 }
 
-func TestAnExecutionPlannedWhereItsInputsAreGoesWhereItEndsSooner(t *testing.T) {
-	store := inputsFixture(t)
+func madeInputOnNode(t *testing.T, store *Store) string {
+	t.Helper()
 	ctx := context.Background()
 	make := reserveOn(t, store, "executor")
 	if make == nil {
@@ -165,6 +165,49 @@ func TestAnExecutionPlannedWhereItsInputsAreGoesWhereItEndsSooner(t *testing.T) 
 			t.Fatal(err)
 		}
 	}
+	return objectID
+}
+
+func TestAnExecutionPinnedForItsInputsLeavesANodeWithNoLiveExecutor(t *testing.T) {
+	store := inputsFixture(t)
+	ctx := context.Background()
+	madeInputOnNode(t, store)
+	if _, err := store.testExec(`UPDATE executors SET enabled=FALSE WHERE id='executor'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertProvider(ctx, "gpu-provider-2", "node2", "nvidia", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertResourceInstance(ctx, ResourceInstance{ID: "gpu-1", NodeID: "node2", ProviderID: "gpu-provider-2", Kind: "gpu", StableIdentity: "GPU-1", Binding: json.RawMessage(`{"index":0}`), AdminState: "enabled"}); err != nil {
+		t.Fatal(err)
+	}
+	applyInputsMachines(t, store, true)
+	observeGPU(t, store, "gpu-1")
+	if got := reserveOn(t, store, "exec2"); got != nil {
+		t.Fatalf("launched on node2 before its input is there: %s", got.Execution.ID)
+	}
+	moved := 0
+	err := eachRow(ctx, store.db, `SELECT e.id,e.executor_selector_json FROM execution_requests e JOIN orchestration_tasks t ON t.task_scope_id=e.task_scope_id WHERE t.name IN('train','train2')`, nil, func(rows *sql.Rows) error {
+		var id, selector string
+		if err := rows.Scan(&id, &selector); err != nil {
+			return err
+		}
+		if selectors.Node(selector) == "node2" {
+			moved++
+		} else if reason, detail := waitOf(t, store, id); reason == "no_executor" {
+			t.Errorf("%s left on node, which has no live executor: %s %s", id, reason, detail)
+		}
+		return nil
+	})
+	if err != nil || moved == 0 {
+		t.Fatalf("no training planned again off node: %d %v", moved, err)
+	}
+}
+
+func TestAnExecutionPlannedWhereItsInputsAreGoesWhereItEndsSooner(t *testing.T) {
+	store := inputsFixture(t)
+	ctx := context.Background()
+	objectID := madeInputOnNode(t, store)
 	lifecycle := "durable"
 	nodes := func() map[string]string {
 		t.Helper()

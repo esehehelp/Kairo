@@ -583,6 +583,19 @@ func (p *planner) pinNote(c *planCandidate) string {
 	return note
 }
 
+func (p *planner) planElsewhere(c *planCandidate, ranks []planRank, options [][]planExecutor, none planPlacement) planPlacement {
+	if placement, done := p.planOutput(c, ranks, p.outputOptions(c, options)); done {
+		return placement
+	}
+	if placement, done := p.followOutput(c); done {
+		return placement
+	}
+	if placement, done := p.planInputsNode(c, ranks); done {
+		return placement
+	}
+	return none
+}
+
 func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 	p.want = c.links
 	defer func() { p.want = nil }()
@@ -601,7 +614,11 @@ func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 			if c.gangID != "" {
 				message = "no live executor on a node that routes on the fabric (runs FRR) matches the executor labels"
 			}
-			return planPlacement{wait: planWait{reason: "no_executor", message: rankPrefix(c, r) + message}}, time.Time{}
+			none := planPlacement{wait: planWait{reason: "no_executor", message: rankPrefix(c, r) + message}}
+			if c.gangID == "" && c.nodeFromInputs && !c.pending {
+				return p.planElsewhere(c, ranks, options, none), time.Time{}
+			}
+			return none, time.Time{}
 		}
 	}
 	if c.pending {
