@@ -63,6 +63,7 @@ type Local struct {
 	running  map[string]int
 
 	pendingGang map[string]pendingGangRank
+	bringing    map[string]*sourcesBring
 
 	pendingCleanups        map[string]pendingCleanup
 	lastUnlaunchedSweep    time.Time
@@ -206,6 +207,9 @@ func (e *Local) tick(ctx context.Context) error {
 		return nil
 	}
 	defer e.engineMu.Unlock()
+	e.beginStep("launch-brought")
+	e.launchBrought(ctx)
+	e.endStep()
 	if err := e.inStep("gang-retry", func() error { return e.retryPendingGangRanks(ctx) }); err != nil {
 		return err
 	}
@@ -342,7 +346,7 @@ func (e *Local) prepareReservation(ctx context.Context, reservation *store.Reser
 		e.abandonReservation(reservation.Lease, prepared, err.Error(), "", nil)
 		return false, nil
 	}
-	e.launchAuthorized(launch)
+	e.launchOnceBrought(ctx, reservation, launch)
 	return true, nil
 }
 
@@ -457,21 +461,25 @@ func providerAction(ctx context.Context, e *Local, providerID string, action fun
 
 func (e *Local) launchAuthorized(launch *store.Launch) {
 	if err := e.start(launch); err != nil {
-		calledOff := errors.Is(err, store.ErrLaunchRevoked) || errors.Is(err, store.ErrGateClosed)
-		if calledOff {
-			e.Logger.Info("launch called off", "attempt_id", launch.Attempt.ID, "reason", err)
-		} else {
-			e.Logger.Error("attempt launch failed", "attempt_id", launch.Attempt.ID, "error", err)
-		}
-		e.abandonReservation(launch.Lease, launch.Resources, "launch failed before activation: "+err.Error(), launch.Attempt.ID, e.takeLeftover(launch.Attempt.ID))
-		if !calledOff {
-			e.launchFailed(launchKey(launch), err)
-		}
+		e.launchNotStarted(launch, err)
 		return
 	}
 	e.mu.Lock()
 	e.launchFailures, e.launchPause, e.launchFailedBy = 0, 0, nil
 	e.mu.Unlock()
+}
+
+func (e *Local) launchNotStarted(launch *store.Launch, err error) {
+	calledOff := errors.Is(err, store.ErrLaunchRevoked) || errors.Is(err, store.ErrGateClosed)
+	if calledOff {
+		e.Logger.Info("launch called off", "attempt_id", launch.Attempt.ID, "reason", err)
+	} else {
+		e.Logger.Error("attempt launch failed", "attempt_id", launch.Attempt.ID, "error", err)
+	}
+	e.abandonReservation(launch.Lease, launch.Resources, "launch failed before activation: "+err.Error(), launch.Attempt.ID, e.takeLeftover(launch.Attempt.ID))
+	if !calledOff {
+		e.launchFailed(launchKey(launch), err)
+	}
 }
 
 func (e *Local) holdGangRank(reservation *store.Reservation, prepared []store.ResourceInstance) {
@@ -504,7 +512,7 @@ func (e *Local) retryPendingGangRanks(ctx context.Context) error {
 		delete(e.pendingGang, p.reservation.Lease.ID)
 		e.mu.Unlock()
 		if err == nil {
-			e.launchAuthorized(launch)
+			e.launchOnceBrought(ctx, p.reservation, launch)
 		}
 	}
 	return nil
@@ -660,6 +668,7 @@ func (e *Local) carryOutQuarantineTerminations(ctx context.Context) error {
 		return err
 	}
 	for _, t := range terminations {
+		e.callOffBring(t.AttemptID, "its attempt is to be terminated")
 		tree := e.attemptTree(store.ForceStopOrder{AttemptID: t.AttemptID, ExecutionID: t.ExecutionID, PID: t.PID, ProcessIdentity: t.ProcessIdentity})
 		alive, err := e.treeAlive(ctx, tree)
 		if err != nil {

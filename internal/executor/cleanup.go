@@ -112,8 +112,9 @@ func (e *Local) sweepUnlaunched(ctx context.Context) {
 		e.mu.Lock()
 		_, held := e.pendingGang[u.Lease.ID]
 		_, cleaning := e.pendingCleanups[u.Lease.ID]
+		_, bringing := e.bringing[u.Lease.ID]
 		e.mu.Unlock()
-		if held || cleaning {
+		if held || cleaning || bringing {
 			continue
 		}
 		e.Logger.Warn("releasing a reservation this executor does not hold (its answer never arrived)", "lease_id", u.Lease.ID, "execution_id", u.Lease.ExecutionID, "state", u.Lease.State)

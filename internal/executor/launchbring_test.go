@@ -1,0 +1,154 @@
+package executor
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"kairo/internal/store"
+)
+
+type bringStore struct {
+	*fakeReleases
+	sources   *fakeSources
+	gate      chan struct{}
+	fetchErr  error
+	launch    *store.Launch
+	authErr   error
+	asked     int
+	activated []string
+	forced    []store.ForceStopOrder
+	acked     []string
+}
+
+func (b *bringStore) FetchSource(ctx context.Context, id, file string, w io.Writer) error {
+	select {
+	case <-b.gate:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if b.fetchErr != nil {
+		return b.fetchErr
+	}
+	return b.sources.FetchSource(ctx, id, file, w)
+}
+
+func (b *bringStore) AuthorizeLaunch(context.Context, *store.Reservation) (*store.Launch, error) {
+	b.asked++
+	if b.authErr != nil {
+		return nil, b.authErr
+	}
+	again := *b.launch
+	again.AuthorizationToken = "reissued"
+	return &again, nil
+}
+
+func (b *bringStore) ActivateLaunch(_ context.Context, attemptID, _ string, _ int64, token string, _ int, _ string) error {
+	b.activated = append(b.activated, attemptID+" "+token)
+	return fmt.Errorf("%w: enough for the test", store.ErrLaunchRevoked)
+}
+
+func (b *bringStore) ForceStopOrders(context.Context, string) ([]store.ForceStopOrder, error) {
+	return b.forced, nil
+}
+
+func (b *bringStore) RecordAttemptScratch(context.Context, store.AttemptScratch) error { return nil }
+
+func (b *bringStore) RecordRunOutput(context.Context, store.RunOutput) error { return nil }
+
+func TestALaunchWaitsForItsCodeSnapshotBesideTheTick(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		authErr   error
+		fetchErr  error
+		forceStop bool
+		activated string
+		counted   int
+	}{
+		{name: "goes on with a fresh authorization", activated: "att reissued"},
+		{name: "withdrawn meanwhile", authErr: store.ErrExecutionStarted},
+		{name: "gate closed meanwhile", authErr: store.ErrGateClosed},
+		{name: "stopped meanwhile", forceStop: true},
+		{name: "not brought", fetchErr: store.ErrNotFound, counted: 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := context.Background()
+			src, sources, _, executor := snapshotFixture(t, map[string]string{"src/a.py": "print('a')\n"})
+			var logs bytes.Buffer
+			e := executor(&logs)
+			e.FreeSpace = func(string) (int64, error) { return 1 << 40, nil }
+			launch := &store.Launch{
+				Execution: store.ExecutionRequest{ID: "exe"},
+				Attempt:   store.Attempt{ID: "att"},
+				Lease:     store.Lease{ID: "lea", CoordinationEpoch: 1},
+				Argv:      []string{os.Args[0], helperTree},
+				CWD:       t.TempDir(),
+				Source:    src,
+			}
+			fake := &bringStore{sources: sources, fakeReleases: &fakeReleases{unlaunched: []store.UnlaunchedLease{{Lease: launch.Lease, AttemptID: "att"}}},
+				gate: make(chan struct{}), launch: launch, authErr: c.authErr, fetchErr: c.fetchErr}
+			e.Store = fake
+			e.launchOnceBrought(ctx, &store.Reservation{Lease: launch.Lease}, launch)
+			e.launchBrought(ctx)
+			e.sweepUnlaunched(ctx)
+			if got := fake.released(); len(got) != 0 || fake.asked != 0 || len(fake.activated) != 0 {
+				t.Fatalf("while its snapshot is brought: released %v, authorized %d times, activated %v", got, fake.asked, fake.activated)
+			}
+			if c.forceStop {
+				fake.forced = []store.ForceStopOrder{{AttemptID: "att", ExecutionID: "exe", State: "held"}}
+				e.carryOutForceStops(ctx)
+			} else {
+				close(fake.gate)
+			}
+			deadline := time.Now().Add(20 * time.Second)
+			for {
+				e.launchBrought(ctx)
+				e.mu.Lock()
+				left := len(e.bringing)
+				e.mu.Unlock()
+				if left == 0 {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("never ended:\n%s", logs.String())
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if got := strings.Join(fake.activated, ","); got != c.activated {
+				t.Fatalf("activated %q, want %q\n%s", got, c.activated, logs.String())
+			}
+			if e.launchFailures != c.counted {
+				t.Fatalf("%d launch failures counted, want %d", e.launchFailures, c.counted)
+			}
+			if got := len(fake.released()) + len(e.pendingCleanups); got != 1 {
+				t.Fatalf("%d reservations given back\n%s", got, logs.String())
+			}
+			if c.fetchErr == nil && !c.forceStop && !e.storeWork().sourceHere(src, "") {
+				t.Fatal("the snapshot is not there")
+			}
+		})
+	}
+}
+
+func TestALaunchWhoseCodeSnapshotIsHereStartsAtOnce(t *testing.T) {
+	src, sources, _, executor := snapshotFixture(t, map[string]string{"src/a.py": "print('a')\n"})
+	var logs bytes.Buffer
+	e := executor(&logs)
+	e.FreeSpace = func(string) (int64, error) { return 1 << 40, nil }
+	if _, err := e.storeWork().ensureSource(context.Background(), src); err != nil {
+		t.Fatal(err)
+	}
+	fake := &bringStore{sources: sources, fakeReleases: &fakeReleases{}}
+	e.Store = fake
+	launch := &store.Launch{Attempt: store.Attempt{ID: "att"}, Lease: store.Lease{ID: "lea", CoordinationEpoch: 1}, AuthorizationToken: "first",
+		Argv: []string{os.Args[0], helperTree}, CWD: t.TempDir(), Source: src}
+	e.launchOnceBrought(context.Background(), &store.Reservation{Lease: launch.Lease}, launch)
+	if len(e.bringing) != 0 || fake.asked != 0 || len(fake.activated) != 1 || fake.activated[0] != "att first" {
+		t.Fatalf("bringing %d, authorized again %d times, activated %v", len(e.bringing), fake.asked, fake.activated)
+	}
+}

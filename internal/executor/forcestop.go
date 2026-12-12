@@ -43,6 +43,7 @@ func (e *Local) carryOutForceStops(ctx context.Context) {
 	}
 	e.forceOrdersFailing = false
 	for _, o := range orders {
+		e.callOffBring(o.AttemptID, "its attempt is to be stopped")
 		t := e.attemptTree(o)
 		switch o.State {
 		case "pending":

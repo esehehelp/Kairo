@@ -186,6 +186,21 @@ type SourceFetcher interface {
 	FetchSource(ctx context.Context, id, file string, w io.Writer) error
 }
 
+func (e *storeWorker) sourceStore(storeID ...string) *servedStore {
+	var s *servedStore
+	for _, served := range e.servedStores() {
+		if served.usable && served.decl.Class == "volatile" {
+			if len(storeID) > 0 && storeID[0] != "" && served.decl.ID == storeID[0] {
+				return &served
+			}
+			if s == nil {
+				s = &served
+			}
+		}
+	}
+	return s
+}
+
 func (e *storeWorker) ensureSource(ctx context.Context, src *store.LaunchSource, storeID ...string) (string, error) {
 	fetch, ok := e.Store.(SourceFetcher)
 	if !ok {
@@ -194,18 +209,7 @@ func (e *storeWorker) ensureSource(ctx context.Context, src *store.LaunchSource,
 	if !sourcesnap.ValidID(src.ID) {
 		return "", fmt.Errorf("%q is not a snapshot id", src.ID)
 	}
-	var s *servedStore
-	for _, served := range e.servedStores() {
-		if served.usable && served.decl.Class == "volatile" {
-			if len(storeID) > 0 && storeID[0] != "" && served.decl.ID == storeID[0] {
-				s = &served
-				break
-			}
-			if s == nil {
-				s = &served
-			}
-		}
-	}
+	s := e.sourceStore(storeID...)
 	if s == nil {
 		return "", errors.New("no usable volatile store to unpack the code snapshot on")
 	}
