@@ -86,6 +86,11 @@ func TestAProjectIsRemovedOnceTheCopiesOfItsDataAreDeleted(t *testing.T) {
 		Argv: []string{"run"}, CWD: "/w", ExecutorSelector: json.RawMessage(`{"labels":{}}`)}); !errors.Is(err, ErrProjectRemoving) {
 		t.Fatalf("an execution submitted to a project being removed: %v", err)
 	}
+	for _, m := range []MergeRequest{{From: "stays", Into: "gone"}, {From: "gone", Into: "stays"}} {
+		if _, err := store.MergeProject(ctx, m); !errors.Is(err, ErrProjectRemoving) {
+			t.Fatalf("a merge of %s into %s while gone is being removed: %v", m.From, m.Into, err)
+		}
+	}
 	again, err := store.RemoveProject(ctx, RemoveProjectRequest{Project: "gone", Actor: "tester"})
 	if err != nil || again.Removed || again.Dropped != 0 || again.Waiting != 1 {
 		t.Fatalf("removed again while waiting %+v %v", again, err)

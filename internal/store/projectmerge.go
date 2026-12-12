@@ -69,6 +69,11 @@ func (s *Store) MergeProject(ctx context.Context, req MergeRequest) (MergeResult
 	if err != nil {
 		return out, err
 	}
+	for _, name := range []string{req.From, req.Into} {
+		if err = projectRemovingTx(ctx, tx, name); err != nil {
+			return out, err
+		}
+	}
 	var live, active, closed int
 	if err = tx.QueryRowContext(ctx, `SELECT
 		(SELECT COUNT(*) FROM execution_requests WHERE project_scope_id=$1 AND terminal_at IS NULL),
