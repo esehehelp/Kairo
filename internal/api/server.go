@@ -80,6 +80,7 @@ var errorCodes = []struct {
 	{"not_found", http.StatusNotFound, store.ErrNotFound},
 	{"stale_epoch", http.StatusConflict, store.ErrStaleEpoch},
 	{"execution_started", http.StatusConflict, store.ErrExecutionStarted},
+	{"launch_revoked", http.StatusConflict, store.ErrLaunchRevoked},
 	{"idempotency_conflict", http.StatusConflict, store.ErrIdempotencyConflict},
 	{"orchestration_conflict", http.StatusConflict, store.ErrOrchestrationConflict},
 	{"task_name_taken", http.StatusConflict, store.ErrTaskNameTaken},

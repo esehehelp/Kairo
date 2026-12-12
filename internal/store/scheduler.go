@@ -1007,6 +1007,14 @@ func (s *Store) ActivateLaunch(ctx context.Context, attemptID, leaseID string, e
 		FROM launch_authorizations a JOIN leases l ON l.id=a.lease_id JOIN execution_requests e ON e.id=l.execution_id
 		WHERE a.attempt_id=$1 AND a.lease_id=$2 AND a.coordination_epoch=$3 AND a.token_hash=$4 AND a.state='issued'`, attemptID, leaseID, epoch, hashToken(token)).Scan(&authorizationID, &executionID, &projectID)
 	if errors.Is(err, sql.ErrNoRows) {
+		var revoked bool
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM launch_authorizations
+			WHERE attempt_id=$1 AND lease_id=$2 AND coordination_epoch=$3 AND token_hash=$4 AND state='revoked')`, attemptID, leaseID, epoch, hashToken(token)).Scan(&revoked); err != nil {
+			return err
+		}
+		if revoked {
+			return ErrLaunchRevoked
+		}
 		return errors.New("invalid or consumed launch authorization")
 	}
 	if err != nil {

@@ -35,6 +35,7 @@ var (
 	ErrTaskNameTaken         = errors.New("a task of this name is already declared in another project")
 	ErrNoSchema              = errors.New("the database holds no Kairo schema")
 	ErrForeignDatabase       = errors.New("the database is not empty and holds no Kairo schema; use an empty database")
+	ErrLaunchRevoked         = errors.New("launch authorization was revoked: the launch is called off")
 	ErrGangNotReady          = errors.New("gang placement is not prepared on every rank yet")
 	ErrGangAborted           = errors.New("gang placement was aborted")
 )

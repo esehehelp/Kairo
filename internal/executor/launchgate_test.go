@@ -2,12 +2,17 @@ package executor
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"fmt"
+	"log/slog"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"kairo/internal/machine"
+	"kairo/internal/store"
 )
 
 func TestReservingWaitsWhileWhatALaunchNeedsIsMissing(t *testing.T) {
@@ -67,5 +72,47 @@ func TestLaunchesThatKeepFailingBeforeTheyStartPauseReserving(t *testing.T) {
 	e.mu.Unlock()
 	if why := e.launchBlocked(); why != "" {
 		t.Fatalf("blocked after a launch went through: %q", why)
+	}
+}
+
+type answeredActivation struct {
+	fakeReleases
+	answer error
+}
+
+func (a *answeredActivation) ActivateLaunch(context.Context, string, string, int64, string, int, string) error {
+	return a.answer
+}
+
+func TestLaunchesCalledOffDoNotPauseReserving(t *testing.T) {
+	for _, c := range []struct {
+		answer error
+		pauses bool
+	}{{store.ErrLaunchRevoked, false}, {store.ErrGateClosed, false}, {store.ErrStaleEpoch, true}} {
+		t.Run(c.answer.Error(), func(t *testing.T) {
+			var logs bytes.Buffer
+			fake := &answeredActivation{answer: fmt.Errorf("%w: told", c.answer)}
+			e := NewLocal("e", fake, t.TempDir(), slog.New(slog.NewTextHandler(&logs, nil)))
+			e.FreeSpace = func(string) (int64, error) { return 1 << 40, nil }
+			for i := range launchBreakAfter {
+				id := fmt.Sprint(i)
+				e.launchAuthorized(&store.Launch{
+					Execution: store.ExecutionRequest{ID: "exe-" + id},
+					Attempt:   store.Attempt{ID: "att-" + id},
+					Lease:     store.Lease{ID: "lea-" + id, CoordinationEpoch: 1},
+					Argv:      []string{os.Args[0], helperTree},
+					CWD:       t.TempDir(),
+				})
+			}
+			if paused := e.launchBlocked() != ""; paused != c.pauses {
+				t.Fatalf("paused %v: %q", paused, e.launchBlocked())
+			}
+			if failed := strings.Contains(logs.String(), "level=ERROR"); failed != c.pauses {
+				t.Fatalf("logged:\n%s", logs.String())
+			}
+			if got := len(fake.released()) + len(e.pendingCleanups); got != launchBreakAfter {
+				t.Fatalf("%d reservations abandoned", got)
+			}
+		})
 	}
 }

@@ -50,6 +50,37 @@ func TestAuthorizeLaunchAskedAgainReissuesTheUnconsumedAuthorization(t *testing.
 	}
 }
 
+func TestActivatingAWithdrawnLaunchSaysItIsRevoked(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	ctx := context.Background()
+	execution, _, err := store.SubmitExecution(ctx, schedulerExecutionSpec("withdrawn"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reservation, err := store.ReserveNext(ctx, "executor")
+	if err != nil || reservation == nil {
+		t.Fatalf("reserve: %+v %v", reservation, err)
+	}
+	if err = store.MarkLeasePrepared(ctx, reservation.Lease.ID, reservation.Lease.CoordinationEpoch); err != nil {
+		t.Fatal(err)
+	}
+	launch, err := store.AuthorizeLaunch(ctx, reservation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = store.WithdrawExecution(ctx, execution.ID); err != nil {
+		t.Fatal(err)
+	}
+	epoch := launch.Lease.CoordinationEpoch
+	if err = store.ActivateLaunch(ctx, launch.Attempt.ID, launch.Lease.ID, epoch, "another token", 100, "launcher:100"); err == nil || errors.Is(err, ErrLaunchRevoked) {
+		t.Fatalf("activated with another token: %v", err)
+	}
+	if err = store.ActivateLaunch(ctx, launch.Attempt.ID, launch.Lease.ID, epoch, launch.AuthorizationToken, 100, "launcher:100"); !errors.Is(err, ErrLaunchRevoked) {
+		t.Fatalf("activated once withdrawn: %v", err)
+	}
+}
+
 func TestActivateLaunchAskedAgainIsAnsweredTheSame(t *testing.T) {
 	store, _, launch := startCooperativeExecution(t, "reactivate")
 	ctx := context.Background()

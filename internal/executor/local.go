@@ -457,9 +457,16 @@ func providerAction(ctx context.Context, e *Local, providerID string, action fun
 
 func (e *Local) launchAuthorized(launch *store.Launch) {
 	if err := e.start(launch); err != nil {
-		e.Logger.Error("attempt launch failed", "attempt_id", launch.Attempt.ID, "error", err)
+		calledOff := errors.Is(err, store.ErrLaunchRevoked) || errors.Is(err, store.ErrGateClosed)
+		if calledOff {
+			e.Logger.Info("launch called off", "attempt_id", launch.Attempt.ID, "reason", err)
+		} else {
+			e.Logger.Error("attempt launch failed", "attempt_id", launch.Attempt.ID, "error", err)
+		}
 		e.abandonReservation(launch.Lease, launch.Resources, "launch failed before activation: "+err.Error(), launch.Attempt.ID, e.takeLeftover(launch.Attempt.ID))
-		e.launchFailed(launchKey(launch), err)
+		if !calledOff {
+			e.launchFailed(launchKey(launch), err)
+		}
 		return
 	}
 	e.mu.Lock()
