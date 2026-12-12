@@ -166,3 +166,55 @@ func TestAServerOnADeviceHeldForWorkADependencyReleasesIsNotKilledForLaterWork(t
 		t.Fatalf("serve killed %d times once decay was submitted", kills)
 	}
 }
+
+func TestADeviceADependencyReleasesIsHeldOnAFreeGPUNotOnAServers(t *testing.T) {
+	c := newPlanCluster(t)
+	c.node("a", 2, 16000, 64, 500)
+	c.ran(historySpec("train-0", "train", "x"), time.Hour)
+	c.ran(historySpec("decay-0", "decay", "x"), 10*time.Minute)
+	c.ran(historySpec("long-0", "long", "x"), 5*time.Hour)
+	c.ranHolding(persistent(planSpec("serve", "s", 1)), 4*gib)
+	c.submit(persistent(planSpec("serve", "s", 1)))
+	serve := c.start("exec-a")
+	if !strings.Contains(serve.Execution.ClientRequestID, "serve") {
+		t.Fatalf("started %s, not the server", serve.Execution.ClientRequestID)
+	}
+	if _, err := c.store.ApplyProject(c.ctx, projectSpec(t, pendingManifest)); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.store.ReconcileProjectTasks(c.ctx); err != nil {
+		t.Fatal(err)
+	}
+	train := c.start("exec-a")
+	c.started(train, 50*time.Minute)
+	epoch := train.Lease.CoordinationEpoch
+	if err := c.store.RecordTerminal(c.ctx, train.Attempt.ID, train.Lease.ID, epoch, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	c.observe("gpu-GPU-a-0", 24*gib, 23*gib)
+	c.observe("gpu-GPU-a-1", 24*gib, 23*gib)
+	if err := c.store.FinalizeQuiescence(c.ctx, train.Attempt.ID, train.Lease.ID, epoch); err != nil {
+		t.Fatal(err)
+	}
+	long := planSpec("long-1", "p", 1)
+	long.Argv = []string{"long", "x"}
+	waiting := c.submit(long)
+	if r := c.reserve("exec-a"); r != nil {
+		t.Fatalf("reserved %s on the GPU decay is to take", r.Execution.ClientRequestID)
+	}
+	if w := c.wait(waiting.ID); w.Reason != "held_for_earlier" {
+		t.Fatalf("long-1 waits for %+v", w)
+	}
+	if err := c.store.ReconcileProjectTasks(c.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if r := c.reserve("exec-a"); r == nil || !strings.Contains(r.Execution.ClientRequestID, "orchestration") {
+		t.Fatalf("reserved %+v, want decay", r)
+	}
+	if _, err := c.store.EnsureRoom(c.ctx, "exec-a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, kills := stopsAsked(t, c.store, serve.Attempt.ID); kills != 0 {
+		t.Fatalf("serve killed %d times with a GPU free for decay", kills)
+	}
+}

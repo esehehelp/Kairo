@@ -36,6 +36,7 @@ func (s *Store) SchedulingPolicy() SchedulingPolicy { return s.policy }
 const (
 	executorLiveWindow = time.Minute
 	usageFreshness     = 2 * time.Minute
+	unheardReplanAfter = 10 * time.Minute
 )
 
 const liveLeaseStates = dbtx.LiveLeaseStates
@@ -163,6 +164,7 @@ type planModel struct {
 	stamp       time.Time
 	policy      SchedulingPolicy
 	executors   []planExecutor
+	unheard     map[string]time.Time
 	gpus        map[string][]planGPU
 	devices     map[string]*planDevice
 	capacity    map[capKey]planCapacity
@@ -616,6 +618,11 @@ func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 			}
 			none := planPlacement{wait: planWait{reason: "no_executor", message: rankPrefix(c, r) + message}}
 			if c.gangID == "" && c.nodeFromInputs && !c.pending {
+				node := selectors.Node(c.selectorJSON)
+				if heard, ok := p.m.unheard[node]; ok && p.m.stamp.Sub(heard) < unheardReplanAfter {
+					none.wait.message += fmt.Sprintf("; %s was last heard from %s ago, and what is planned there for its inputs goes elsewhere once that is %s", node, formatAbout(p.m.stamp.Sub(heard)), formatAbout(unheardReplanAfter))
+					return none, time.Time{}
+				}
 				return p.planElsewhere(c, ranks, options, none), time.Time{}
 			}
 			return none, time.Time{}
@@ -934,7 +941,10 @@ func (p *planner) notYet(c *planCandidate, ranks []planRank, options [][]planExe
 	}
 	whole := true
 	for i, slot := range target {
-		f := p.m.fit(slot.fit.node, ranks[i].demand, all, yields)
+		f := p.m.fit(slot.fit.node, ranks[i].demand, all, noneFreed)
+		if !f.ok {
+			f = p.m.fit(slot.fit.node, ranks[i].demand, all, yields)
+		}
 		whole = whole && f.ok
 		node := map[string]bool{slot.fit.node: true}
 		gone := map[string]bool{}

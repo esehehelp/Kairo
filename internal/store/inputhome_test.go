@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"kairo/internal/machine"
 	"kairo/internal/store/data"
@@ -201,6 +202,67 @@ func TestAnExecutionPinnedForItsInputsLeavesANodeWithNoLiveExecutor(t *testing.T
 	})
 	if err != nil || moved == 0 {
 		t.Fatalf("no training planned again off node: %d %v", moved, err)
+	}
+}
+
+func TestAnExecutionPinnedForItsInputsStaysOnANodeUnheardForAMoment(t *testing.T) {
+	store := inputsFixture(t)
+	ctx := context.Background()
+	madeInputOnNode(t, store)
+	unheard := func(ago time.Duration) {
+		t.Helper()
+		if _, err := store.testExec(`UPDATE executors SET last_seen_at=$1 WHERE id='executor'`, time.Now().UTC().Add(-ago).Format(time.RFC3339Nano)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.UpsertProvider(ctx, "gpu-provider-2", "node2", "nvidia", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertResourceInstance(ctx, ResourceInstance{ID: "gpu-1", NodeID: "node2", ProviderID: "gpu-provider-2", Kind: "gpu", StableIdentity: "GPU-1", Binding: json.RawMessage(`{"index":0}`), AdminState: "enabled"}); err != nil {
+		t.Fatal(err)
+	}
+	applyInputsMachines(t, store, true)
+	observeGPU(t, store, "gpu-1")
+	trainings := func() map[string]string {
+		t.Helper()
+		out := map[string]string{}
+		err := eachRow(ctx, store.db, `SELECT e.id,e.executor_selector_json FROM execution_requests e JOIN orchestration_tasks t ON t.task_scope_id=e.task_scope_id WHERE t.name IN('train','train2')`, nil, func(rows *sql.Rows) error {
+			var id, selector string
+			if err := rows.Scan(&id, &selector); err != nil {
+				return err
+			}
+			out[id] = selectors.Node(selector)
+			return nil
+		})
+		if err != nil || len(out) == 0 {
+			t.Fatalf("trainings %v %v", out, err)
+		}
+		return out
+	}
+	unheard(2 * time.Minute)
+	if got := reserveOn(t, store, "exec2"); got != nil {
+		t.Fatalf("launched on node2: %s", got.Execution.ID)
+	}
+	for id, node := range trainings() {
+		if node != "node" {
+			t.Fatalf("%s planned again onto %s while node was unheard from for 2 min", id, node)
+		}
+		if reason, detail := waitOf(t, store, id); reason != "no_executor" || !strings.Contains(detail, "node was last heard from") {
+			t.Fatalf("wait %s %s", reason, detail)
+		}
+	}
+	unheard(11 * time.Minute)
+	if got := reserveOn(t, store, "exec2"); got != nil {
+		t.Fatalf("launched on node2 before its input is there: %s", got.Execution.ID)
+	}
+	moved := 0
+	for _, node := range trainings() {
+		if node == "node2" {
+			moved++
+		}
+	}
+	if moved == 0 {
+		t.Fatalf("nothing planned again off node unheard from for 11 min: %v", trainings())
 	}
 }
 

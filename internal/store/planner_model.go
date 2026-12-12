@@ -162,6 +162,12 @@ func (m *planModel) loadExecutors(ctx context.Context, tx *sql.Tx, callerID stri
 		}
 		if e.id != callerID && seen.Valid {
 			if at, parseErr := time.Parse(time.RFC3339Nano, seen.String); parseErr == nil && m.stamp.Sub(at) > executorLiveWindow {
+				if m.unheard == nil {
+					m.unheard = map[string]time.Time{}
+				}
+				if at.After(m.unheard[e.nodeID]) {
+					m.unheard[e.nodeID] = at
+				}
 				continue
 			}
 		}
