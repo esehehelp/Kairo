@@ -27,7 +27,7 @@ cwd = "/work"
 labels = { environment = "wsl2" }
 `
 	}
-	manifest := "schema_version = 1\n[project]\nname = \"paused\"\n" + task("old", "held") + task("late", "held") + task("fresh", "fresh") + task("running", "running") + task("open", "open") + task("whole", "whole")
+	manifest := "schema_version = 1\n[project]\nname = \"paused\"\n" + task("old", "held") + task("late", "held") + task("fresh", "fresh") + task("running", "running") + task("open", "open") + task("whole", "whole") + task("resumed", "resumed")
 	if _, err := store.ApplyProject(ctx, projectSpec(t, manifest)); err != nil {
 		t.Fatal(err)
 	}
@@ -68,6 +68,16 @@ labels = { environment = "wsl2" }
 	}
 	touched("open", 26*time.Hour)
 	touched("whole", 26*time.Hour)
+	resumed := scopes("resumed", "resumed").Task.ID
+	closeGate(resumed, 30*time.Hour)
+	touched("resumed", 26*time.Hour)
+	before := instantString(time.Now().Add(-PausedCancelAfter))
+	if _, err := store.testExec(`UPDATE admission_gates SET state='open',generation=generation+1,updated_at=$2 WHERE scope_id=$1`, resumed, stamp(0)); err != nil {
+		t.Fatal(err)
+	}
+	if done, err := store.cancelPausedTask(ctx, "paused", "resumed", before); err != nil || done {
+		t.Fatalf("a task resumed after it was found paused for a day was cancelled: %v %v", done, err)
+	}
 
 	cancelled, err := store.CancelPausedTasks(ctx, time.Now())
 	if err != nil || !slices.Equal(cancelled, []string{"paused/old"}) {
@@ -75,7 +85,7 @@ labels = { environment = "wsl2" }
 	}
 	closeGate(held.Project.ID, 25*time.Hour)
 	cancelled, err = store.CancelPausedTasks(ctx, time.Now())
-	if err != nil || !slices.Equal(cancelled, []string{"paused/fresh", "paused/open", "paused/whole"}) {
+	if err != nil || !slices.Equal(cancelled, []string{"paused/fresh", "paused/open", "paused/resumed", "paused/whole"}) {
 		t.Fatalf("cancelled once the project is paused for a day %v %v", cancelled, err)
 	}
 
@@ -95,7 +105,7 @@ labels = { environment = "wsl2" }
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, want := range map[string]string{"old": "cancelled", "open": "cancelled", "whole": "cancelled", "fresh": "cancelled", "late": "running", "running": "running"} {
+	for name, want := range map[string]string{"old": "cancelled", "open": "cancelled", "whole": "cancelled", "fresh": "cancelled", "late": "running", "running": "running", "resumed": "cancelled"} {
 		if states[name] != want {
 			t.Fatalf("%s is %s, not %s: %v", name, states[name], want, states)
 		}

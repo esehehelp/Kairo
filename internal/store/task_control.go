@@ -122,11 +122,26 @@ func abandonPlannedDecisionsTx(ctx context.Context, tx *sql.Tx, taskScopeID stri
 }
 
 func (s *Store) CancelTask(ctx context.Context, project, name, actor string, dryRun bool) (CancelResult, error) {
+	return s.cancelTask(ctx, project, name, actor, dryRun, nil)
+}
+
+var errCancelNotDue = errors.New("the task is no longer to cancel")
+
+func (s *Store) cancelTask(ctx context.Context, project, name, actor string, dryRun bool, due func(context.Context, *sql.Tx) (bool, error)) (CancelResult, error) {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
 		return CancelResult{}, err
 	}
 	defer tx.Rollback()
+	if due != nil {
+		ok, err := due(ctx, tx)
+		if err != nil {
+			return CancelResult{}, err
+		}
+		if !ok {
+			return CancelResult{}, errCancelNotDue
+		}
+	}
 	task, err := loadTaskTx(ctx, tx, project, name)
 	if err != nil {
 		return CancelResult{}, err
