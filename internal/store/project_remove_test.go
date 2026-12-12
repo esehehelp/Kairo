@@ -45,6 +45,15 @@ func TestAProjectIsRemovedOnceTheCopiesOfItsDataAreDeleted(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if _, err := store.testExec(`UPDATE data_objects SET state='packing' WHERE id='obj_bare'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RemoveProject(ctx, RemoveProjectRequest{Project: "gone", Actor: "tester"}); !errors.Is(err, ErrProjectRemovalRefused) || !strings.Contains(err.Error(), "obj_bare is being packed") {
+		t.Fatalf("a project with data being packed: %v", err)
+	}
+	if _, err := store.testExec(`UPDATE data_objects SET state='packed' WHERE id='obj_bare'`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := store.testExec(`INSERT INTO object_copies(object_id,store_id,executor_id,root,month,state,created_at,updated_at)
 		VALUES('obj_copied','e-durable','executor','E:/kairo','202611','copying',$1,$1)`, now()); err != nil {
 		t.Fatal(err)
@@ -99,6 +108,15 @@ func TestAProjectIsRemovedOnceTheCopiesOfItsDataAreDeleted(t *testing.T) {
 		t.Fatalf("removed with a copy left: %v %v", removed, err)
 	}
 	if _, err := store.testExec(`DELETE FROM object_copies WHERE object_id='obj_copied'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`UPDATE data_objects SET source_state='kept' WHERE id='obj_copied'`); err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := store.FinishProjectRemovals(ctx); !errors.Is(err, ErrProjectRemovalRefused) || !strings.Contains(err.Error(), "obj_copied keeps its source directory") || len(removed) != 0 {
+		t.Fatalf("removed while it keeps a source directory: %v %v", removed, err)
+	}
+	if _, err := store.testExec(`UPDATE data_objects SET source_state='deleted' WHERE id='obj_copied'`); err != nil {
 		t.Fatal(err)
 	}
 	if removed, err := store.FinishProjectRemovals(ctx); err != nil || !slices.Equal(removed, []string{"gone"}) {

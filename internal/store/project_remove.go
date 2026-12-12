@@ -65,19 +65,19 @@ func (s *Store) RemoveProject(ctx context.Context, req RemoveProjectRequest) (Re
 		return out, err
 	}
 	type object struct {
-		id, sourceState            string
+		id, state, sourceState     string
 		dropped                    bool
 		copies, unverified, placed int
 		fetching, landing          int
 	}
 	var objects []object
-	err = eachRow(ctx, tx, `SELECT d.id,d.source_state,d.dropped_at IS NOT NULL,
+	err = eachRow(ctx, tx, `SELECT d.id,d.state,d.source_state,d.dropped_at IS NOT NULL,
 		(SELECT COUNT(*) FROM object_copies WHERE object_id=d.id),(SELECT COUNT(*) FROM object_copies WHERE object_id=d.id AND state<>'verified'),
 		(SELECT COUNT(*) FROM object_placements WHERE object_id=d.id),(SELECT COUNT(*) FROM object_placements WHERE object_id=d.id AND state='fetching'),
 		(SELECT COUNT(*) FROM output_landings WHERE object_id=d.id)
 		FROM data_objects d WHERE d.project_scope_id=$1 ORDER BY d.created_at,d.id`, []any{project}, func(rows *sql.Rows) error {
 		var o object
-		if err := rows.Scan(&o.id, &o.sourceState, &o.dropped, &o.copies, &o.unverified, &o.placed, &o.fetching, &o.landing); err != nil {
+		if err := rows.Scan(&o.id, &o.state, &o.sourceState, &o.dropped, &o.copies, &o.unverified, &o.placed, &o.fetching, &o.landing); err != nil {
 			return err
 		}
 		objects = append(objects, o)
@@ -91,6 +91,8 @@ func (s *Store) RemoveProject(ctx context.Context, req RemoveProjectRequest) (Re
 		switch {
 		case o.sourceState == data.SourceKept:
 			why = append(why, o.id+" keeps its source directory on its node (kairo data release it first)")
+		case o.state == "packing":
+			why = append(why, o.id+" is being packed")
 		case o.unverified > 0:
 			why = append(why, o.id+" is being copied")
 		case o.fetching > 0:
@@ -186,6 +188,21 @@ func (s *Store) finishProjectRemoval(ctx context.Context, project, name, actor s
 	}
 	if err = removableProjectTx(ctx, tx, project, name); err != nil {
 		return false, err
+	}
+	var held []string
+	if err = eachRow(ctx, tx, `SELECT id||CASE WHEN state='packing' THEN ' is being packed' ELSE ' keeps its source directory on its node (kairo data release it first)' END
+		FROM data_objects WHERE project_scope_id=$1 AND (state='packing' OR source_state=$2) ORDER BY id`, []any{project, data.SourceKept}, func(rows *sql.Rows) error {
+		var why string
+		if err := rows.Scan(&why); err != nil {
+			return err
+		}
+		held = append(held, why)
+		return nil
+	}); err != nil {
+		return false, err
+	}
+	if len(held) > 0 {
+		return false, fmt.Errorf("%w: project %s has data not to delete now: %s", ErrProjectRemovalRefused, name, strings.Join(held, "; "))
 	}
 	var out RemoveProjectResult
 	if err = deleteProjectTx(ctx, tx, project, name, actor, &out); err != nil {
