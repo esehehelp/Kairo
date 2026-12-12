@@ -175,8 +175,19 @@ func TestATaskAtACheckpointIsReadAsItsSnapshotsUpToIt(t *testing.T) {
 			t.Fatalf("%s, needed for the checkpoint read, is not pinned: %q %v", id, why, err)
 		}
 	}
+	total, free := int64(1000), int64(500)
+	if err := store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: "d-scratch", ExecutorID: "executor", Root: "D:/kairo", Usable: true, TotalBytes: &total, FreeBytes: &free}); err != nil {
+		t.Fatal(err)
+	}
+	before, _, err := data.NodeRoomTx(ctx, store.db, declared, "node")
+	if err != nil || !before.Known {
+		t.Fatalf("room on node %+v %v", before, err)
+	}
 	if _, err := store.testExec(`INSERT INTO object_placements(object_id,store_id,executor_id,root,path,state,created_at,updated_at) VALUES('obj_s3','d-scratch','executor','D:/kairo','D:/kairo/inputs/obj_s3','fetching',$1,$1) ON CONFLICT DO NOTHING`, now()); err != nil {
 		t.Fatal(err)
+	}
+	if after, _, err := data.NodeRoomTx(ctx, store.db, declared, "node"); err != nil || before.Free-after.Free != 20 {
+		t.Fatalf("a checkpoint's chain being brought takes %d bytes of node's room, not its 20 %v", before.Free-after.Free, err)
 	}
 	if orders, err := store.FetchesToMake(ctx, "executor"); err != nil || len(orders) != 0 {
 		t.Fatalf("a checkpoint's snapshot handed to an agent that cannot bring its chain: %+v %v", orders, err)

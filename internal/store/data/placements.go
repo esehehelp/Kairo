@@ -180,9 +180,8 @@ func fetchRoomTx(ctx context.Context, q dbtx.Queryer, stores []machine.Store, ob
 			room[s.ID] = unknownRoom
 			continue
 		}
-		var fetching int64
-		if err = q.QueryRowContext(ctx, `SELECT COALESCE(SUM(`+bringSQL+`),0)::bigint FROM object_placements p JOIN data_objects d ON d.id=p.object_id
-			WHERE p.store_id=$1 AND p.state='fetching' AND p.object_id<>$2`, s.ID, objectID).Scan(&fetching); err != nil {
+		fetching, err := fetchingBytesTx(ctx, q, s.ID, objectID)
+		if err != nil {
 			return nil, err
 		}
 		leave, err := LeaveFreeTx(ctx, q, s, time.Now())
@@ -192,6 +191,37 @@ func fetchRoomTx(ctx context.Context, q dbtx.Queryer, stores []machine.Store, ob
 		room[s.ID] = free.Int64 - leave - fetching
 	}
 	return room, nil
+}
+
+func fetchingBytesTx(ctx context.Context, q dbtx.Queryer, storeID, except string) (int64, error) {
+	var total int64
+	var heads []string
+	err := dbtx.EachRow(ctx, q, `SELECT `+bringSQL+`,d.id,d.kind='run-snapshot' AND d.present_listed FROM object_placements p JOIN data_objects d ON d.id=p.object_id
+		WHERE p.store_id=$1 AND p.state='fetching' AND p.object_id<>$2`, []any{storeID, except}, func(rows *sql.Rows) error {
+		var n int64
+		var id string
+		var head bool
+		if err := rows.Scan(&n, &id, &head); err != nil {
+			return err
+		}
+		if head {
+			heads = append(heads, id)
+		} else {
+			total += n
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	for _, id := range heads {
+		n, err := FetchNeedTx(ctx, q, id)
+		if err != nil {
+			return 0, err
+		}
+		total += n
+	}
+	return total, nil
 }
 
 const FetchMoveAfter = time.Hour
