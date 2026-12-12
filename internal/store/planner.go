@@ -928,9 +928,13 @@ func (p *planner) notYet(c *planCandidate, ranks []planRank, options [][]planExe
 		start = notBefore
 	}
 	all = p.overlayAt(c, start)
+	yields := func(id string) bool {
+		l := p.m.leases[id]
+		return l != nil && l.weakPersistent()
+	}
 	whole := true
 	for i, slot := range target {
-		f := p.m.fit(slot.fit.node, ranks[i].demand, all, noneFreed)
+		f := p.m.fit(slot.fit.node, ranks[i].demand, all, yields)
 		whole = whole && f.ok
 		node := map[string]bool{slot.fit.node: true}
 		gone := map[string]bool{}
