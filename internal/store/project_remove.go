@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
+	"kairo/internal/machine"
 	"kairo/internal/store/data"
 )
 
@@ -29,7 +31,7 @@ type RemoveProjectResult struct {
 
 var (
 	ErrProjectRemovalRefused = errors.New("project not removed")
-	ErrProjectRemoving       = errors.New("the project is being removed")
+	ErrProjectRemoving       = data.ErrProjectRemoving
 )
 
 const projectScopesSQL = `WITH RECURSIVE s(id,depth) AS (SELECT id,0 FROM coordination_scopes WHERE id=$1
@@ -66,23 +68,28 @@ func (s *Store) RemoveProject(ctx context.Context, req RemoveProjectRequest) (Re
 	}
 	type object struct {
 		id, state, sourceState     string
-		dropped                    bool
+		store, root                string
+		dropped, pack              bool
 		copies, unverified, placed int
 		fetching, landing          int
 	}
 	var objects []object
-	err = eachRow(ctx, tx, `SELECT d.id,d.state,d.source_state,d.dropped_at IS NOT NULL,
+	err = eachRow(ctx, tx, `SELECT d.id,d.state,d.source_state,d.store_id,d.root,d.dropped_at IS NOT NULL,d.pack_path IS NOT NULL AND d.source_state IN('present','deleting'),
 		(SELECT COUNT(*) FROM object_copies WHERE object_id=d.id),(SELECT COUNT(*) FROM object_copies WHERE object_id=d.id AND state<>'verified'),
 		(SELECT COUNT(*) FROM object_placements WHERE object_id=d.id),(SELECT COUNT(*) FROM object_placements WHERE object_id=d.id AND state='fetching'),
 		(SELECT COUNT(*) FROM output_landings WHERE object_id=d.id)
 		FROM data_objects d WHERE d.project_scope_id=$1 ORDER BY d.created_at,d.id`, []any{project}, func(rows *sql.Rows) error {
 		var o object
-		if err := rows.Scan(&o.id, &o.state, &o.sourceState, &o.dropped, &o.copies, &o.unverified, &o.placed, &o.fetching, &o.landing); err != nil {
+		if err := rows.Scan(&o.id, &o.state, &o.sourceState, &o.store, &o.root, &o.dropped, &o.pack, &o.copies, &o.unverified, &o.placed, &o.fetching, &o.landing); err != nil {
 			return err
 		}
 		objects = append(objects, o)
 		return nil
 	})
+	if err != nil {
+		return out, err
+	}
+	declared, err := data.DeclaredStores(ctx, tx)
 	if err != nil {
 		return out, err
 	}
@@ -99,6 +106,8 @@ func (s *Store) RemoveProject(ctx context.Context, req RemoveProjectRequest) (Re
 			why = append(why, o.id+" is being brought to a node")
 		case o.landing > 0:
 			why = append(why, o.id+" is landing")
+		case o.pack && !o.dropped && slices.ContainsFunc(declared, func(s machine.Store) bool { return s.ID == o.store && s.Root == o.root }):
+			why = append(why, o.id+" has its pack on its node still (it goes once copied to a durable store)")
 		case !o.dropped && o.copies+o.placed > 0:
 			pinned, err := data.PinnedSourceTx(ctx, tx, o.id)
 			if err != nil {
@@ -212,14 +221,7 @@ func (s *Store) finishProjectRemoval(ctx context.Context, project, name, actor s
 }
 
 func projectRemovingTx(ctx context.Context, tx *sql.Tx, project string) error {
-	var removing bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM project_removals r JOIN coordination_scopes p ON p.id=r.project_scope_id WHERE p.kind='project' AND p.external_key=$1)`, project).Scan(&removing); err != nil {
-		return err
-	}
-	if removing {
-		return fmt.Errorf("%w: project %s (it goes once the copies of its data are deleted)", ErrProjectRemoving, project)
-	}
-	return nil
+	return data.ProjectRemovingTx(ctx, tx, project)
 }
 
 func removableProjectTx(ctx context.Context, tx *sql.Tx, project, name string) error {

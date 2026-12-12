@@ -95,6 +95,19 @@ func driveOf(p string) string {
 	return ""
 }
 
+var ErrProjectRemoving = errors.New("the project is being removed")
+
+func ProjectRemovingTx(ctx context.Context, q dbtx.Queryer, project string) error {
+	var removing bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM project_removals r JOIN coordination_scopes p ON p.id=r.project_scope_id WHERE p.kind='project' AND p.external_key=$1)`, project).Scan(&removing); err != nil {
+		return err
+	}
+	if removing {
+		return fmt.Errorf("%w: project %s (it goes once the copies of its data are deleted)", ErrProjectRemoving, project)
+	}
+	return nil
+}
+
 func (s *Store) ImportData(ctx context.Context, req ImportRequest) ([]ImportedObject, error) {
 	if len(req.Paths) == 0 || len(req.Paths) > maxImportPaths {
 		return nil, fmt.Errorf("%w: an import names 1 to %d directories, not %d", ErrImportRefused, maxImportPaths, len(req.Paths))
@@ -115,6 +128,9 @@ func (s *Store) ImportData(ctx context.Context, req ImportRequest) ([]ImportedOb
 		return nil, fmt.Errorf("%w: unknown project %q", ErrImportRefused, req.Project)
 	}
 	if err != nil {
+		return nil, err
+	}
+	if err = ProjectRemovingTx(ctx, tx, req.Project); err != nil {
 		return nil, err
 	}
 	lifecycle, producer := LifecycleDurable, any(nil)
