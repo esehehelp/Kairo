@@ -60,10 +60,7 @@ type cacheCandidate struct {
 
 func cachesOnStoreTx(ctx context.Context, q dbtx.Queryer, d machine.Store, executorID, state string) ([]cacheCandidate, error) {
 	var out []cacheCandidate
-	err := dbtx.EachRow(ctx, q, `SELECT c.project_scope_id,c.bytes,c.kept_at,
-		COALESCE((SELECT MAX(GREATEST((k.created_at)::timestamptz,(k.updated_at)::timestamptz)) FROM attempt_scratch k
-			JOIN attempts a ON a.id=k.attempt_id JOIN execution_requests e ON e.id=a.execution_id
-			WHERE k.store_id=c.store_id AND e.project_scope_id=c.project_scope_id),(c.first_seen_at)::timestamptz),
+	err := dbtx.EachRow(ctx, q, `SELECT c.project_scope_id,c.bytes,c.kept_at,(c.first_seen_at)::timestamptz,
 		EXISTS(SELECT 1 FROM leases l JOIN execution_requests e ON e.id=l.execution_id JOIN executors x ON x.id=l.executor_id
 			WHERE e.project_scope_id=c.project_scope_id AND x.node_id=$5 AND l.state IN `+dbtx.LiveLeaseStates+`)
 		FROM project_caches c WHERE c.store_id=$1 AND c.root=$2 AND c.executor_id=$3 AND c.state=$4`,
@@ -75,6 +72,34 @@ func cachesOnStoreTx(ctx context.Context, q dbtx.Queryer, d machine.Store, execu
 			out = append(out, c)
 			return nil
 		})
+	if err != nil || len(out) == 0 {
+		return out, err
+	}
+	projects := make([]string, len(out))
+	for i, c := range out {
+		projects[i] = c.order.ObjectID
+	}
+	scratchUsed := map[string]time.Time{}
+	err = dbtx.EachRow(ctx, q, `SELECT e.project_scope_id,MAX(GREATEST((k.created_at)::timestamptz,(k.updated_at)::timestamptz)) FROM attempt_scratch k
+		JOIN attempts a ON a.id=k.attempt_id JOIN execution_requests e ON e.id=a.execution_id
+		WHERE k.store_id=$1 AND e.project_scope_id=ANY($2::text[]) GROUP BY e.project_scope_id`,
+		[]any{d.ID, projects}, func(rows *sql.Rows) error {
+			var project string
+			var at time.Time
+			if err := rows.Scan(&project, &at); err != nil {
+				return err
+			}
+			scratchUsed[project] = at
+			return nil
+		})
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if at, ok := scratchUsed[out[i].order.ObjectID]; ok {
+			out[i].lastUsed = at
+		}
+	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if !out[i].lastUsed.Equal(out[j].lastUsed) {
 			return out[i].lastUsed.Before(out[j].lastUsed)
