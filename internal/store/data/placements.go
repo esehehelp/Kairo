@@ -309,6 +309,11 @@ func moveWaitingFetchesTx(ctx context.Context, tx *sql.Tx, me executorInfo, exec
 	if err != nil || len(fetches) == 0 {
 		return err
 	}
+	for i := range fetches {
+		if fetches[i].bytes, err = FetchNeedTx(ctx, tx, fetches[i].objectID); err != nil {
+			return err
+		}
+	}
 	stores, err := placementStoresTx(ctx, tx, declared, me.nodeID)
 	if err != nil {
 		return err

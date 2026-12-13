@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"kairo/internal/datainput"
 	"kairo/internal/id"
@@ -256,5 +257,72 @@ func TestATaskAtACheckpointIsReadAsItsSnapshotsUpToIt(t *testing.T) {
 		if err := store.db.QueryRowContext(ctx, `SELECT dropped_at IS NOT NULL FROM data_objects WHERE id=$1`, id).Scan(&dropped); err != nil || dropped != want {
 			t.Fatalf("%s, its run's output copied and its checkpoint removed: dropped %v, want %v (the snapshots an execution reads stay) %v", id, dropped, want, err)
 		}
+	}
+}
+
+func TestAnHourOldFetchOfACheckpointsChainMovesToAStoreThatHoldsTheWholeChain(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	addTestDisk(t, store, "node", "D:")
+	addTestDisk(t, store, "node", "F:")
+	ctx := context.Background()
+	declareTestStore(t, store,
+		machine.Store{ID: "d-scratch", Class: machine.StoreVolatile, Node: "node", Executor: "executor", Root: "D:/kairo", Filesystem: "D:"},
+		machine.Store{ID: "f-scratch", Class: machine.StoreVolatile, Node: "node", Executor: "executor", Root: "F:/kairo", Filesystem: "F:"},
+		machine.Store{ID: "e-durable", Class: machine.StoreDurable, Node: "node", Executor: "executor", Root: "E:/kairo", Filesystem: "D:"},
+	)
+	if _, err := store.ApplyProject(ctx, projectSpec(t, checkpointTrainSpec)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReconcileProjectTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	train := authorizeNext(t, store)
+	var projectID string
+	if err := store.db.QueryRowContext(ctx, `SELECT project_scope_id FROM execution_requests WHERE id=$1`, train.Execution.ID).Scan(&projectID); err != nil {
+		t.Fatal(err)
+	}
+	sha := strings.Repeat("ab", 32)
+	for _, s := range []struct {
+		id, seq string
+		files   int
+	}{{"obj_s1", "1", 2}, {"obj_s2", "2", 0}, {"obj_s3", "3", 1}} {
+		insertPacked(t, store, s.id, "executor", "d-scratch", "D:/kairo", sha)
+		if _, err := store.testExec(`UPDATE data_objects SET kind='run-snapshot',source_id=$2,project_scope_id=$3,files=$4,lifecycle='durable',present_listed=true,source_state='evicted' WHERE id=$1`,
+			s.id, train.RunID+"~"+s.seq, projectID, s.files); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.testExec(`INSERT INTO object_copies(object_id,store_id,executor_id,root,month,state,created_at,updated_at,verified_at)
+			VALUES($1,'e-durable','executor','E:/kairo','202611','verified',$2,$2,$2)`, s.id, now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	need, err := data.FetchNeedTx(ctx, store.db, "obj_s3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var head int64
+	if err := store.db.QueryRowContext(ctx, `SELECT COALESCE(NULLIF(content_bytes,0),pack_bytes,0) FROM data_objects WHERE id='obj_s3'`).Scan(&head); err != nil || head >= need {
+		t.Fatalf("head %d of a chain needing %d %v", head, need, err)
+	}
+	observe := func(storeID, root string, room int64) {
+		t.Helper()
+		free, total := data.MinFetchHeadroom+room, 2*data.MinFetchHeadroom+room
+		if err := store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: storeID, ExecutorID: "executor", Root: root, Usable: true, FreeBytes: &free, TotalBytes: &total}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	observe("d-scratch", "D:/kairo", (head+need)/2)
+	observe("f-scratch", "F:/kairo", 100*need)
+	old := time.Now().Add(-2 * data.FetchMoveAfter).UTC().Format(time.RFC3339Nano)
+	if _, err := store.testExec(`INSERT INTO object_placements(object_id,store_id,executor_id,root,path,state,created_at,updated_at) VALUES('obj_s3','d-scratch','executor','D:/kairo','D:/kairo/inputs/obj_s3','fetching',$1,$1)`, old); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.FetchesToMake(ctx, "executor"); err != nil {
+		t.Fatal(err)
+	}
+	var storeID string
+	if err := store.db.QueryRowContext(ctx, `SELECT store_id FROM object_placements WHERE object_id='obj_s3'`).Scan(&storeID); err != nil || storeID != "f-scratch" {
+		t.Fatalf("an hour-old fetch of a chain needing %d, with room for its head (%d) only, stayed on %s %v", need, head, storeID, err)
 	}
 }
