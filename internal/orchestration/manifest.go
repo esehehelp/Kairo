@@ -380,6 +380,9 @@ func Normalize(manifest Manifest) (Validated, error) {
 		if err := normalizeExecution(&task.Execution); err != nil {
 			return Validated{}, fmt.Errorf("task %q execution: %w", task.Name, err)
 		}
+		if task.Execution.DNS != "" && !ValidDNSLabel(manifest.Project.Name) {
+			return Validated{}, fmt.Errorf("task %q: dns %q is published as %s.%s.kairo.local, so the project's name must be one DNS label (lowercase letters, digits and -), not %q", task.Name, task.Execution.DNS, task.Execution.DNS, manifest.Project.Name, manifest.Project.Name)
+		}
 		if IsPersistentPolicy(task.Policy) {
 			if err := persistentExecution(task.Execution); err != nil {
 				return Validated{}, fmt.Errorf("task %q (%s): %w", task.Name, task.Policy, err)

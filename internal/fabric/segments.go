@@ -96,25 +96,40 @@ func (m *Manager) applyRouting(ctx context.Context, view store.FabricView) error
 	var hostBridges []hostBridge
 	served := map[netip.Addr]namesWanted{}
 	for _, seg := range view.Segments {
+		bridge, _ := segmentDevices(names, seg.VNI)
+		var namesAt netip.Addr
+		if host, err := netip.ParsePrefix(seg.HostAddress); err == nil && host.Addr().Is4() && seg.Purpose == "service" {
+			namesAt = host.Addr()
+		}
+		keep := func() {
+			if s := m.nameServers[namesAt]; namesAt.IsValid() && s != nil {
+				served[namesAt] = namesWanted{iface: s.iface, table: tableOf(seg.Names)}
+				hostBridges = append(hostBridges, hostBridge{name: s.iface, names: namesAt})
+			}
+		}
 		if err := link.ensureSegment(ctx, names, seg, view.Address, r.VXLANPort); err != nil {
 			failed = append(failed, fmt.Errorf("segment %d: %w", seg.VNI, err))
+			keep()
 			continue
 		}
 		if h, ok := link.(segmentHost); ok && seg.HostAddress != "" {
 			if err := h.hostOnSegment(ctx, names, seg); err != nil {
 				failed = append(failed, fmt.Errorf("segment %d, the host's address %s: %w", seg.VNI, seg.HostAddress, err))
+				keep()
 				continue
 			}
-			bridge, _ := segmentDevices(names, seg.VNI)
-			hb := hostBridge{name: bridge}
-			if host, err := netip.ParsePrefix(seg.HostAddress); err == nil && seg.Purpose == "service" {
-				served[host.Addr()] = namesWanted{iface: bridge, table: tableOf(seg.Names)}
-				hb.names = host.Addr()
+			if namesAt.IsValid() {
+				served[namesAt] = namesWanted{iface: bridge, table: tableOf(seg.Names)}
 			}
-			hostBridges = append(hostBridges, hb)
+			hostBridges = append(hostBridges, hostBridge{name: bridge, names: namesAt})
 		}
 	}
 	m.serveNames(served)
+	for i := range hostBridges {
+		if m.nameServers[hostBridges[i].names] == nil {
+			hostBridges[i].names = netip.Addr{}
+		}
+	}
 	if g, ok := link.(ingressGuard); ok {
 		if err := g.guardIngress(ctx, names, m.Interface, view.Address, r.VXLANPort, m.Reach, hostBridges); err != nil {
 			failed = append(failed, fmt.Errorf("ingress guard: %w", err))

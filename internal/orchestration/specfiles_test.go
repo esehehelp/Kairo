@@ -133,6 +133,23 @@ func TestTheDNSATaskDeclaresNamesAPortItPublishes(t *testing.T) {
 	}
 }
 
+func TestADNSIsRefusedInAProjectWhoseNameIsNoDNSLabel(t *testing.T) {
+	task := "[[tasks]]\nname = \"svc\"\nqueue = \"q\"\npolicy = \"Persistent@v1\"\ndepends_on = []\n[tasks.execution]\nschema_version = 2\nargv = [\"serve\"]\ncwd = \"/w\"\n"
+	port := "[[tasks.execution.ports]]\ncontainer = 8080\n"
+	for _, project := range []string{"Lab", "neo-ime-surfread-v1.1", "under_score"} {
+		body := "schema_version = 1\n[project]\nname = \"" + project + "\"\n" + task
+		if _, err := Parse([]byte(body + "dns = \"chat\"\n" + port)); err == nil || !strings.Contains(err.Error(), "dns") || !strings.Contains(err.Error(), project) {
+			t.Errorf("%s: %v", project, err)
+		}
+		if _, err := Parse([]byte(body + port)); err != nil {
+			t.Errorf("%s without a dns: %v", project, err)
+		}
+	}
+	if _, err := Parse([]byte("schema_version = 1\n[project]\nname = \"lab\"\n" + task + "dns = \"chat\"\n" + port)); err != nil {
+		t.Errorf("lab: %v", err)
+	}
+}
+
 func TestSecretsOfATask(t *testing.T) {
 	base := "schema_version = 1\n[project]\nname = \"p\"\n[[tasks]]\nname = \"svc\"\nqueue = \"q\"\npolicy = \"RunToCompletion@v1\"\ndepends_on = []\n[tasks.execution]\nschema_version = 2\nargv = [\"serve\"]\ncwd = \"/w\"\n"
 	v, err := Parse([]byte(base + "secrets = [\"zeta\", \"alpha\", \"zeta\"]\n"))

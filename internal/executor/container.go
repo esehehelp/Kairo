@@ -87,12 +87,21 @@ func serviceOf(s *store.ServiceLaunch, device string, servesNames func(string) b
 	return out
 }
 
+const resolvNameservers = 3
+
 func resolvWithNameserver(old []byte, nameserver string) []byte {
 	out := "nameserver " + nameserver + "\n"
+	servers := 1
 	for _, line := range strings.Split(strings.ReplaceAll(string(old), "\r\n", "\n"), "\n") {
 		fields := strings.Fields(line)
-		if len(fields) == 0 || len(fields) >= 2 && fields[0] == "nameserver" && fields[1] == nameserver {
+		if len(fields) == 0 {
 			continue
+		}
+		if fields[0] == "nameserver" {
+			if len(fields) < 2 || fields[1] == nameserver || servers == resolvNameservers {
+				continue
+			}
+			servers++
 		}
 		out += line + "\n"
 	}

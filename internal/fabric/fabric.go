@@ -48,7 +48,6 @@ type Manager struct {
 	Metered            bool
 	Reach              []netip.AddrPort
 	NamesPort          int
-	ResolvConf         string
 	Sync               func(ctx context.Context, self store.FabricSelf) (store.FabricView, error)
 	Report             func(ctx context.Context, report store.FabricLinksReport) error
 	Logger             *slog.Logger
@@ -69,6 +68,7 @@ type Manager struct {
 	launched map[int]time.Time
 	sampled  map[string]time.Time
 	sent     []store.FabricReceived
+	syncedAt time.Time
 
 	nameServers map[netip.Addr]*nameServer
 	namesFailed map[netip.Addr]string
@@ -198,6 +198,9 @@ func (m *Manager) Once(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("fabric: %w", err)
 	}
+	m.mu.Lock()
+	m.syncedAt = m.now()
+	m.mu.Unlock()
 	if b, err := json.Marshal(view); err == nil {
 		if err := os.WriteFile(m.KeyFile+".view", b, 0o600); err != nil {
 			return err

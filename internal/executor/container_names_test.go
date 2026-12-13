@@ -26,6 +26,10 @@ func TestTheNodesNameserverGoesFirstInTheContainersResolvConf(t *testing.T) {
 	if got := string(resolvWithNameserver([]byte(old), "10.210.0.1")); got != want {
 		t.Fatalf("resolv.conf:\n%s\nwant:\n%s", got, want)
 	}
+	full := "nameserver 192.0.2.53\nnameserver 192.0.2.54\nnameserver 192.0.2.55\nsearch lan\n"
+	if got := string(resolvWithNameserver([]byte(full), "10.210.0.1")); got != "nameserver 10.210.0.1\nnameserver 192.0.2.53\nnameserver 192.0.2.54\nsearch lan\n" {
+		t.Fatalf("with three nameservers already, the resolver reads only the first three:\n%s", got)
+	}
 	if got := string(resolvWithNameserver(nil, "10.210.0.1")); got != "nameserver 10.210.0.1\n" {
 		t.Fatalf("with no resolv.conf: %q", got)
 	}

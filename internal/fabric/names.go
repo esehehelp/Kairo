@@ -1,7 +1,6 @@
 package fabric
 
 import (
-	"bufio"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -9,7 +8,6 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,11 +21,11 @@ import (
 
 const (
 	nameTTL         = 5
-	mdnsTTL         = 120
-	forwardTimeout  = 3 * time.Second
+	namesFresh      = 3 * time.Minute
 	tcpQueryTimeout = 10 * time.Second
 	dnsPort         = 53
 	mdnsPort        = 5353
+	plainUDPSize    = 512
 )
 
 var mdnsGroup = netip.AddrFrom4([4]byte{224, 0, 0, 251})
@@ -66,7 +64,25 @@ func aRecords(name dnsmessage.Name, addresses []netip.Addr, class dnsmessage.Cla
 	return out
 }
 
-func answerQuery(req []byte, table nameTable, forward func([]byte) ([]byte, error)) []byte {
+func udpSizeOf(p *dnsmessage.Parser) int {
+	if p.SkipAllAnswers() != nil || p.SkipAllAuthorities() != nil {
+		return plainUDPSize
+	}
+	for {
+		h, err := p.AdditionalHeader()
+		if err != nil {
+			return plainUDPSize
+		}
+		if h.Type == dnsmessage.TypeOPT {
+			return max(int(h.Class), plainUDPSize)
+		}
+		if p.SkipAdditional() != nil {
+			return plainUDPSize
+		}
+	}
+}
+
+func answerQuery(req []byte, table nameTable, fresh, udp bool) []byte {
 	var p dnsmessage.Parser
 	h, err := p.Start(req)
 	if err != nil || h.Response {
@@ -76,34 +92,41 @@ func answerQuery(req []byte, table nameTable, forward func([]byte) ([]byte, erro
 	if err != nil {
 		return nil
 	}
-	if len(questions) != 1 || !inServiceDomain(questionName(questions[0])) {
-		if resp, err := forward(req); err == nil {
-			return resp
-		}
-		return reply(h, questions, dnsmessage.RCodeServerFailure, false, nil)
+	limit := 0
+	if udp {
+		limit = udpSizeOf(&p)
+	}
+	if !fresh || h.OpCode != 0 || len(questions) != 1 || !inServiceDomain(questionName(questions[0])) {
+		return reply(h, questions, dnsmessage.RCodeRefused, false, nil, limit)
 	}
 	q := questions[0]
 	addresses, known := table[questionName(q)]
 	if !known {
-		return reply(h, questions, dnsmessage.RCodeNameError, true, nil)
+		return reply(h, questions, dnsmessage.RCodeNameError, true, nil, limit)
 	}
 	var answers []dnsmessage.Resource
 	if q.Type == dnsmessage.TypeA || q.Type == dnsmessage.TypeALL {
 		answers = aRecords(q.Name, addresses, dnsmessage.ClassINET, nameTTL)
 	}
-	return reply(h, questions, dnsmessage.RCodeSuccess, true, answers)
+	return reply(h, questions, dnsmessage.RCodeSuccess, true, answers, limit)
 }
 
-func reply(h dnsmessage.Header, questions []dnsmessage.Question, code dnsmessage.RCode, authoritative bool, answers []dnsmessage.Resource) []byte {
+func reply(h dnsmessage.Header, questions []dnsmessage.Question, code dnsmessage.RCode, authoritative bool, answers []dnsmessage.Resource, limit int) []byte {
 	msg := dnsmessage.Message{
 		Header: dnsmessage.Header{ID: h.ID, Response: true, OpCode: h.OpCode, Authoritative: authoritative,
-			RecursionDesired: h.RecursionDesired, RecursionAvailable: true, RCode: code},
+			RecursionDesired: h.RecursionDesired, RCode: code},
 		Questions: questions,
 		Answers:   answers,
 	}
 	out, err := msg.Pack()
 	if err != nil {
 		return nil
+	}
+	if limit > 0 && len(out) > limit {
+		msg.Header.Truncated, msg.Answers = true, nil
+		if out, err = msg.Pack(); err != nil {
+			return nil
+		}
 	}
 	return out
 }
@@ -129,12 +152,12 @@ func answerMDNS(req []byte, table nameTable, legacy bool) []byte {
 		if !known {
 			continue
 		}
-		class, ttl := dnsmessage.ClassINET|dnsmessage.Class(1<<15), uint32(mdnsTTL)
+		class := dnsmessage.ClassINET | dnsmessage.Class(1<<15)
 		if legacy {
-			class, ttl = dnsmessage.ClassINET, nameTTL
+			class = dnsmessage.ClassINET
 		}
 		asked = append(asked, dnsmessage.Question{Name: q.Name, Type: q.Type, Class: dnsmessage.ClassINET})
-		answers = append(answers, aRecords(q.Name, addresses, class, ttl)...)
+		answers = append(answers, aRecords(q.Name, addresses, class, nameTTL)...)
 	}
 	if len(answers) == 0 {
 		return nil
@@ -149,81 +172,6 @@ func answerMDNS(req []byte, table nameTable, legacy bool) []byte {
 		return nil
 	}
 	return out
-}
-
-func hostResolvers(path string, self netip.Addr) []string {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
-	var out []string
-	scan := bufio.NewScanner(f)
-	for scan.Scan() {
-		fields := strings.Fields(scan.Text())
-		if len(fields) < 2 || fields[0] != "nameserver" {
-			continue
-		}
-		a, err := netip.ParseAddr(fields[1])
-		if err != nil || a == self {
-			continue
-		}
-		out = append(out, netip.AddrPortFrom(a, dnsPort).String())
-	}
-	return out
-}
-
-func forwardUDP(upstream []string) func([]byte) ([]byte, error) {
-	return func(req []byte) ([]byte, error) {
-		var last error = errors.New("no resolver to forward to")
-		for _, u := range upstream {
-			c, err := net.DialTimeout("udp", u, forwardTimeout)
-			if err != nil {
-				last = err
-				continue
-			}
-			_ = c.SetDeadline(time.Now().Add(forwardTimeout))
-			if _, err = c.Write(req); err == nil {
-				buf := make([]byte, 65535)
-				var n int
-				if n, err = c.Read(buf); err == nil {
-					c.Close()
-					return buf[:n], nil
-				}
-			}
-			c.Close()
-			last = err
-		}
-		return nil, last
-	}
-}
-
-func forwardTCP(upstream []string) func([]byte) ([]byte, error) {
-	return func(req []byte) ([]byte, error) {
-		var last error = errors.New("no resolver to forward to")
-		for _, u := range upstream {
-			c, err := net.DialTimeout("tcp", u, forwardTimeout)
-			if err != nil {
-				last = err
-				continue
-			}
-			_ = c.SetDeadline(time.Now().Add(forwardTimeout))
-			resp, err := exchangeTCP(c, req)
-			c.Close()
-			if err == nil {
-				return resp, nil
-			}
-			last = err
-		}
-		return nil, last
-	}
-}
-
-func exchangeTCP(c net.Conn, req []byte) ([]byte, error) {
-	if err := writeTCPMessage(c, req); err != nil {
-		return nil, err
-	}
-	return readTCPMessage(c)
 }
 
 func writeTCPMessage(w io.Writer, msg []byte) error {
@@ -245,32 +193,29 @@ func readTCPMessage(r io.Reader) ([]byte, error) {
 }
 
 type nameServer struct {
-	addr      netip.Addr
-	iface     string
-	upstream  []string
-	table     atomic.Pointer[nameTable]
-	udp       *net.UDPConn
-	tcp       *net.TCPListener
-	mdns      *ipv4.PacketConn
-	mdnsConn  net.PacketConn
-	mdnsIndex int
-	log       *slog.Logger
-	wg        sync.WaitGroup
+	addr       netip.Addr
+	iface      string
+	now        func() time.Time
+	table      atomic.Pointer[nameTable]
+	freshUntil atomic.Int64
+	udp        *net.UDPConn
+	tcp        *net.TCPListener
+	mdns       *ipv4.PacketConn
+	mdnsConn   net.PacketConn
+	mdnsIndex  int
+	log        *slog.Logger
+	wg         sync.WaitGroup
+	connMu     sync.Mutex
+	conns      map[net.Conn]struct{}
+	closed     bool
 }
 
-func startNameServer(addr netip.Addr, port int, iface string, upstream []string, log *slog.Logger) (*nameServer, error) {
-	s := &nameServer{addr: addr, upstream: upstream, log: log}
+func startNameServer(addr netip.Addr, port int, iface string, now func() time.Time, log *slog.Logger) (*nameServer, error) {
+	s := &nameServer{addr: addr, iface: iface, now: now, log: log, conns: map[net.Conn]struct{}{}}
 	empty := nameTable{}
 	s.table.Store(&empty)
-	at := netip.AddrPortFrom(addr, uint16(port))
-	udp, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(at))
+	udp, tcp, err := listenDNS(addr, port)
 	if err != nil {
-		return nil, err
-	}
-	at = netip.AddrPortFrom(addr, uint16(udp.LocalAddr().(*net.UDPAddr).Port))
-	tcp, err := net.ListenTCP("tcp4", net.TCPAddrFromAddrPort(at))
-	if err != nil {
-		udp.Close()
 		return nil, err
 	}
 	s.udp, s.tcp = udp, tcp
@@ -287,6 +232,28 @@ func startNameServer(addr netip.Addr, port int, iface string, upstream []string,
 		go s.serveMDNS()
 	}
 	return s, nil
+}
+
+func listenDNS(addr netip.Addr, port int) (*net.UDPConn, *net.TCPListener, error) {
+	tries := 1
+	if port == 0 {
+		tries = 20
+	}
+	var err error
+	for range tries {
+		var udp *net.UDPConn
+		udp, err = net.ListenUDP("udp4", net.UDPAddrFromAddrPort(netip.AddrPortFrom(addr, uint16(port))))
+		if err != nil {
+			return nil, nil, err
+		}
+		at := netip.AddrPortFrom(addr, uint16(udp.LocalAddr().(*net.UDPAddr).Port))
+		var tcp *net.TCPListener
+		if tcp, err = net.ListenTCP("tcp4", net.TCPAddrFromAddrPort(at)); err == nil {
+			return udp, tcp, nil
+		}
+		udp.Close()
+	}
+	return nil, nil, err
 }
 
 func (s *nameServer) listenMDNS(iface string) error {
@@ -317,9 +284,19 @@ func (s *nameServer) listenMDNS(iface string) error {
 	return nil
 }
 
-func (s *nameServer) set(t nameTable) { s.table.Store(&t) }
+func (s *nameServer) set(t nameTable, freshUntil time.Time) {
+	s.table.Store(&t)
+	if freshUntil.IsZero() {
+		s.freshUntil.Store(0)
+		return
+	}
+	s.freshUntil.Store(freshUntil.UnixNano())
+}
 
-func (s *nameServer) names() nameTable { return *s.table.Load() }
+func (s *nameServer) names() (nameTable, bool) {
+	until := s.freshUntil.Load()
+	return *s.table.Load(), until != 0 && s.now().UnixNano() < until
+}
 
 func (s *nameServer) port() int { return s.udp.LocalAddr().(*net.UDPAddr).Port }
 
@@ -329,6 +306,12 @@ func (s *nameServer) close() {
 	if s.mdnsConn != nil {
 		s.mdnsConn.Close()
 	}
+	s.connMu.Lock()
+	s.closed = true
+	for c := range s.conns {
+		c.Close()
+	}
+	s.connMu.Unlock()
 	s.wg.Wait()
 }
 
@@ -343,13 +326,30 @@ func (s *nameServer) serveUDP() {
 			}
 			continue
 		}
-		req := append([]byte(nil), buf[:n]...)
-		go func() {
-			if resp := answerQuery(req, s.names(), forwardUDP(s.upstream)); resp != nil {
-				_, _ = s.udp.WriteToUDPAddrPort(resp, from)
-			}
-		}()
+		table, fresh := s.names()
+		if resp := answerQuery(buf[:n], table, fresh, true); resp != nil {
+			_, _ = s.udp.WriteToUDPAddrPort(resp, from)
+		}
 	}
+}
+
+func (s *nameServer) track(c net.Conn) bool {
+	s.connMu.Lock()
+	defer s.connMu.Unlock()
+	if s.closed {
+		return false
+	}
+	s.conns[c] = struct{}{}
+	s.wg.Add(1)
+	return true
+}
+
+func (s *nameServer) untrack(c net.Conn) {
+	s.connMu.Lock()
+	delete(s.conns, c)
+	s.connMu.Unlock()
+	c.Close()
+	s.wg.Done()
 }
 
 func (s *nameServer) serveTCP() {
@@ -362,15 +362,20 @@ func (s *nameServer) serveTCP() {
 			}
 			continue
 		}
+		if !s.track(c) {
+			c.Close()
+			return
+		}
 		go func() {
-			defer c.Close()
+			defer s.untrack(c)
 			for {
 				_ = c.SetDeadline(time.Now().Add(tcpQueryTimeout))
 				req, err := readTCPMessage(c)
 				if err != nil {
 					return
 				}
-				resp := answerQuery(req, s.names(), forwardTCP(s.upstream))
+				table, fresh := s.names()
+				resp := answerQuery(req, table, fresh, false)
 				if resp == nil || writeTCPMessage(c, resp) != nil {
 					return
 				}
@@ -398,8 +403,12 @@ func (s *nameServer) serveMDNS() {
 		if !ok {
 			continue
 		}
+		table, fresh := s.names()
+		if !fresh {
+			continue
+		}
 		legacy := udp.Port != mdnsPort
-		resp := answerMDNS(buf[:n], s.names(), legacy)
+		resp := answerMDNS(buf[:n], table, legacy)
 		if resp == nil {
 			continue
 		}
@@ -416,6 +425,15 @@ type namesWanted struct {
 	table nameTable
 }
 
+func (m *Manager) namesFreshUntil() time.Time {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.syncedAt.IsZero() {
+		return time.Time{}
+	}
+	return m.syncedAt.Add(namesFresh)
+}
+
 func (m *Manager) serveNames(want map[netip.Addr]namesWanted) {
 	for addr, s := range m.nameServers {
 		if w, ok := want[addr]; !ok || w.iface != s.iface {
@@ -424,6 +442,7 @@ func (m *Manager) serveNames(want map[netip.Addr]namesWanted) {
 			m.logger().Info("names on the service segment no longer answered here", "address", addr)
 		}
 	}
+	fresh := m.namesFreshUntil()
 	for addr, w := range want {
 		s := m.nameServers[addr]
 		if s == nil {
@@ -431,7 +450,7 @@ func (m *Manager) serveNames(want map[netip.Addr]namesWanted) {
 			if port == 0 {
 				port = dnsPort
 			}
-			started, err := startNameServer(addr, port, w.iface, hostResolvers(m.resolvConf(), addr), m.logger())
+			started, err := startNameServer(addr, port, w.iface, m.now, m.logger())
 			if err != nil {
 				if m.namesFailed[addr] != err.Error() {
 					m.logger().Warn("names on the service segment not answered here (tried again at each sync)", "address", addr, "error", err)
@@ -447,19 +466,11 @@ func (m *Manager) serveNames(want map[netip.Addr]namesWanted) {
 				m.nameServers = map[netip.Addr]*nameServer{}
 			}
 			s = started
-			s.iface = w.iface
 			m.nameServers[addr] = s
-			m.logger().Info("names on the service segment answered here", "address", addr, "interface", w.iface, "forwarded_to", s.upstream)
+			m.logger().Info("names on the service segment answered here", "address", addr, "interface", w.iface)
 		}
-		s.set(w.table)
+		s.set(w.table, fresh)
 	}
-}
-
-func (m *Manager) resolvConf() string {
-	if m.ResolvConf != "" {
-		return m.ResolvConf
-	}
-	return "/etc/resolv.conf"
 }
 
 func (m *Manager) ServesNames(address string) bool {
