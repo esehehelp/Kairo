@@ -160,7 +160,30 @@ func bringsInputs(costs []data.InputCost) bool {
 	return false
 }
 
+type roomsMemoKey struct{}
+
+type roomsMemo struct {
+	rooms map[string]data.StoreRoom
+	set   bool
+}
+
+func withRoomsMemo(ctx context.Context) context.Context {
+	return context.WithValue(ctx, roomsMemoKey{}, &roomsMemo{})
+}
+
 func inputRoomsTx(ctx context.Context, tx *sql.Tx, declared []machine.Store) (map[string]data.StoreRoom, error) {
+	memo, _ := ctx.Value(roomsMemoKey{}).(*roomsMemo)
+	if memo != nil && memo.set {
+		return memo.rooms, nil
+	}
+	rooms, err := nodeRoomsTx(ctx, tx, declared)
+	if err == nil && memo != nil {
+		memo.rooms, memo.set = rooms, true
+	}
+	return rooms, err
+}
+
+func nodeRoomsTx(ctx context.Context, tx *sql.Tx, declared []machine.Store) (map[string]data.StoreRoom, error) {
 	var nodes []string
 	err := eachRow(ctx, tx, `SELECT DISTINCT node_id FROM executors WHERE enabled ORDER BY node_id`, nil, func(rows *sql.Rows) error {
 		var node string

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 
 	"kairo/internal/machine"
@@ -82,26 +83,66 @@ func storeRoomTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, 
 	return r, err
 }
 
+type passMemoKey struct{}
+
+type evictableSet struct {
+	candidates []EvictionOrder
+	evictable  []bool
+}
+
+type passMemo struct {
+	mu        sync.Mutex
+	evictable map[[3]string]evictableSet
+}
+
+func WithPassMemo(ctx context.Context) context.Context {
+	return context.WithValue(ctx, passMemoKey{}, &passMemo{evictable: map[[3]string]evictableSet{}})
+}
+
 func storeEvictableTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, d machine.Store, executorID, objectID string) (int64, error) {
-	var nodeID string
-	if err := q.QueryRowContext(ctx, `SELECT node_id FROM executors WHERE id=$1`, executorID).Scan(&nodeID); err != nil {
-		return 0, err
-	}
-	candidates, err := evictionsOnStoreTx(ctx, q, d, executorID, false)
-	if err != nil {
-		return 0, err
-	}
-	evictable, err := evictablesTx(ctx, q, declared, nodeID, d, candidates)
+	set, err := storeEvictablesTx(ctx, q, declared, d, executorID)
 	if err != nil {
 		return 0, err
 	}
 	var total int64
-	for i, o := range candidates {
-		if evictable[i] && o.ObjectID != objectID {
+	for i, o := range set.candidates {
+		if set.evictable[i] && o.ObjectID != objectID {
 			total += o.Bytes
 		}
 	}
 	return total, nil
+}
+
+func storeEvictablesTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, d machine.Store, executorID string) (evictableSet, error) {
+	memo, _ := ctx.Value(passMemoKey{}).(*passMemo)
+	key := [3]string{d.ID, d.Root, executorID}
+	if memo != nil {
+		memo.mu.Lock()
+		set, ok := memo.evictable[key]
+		memo.mu.Unlock()
+		if ok {
+			return set, nil
+		}
+	}
+	var nodeID string
+	if err := q.QueryRowContext(ctx, `SELECT node_id FROM executors WHERE id=$1`, executorID).Scan(&nodeID); err != nil {
+		return evictableSet{}, err
+	}
+	candidates, err := evictionsOnStoreTx(ctx, q, d, executorID, false)
+	if err != nil {
+		return evictableSet{}, err
+	}
+	evictable, err := evictablesTx(ctx, q, declared, nodeID, d, candidates)
+	if err != nil {
+		return evictableSet{}, err
+	}
+	set := evictableSet{candidates: candidates, evictable: evictable}
+	if memo != nil {
+		memo.mu.Lock()
+		memo.evictable[key] = set
+		memo.mu.Unlock()
+	}
+	return set, nil
 }
 
 func EvictableTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, stores []string) (map[string]int64, error) {

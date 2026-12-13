@@ -182,6 +182,7 @@ func (s *Store) reserveNext(ctx context.Context, executorID string) (*Reservatio
 	if ok, err := callerMayPlanTx(ctx, tx, executorID); err != nil || !ok {
 		return nil, err
 	}
+	ctx = withRoomsMemo(data.WithPassMemo(ctx))
 	m, err := loadPlanModel(ctx, tx, s.policy, executorID)
 	if err != nil {
 		return nil, err

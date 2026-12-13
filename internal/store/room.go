@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"kairo/internal/id"
+	"kairo/internal/store/data"
 )
 
 func (s *Store) EnsureRoomAll(ctx context.Context) ([]string, error) {
@@ -37,6 +38,7 @@ func (s *Store) EnsureRoom(ctx context.Context, executorID string) ([]string, er
 			return nil, err
 		}
 	}
+	ctx = withRoomsMemo(data.WithPassMemo(ctx))
 	m, err := loadPlanModel(ctx, tx, s.policy, executorID)
 	if err != nil {
 		return nil, err
