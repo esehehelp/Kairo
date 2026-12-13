@@ -34,6 +34,19 @@ func processGone(err error) bool {
 	return errors.Is(err, windows.ERROR_INVALID_PARAMETER) || errors.Is(err, windows.ERROR_NOT_FOUND)
 }
 
+func stillUnder(l processLink) bool {
+	links, err := processLinks()
+	if err != nil {
+		return true
+	}
+	for _, now := range links {
+		if now == l {
+			return true
+		}
+	}
+	return false
+}
+
 func openTreeMember(pid uint32) (treeMember, error) {
 	h, err := windows.OpenProcess(windows.PROCESS_TERMINATE|windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.SYNCHRONIZE, false, pid)
 	if err != nil {
@@ -129,7 +142,7 @@ func killProcessTree(pid int) error {
 			}
 			m, err := openTreeMember(l.pid)
 			if err != nil {
-				if !processGone(err) {
+				if !processGone(err) && !(errors.Is(err, windows.ERROR_ACCESS_DENIED) && !stillUnder(l)) {
 					refused[l.pid] = true
 					errs = append(errs, fmt.Errorf("open process %d (under %d): %w", l.pid, pid, err))
 				}

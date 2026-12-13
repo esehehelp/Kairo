@@ -685,7 +685,14 @@ func (p *PackServer) warn(objectID, message string, args ...any) {
 	}
 	p.warned[objectID] = time.Now()
 	p.mu.Unlock()
-	p.Logger.Warn(message, append([]any{"object_id", objectID}, args...)...)
+	p.logger().Warn(message, append([]any{"object_id", objectID}, args...)...)
+}
+
+func (p *PackServer) logger() *slog.Logger {
+	if p.Logger != nil {
+		return p.Logger
+	}
+	return slog.Default()
 }
 
 const benchNetConnLimit = 30 * time.Minute
@@ -739,7 +746,7 @@ func (p *PackServer) serveBenchNet(w http.ResponseWriter, r *http.Request, runID
 		return
 	}
 	if err := bench.ServeConn(&bufferedConn{Conn: conn, r: buf.Reader}, benchNetConnLimit); err != nil {
-		p.Logger.Info("network bench connection ended", "run", runID, "remote", r.RemoteAddr, "error", err)
+		p.logger().Info("network bench connection ended", "run", runID, "remote", r.RemoteAddr, "error", err)
 	}
 }
 

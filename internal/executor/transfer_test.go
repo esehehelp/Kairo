@@ -237,3 +237,7 @@ func TestASnapshotIsSupersededByLaterOnesAndDroppedCheckpoints(t *testing.T) {
 		t.Fatal("list sha256")
 	}
 }
+
+func TestAPackServerWithoutALoggerWarns(t *testing.T) {
+	(&PackServer{}).warn("obj", "service request refused", "port", 8000)
+}
