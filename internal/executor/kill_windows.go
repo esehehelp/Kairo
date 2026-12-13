@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"slices"
 	"syscall"
 	"unsafe"
 
@@ -34,13 +35,24 @@ func processGone(err error) bool {
 	return errors.Is(err, windows.ERROR_INVALID_PARAMETER) || errors.Is(err, windows.ERROR_NOT_FOUND)
 }
 
-func stillUnder(l processLink) bool {
+func freshLinks() []processLink {
 	links, err := processLinks()
 	if err != nil {
-		return true
+		return nil
 	}
-	for _, now := range links {
-		if now == l {
+	return links
+}
+
+func deniedChildGone(links, fresh []processLink, l processLink) bool {
+	if fresh == nil || hasChildren(links, l.pid) {
+		return false
+	}
+	return !slices.Contains(fresh, l)
+}
+
+func hasChildren(links []processLink, pid uint32) bool {
+	for _, l := range links {
+		if l.parent == pid && l.pid != pid {
 			return true
 		}
 	}
@@ -132,6 +144,14 @@ func killProcessTree(pid int) error {
 			return errors.Join(append(errs, fmt.Errorf("list the processes under %d: %w", pid, err))...)
 		}
 		found := false
+		var fresh []processLink
+		freshRead := false
+		gone := func(l processLink) bool {
+			if !freshRead {
+				fresh, freshRead = freshLinks(), true
+			}
+			return deniedChildGone(links, fresh, l)
+		}
 		for _, l := range links {
 			parent, ok := known[l.parent]
 			if !ok || refused[l.pid] || l.pid == l.parent {
@@ -142,7 +162,7 @@ func killProcessTree(pid int) error {
 			}
 			m, err := openTreeMember(l.pid)
 			if err != nil {
-				if !processGone(err) && !(errors.Is(err, windows.ERROR_ACCESS_DENIED) && !stillUnder(l)) {
+				if !processGone(err) && !(errors.Is(err, windows.ERROR_ACCESS_DENIED) && gone(l)) {
 					refused[l.pid] = true
 					errs = append(errs, fmt.Errorf("open process %d (under %d): %w", l.pid, pid, err))
 				}
