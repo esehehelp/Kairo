@@ -171,7 +171,7 @@ func TestARefusedActivationRunsNothing(t *testing.T) {
 	if out, err := os.ReadFile(filepath.Join(logDir, "att-refused.stdout.log")); err != nil || len(out) != 0 {
 		t.Fatalf("the command ran: %q %v", out, err)
 	}
-	if _, err := os.Stat(recordPath(logDir, "att-refused")); !os.IsNotExist(err) {
+	if err := recordGone(recordPath(logDir, "att-refused")); err != nil {
 		t.Fatalf("a record of the refused attempt is left: %v", err)
 	}
 }

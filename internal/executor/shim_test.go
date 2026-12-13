@@ -2,6 +2,7 @@ package executor
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -85,7 +86,7 @@ func TestARestartedAgentRecordsTheExitOfAnAttemptItAdopted(t *testing.T) {
 	if len(records) != 1 || records[0].AttemptID != "att" {
 		t.Fatalf("adoptable: %+v", records)
 	}
-	if _, err = os.Stat(recordPath(dir, "gone")); !os.IsNotExist(err) {
+	if err = recordGone(recordPath(dir, "gone")); err != nil {
 		t.Fatalf("the record of a shim gone without its exit was kept: %v", err)
 	}
 	fake := &fakeExits{}
@@ -128,13 +129,23 @@ func TestARestartedAgentRecordsTheExitOfAnAttemptItAdopted(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	if err = recordGone(recordPath(dir, "att")); err != nil {
+		t.Fatalf("record kept after the exit: %v", err)
+	}
+}
+
+func recordGone(path string) error {
+	deadline := time.Now().Add(10 * time.Second)
 	for {
-		_, err = os.Stat(recordPath(dir, "att"))
+		_, err := os.Stat(path)
 		if os.IsNotExist(err) {
-			break
+			return nil
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("record kept after the exit: %v", err)
+			if err == nil {
+				return errors.New("still there")
+			}
+			return err
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
