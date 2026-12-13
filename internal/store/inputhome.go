@@ -129,16 +129,16 @@ func inputsMove(nodes []nodeEstimate, here string, now, replannedAt time.Time, w
 	if !ok && !homePossible && len(nodes) > 0 {
 		to, ok = nearestPossible(nodes), true
 	}
-	if ok && homePossible && !unavailableAt(nodes, here) && !replannedAt.IsZero() && now.Sub(replannedAt) < replanSettle {
+	if ok && homePossible && !lastingUnavailable(nodes, here) && !replannedAt.IsZero() && now.Sub(replannedAt) < replanSettle {
 		ok = false
 	}
 	return to, ok
 }
 
-func unavailableAt(nodes []nodeEstimate, node string) bool {
+func lastingUnavailable(nodes []nodeEstimate, node string) bool {
 	for _, n := range nodes {
 		if n.Node == node {
-			return n.Unavailable != ""
+			return n.Unavailable != "" && n.Unavailable != "stale_observation" && n.Unavailable != "ram_unknown"
 		}
 	}
 	return false

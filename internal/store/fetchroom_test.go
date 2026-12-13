@@ -250,6 +250,8 @@ func TestAnInputsNodeThatCanNeverHoldTheWorkIsLeft(t *testing.T) {
 		{"home can, replanned a minute ago", []nodeEstimate{unknown("home", 0), known("b", 0)}, now.Add(-time.Minute), ""},
 		{"home unavailable since, replanned a minute ago, b starts now", []nodeEstimate{unavailable("home"), known("b", 0)}, now.Add(-time.Minute), "b"},
 		{"home unavailable since, replanned a minute ago, b starts in 3h", []nodeEstimate{unavailable("home"), known("b", 3*time.Hour)}, now.Add(-time.Minute), ""},
+		{"home's GPU observation stale, replanned a minute ago", []nodeEstimate{{Node: "home", Unavailable: "stale_observation"}, known("b", 0)}, now.Add(-time.Minute), ""},
+		{"home's RAM unknown, replanned a minute ago", []nodeEstimate{{Node: "home", Unavailable: "ram_unknown"}, known("b", 0)}, now.Add(-time.Minute), ""},
 		{"no node can", nil, time.Time{}, ""},
 	} {
 		got, ok := inputsMove(c.nodes, "home", now, c.replaned, 0)
