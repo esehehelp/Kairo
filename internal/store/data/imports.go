@@ -204,6 +204,19 @@ func (s *Store) ImportData(ctx context.Context, req ImportRequest) ([]ImportedOb
 	if err != nil {
 		return nil, err
 	}
+	var keptOver []importing
+	err = dbtx.EachRow(ctx, tx, `SELECT d.id,d.source_path,COALESCE(d.project_scope_id,'') FROM data_objects d JOIN executors x ON x.id=d.executor_id
+		WHERE d.kind='import' AND x.node_id=$1 AND d.delete_source AND d.source_state=$2 ORDER BY d.created_at,d.id`, []any{req.Node, SourceKept}, func(rows *sql.Rows) error {
+		b := importing{deleteSource: true}
+		if err := rows.Scan(&b.objectID, &b.dir, &b.project); err != nil {
+			return err
+		}
+		keptOver = append(keptOver, b)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
 	out := make([]ImportedObject, 0, len(req.Paths))
 	t := dbtx.Now()
 	for _, dir := range req.Paths {
@@ -266,6 +279,22 @@ func (s *Store) ImportData(ctx context.Context, req ImportRequest) ([]ImportedOb
 		if err = dbtx.AppendEvent(ctx, tx, "import_ordered", &projectID, "object", objectID, nil, map[string]any{"node": req.Node, "path": dir, "name": name,
 			"store_id": packStore.ID, "executor_id": packExecutor, "delete_source": req.DeleteSource}); err != nil {
 			return nil, err
+		}
+		for i, k := range keptOver {
+			if !k.deleteSource || !machine.RootsOverlap(dir, k.dir) {
+				continue
+			}
+			if _, err = tx.ExecContext(ctx, `UPDATE data_objects SET delete_source=FALSE,updated_at=$1 WHERE id=$2`, t, k.objectID); err != nil {
+				return nil, err
+			}
+			var project *string
+			if k.project != "" {
+				project = &keptOver[i].project
+			}
+			if err = dbtx.AppendEvent(ctx, tx, "import_delete_source_withdrawn", project, "object", k.objectID, nil, map[string]any{"path": k.dir, "imported_again_as": objectID, "imported_path": dir}); err != nil {
+				return nil, err
+			}
+			keptOver[i].deleteSource = false
 		}
 		busy = append(busy, importing{objectID: objectID, dir: dir, project: projectID, name: name, storeID: packStore.ID, executorID: packExecutor, sourceState: "present", deleteSource: req.DeleteSource})
 		out = append(out, ImportedObject{ObjectID: objectID, Name: name, Path: dir, StoreID: packStore.ID, ExecutorID: packExecutor})

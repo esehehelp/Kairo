@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"kairo/internal/machine"
 	"kairo/internal/store/data"
 )
 
@@ -423,5 +424,224 @@ func TestAProjectIsNotRemovedWhileASourceOfItsDataIsBeingDeletedNorFetchedFromWh
 	var events int
 	if err := store.db.QueryRow(`SELECT COUNT(*) FROM coordination_events WHERE event_type='project_removed' AND aggregate_id=$1`, project).Scan(&events); err != nil || events != 1 {
 		t.Fatalf("%d project_removed events: %v", events, err)
+	}
+}
+
+func keptDeleteSourceImport(t *testing.T, store *Store, project, dir string) string {
+	t.Helper()
+	ctx := context.Background()
+	imported, err := store.ImportData(ctx, data.ImportRequest{Project: project, Node: "node", Paths: []string{dir}, DeleteSource: true})
+	if err != nil || len(imported) != 1 {
+		t.Fatalf("import %+v %v", imported, err)
+	}
+	id, sha := imported[0].ObjectID, strings.Repeat("ab", 32)
+	if err := store.RecordPack(ctx, data.PackMade{ObjectID: id, ExecutorID: "win-exec", PackPath: "D:/kairo/packs/" + id + ".tar.zst", ManifestPath: "D:/kairo/packs/" + id + ".tar.zst.files.tsv",
+		PackBytes: 100, ContentBytes: 900, Files: 3, PackSHA256: sha, ManifestSHA256: sha}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`INSERT INTO object_copies(object_id,store_id,executor_id,root,month,state,created_at,updated_at,verified_at) VALUES($1,'e-durable','win-exec','E:/kairo','202612','verified',$2,$2,$2)`, id, now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`UPDATE data_objects SET source_state='kept',source_reason='not deleted: its contents changed since it was packed',pack_path=NULL WHERE id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func importedAgain(t *testing.T, store *Store, project, dir string) string {
+	t.Helper()
+	imported, err := store.ImportData(context.Background(), data.ImportRequest{Project: project, Node: "node", Paths: []string{dir}, Name: "again"})
+	if err != nil || len(imported) != 1 {
+		t.Fatalf("imported again %+v %v", imported, err)
+	}
+	if _, err := store.testExec(`UPDATE data_objects SET state='packed',source_state='kept',packed_at=$1 WHERE id=$2`, now(), imported[0].ObjectID); err != nil {
+		t.Fatal(err)
+	}
+	return imported[0].ObjectID
+}
+
+func TestAProjectIsRemovedThoughItsKeptImportsDirectoryWasImportedIntoItAgain(t *testing.T) {
+	store := importFixture(t)
+	ctx := context.Background()
+	if err := store.ReconcileProjectTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CancelTask(ctx, "imp", "noop", "tester", false); err != nil {
+		t.Fatal(err)
+	}
+	old := keptDeleteSourceImport(t, store, "imp", "D:/data/x")
+	if _, err := store.RemoveProject(ctx, RemoveProjectRequest{Project: "imp", Actor: "tester"}); !errors.Is(err, ErrProjectRemovalRefused) || !strings.Contains(err.Error(), old+" keeps its source directory") {
+		t.Fatalf("removed while it keeps a directory to delete: %v", err)
+	}
+	importedAgain(t, store, "imp", "D:/data/x/sub")
+	got, err := store.RemoveProject(ctx, RemoveProjectRequest{Project: "imp", Actor: "tester"})
+	if err != nil || got.Removed || got.Waiting != 1 {
+		t.Fatalf("removal once the directory of its kept import is another import's: %+v %v", got, err)
+	}
+	if _, err := store.testExec(`DELETE FROM object_copies WHERE object_id=$1`, old); err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := store.FinishProjectRemovals(ctx); err != nil || !slices.Equal(removed, []string{"imp"}) {
+		t.Fatalf("removed once its copies are deleted: %v %v", removed, err)
+	}
+}
+
+func TestAKeptImportIsNotReleasedOnceItsDirectoryWasImportedAgainThoughThatImportsProjectIsRemoved(t *testing.T) {
+	store := importFixture(t)
+	ctx := context.Background()
+	if _, err := store.ApplyProject(ctx, projectSpec(t, mergeManifest("other"))); err != nil {
+		t.Fatal(err)
+	}
+	old := keptDeleteSourceImport(t, store, "imp", "D:/data/x")
+	importedAgain(t, store, "other", "D:/data/x")
+	if got, err := store.RemoveProject(ctx, RemoveProjectRequest{Project: "other", Actor: "tester"}); err != nil || !got.Removed {
+		t.Fatalf("removal of the project that imported the directory again %+v %v", got, err)
+	}
+	released, err := store.ReleaseSources(ctx, data.ReleaseRequest{Objects: []string{old}, Confirm: true}, "tester")
+	if err != nil || len(released) != 1 || released[0].Released || released[0].Refused == "" {
+		t.Fatalf("a kept import whose directory was imported again released: %+v %v", released, err)
+	}
+	if all, err := store.ReleaseSources(ctx, data.ReleaseRequest{All: true, Confirm: true}, "tester"); err != nil || len(all) != 0 {
+		t.Fatalf("released with all: %+v %v", all, err)
+	}
+	var state string
+	var deleteSource bool
+	if err := store.db.QueryRow(`SELECT source_state,delete_source FROM data_objects WHERE id=$1`, old).Scan(&state, &deleteSource); err != nil || state != data.SourceKept || deleteSource {
+		t.Fatalf("the kept import is %s, delete_source %v: %v", state, deleteSource, err)
+	}
+}
+
+func TestAFetchByHandOfDataOfAProjectBeingRemovedIsNotMadeWhenRoomComes(t *testing.T) {
+	fx := temporalFixture(t)
+	store, object, ctx := fx.store, fx.object, context.Background()
+	temporalIdentity(t, store, object)
+	if _, err := store.testExec(`UPDATE execution_requests SET inputs_json=NULL`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReconcileProjectTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CancelTask(ctx, "imp", "build", "tester", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`UPDATE orchestration_tasks SET state='failed' WHERE state IN('pending','running','blocked')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`UPDATE execution_requests SET state='terminal',terminal_cause='cancelled',terminal_at=$1 WHERE state<>'terminal'`, now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`INSERT INTO manual_fetches(object_id,node_id,until,created_at) VALUES($1,'node2','2999-01-01T00:00:00Z',$2)`, object, now()); err != nil {
+		t.Fatal(err)
+	}
+	insertPacked(t, store, "obj_copied", "win-exec", "d-scratch", "D:/kairo", strings.Repeat("cd", 32))
+	if _, err := store.testExec(`UPDATE data_objects SET project_scope_id=(SELECT id FROM coordination_scopes WHERE kind='project' AND external_key='imp'),source_state='deleted' WHERE id='obj_copied'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`INSERT INTO object_copies(object_id,store_id,executor_id,root,month,state,created_at,updated_at,verified_at) VALUES('obj_copied','e-durable','win-exec','E:/kairo','202612','verified',$1,$1,$1)`, now()); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.RemoveProject(ctx, RemoveProjectRequest{Project: "imp", Actor: "tester"})
+	if err != nil || got.Removed || got.Waiting != 1 {
+		t.Fatalf("removal %+v %v", got, err)
+	}
+	if err := store.ReconcileProjectTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var transfer *string
+	var asked int
+	if err := store.db.QueryRow(`SELECT transfer_state,(SELECT COUNT(*) FROM manual_fetches) FROM data_objects WHERE id=$1`, object).Scan(&transfer, &asked); err != nil || transfer != nil || asked != 0 {
+		t.Fatalf("a fetch by hand of data of a project being removed made: transfer %v, %d asked, %v", transfer, asked, err)
+	}
+}
+
+func TestACopyOfDroppedDataIsNotShedWhileItsSourceIsKeptToBeReleased(t *testing.T) {
+	store := importFixture(t)
+	ctx := context.Background()
+	insertPacked(t, store, "obj_scr", "win-exec", "d-scratch", "D:/kairo", strings.Repeat("cd", 32))
+	if _, err := store.testExec(`UPDATE data_objects SET project_scope_id=(SELECT id FROM coordination_scopes WHERE kind='project' AND external_key='imp'),kind='scratch',
+		source_state='kept',source_reason='adopted from durable store e-durable (its records were lost)',lifecycle='temporal',dropped_at=$1,manifest='list' WHERE id='obj_scr'`, now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`INSERT INTO object_copies(object_id,store_id,executor_id,root,month,state,created_at,updated_at,verified_at) VALUES('obj_scr','e-durable','win-exec','E:/kairo','202612','verified',$1,$1,$1)`, now()); err != nil {
+		t.Fatal(err)
+	}
+	shed := func() bool {
+		t.Helper()
+		orders, err := store.CopiesToMake(ctx, "win-exec")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, o := range orders {
+			if o.Drop && o.ObjectID == "obj_scr" {
+				return true
+			}
+		}
+		return false
+	}
+	for _, s := range []struct{ state, reason string }{
+		{data.SourceKept, "adopted from durable store e-durable (its records were lost)"},
+		{data.SourcePresent, data.ReleasedPrefix + "tester (kept: in use)"},
+	} {
+		if _, err := store.testExec(`UPDATE data_objects SET source_state=$1,source_reason=$2 WHERE id='obj_scr'`, s.state, s.reason); err != nil {
+			t.Fatal(err)
+		}
+		if shed() {
+			t.Fatalf("the only copy of dropped data shed while its source is %s (%s)", s.state, s.reason)
+		}
+		if err := store.ClaimShed(ctx, "win-exec", "obj_scr", "e-durable"); !errors.Is(err, data.ErrShedRefused) {
+			t.Fatalf("the only copy of dropped data shed while its source is %s: %v", s.state, err)
+		}
+	}
+	if _, err := store.testExec(`UPDATE data_objects SET source_state='deleted' WHERE id='obj_scr'`); err != nil {
+		t.Fatal(err)
+	}
+	if !shed() {
+		t.Fatal("the copy of dropped data not shed once its source is deleted")
+	}
+}
+
+func TestAProjectWhoseDataIsPlacedOnARetiredNodeIsRemoved(t *testing.T) {
+	store := importFixture(t)
+	ctx := context.Background()
+	if err := store.UpsertNode(ctx, Node{ID: "node2", Name: "node2", OS: "linux", Architecture: "amd64", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertExecutor(ctx, Executor{ID: "exec2", NodeID: "node2", Kind: "linux", Attributes: json.RawMessage(`{"environment":"linux"}`), Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	addTestDisk(t, store, "node2", "/")
+	spec := storesSpec(
+		machine.Store{ID: "d-scratch", Class: machine.StoreVolatile, Node: "node", Executor: "win-exec", Root: "D:/kairo", Filesystem: "D:"},
+		machine.Store{ID: "e-durable", Class: machine.StoreDurable, Node: "node", Executor: "win-exec", Root: "E:/kairo", Filesystem: "D:"},
+		machine.Store{ID: "n2-scratch", Class: machine.StoreVolatile, Node: "node2", Root: "/srv/kairo-store", Filesystem: "/"},
+	)
+	spec.Nodes = append(spec.Nodes, machine.Node{ID: "node2"})
+	if _, err := store.ApplyMachines(ctx, spec, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReconcileProjectTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CancelTask(ctx, "imp", "noop", "tester", false); err != nil {
+		t.Fatal(err)
+	}
+	insertPacked(t, store, "obj_far", "win-exec", "d-scratch", "D:/kairo", strings.Repeat("cd", 32))
+	if _, err := store.testExec(`UPDATE data_objects SET project_scope_id=(SELECT id FROM coordination_scopes WHERE kind='project' AND external_key='imp'),source_state='deleted' WHERE id='obj_far'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`INSERT INTO object_placements(object_id,store_id,executor_id,root,path,state,bytes,created_at,updated_at,ready_at)
+		VALUES('obj_far','n2-scratch','exec2','/srv/kairo-store','/srv/kairo-store/inputs/obj_far','ready',4,$1,$1,$1)`, now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RetireNode(ctx, "node2", "tester", "gone"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.RemoveProject(ctx, RemoveProjectRequest{Project: "imp", Actor: "tester"})
+	if err != nil || !got.Removed {
+		t.Fatalf("removal of a project whose data is placed only on a retired node %+v %v", got, err)
+	}
+	var placements int
+	if err := store.db.QueryRow(`SELECT COUNT(*) FROM object_placements`).Scan(&placements); err != nil || placements != 0 {
+		t.Fatalf("%d placements left: %v", placements, err)
 	}
 }

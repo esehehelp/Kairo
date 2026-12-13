@@ -144,13 +144,16 @@ func (s *Store) DropData(ctx context.Context, req DropRequest, actor string) ([]
 	return out, tx.Commit()
 }
 
+const sourceWaitsForCopySQL = `(d.source_state='kept' AND (d.kind IN('output','scratch') OR d.kind='import' AND d.delete_source)
+	OR d.source_state IN('present','deleting') AND starts_with(COALESCE(d.source_reason,''),'` + ReleasedPrefix + `'))`
+
 const PackOnNodeSQL = `d.pack_path IS NOT NULL AND d.source_state IN('present','deleting')
 	AND EXISTS(SELECT 1 FROM machine_stores m WHERE m.id=d.store_id AND m.declaration_json::jsonb->>'root'=d.root)`
 
 func dropShedOrdersTx(ctx context.Context, tx *sql.Tx, s machine.Store) ([]CopyOrder, error) {
 	var out []CopyOrder
 	err := dbtx.EachRow(ctx, tx, `SELECT c.object_id,c.month,c.root,COALESCE(d.pack_bytes,0),d.manifest IS NULL FROM object_copies c JOIN data_objects d ON d.id=c.object_id
-		WHERE c.store_id=$1 AND c.root=$2 AND c.state='verified' AND d.dropped_at IS NOT NULL AND NOT (`+PackOnNodeSQL+`)
+		WHERE c.store_id=$1 AND c.root=$2 AND c.state='verified' AND d.dropped_at IS NOT NULL AND NOT (`+PackOnNodeSQL+`) AND NOT `+sourceWaitsForCopySQL+`
 		AND NOT EXISTS(SELECT 1 FROM object_copies r WHERE r.object_id=c.object_id AND r.state='copying' AND (r.source_store_id=c.store_id OR r.source_store_id IS NULL))
 		AND NOT EXISTS(SELECT 1 FROM object_placements p WHERE p.object_id=c.object_id AND p.state='fetching' AND p.source_store_id=c.store_id)
 		ORDER BY d.dropped_at,c.object_id LIMIT $3`, []any{s.ID, s.Root, shedBatch}, func(rows *sql.Rows) error {

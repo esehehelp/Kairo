@@ -64,6 +64,9 @@ func (s *Store) RemoveProject(ctx context.Context, req RemoveProjectRequest) (Re
 	if err = removableProjectTx(ctx, tx, project, req.Project); err != nil {
 		return out, err
 	}
+	if err = forgetRetiredPlacementsTx(ctx, tx, project, req.Project); err != nil {
+		return out, err
+	}
 	objects, why, err := heldProjectDataTx(ctx, tx, project)
 	if err != nil {
 		return out, err
@@ -143,6 +146,9 @@ func (s *Store) finishProjectRemoval(ctx context.Context, project, name, actor s
 	defer tx.Rollback()
 	var asked bool
 	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM project_removals WHERE project_scope_id=$1)`, project).Scan(&asked); err != nil || !asked {
+		return false, err
+	}
+	if err = forgetRetiredPlacementsTx(ctx, tx, project, name); err != nil {
 		return false, err
 	}
 	var left int64
@@ -228,6 +234,30 @@ func heldProjectDataTx(ctx context.Context, tx *sql.Tx, project string) ([]proje
 		}
 	}
 	return objects, why, nil
+}
+
+func forgetRetiredPlacementsTx(ctx context.Context, tx *sql.Tx, project, name string) error {
+	type forgotten struct{ objectID, storeID, node, state string }
+	var gone []forgotten
+	err := eachRow(ctx, tx, `DELETE FROM object_placements p USING executors x JOIN nodes n ON n.id=x.node_id
+		WHERE x.id=p.executor_id AND NOT n.enabled AND p.object_id IN(`+projectObjectsSQL+`) RETURNING p.object_id,p.store_id,n.id,p.state`, []any{project}, func(r *sql.Rows) error {
+		var f forgotten
+		if err := r.Scan(&f.objectID, &f.storeID, &f.node, &f.state); err != nil {
+			return err
+		}
+		gone = append(gone, f)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, f := range gone {
+		if err = appendCoordinationEventTx(ctx, tx, "placement_forgotten", nil, "object", f.objectID, nil, map[string]any{
+			"store_id": f.storeID, "node": f.node, "state": f.state, "reason": "its node is retired, and project " + name + " is removed"}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func projectRemovingTx(ctx context.Context, tx *sql.Tx, project string) error {

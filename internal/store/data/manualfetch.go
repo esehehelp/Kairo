@@ -33,6 +33,10 @@ func bringManualFetchesTx(ctx context.Context, tx *sql.Tx, declared []machine.St
 		WHERE p.object_id=m.object_id AND x.node_id=m.node_id AND p.state='ready')`); err != nil {
 		return err
 	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM manual_fetches m WHERE EXISTS(SELECT 1 FROM data_objects d JOIN project_removals r ON r.project_scope_id=d.project_scope_id
+		WHERE d.id=m.object_id)`); err != nil {
+		return err
+	}
 	type asked struct{ objectID, node string }
 	var all []asked
 	err := dbtx.EachRow(ctx, tx, `SELECT object_id,node_id FROM manual_fetches ORDER BY created_at,object_id,node_id`, nil, func(rows *sql.Rows) error {
