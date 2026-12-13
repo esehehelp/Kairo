@@ -340,3 +340,21 @@ func TestRawFilesWaitingForRoomAreRoomToMake(t *testing.T) {
 		t.Fatalf("evictions for raw files waiting at the floor: %+v: %v", orders, err)
 	}
 }
+
+func TestADroppedImportMadeWithoutDeleteSourceKeepsItsDirectoryWhenRoomIsNeeded(t *testing.T) {
+	store, _, ids, evictions, observe := evictionFixture(t, "")
+	if _, err := store.testExec(`DELETE FROM object_placements WHERE object_id=$1`, ids["dur"]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`UPDATE data_objects SET lifecycle='temporal',dropped_at=$1,last_used_at=NULL WHERE id=$2`, now(), ids["dur"]); err != nil {
+		t.Fatal(err)
+	}
+	observe(10)
+	got := strings.Join(evictions(), ",")
+	if strings.Contains(got, "temporal:dur") {
+		t.Fatalf("the directory of an import made without --delete-source, dropped, evicted for room: %s", got)
+	}
+	if !strings.Contains(got, "temporal:t3") {
+		t.Fatalf("a regenerable import not evicted for room: %s", got)
+	}
+}
