@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 )
@@ -177,6 +178,39 @@ func TestADescendantOutlivingItsAttemptKeepsTheLease(t *testing.T) {
 	processPoll(t, store, "gpu-provider", "node", "gpu-0", "GPU-0")
 	if err := store.FinalizeQuiescence(ctx, launch.Attempt.ID, launch.Lease.ID, epoch); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestActivityNoProcessExplainsDoesNotKeepTheLeaseOfAnExitedContainer(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		image    string
+		quiesces bool
+	}{{"container", "ghcr.io/x/y@sha256:" + strings.Repeat("0", 64), true}, {"process", "", false}} {
+		t.Run(c.name, func(t *testing.T) {
+			store, execution, launch := startCooperativeExecution(t, "unattributed-"+c.name)
+			ctx := context.Background()
+			epoch := launch.Lease.CoordinationEpoch
+			if _, err := store.testExec(`UPDATE execution_requests SET image_ref=NULLIF($1,'') WHERE id=$2`, c.image, execution.ID); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.RecordTerminal(ctx, launch.Attempt.ID, launch.Lease.ID, epoch, 0, ""); err != nil {
+				t.Fatal(err)
+			}
+			processPoll(t, store, "gpu-provider", "node", "gpu-0", "GPU-0", ExternalClaim{ID: "claim-gpu-0-unattributed", ResourceID: "gpu-0", ClaimKind: "unattributed_activity",
+				Evidence: json.RawMessage(`{"reason":"significant_vram_without_attributed_process"}`)})
+			err := store.FinalizeQuiescence(ctx, launch.Attempt.ID, launch.Lease.ID, epoch)
+			if (err == nil) != c.quiesces {
+				t.Fatalf("quiesced with VRAM no process explains: %v, want %v", err, c.quiesces)
+			}
+			var leaseState string
+			if err := store.db.QueryRow(`SELECT state FROM leases WHERE id=$1`, launch.Lease.ID).Scan(&leaseState); err != nil || (leaseState == "released") != c.quiesces {
+				t.Fatalf("lease %q, %v", leaseState, err)
+			}
+			if got := openClaims(t, store); len(got) != 1 {
+				t.Fatalf("the claim went with the lease: %+v", got)
+			}
+		})
 	}
 }
 
