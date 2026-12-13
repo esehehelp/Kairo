@@ -2,8 +2,11 @@ package store
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
+
+	"kairo/internal/orchestration"
 )
 
 func TestAContainerAttemptIsOnTheServiceSegmentAndReachedAtItsAddress(t *testing.T) {
@@ -102,5 +105,74 @@ func TestAContainerAttemptIsOnTheServiceSegmentAndReachedAtItsAddress(t *testing
 	address := strings.TrimSuffix(onWindows.Service.Address, "/24")
 	if target, err := c.store.AuthorizeService(c.ctx, "a", onWindows.Attempt.ID, 18400, token); err != nil || target != address+":8400" {
 		t.Fatalf("the relay is told to reach %q (%v)", target, err)
+	}
+}
+
+func namedServiceProject(t *testing.T, c *planCluster, project, dns string) {
+	t.Helper()
+	body := "schema_version = 1\n[project]\nname = \"" + project + "\"\n[images.py]\nref = \"python:3.12\"\n" +
+		"[[tasks]]\nname = \"serve-" + project + "\"\nqueue = \"q\"\ndepends_on = []\npolicy = \"RunToCompletion@v1\"\n[tasks.execution]\nschema_version = 2\nargv = [\"serve\"]\ncwd = \"/\"\nimage = \"py\"\ndns = \"" + dns + "\"\n" +
+		"[[tasks.execution.ports]]\ncontainer = 8080\n[tasks.execution.executor]\nlabels = { pool = \"all\" }\n"
+	v := projectSpec(t, body)
+	v.Manifest.ImagePins = map[string]string{"py": testImagePin}
+	v, err := orchestration.Normalize(v.Manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.store.ApplyProject(c.ctx, v); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.store.ReconcileProjectTasks(c.ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTheNamesTheRunningAttemptsDeclareAreOnTheServiceSegmentOfEachNode(t *testing.T) {
+	c := newPlanCluster(t)
+	plan := FabricPlan{Prefix: "10.209.0.0/16", SegmentPrefix: "10.210.0.0/16"}
+	sync := func(node string, i int) FabricSegment {
+		t.Helper()
+		view, err := c.store.SyncFabric(c.ctx, node, plan, FabricSelf{PublicKey: fabricKey(byte('a' + i)), ListenPort: 51820, Routing: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, seg := range view.Segments {
+			if seg.Purpose == "service" {
+				return seg
+			}
+		}
+		t.Fatalf("%s is not on the service segment: %+v", node, view.Segments)
+		return FabricSegment{}
+	}
+	for i, node := range []string{"a", "b"} {
+		c.node(node, 0, 16000, 64, 500)
+		if err := c.store.UpsertExecutor(c.ctx, Executor{ID: "exec-" + node, NodeID: node, Kind: "incus", Enabled: true,
+			Attributes: json.RawMessage(`{"site":"` + node + `","pool":"all","runtime":"incus","pack_addr":"192.0.2.` + string(rune('1'+i)) + `:7475"}`)}); err != nil {
+			t.Fatal(err)
+		}
+		usableScratch(t, c.store, node, "exec-"+node)
+		if seg := sync(node, i); len(seg.Names) != 0 {
+			t.Fatalf("names before anything runs: %v", seg.Names)
+		}
+	}
+	namedServiceProject(t, c, "p1", "chat")
+	first := c.start("exec-a")
+	namedServiceProject(t, c, "p2", "chat")
+	second := c.start("exec-b")
+	if first.Service == nil || first.Service.Nameserver != "10.210.0.1" || second.Service == nil || second.Service.Nameserver != "10.210.0.2" {
+		t.Fatalf("the launches' nameservers: %+v %+v", first.Service, second.Service)
+	}
+	at := func(l *Launch) string { return strings.TrimSuffix(l.Service.Address, "/24") }
+	want := map[string][]string{"chat.p1.kairo.local": {at(first)}, "chat.p2.kairo.local": {at(second)}}
+	for i, node := range []string{"a", "b"} {
+		if got := sync(node, i).Names; len(got) != 2 || !slices.Equal(got["chat.p1.kairo.local"], want["chat.p1.kairo.local"]) || !slices.Equal(got["chat.p2.kairo.local"], want["chat.p2.kairo.local"]) {
+			t.Fatalf("names on %s: %v, want %v", node, got, want)
+		}
+	}
+	if err := c.store.RecordTerminal(c.ctx, first.Attempt.ID, first.Lease.ID, first.Lease.CoordinationEpoch, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := sync("b", 1).Names; len(got) != 1 || got["chat.p1.kairo.local"] != nil {
+		t.Fatalf("names once p1's attempt left running: %v", got)
 	}
 }

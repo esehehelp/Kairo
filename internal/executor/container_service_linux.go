@@ -6,10 +6,34 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"kairo/internal/store"
 )
+
+const resolvConfPath = "/etc/resolv.conf"
+
+func nameserverFirst(path, staged, nameserver string) error {
+	old, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	body := resolvWithNameserver(old, nameserver)
+	if os.WriteFile(path, body, 0o644) == nil {
+		return nil
+	}
+	if err := os.WriteFile(staged, body, 0o644); err != nil {
+		return err
+	}
+	if err := unix.Mount(staged, path, "", unix.MS_BIND, ""); err != nil {
+		return fmt.Errorf("bind %s over %s: %w", staged, path, err)
+	}
+	return nil
+}
 
 func serviceJoin(s *containerService, logs io.Writer) error {
 	want, err := netip.ParsePrefix(s.Address)
@@ -20,6 +44,11 @@ func serviceJoin(s *containerService, logs io.Writer) error {
 	for {
 		if name, ok := interfaceWith(want.Addr()); ok {
 			fmt.Fprintf(logs, "kairo container: on the service segment at %s (%s)\n", want.Addr(), name)
+			if s.Nameserver != "" {
+				if err := nameserverFirst(resolvConfPath, filepath.Join(containerRunDir, "resolv.conf"), s.Nameserver); err != nil {
+					fmt.Fprintf(logs, "kairo container: names under %s not resolved here: %v\n", store.ServiceDomain, err)
+				}
+			}
 			return nil
 		}
 		if ifi, err := net.InterfaceByName(serviceNIC); err == nil {

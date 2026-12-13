@@ -242,6 +242,7 @@ func agentCommand(args []string) error {
 		exec.Providers = providerSet
 		if fab != nil && fab.Routing {
 			exec.Segments = fab.EnsureSegment
+			exec.ServesNames = fab.ServesNames
 		}
 		exec.HFTokenFile = cfg.HFTokenFile
 		if configured.Kind == config.KindWSLC && !cfg.ObserveOnly {

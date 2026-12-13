@@ -43,6 +43,7 @@ type Local struct {
 	Providers           map[string]provider.Provider
 	lastObservation     time.Time
 	Segments            func(ctx context.Context, seg store.FabricSegment) (string, error)
+	ServesNames         func(address string) bool
 	APIProxy            string
 	Secrets             map[string]string
 

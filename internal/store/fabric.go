@@ -197,6 +197,13 @@ func (s *Store) SyncFabric(ctx context.Context, nodeID string, plan FabricPlan, 
 		if view.Segments, err = segmentsOfTx(ctx, tx, nodeID); err != nil {
 			return FabricView{}, err
 		}
+		for i := range view.Segments {
+			if view.Segments[i].Purpose == "service" {
+				if view.Segments[i].Names, err = serviceNamesTx(ctx, tx, view.Segments[i].VNI); err != nil {
+					return FabricView{}, err
+				}
+			}
+		}
 	}
 	if view.Measure, err = measureRequestsTx(ctx, tx, nodeID); err != nil {
 		return FabricView{}, err

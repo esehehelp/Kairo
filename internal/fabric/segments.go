@@ -93,7 +93,8 @@ func (m *Manager) applyRouting(ctx context.Context, view store.FabricView) error
 		return err
 	}
 	var failed []error
-	var hostBridges []string
+	var hostBridges []hostBridge
+	served := map[netip.Addr]namesWanted{}
 	for _, seg := range view.Segments {
 		if err := link.ensureSegment(ctx, names, seg, view.Address, r.VXLANPort); err != nil {
 			failed = append(failed, fmt.Errorf("segment %d: %w", seg.VNI, err))
@@ -105,9 +106,15 @@ func (m *Manager) applyRouting(ctx context.Context, view store.FabricView) error
 				continue
 			}
 			bridge, _ := segmentDevices(names, seg.VNI)
-			hostBridges = append(hostBridges, bridge)
+			hb := hostBridge{name: bridge}
+			if host, err := netip.ParsePrefix(seg.HostAddress); err == nil && seg.Purpose == "service" {
+				served[host.Addr()] = namesWanted{iface: bridge, table: tableOf(seg.Names)}
+				hb.names = host.Addr()
+			}
+			hostBridges = append(hostBridges, hb)
 		}
 	}
+	m.serveNames(served)
 	if g, ok := link.(ingressGuard); ok {
 		if err := g.guardIngress(ctx, names, m.Interface, view.Address, r.VXLANPort, m.Reach, hostBridges); err != nil {
 			failed = append(failed, fmt.Errorf("ingress guard: %w", err))
@@ -163,11 +170,17 @@ func (m *Manager) stopRouting(ctx context.Context, names string) error {
 	if m.router != nil {
 		err = m.router.remove(ctx)
 	}
+	m.serveNames(nil)
 	return errors.Join(err, m.removeSegments(ctx, names, nil, false))
 }
 
 type ingressGuard interface {
-	guardIngress(ctx context.Context, names, iface, address string, vxlanPort int, reach []netip.AddrPort, hostBridges []string) error
+	guardIngress(ctx context.Context, names, iface, address string, vxlanPort int, reach []netip.AddrPort, hostBridges []hostBridge) error
+}
+
+type hostBridge struct {
+	name  string
+	names netip.Addr
 }
 
 type segmentHost interface {
@@ -217,7 +230,7 @@ func frrFiles(node string, view store.FabricView) map[string]string {
 	}
 }
 
-func ingressRules(names, iface, address string, vxlanPort int, reach []netip.AddrPort, hostBridges []string) string {
+func ingressRules(names, iface, address string, vxlanPort int, reach []netip.AddrPort, hostBridges []hostBridge) string {
 	table := names + "fabric"
 	to := ""
 	if a, err := netip.ParseAddr(address); err == nil {
@@ -236,8 +249,14 @@ func ingressRules(names, iface, address string, vxlanPort int, reach []netip.Add
 		fmt.Fprintf(&allowed, "\t\toifname %q %s daddr %s tcp dport %d accept\n", iface, family, a.Addr().Unmap(), a.Port())
 	}
 	var hostIn, hostRouted strings.Builder
-	for _, b := range hostBridges {
-		fmt.Fprintf(&hostIn, "\t\tiifname %q ct state established,related accept\n\t\tiifname %q drop\n", b, b)
+	for _, hb := range hostBridges {
+		b := hb.name
+		fmt.Fprintf(&hostIn, "\t\tiifname %q ct state established,related accept\n", b)
+		if hb.names.Is4() {
+			fmt.Fprintf(&hostIn, "\t\tiifname %[1]q ip daddr %[2]s udp dport %[3]d accept\n\t\tiifname %[1]q ip daddr %[2]s tcp dport %[3]d accept\n\t\tiifname %[1]q ip daddr %[4]s udp dport %[5]d accept\n",
+				b, hb.names, dnsPort, mdnsGroup, mdnsPort)
+		}
+		fmt.Fprintf(&hostIn, "\t\tiifname %q drop\n", b)
 		fmt.Fprintf(&hostRouted, "\t\tiifname %q oifname != %q drop\n\t\toifname %q iifname != %q drop\n", b, b, b, b)
 	}
 	return fmt.Sprintf(`table inet %[1]s {}

@@ -42,13 +42,14 @@ type FabricRouting struct {
 }
 
 type FabricSegment struct {
-	VNI         int      `json:"vni"`
-	Subnet      string   `json:"subnet"`
-	MTU         int      `json:"mtu"`
-	Purpose     string   `json:"purpose,omitempty"`
-	Nodes       []string `json:"nodes,omitempty"`
-	Created     string   `json:"created_at,omitempty"`
-	HostAddress string   `json:"host_address,omitempty"`
+	VNI         int                 `json:"vni"`
+	Subnet      string              `json:"subnet"`
+	MTU         int                 `json:"mtu"`
+	Purpose     string              `json:"purpose,omitempty"`
+	Nodes       []string            `json:"nodes,omitempty"`
+	Created     string              `json:"created_at,omitempty"`
+	HostAddress string              `json:"host_address,omitempty"`
+	Names       map[string][]string `json:"names,omitempty"`
 }
 
 const (

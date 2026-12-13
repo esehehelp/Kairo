@@ -47,6 +47,8 @@ type Manager struct {
 	RouterName         string
 	Metered            bool
 	Reach              []netip.AddrPort
+	NamesPort          int
+	ResolvConf         string
 	Sync               func(ctx context.Context, self store.FabricSelf) (store.FabricView, error)
 	Report             func(ctx context.Context, report store.FabricLinksReport) error
 	Logger             *slog.Logger
@@ -67,6 +69,9 @@ type Manager struct {
 	launched map[int]time.Time
 	sampled  map[string]time.Time
 	sent     []store.FabricReceived
+
+	nameServers map[netip.Addr]*nameServer
+	namesFailed map[netip.Addr]string
 }
 
 type peerState struct {

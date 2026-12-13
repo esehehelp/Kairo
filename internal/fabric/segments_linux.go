@@ -279,7 +279,7 @@ func (r dockerRouter) show(ctx context.Context, command string) ([]byte, error) 
 	return docker(ctx, "exec", r.name, "vtysh", "-c", command)
 }
 
-func (nlLink) guardIngress(ctx context.Context, names, iface, address string, vxlanPort int, reach []netip.AddrPort, hostBridges []string) error {
+func (nlLink) guardIngress(ctx context.Context, names, iface, address string, vxlanPort int, reach []netip.AddrPort, hostBridges []hostBridge) error {
 	cmd := exec.CommandContext(ctx, "nft", "-f", "-")
 	cmd.Stdin = strings.NewReader(ingressRules(names, iface, address, vxlanPort, reach, hostBridges))
 	if out, err := cmd.CombinedOutput(); err != nil {

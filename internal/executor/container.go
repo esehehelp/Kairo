@@ -73,9 +73,30 @@ type containerGang struct {
 }
 
 type containerService struct {
-	Device  string `json:"device"`
-	MTU     int    `json:"mtu"`
-	Address string `json:"address"`
+	Device     string `json:"device"`
+	MTU        int    `json:"mtu"`
+	Address    string `json:"address"`
+	Nameserver string `json:"nameserver,omitempty"`
+}
+
+func serviceOf(s *store.ServiceLaunch, device string, servesNames func(string) bool) *containerService {
+	out := &containerService{Device: device, MTU: s.MTU, Address: s.Address}
+	if s.Nameserver != "" && servesNames != nil && servesNames(s.Nameserver) {
+		out.Nameserver = s.Nameserver
+	}
+	return out
+}
+
+func resolvWithNameserver(old []byte, nameserver string) []byte {
+	out := "nameserver " + nameserver + "\n"
+	for _, line := range strings.Split(strings.ReplaceAll(string(old), "\r\n", "\n"), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 || len(fields) >= 2 && fields[0] == "nameserver" && fields[1] == nameserver {
+			continue
+		}
+		out += line + "\n"
+	}
+	return []byte(out)
 }
 
 func streamSourceOf(launch *store.Launch) *store.LaunchSource {
@@ -286,7 +307,7 @@ func (e *Local) containerCommand(launch *store.Launch, opts containerOptions) (*
 		if err != nil {
 			e.Logger.Warn("attempt starts off the service segment", "attempt_id", launch.Attempt.ID, "vni", s.VNI, "error", err)
 		} else {
-			spec.Service = &containerService{Device: device, MTU: s.MTU, Address: s.Address}
+			spec.Service = serviceOf(s, device, e.ServesNames)
 		}
 	}
 	if _, declared := launch.Env["HOME"]; !declared {

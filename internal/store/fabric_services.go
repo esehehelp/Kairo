@@ -6,13 +6,44 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"regexp"
+	"strings"
 )
 
 type ServiceLaunch struct {
-	VNI     int    `json:"vni"`
-	Subnet  string `json:"subnet"`
-	MTU     int    `json:"mtu"`
-	Address string `json:"address"`
+	VNI        int    `json:"vni"`
+	Subnet     string `json:"subnet"`
+	MTU        int    `json:"mtu"`
+	Address    string `json:"address"`
+	Nameserver string `json:"nameserver,omitempty"`
+}
+
+const ServiceDomain = "kairo.local"
+
+var serviceLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+func serviceNamesTx(ctx context.Context, tx *sql.Tx, vni int) (map[string][]string, error) {
+	names := map[string][]string{}
+	err := eachRow(ctx, tx, `SELECT DISTINCT lower(`+serviceDNSSQL+`),lower(p.external_key),split_part(sa.address,'/',1) FROM fabric_service_addresses sa
+		JOIN attempts a ON a.id=sa.owner AND a.state='running'
+		JOIN execution_requests e ON e.id=a.execution_id AND e.state='started'
+		JOIN coordination_scopes p ON p.id=e.project_scope_id
+		JOIN orchestration_tasks o ON o.task_scope_id=e.task_scope_id
+		WHERE sa.kind='attempt' AND sa.vni=$1 AND `+serviceDNSSQL+`<>'' ORDER BY 1,2,3`, []any{vni}, func(rows *sql.Rows) error {
+		var label, project, address string
+		if err := rows.Scan(&label, &project, &address); err != nil {
+			return err
+		}
+		if serviceLabel.MatchString(label) && serviceLabel.MatchString(project) {
+			name := label + "." + project + "." + ServiceDomain
+			names[name] = append(names[name], address)
+		}
+		return nil
+	})
+	if err != nil || len(names) == 0 {
+		return nil, err
+	}
+	return names, nil
 }
 
 func serviceSegmentTx(ctx context.Context, tx *sql.Tx, segmentPrefix, nodeID string) (*FabricSegment, error) {
@@ -118,7 +149,12 @@ func serviceLaunchTx(ctx context.Context, tx *sql.Tx, attemptID, executorID stri
 	if err != nil {
 		return nil, err
 	}
-	return &ServiceLaunch{VNI: seg.VNI, Subnet: seg.Subnet, MTU: seg.MTU, Address: address}, nil
+	var host string
+	if err := tx.QueryRowContext(ctx, `SELECT address FROM fabric_service_addresses WHERE vni=$1 AND kind='host' AND owner=$2`, seg.VNI, nodeID).Scan(&host); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	nameserver, _, _ := strings.Cut(host, "/")
+	return &ServiceLaunch{VNI: seg.VNI, Subnet: seg.Subnet, MTU: seg.MTU, Address: address, Nameserver: nameserver}, nil
 }
 
 func attemptServiceAddressTx(ctx context.Context, q queryer, attemptID string) (string, error) {
