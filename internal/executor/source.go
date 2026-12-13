@@ -218,7 +218,11 @@ func (e *storeWorker) ensureSource(ctx context.Context, src *store.LaunchSource,
 	}
 	base := filepath.Join(s.decl.Root, sourcesDirName)
 	final := filepath.Join(base, src.ID)
-	defer lockSourceDir(final)()
+	unlock, err := lockSourceDir(ctx, final)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	dir, err := openSourcesDir(s.decl.Root, true)
 	if err != nil {
 		return "", err
@@ -349,11 +353,15 @@ func openSourcesDir(root string, create bool) (*os.Root, error) {
 
 var sourceDirLocks sync.Map
 
-func lockSourceDir(path string) (unlock func()) {
-	m, _ := sourceDirLocks.LoadOrStore(path, &sync.Mutex{})
-	mu := m.(*sync.Mutex)
-	mu.Lock()
-	return mu.Unlock
+func lockSourceDir(ctx context.Context, path string) (unlock func(), err error) {
+	m, _ := sourceDirLocks.LoadOrStore(path, make(chan struct{}, 1))
+	busy := m.(chan struct{})
+	select {
+	case busy <- struct{}{}:
+		return func() { <-busy }, nil
+	case <-ctx.Done():
+		return func() {}, ctx.Err()
+	}
 }
 
 func markSourceUsed(dir *os.Root, id string) {
@@ -596,7 +604,7 @@ func (e *storeWorker) cleanSourcesIn(root string, inUse map[string]bool, now tim
 			if inUse[id] {
 				continue
 			}
-			unlock := lockSourceDir(filepath.Join(base, id))
+			unlock, _ := lockSourceDir(context.Background(), filepath.Join(base, id))
 			used := info.ModTime()
 			if state, err := dir.Lstat(id + stateSuffix); err == nil {
 				used = state.ModTime()

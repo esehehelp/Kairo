@@ -34,12 +34,8 @@ func (e *storeWorker) sourceHere(src *store.LaunchSource, storeID string) bool {
 		return false
 	}
 	defer dir.Close()
-	for _, name := range []string{src.ID, src.ID + stateSuffix} {
-		if _, err := dir.Lstat(name); err != nil {
-			return false
-		}
-	}
-	return true
+	here, changes, err := checkUnpacked(dir, src.ID)
+	return err == nil && here && len(changes) == 0
 }
 
 func (e *storeWorker) sourcesToBring(launch *store.Launch) []*store.LaunchSource {

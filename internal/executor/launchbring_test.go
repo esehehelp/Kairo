@@ -3,9 +3,11 @@ package executor
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -168,4 +170,87 @@ func TestALaunchWhoseCodeSnapshotIsHereStartsAtOnce(t *testing.T) {
 	if len(e.bringing) != 0 || fake.asked != 0 || len(fake.activated) != 1 || fake.activated[0] != "att first" {
 		t.Fatalf("bringing %d, authorized again %d times, activated %v", len(e.bringing), fake.asked, fake.activated)
 	}
+}
+
+func TestALaunchWhoseCodeSnapshotLostAFileWaitsForItBesideTheTick(t *testing.T) {
+	ctx := context.Background()
+	src, sources, root, executor := snapshotFixture(t, map[string]string{"src/a.py": "print('a')\n", "src/b.py": "print('b')\n"})
+	var logs bytes.Buffer
+	e := executor(&logs)
+	e.FreeSpace = func(string) (int64, error) { return 1 << 40, nil }
+	final, err := e.storeWork().ensureSource(ctx, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lost := filepath.Join(final, "src", "b.py")
+	if err := os.Chmod(filepath.Dir(lost), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(lost, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(lost); err != nil {
+		t.Fatal(err)
+	}
+	launch := &store.Launch{Attempt: store.Attempt{ID: "att"}, Lease: store.Lease{ID: "lea", CoordinationEpoch: 1}, AuthorizationToken: "first",
+		Argv: []string{os.Args[0], helperTree}, CWD: t.TempDir(), Source: src}
+	fake := &bringStore{sources: sources, fakeReleases: &fakeReleases{}, gate: make(chan struct{}), launch: launch}
+	e.Store = fake
+	e.launchOnceBrought(ctx, &store.Reservation{Lease: launch.Lease}, launch)
+	e.mu.Lock()
+	bringing := len(e.bringing)
+	e.mu.Unlock()
+	if bringing != 1 || len(fake.activated) != 0 {
+		t.Fatalf("a snapshot with a file lost launched at once (unpacked again on the tick): bringing %d, activated %v", bringing, fake.activated)
+	}
+	close(fake.gate)
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		e.launchBrought(ctx)
+		e.mu.Lock()
+		left := len(e.bringing)
+		e.mu.Unlock()
+		if left == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("never ended:\n%s", logs.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := strings.Join(fake.activated, ","); got != "att reissued" {
+		t.Fatalf("activated %q\n%s", got, logs.String())
+	}
+	if _, err := os.Stat(filepath.Join(root, sourcesDirName, src.ID, "src", "b.py")); err != nil {
+		t.Fatalf("the lost file not brought back: %v", err)
+	}
+}
+
+func TestAFetchWaitingForAnotherOfTheSameSnapshotEndsWhenCancelled(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sources", "src_x")
+	unlock, err := lockSourceDir(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	ended := make(chan error, 1)
+	go func() {
+		_, err := lockSourceDir(ctx, path)
+		ended <- err
+	}()
+	cancel()
+	select {
+	case err := <-ended:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("ended with %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a cancelled wait for the snapshot's lock did not end")
+	}
+	unlock()
+	again, err := lockSourceDir(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again()
 }
