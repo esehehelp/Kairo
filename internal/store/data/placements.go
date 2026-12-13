@@ -166,7 +166,8 @@ func fetchRoomTx(ctx context.Context, q dbtx.Queryer, stores []machine.Store, ob
 	for _, s := range stores {
 		var free sql.NullInt64
 		var usable bool
-		err := q.QueryRowContext(ctx, `SELECT free_bytes,usable FROM store_observations WHERE store_id=$1`, s.ID).Scan(&free, &usable)
+		var observed string
+		err := q.QueryRowContext(ctx, `SELECT free_bytes,usable,observed_at FROM store_observations WHERE store_id=$1`, s.ID).Scan(&free, &usable, &observed)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			room[s.ID] = unknownRoom
@@ -180,7 +181,7 @@ func fetchRoomTx(ctx context.Context, q dbtx.Queryer, stores []machine.Store, ob
 			room[s.ID] = unknownRoom
 			continue
 		}
-		fetching, err := fetchingBytesTx(ctx, q, s.ID, objectID)
+		fetching, err := fetchingBytesTx(ctx, q, s, objectID, observed)
 		if err != nil {
 			return nil, err
 		}
@@ -193,11 +194,13 @@ func fetchRoomTx(ctx context.Context, q dbtx.Queryer, stores []machine.Store, ob
 	return room, nil
 }
 
-func fetchingBytesTx(ctx context.Context, q dbtx.Queryer, storeID, except string) (int64, error) {
+func fetchingBytesTx(ctx context.Context, q dbtx.Queryer, s machine.Store, except, observed string) (int64, error) {
 	var total int64
 	var heads []string
-	err := dbtx.EachRow(ctx, q, `SELECT `+bringSQL+`,d.id,d.kind='run-snapshot' AND d.present_listed FROM object_placements p JOIN data_objects d ON d.id=p.object_id
-		WHERE p.store_id=$1 AND p.state='fetching' AND p.object_id<>$2`, []any{storeID, except}, func(rows *sql.Rows) error {
+	err := dbtx.EachRow(ctx, q, `SELECT CASE WHEN p.state='ready' THEN COALESCE(NULLIF(p.bytes,0),`+bringSQL+`) ELSE `+bringSQL+` END,d.id,p.state='fetching' AND d.kind='run-snapshot' AND d.present_listed
+		FROM object_placements p JOIN data_objects d ON d.id=p.object_id
+		WHERE (p.store_id=$1 OR $3<>'' AND p.store_id IN(SELECT m.id FROM machine_stores m WHERE m.node_id=$4 AND m.declaration_json::jsonb->>'filesystem'=$3)) AND p.object_id<>$2
+		AND (p.state='fetching' OR p.state='ready' AND p.ready_at::timestamptz>$5::timestamptz)`, []any{s.ID, except, s.Filesystem, s.Node, observed}, func(rows *sql.Rows) error {
 		var n int64
 		var id string
 		var head bool

@@ -359,3 +359,91 @@ func TestTemporalDataFetchedByHandIsPackedBroughtAndThenLetGo(t *testing.T) {
 		t.Fatal("a fetch asked by hand kept past its time")
 	}
 }
+
+type roomSetup struct {
+	observe func()
+	room    func() int64
+	fetch   func(id, storeID, root string, bytes int64)
+}
+
+func storesOnNode2(t *testing.T, stores int) (*Store, roomSetup) {
+	t.Helper()
+	fx := temporalFixture(t)
+	store, ctx := fx.store, context.Background()
+	spec := storesSpec([]machine.Store{
+		{ID: "d-scratch", Class: machine.StoreVolatile, Node: "node", Executor: "win-exec", Root: "D:/kairo", Filesystem: "D:"},
+		{ID: "e-durable", Class: machine.StoreDurable, Node: "node", Executor: "win-exec", Root: "E:/kairo", Filesystem: "D:"},
+		{ID: "n2-scratch", Class: machine.StoreVolatile, Node: "node2", Root: "/srv/kairo-store", Filesystem: "/"},
+		{ID: "n2-other", Class: machine.StoreVolatile, Node: "node2", Root: "/srv/other", Filesystem: "/"},
+	}[:2+stores]...)
+	spec.Nodes = append(spec.Nodes, machine.Node{ID: "node2"})
+	if _, err := store.ApplyMachines(ctx, spec, false); err != nil {
+		t.Fatal(err)
+	}
+	return store, roomSetup{
+		observe: func() {
+			t.Helper()
+			total, free := int64(1<<40), int64(1<<39)
+			for _, s := range []struct{ id, root string }{{"n2-scratch", "/srv/kairo-store"}, {"n2-other", "/srv/other"}}[:stores] {
+				if err := store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: s.id, ExecutorID: "exec2", Root: s.root, Usable: true, TotalBytes: &total, FreeBytes: &free}); err != nil {
+					t.Fatal(err)
+				}
+			}
+		},
+		room: func() int64 {
+			t.Helper()
+			declared, err := data.DeclaredStores(ctx, store.db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, ok, err := data.NodeRoomTx(ctx, store.db, declared, "node2")
+			if err != nil || !ok || !r.Known {
+				t.Fatalf("room %+v %v %v", r, ok, err)
+			}
+			return r.Free
+		},
+		fetch: func(id, storeID, root string, bytes int64) {
+			t.Helper()
+			insertPacked(t, store, id, "win-exec", "d-scratch", "D:/kairo", strings.Repeat("cd", 32))
+			if _, err := store.testExec(`UPDATE data_objects SET content_bytes=$1 WHERE id=$2`, bytes, id); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.testExec(`INSERT INTO object_placements(object_id,store_id,executor_id,root,path,state,bytes,created_at,updated_at)
+				VALUES($1,$2,'exec2',$3,$3||'/inputs/'||$1,'fetching',0,$4,$4)`, id, storeID, root, now()); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}
+}
+
+func TestTheRoomOfAStoreCountsAFetchThatLandedSinceItWasObserved(t *testing.T) {
+	store, fx := storesOnNode2(t, 1)
+	fx.observe()
+	before := fx.room()
+	const landed = int64(100 << 30)
+	fx.fetch("obj_landed", "n2-scratch", "/srv/kairo-store", landed)
+	if got := fx.room(); got != before-landed {
+		t.Fatalf("room with a fetch under way: %d, not %d", got, before-landed)
+	}
+	if _, err := store.testExec(`UPDATE object_placements SET state='ready',bytes=$1,ready_at=$2 WHERE object_id='obj_landed'`, landed, now()); err != nil {
+		t.Fatal(err)
+	}
+	if got := fx.room(); got != before-landed {
+		t.Fatalf("room once the fetch landed, before the store is observed again: %d, not %d", got, before-landed)
+	}
+	fx.observe()
+	if got := fx.room(); got != before {
+		t.Fatalf("room once the store is observed again: %d, not %d", got, before)
+	}
+}
+
+func TestTheRoomOfAStoreCountsTheFetchesOfTheOtherStoresOnItsFilesystem(t *testing.T) {
+	_, fx := storesOnNode2(t, 2)
+	fx.observe()
+	before := fx.room()
+	const other = int64(50 << 30)
+	fx.fetch("obj_other", "n2-other", "/srv/other", other)
+	if got := fx.room(); got != before-other {
+		t.Fatalf("room with a fetch to another store on its filesystem: %d, not %d", got, before-other)
+	}
+}

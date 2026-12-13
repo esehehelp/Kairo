@@ -42,7 +42,7 @@ type EvictionSettled struct {
 
 func evictionFloor(s machine.Store, total int64) int64 {
 	if s.ReserveFreeBytes > 0 {
-		return s.ReserveFreeBytes
+		return max(s.ReserveFreeBytes, MinFetchHeadroom)
 	}
 	return total / 10
 }
