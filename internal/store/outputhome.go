@@ -300,10 +300,13 @@ func (p *planner) expectedStart(c *planCandidate, ranks []planRank, e planExecut
 }
 
 func (p *planner) unavailableNow(node string, demand planDemand) string {
-	if p.m.neverHolds(node, demand) != "" {
+	if p.m.neverHolds(node, demand, p.m.keptOn) != "" {
 		return ""
 	}
-	return p.m.fit(node, demand, newOverlay(), allFreed).reason
+	if f := p.m.fit(node, demand, newOverlay(), allFreed); !f.terminal {
+		return f.reason
+	}
+	return ""
 }
 
 func (p *planner) chooseNode(c *planCandidate, ranks []planRank, options [][]planExecutor, h data.OutputHome) (moveEstimate, bool) {
@@ -349,7 +352,7 @@ func (p *planner) chooseNode(c *planCandidate, ranks []planRank, options [][]pla
 		}
 		est.Nodes = append(est.Nodes, n)
 	}
-	to, ok := bestMove(est.Nodes, h.NodeID, p.m.stamp)
+	to, ok := bestMove(est.Nodes, h.NodeID, p.m.stamp, p.m.stamp.Sub(c.submitted))
 	est.To = to
 	return est, ok
 }
@@ -365,7 +368,7 @@ func expectedEnd(now, start time.Time, transfer, run time.Duration, ratio float6
 	return begin.Add(run)
 }
 
-func bestMove(nodes []nodeEstimate, home string, now time.Time) (string, bool) {
+func bestMove(nodes []nodeEstimate, home string, now time.Time, waited time.Duration) (string, bool) {
 	var at, best *nodeEstimate
 	for i := range nodes {
 		n := &nodes[i]
@@ -385,8 +388,14 @@ func bestMove(nodes []nodeEstimate, home string, now time.Time) (string, bool) {
 			return "", false
 		}
 	}
-	if at != nil && !at.known && best.start.After(now.Add(moveFromUnknownWithin)) {
-		return "", false
+	if at != nil && !at.known {
+		begin := best.start
+		if arrive := now.Add(time.Duration(best.TransferSeconds * float64(time.Second))); arrive.After(begin) {
+			begin = arrive
+		}
+		if begin.After(now.Add(max(moveFromUnknownWithin, waited))) {
+			return "", false
+		}
 	}
 	return best.Node, true
 }

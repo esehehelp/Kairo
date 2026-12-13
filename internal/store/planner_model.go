@@ -728,6 +728,18 @@ func (m *planModel) available(key capKey, c planCapacity, freed func(string) boo
 	}
 }
 
+func (m *planModel) keptCapacity(key capKey, kept func(string) bool) int64 {
+	var total int64
+	for _, id := range m.leaseIDs {
+		if kept(id) {
+			total += m.leases[id].capacity[key]
+		}
+	}
+	return total
+}
+
+func (m *planModel) keptOn(leaseID string) bool { return !m.transientlyFreed(leaseID) }
+
 func noneFreed(string) bool { return false }
 func allFreed(string) bool  { return true }
 
@@ -1048,16 +1060,30 @@ func (m *planModel) staleSeconds(key capKey) (int64, bool) {
 	return max(int64(age/time.Second), 1), true
 }
 
-func (m *planModel) neverHolds(node string, demand planDemand) string {
+func (m *planModel) neverHolds(node string, demand planDemand, kept func(string) bool) string {
 	if problem := m.nodeEngineFailing[node]; problem != "" {
 		return node + ": its container engine fails: " + problem
 	}
+	for _, host := range demand.ports {
+		if id := m.portHolders[portKey(node, host)]; id != "" && kept(id) {
+			return fmt.Sprintf("%s: host port %d is published by %s", node, host, m.leaseLabel(id))
+		}
+	}
+	taken := map[string]bool{}
 	for _, d := range demand.gpus {
 		var usable int64
 		for _, g := range m.gpus[node] {
-			if (d.constraints.Device == "" || g.device == d.constraints.Device) && (!g.total.Valid || g.total.Int64 >= d.constraints.MinTotal) {
-				usable++
+			if usable == d.count {
+				break
 			}
+			if taken[g.device] || d.constraints.Device != "" && g.device != d.constraints.Device || g.total.Valid && g.total.Int64 < d.constraints.MinTotal {
+				continue
+			}
+			if device := m.devices[g.device]; device != nil && device.lease != "" && kept(device.lease) {
+				continue
+			}
+			taken[g.device] = true
+			usable++
 		}
 		if usable < d.count {
 			return fmt.Sprintf("%s: %d GPUs it can use, %d needed", node, usable, d.count)
@@ -1070,8 +1096,8 @@ func (m *planModel) neverHolds(node string, demand planDemand) string {
 			if _, stale := m.staleSeconds(key); !stale {
 				return node + ": its ram is not observed now"
 			}
-		} else if row.total.Valid && demand.ramNeed > row.total.Int64-row.floor {
-			return fmt.Sprintf("%s: %s ram needed, %s in all", node, formatBytes(demand.ramNeed), formatBytes(row.total.Int64-row.floor))
+		} else if have := row.total.Int64 - row.floor - m.keptCapacity(key, kept); row.total.Valid && demand.ramNeed > have {
+			return fmt.Sprintf("%s: %s ram needed, %s in all", node, formatBytes(demand.ramNeed), formatBytes(have))
 		}
 	}
 	if m.lacksWorkStore(node, demand) {

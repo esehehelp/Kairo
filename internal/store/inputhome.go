@@ -71,7 +71,11 @@ func (p *planner) planInputsNode(c *planCandidate, ranks []planRank) (planPlacem
 			return planPlacement{wait: w}, true
 		}
 	}
-	to, ok := inputsMove(est.Nodes, here, p.m.stamp, c.replannedAt)
+	since := c.submitted
+	if c.replannedAt.After(since) {
+		since = c.replannedAt
+	}
+	to, ok := inputsMove(est.Nodes, here, p.m.stamp, c.replannedAt, p.m.stamp.Sub(since))
 	if !ok {
 		if c.inputsWait != "" && homeShort != "" {
 			c.inputsWait += "; " + homeShort + ", and no other node can take it now"
@@ -119,8 +123,8 @@ func (p *planner) holdForInputs(c *planCandidate, ranks []planRank, node string,
 	}
 }
 
-func inputsMove(nodes []nodeEstimate, here string, now, replannedAt time.Time) (string, bool) {
-	to, ok := bestMove(nodes, here, now)
+func inputsMove(nodes []nodeEstimate, here string, now, replannedAt time.Time, waited time.Duration) (string, bool) {
+	to, ok := bestMove(nodes, here, now, waited)
 	homePossible := hasEstimate(nodes, here)
 	if !ok && !homePossible && len(nodes) > 0 {
 		to, ok = nearestPossible(nodes), true

@@ -556,14 +556,20 @@ func TestBestMoveNeedsAGain(t *testing.T) {
 		{"home not known", []nodeEstimate{node("home", 0, false), node("b", 3*time.Hour, true)}, "b"},
 		{"home not known, b starts within the hour", []nodeEstimate{node("home", 0, false), later("b", 50*time.Minute, 2*time.Hour)}, "b"},
 		{"home not known, b starts in 22 hours", []nodeEstimate{node("home", 0, false), later("b", 22*time.Hour+46*time.Minute, 22*time.Hour+47*time.Minute)}, ""},
+		{"home not known, b idle but its inputs take two hours to arrive", []nodeEstimate{node("home", 0, false), {Node: "b", TransferSeconds: 7200, start: now, finish: now.Add(3 * time.Hour), known: true}}, ""},
+		{"home not known, b's inputs take 50 min to arrive", []nodeEstimate{node("home", 0, false), {Node: "b", TransferSeconds: 3000, start: now, finish: now.Add(3 * time.Hour), known: true}}, "b"},
 		{"home cannot run it, b starts in 22 hours", []nodeEstimate{later("b", 22*time.Hour, 23*time.Hour)}, "b"},
 		{"home cannot run it", []nodeEstimate{node("b", 3*time.Hour, true)}, "b"},
 		{"none known", []nodeEstimate{node("home", 0, false), node("b", 0, false)}, ""},
 	} {
-		got, ok := bestMove(c.nodes, "home", now)
+		got, ok := bestMove(c.nodes, "home", now, 0)
 		if got != c.want || ok != (c.want != "") {
 			t.Errorf("%s: %q %v, want %q", c.name, got, ok, c.want)
 		}
+	}
+	slow := []nodeEstimate{node("home", 0, false), {Node: "b", TransferSeconds: 7200, start: now, finish: now.Add(3 * time.Hour), known: true}}
+	if got, ok := bestMove(slow, "home", now, 2*time.Hour+time.Minute); !ok || got != "b" {
+		t.Errorf("home not known for longer than b's inputs take to arrive: %q %v, want b", got, ok)
 	}
 	if got := expectedEnd(now, now, 2*time.Minute, 4*time.Hour, 2); !got.Equal(now.Add(2*time.Minute + 2*time.Hour)) {
 		t.Fatalf("end %s", got)

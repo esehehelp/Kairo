@@ -221,7 +221,7 @@ func TestStaleCapacityAndStoreObservationsReportAgeInsteadOfInsufficientDisk(t *
 
 	delete(m.capacity, capKey{"pve0", "ram", ""})
 	m.stale[capKey{"pve0", "ram", ""}] = 19 * time.Second
-	if why := m.neverHolds("pve0", demand); why != "" {
+	if why := m.neverHolds("pve0", demand, noneFreed); why != "" {
 		t.Fatalf("neverHolds rejected temporarily stale RAM: %q", why)
 	}
 	f3 := m.fit("pve0", planDemand{ramNeed: gib}, newOverlay(), noneFreed)
@@ -230,7 +230,7 @@ func TestStaleCapacityAndStoreObservationsReportAgeInsteadOfInsufficientDisk(t *
 	}
 
 	delete(m.stale, capKey{"pve0", "ram", ""})
-	if why := m.neverHolds("pve0", demand); !strings.Contains(why, "its ram is not observed now") {
+	if why := m.neverHolds("pve0", demand, noneFreed); !strings.Contains(why, "its ram is not observed now") {
 		t.Fatalf("neverHolds with RAM never observed: %q", why)
 	}
 	f4 := m.fit("pve0", planDemand{ramNeed: gib}, newOverlay(), noneFreed)

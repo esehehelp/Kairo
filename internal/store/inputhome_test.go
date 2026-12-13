@@ -496,3 +496,47 @@ func TestAnExecutionLeavesANodeWhoseGPUStrongPersistentWorkKeeps(t *testing.T) {
 		t.Fatalf("%d moved off a node whose GPU strong persistent work keeps: %v", moved, err)
 	}
 }
+
+func TestAHomeIsWeighedAsUnavailableOnlyWhileWaitingThereCanStartIt(t *testing.T) {
+	stamp := time.Now().UTC()
+	known := func(v int64) sql.NullInt64 { return sql.NullInt64{Int64: v, Valid: true} }
+	model := func(gpus ...planGPU) *planModel {
+		m := &planModel{stamp: stamp, gpus: map[string][]planGPU{"a": gpus}, devices: map[string]*planDevice{}, leases: map[string]*planLease{}}
+		for _, g := range gpus {
+			m.devices[g.device] = &planDevice{}
+		}
+		return m
+	}
+	gpu := func(device string, fresh bool) planGPU {
+		return planGPU{id: device, nodeID: "a", device: device, fresh: fresh, total: known(12 * gib), free: known(12 * gib)}
+	}
+	one := func(stale string) gpuDemand {
+		return gpuDemand{count: 1, policy: conflictPolicy{External: "wait", Unattributed: "wait", Stale: stale}}
+	}
+	strong := func(m *planModel, device string) {
+		m.leases["lea_server"] = &planLease{id: "lea_server", nodeID: "a", label: "server", persistent: true, persistentStrong: true, devices: []string{device}}
+		m.leaseIDs = append(m.leaseIDs, "lea_server")
+		m.devices[device].lease = "lea_server"
+	}
+	for _, c := range []struct {
+		name   string
+		m      *planModel
+		demand planDemand
+		want   string
+	}{
+		{"its GPU's observation out of date", model(gpu("GPU-0", false)), planDemand{gpus: []gpuDemand{one("wait")}}, "stale_observation"},
+		{"its GPU's observation out of date, and the work fails on that", model(gpu("GPU-0", false)), planDemand{gpus: []gpuDemand{one("fail")}}, ""},
+		{"two requests of one GPU on a node of one, out of date", model(gpu("GPU-0", false)), planDemand{gpus: []gpuDemand{one("wait"), one("wait")}}, ""},
+		{"two requests of one GPU on a node of two, out of date", model(gpu("GPU-0", false), gpu("GPU-1", false)), planDemand{gpus: []gpuDemand{one("wait"), one("wait")}}, "stale_observation"},
+		{"its only GPU kept by strong persistent work, out of date", func() *planModel { m := model(gpu("GPU-0", false)); strong(m, "GPU-0"); return m }(), planDemand{gpus: []gpuDemand{one("wait")}}, ""},
+		{"one of two GPUs kept by strong persistent work, the other out of date", func() *planModel {
+			m := model(gpu("GPU-0", false), gpu("GPU-1", false))
+			strong(m, "GPU-0")
+			return m
+		}(), planDemand{gpus: []gpuDemand{one("wait")}}, "stale_observation"},
+	} {
+		if got := newPlanner(c.m, false).unavailableNow("a", c.demand); got != c.want {
+			t.Errorf("%s: unavailable %q, want %q", c.name, got, c.want)
+		}
+	}
+}

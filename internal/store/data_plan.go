@@ -317,7 +317,7 @@ func nodesThatMayHoldTx(ctx context.Context, tx *sql.Tx, projectScopeID string, 
 	}
 	for _, e := range newPlanner(m, false).slotsFor(string(spec.ExecutorSelector), false) {
 		fits, _ := inputsFit(c, e.nodeID)
-		may[e.nodeID] = fits && m.neverHolds(e.nodeID, demand) == ""
+		may[e.nodeID] = fits && m.neverHolds(e.nodeID, demand, noneFreed) == ""
 	}
 	return may, nil
 }

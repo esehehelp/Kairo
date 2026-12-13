@@ -247,7 +247,7 @@ func TestAnInputsNodeThatCanNeverHoldTheWorkIsLeft(t *testing.T) {
 		{"home can, replanned a minute ago", []nodeEstimate{unknown("home", 0), known("b", 0)}, now.Add(-time.Minute), ""},
 		{"no node can", nil, time.Time{}, ""},
 	} {
-		got, ok := inputsMove(c.nodes, "home", now, c.replaned)
+		got, ok := inputsMove(c.nodes, "home", now, c.replaned, 0)
 		if ok != (c.want != "") || ok && got != c.want {
 			t.Errorf("%s: %q %v, want %q", c.name, got, ok, c.want)
 		}
@@ -346,7 +346,7 @@ func TestANodeWhoseStoreCannotTakeTheInputIsNotWhereItIsBrought(t *testing.T) {
 	if fits, _ := inputsFit(c, "windows-host-1"); !fits {
 		t.Fatal("the node the input is on does not take it")
 	}
-	if to, ok := inputsMove([]nodeEstimate{{Node: "windows-host-1"}}, "pve0", time.Now(), time.Now().Add(-time.Minute)); !ok || to != "windows-host-1" {
+	if to, ok := inputsMove([]nodeEstimate{{Node: "windows-host-1"}}, "pve0", time.Now(), time.Now().Add(-time.Minute), time.Minute); !ok || to != "windows-host-1" {
 		t.Fatalf("not moved to where the input is: %q %v", to, ok)
 	}
 }
