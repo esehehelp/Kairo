@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -113,8 +114,11 @@ func fakeUpstream(t *testing.T, answer netip.Addr) string {
 				return
 			}
 			req := parsed(t, buf[:n])
-			resp := dnsmessage.Message{Header: dnsmessage.Header{ID: req.Header.ID, Response: true}, Questions: req.Questions,
-				Answers: aRecords(req.Questions[0].Name, []netip.Addr{answer}, dnsmessage.ClassINET, 60)}
+			resp := dnsmessage.Message{Header: dnsmessage.Header{ID: req.Header.ID, Response: true, RCode: dnsmessage.RCodeNameError}, Questions: req.Questions}
+			if q := req.Questions[0]; strings.EqualFold(q.Name.String(), "example.org.") && q.Type == dnsmessage.TypeA {
+				resp.Header.RCode = dnsmessage.RCodeSuccess
+				resp.Answers = aRecords(q.Name, []netip.Addr{answer}, dnsmessage.ClassINET, 60)
+			}
 			out, _ := resp.Pack()
 			_, _ = conn.WriteTo(out, from)
 		}
@@ -142,20 +146,20 @@ func TestTheNameServerAnswersOverUDPAndTCPAndForwardsTheRest(t *testing.T) {
 	defer cancel()
 	for _, network := range []string{"udp", "tcp"} {
 		r := resolverAt(at, network)
-		got, err := r.LookupHost(ctx, "chat.p2.kairo.local")
+		got, err := r.LookupHost(ctx, "chat.p2.kairo.local.")
 		if err != nil || !slices.Equal(got, []string{"10.210.0.4"}) {
 			t.Fatalf("%s: chat.p2.kairo.local %v %v", network, got, err)
 		}
 		var dnsErr *net.DNSError
-		if _, err := r.LookupHost(ctx, "gone.p2.kairo.local"); !errors.As(err, &dnsErr) || !dnsErr.IsNotFound {
+		if _, err := r.LookupHost(ctx, "gone.p2.kairo.local."); !errors.As(err, &dnsErr) || !dnsErr.IsNotFound {
 			t.Fatalf("%s: a name not in the table: %v", network, err)
 		}
 	}
-	if got, err := resolverAt(at, "udp").LookupHost(ctx, "example.org"); err != nil || !slices.Contains(got, "192.0.2.80") {
+	if got, err := resolverAt(at, "udp").LookupHost(ctx, "example.org."); err != nil || !slices.Contains(got, "192.0.2.80") {
 		t.Fatalf("a name forwarded: %v %v", got, err)
 	}
 	s.set(tableOf(nil))
-	if _, err := resolverAt(at, "udp").LookupHost(ctx, "chat.p2.kairo.local"); err == nil {
+	if _, err := resolverAt(at, "udp").LookupHost(ctx, "chat.p2.kairo.local."); err == nil {
 		t.Fatal("a name answered once it left the table")
 	}
 }
@@ -202,14 +206,14 @@ func TestTheNamesOfTheServiceSegmentAreAnsweredOnTheHostsAddressThere(t *testing
 		t.Fatalf("the ingress guard is told %+v", got)
 	}
 	at := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), uint16(port)).String()
-	if got, err := resolverAt(at, "udp").LookupHost(ctx, "chat.p1.kairo.local"); err != nil || !slices.Equal(got, []string{"10.210.0.3"}) {
+	if got, err := resolverAt(at, "udp").LookupHost(ctx, "chat.p1.kairo.local."); err != nil || !slices.Equal(got, []string{"10.210.0.3"}) {
 		t.Fatalf("chat.p1.kairo.local %v %v", got, err)
 	}
 	view.Segments[0].Names = map[string][]string{"chat.p1.kairo.local": {"10.210.0.9"}}
 	if err := m.Once(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := resolverAt(at, "udp").LookupHost(ctx, "chat.p1.kairo.local"); err != nil || !slices.Equal(got, []string{"10.210.0.9"}) {
+	if got, err := resolverAt(at, "udp").LookupHost(ctx, "chat.p1.kairo.local."); err != nil || !slices.Equal(got, []string{"10.210.0.9"}) {
 		t.Fatalf("chat.p1.kairo.local after the next sync %v %v", got, err)
 	}
 	view.Segments = nil
