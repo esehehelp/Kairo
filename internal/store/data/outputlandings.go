@@ -135,17 +135,34 @@ func OrderOutputMoveTx(ctx context.Context, tx *sql.Tx, executionID, projectID s
 		return false, err
 	}
 	t := dbtx.Now()
+	sourceID := moveSourceID(home.RunID, executionID)
+	var moved bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM data_objects WHERE kind=$1 AND source_id=$2 AND store_id=$3)`, ObjectOutputMove, sourceID, home.StoreID).Scan(&moved); err != nil {
+		return false, err
+	}
+	if moved {
+		sourceID += "~" + objectID
+	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO data_objects(id,kind,source_id,store_id,executor_id,root,source_path,project_scope_id,state,lifecycle,source_state,transfer_state,created_at,updated_at)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,'packing',$9,$10,$11,$12,$13)`, objectID, ObjectOutputMove, moveSourceID(home.RunID, executionID), home.StoreID, home.ExecutorID,
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,'packing',$9,$10,$11,$12,$13)`, objectID, ObjectOutputMove, sourceID, home.StoreID, home.ExecutorID,
 		home.Root, home.Path, projectID, LifecycleTemporal, SourceKept, transferPacking, t, t); err != nil {
 		return false, err
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO output_landings(execution_id,run_id,reason,from_run_id,from_store_id,object_id,node_id,store_id,executor_id,state,bytes,estimate_json,created_at,updated_at)
-		VALUES($1,$2,$3,$2,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`, executionID, home.RunID, landingMove, home.StoreID, objectID, to, target.ID, executorID,
-		LandingPacking, home.Bytes, string(body), t, t); err != nil {
+	result, err := tx.ExecContext(ctx, `INSERT INTO output_landings(execution_id,run_id,reason,from_run_id,from_store_id,object_id,node_id,store_id,executor_id,state,bytes,estimate_json,created_at,updated_at)
+		VALUES($1,$2,$3,$2,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+		ON CONFLICT(execution_id) DO UPDATE SET run_id=EXCLUDED.run_id,reason=EXCLUDED.reason,from_run_id=EXCLUDED.from_run_id,from_store_id=EXCLUDED.from_store_id,
+		object_id=EXCLUDED.object_id,node_id=EXCLUDED.node_id,store_id=EXCLUDED.store_id,executor_id=EXCLUDED.executor_id,state=EXCLUDED.state,bytes=EXCLUDED.bytes,
+		estimate_json=EXCLUDED.estimate_json,problem=NULL,problem_at=NULL,token_hash=NULL,token_expires_at=NULL,source_store_id=NULL,source_root=NULL,source_month=NULL,
+		source_node_id=NULL,retry_at=NULL,tries=0,created_at=EXCLUDED.created_at,updated_at=EXCLUDED.updated_at
+		WHERE output_landings.state=$14 AND output_landings.reason=$3`, executionID, home.RunID, landingMove, home.StoreID, objectID, to, target.ID, executorID,
+		LandingPacking, home.Bytes, string(body), t, t, LandingFailed)
+	if err != nil {
 		return false, err
 	}
-	if err = dbtx.AppendEvent(ctx, tx, "pack_ordered", &projectID, "object", objectID, nil, map[string]any{"kind": ObjectOutputMove, "source_id": moveSourceID(home.RunID, executionID), "store_id": home.StoreID, "path": home.Path}); err != nil {
+	if n, _ := result.RowsAffected(); n == 0 {
+		return false, fmt.Errorf("execution %s already has an output landing under way", executionID)
+	}
+	if err = dbtx.AppendEvent(ctx, tx, "pack_ordered", &projectID, "object", objectID, nil, map[string]any{"kind": ObjectOutputMove, "source_id": sourceID, "store_id": home.StoreID, "path": home.Path}); err != nil {
 		return false, err
 	}
 	return true, dbtx.AppendEvent(ctx, tx, "output_move_ordered", &projectID, "execution", executionID, nil, map[string]any{

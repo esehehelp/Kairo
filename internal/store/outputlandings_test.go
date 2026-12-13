@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"kairo/internal/store/plan"
 	"strings"
@@ -642,5 +643,119 @@ func TestACheckpointLandingThatFailedBringingIsBroughtTheSecondTime(t *testing.T
 	observeGPU(t, store, "gpu-0")
 	if next := reserveOn(t, store, "executor"); next == nil || next.Execution.ID != rerun || next.Store != "a-scratch" {
 		t.Fatalf("rerun launch %+v", next)
+	}
+}
+
+func TestAContinuationWhoseMoveFailedMayMoveElsewhere(t *testing.T) {
+	store := landingFixture(t)
+	ctx := context.Background()
+	first := reserveOn(t, store, "executor")
+	if first == nil {
+		t.Fatal("train not placed on node")
+	}
+	runID := first.RunID
+	if err := store.RecordRunOutput(ctx, data.RunOutput{AttemptID: first.Attempt.ID, LeaseID: first.Lease.ID, Epoch: first.Lease.CoordinationEpoch, RunID: runID,
+		StoreID: "a-scratch", ExecutorID: "executor", Root: "D:/kairo", Path: "D:/kairo/outputs/" + runID}); err != nil {
+		t.Fatal(err)
+	}
+	suspendWith(t, store, first, "/kairo/output/ckpt/step-100")
+	hog := schedulerExecutionSpec("hog")
+	hog.Scope = ScopePath{Project: "hogs", Queue: "q", Task: "hog"}
+	if _, _, err := store.SubmitExecution(ctx, hog); err != nil {
+		t.Fatal(err)
+	}
+	if held := reserveOn(t, store, "executor"); held == nil {
+		t.Fatal("hog not placed on node")
+	}
+	addNode2GPU(t, store)
+	if err := store.ReconcileProjectTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := reserveOn(t, store, "exec2"); got != nil {
+		t.Fatalf("launched %s", got.Execution.ID)
+	}
+	var continuation string
+	if err := store.db.QueryRow(`SELECT id FROM execution_requests WHERE state='waiting' AND input_continuation_ref='/kairo/output/ckpt/step-100'`).Scan(&continuation); err != nil {
+		t.Fatal(err)
+	}
+	state, node, _, firstObject := landingState(t, store, continuation)
+	if state != data.LandingPacking || node != "node2" {
+		t.Fatalf("landing %s %s", state, node)
+	}
+	if _, err := store.testExec(`UPDATE output_landings SET state='failed',problem='not brought within 1 h of when it was ordered' WHERE execution_id=$1`, continuation); err != nil {
+		t.Fatal(err)
+	}
+	if got := reserveOn(t, store, "exec2"); got != nil {
+		t.Fatalf("launched %s", got.Execution.ID)
+	}
+	if state, node, _, _ := landingState(t, store, continuation); state != data.LandingFailed || node != "node2" {
+		t.Fatalf("moved again onto the node its move failed to: %s %s", state, node)
+	}
+
+	if err := store.UpsertNode(ctx, Node{ID: "node3", Name: "node3", OS: "linux", Architecture: "amd64", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertExecutor(ctx, Executor{ID: "exec3", NodeID: "node3", Kind: "local", Attributes: json.RawMessage(`{"environment":"wsl2","pack_addr":"192.0.2.3:7475"}`), Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	addTestDisk(t, store, "node3", "/")
+	if err := store.UpsertProvider(ctx, "gpu-provider-3", "node3", "nvidia", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertResourceInstance(ctx, ResourceInstance{ID: "gpu-3", NodeID: "node3", ProviderID: "gpu-provider-3", Kind: "gpu", StableIdentity: "GPU-3", Binding: json.RawMessage(`{"index":0}`), AdminState: "enabled"}); err != nil {
+		t.Fatal(err)
+	}
+	spec := storesSpec(
+		machine.Store{ID: "a-scratch", Class: machine.StoreVolatile, Node: "node", Root: "D:/kairo", Filesystem: "D:"},
+		machine.Store{ID: "b-scratch", Class: machine.StoreVolatile, Node: "node2", Root: "/srv/kairo-store", Filesystem: "/"},
+		machine.Store{ID: "c-scratch", Class: machine.StoreVolatile, Node: "node3", Root: "/srv/kairo-store", Filesystem: "/"},
+	)
+	spec.Nodes = append(spec.Nodes, machine.Node{ID: "node2", GPUs: []string{"GPU-1"}}, machine.Node{ID: "node3", GPUs: []string{"GPU-3"}})
+	if _, err := store.ApplyMachines(ctx, spec, false); err != nil {
+		t.Fatal(err)
+	}
+	observeGPU(t, store, "gpu-1")
+	observeGPU(t, store, "gpu-3")
+	if got := reserveOn(t, store, "exec3"); got != nil {
+		t.Fatalf("launched %s", got.Execution.ID)
+	}
+	state, node, storeID, objectID := landingState(t, store, continuation)
+	if state != data.LandingPacking || node != "node3" || storeID != "c-scratch" || objectID == "" || objectID == firstObject {
+		t.Fatalf("a continuation whose move failed, with another node free: landing %s %s %s %s", state, node, storeID, objectID)
+	}
+	if reason, detail := waitOf(t, store, continuation); reason != "output_moving" || !strings.Contains(detail, "from node to node3") {
+		t.Fatalf("wait %s %s", reason, detail)
+	}
+	var problem *string
+	if err := store.db.QueryRow(`SELECT problem FROM output_landings WHERE execution_id=$1`, continuation).Scan(&problem); err != nil || problem != nil {
+		t.Fatalf("the failed move's problem kept: %v %v", problem, err)
+	}
+}
+
+func TestALandingHoldsTheGPUThatFreesForItOnArrival(t *testing.T) {
+	stamp := time.Now().UTC()
+	known := func(v int64) sql.NullInt64 { return sql.NullInt64{Int64: v, Valid: true} }
+	m := &planModel{stamp: stamp,
+		gpus:      map[string][]planGPU{"b": {{id: "GPU-B", nodeID: "b", device: "GPU-B", fresh: true, total: known(24 * gib), free: known(24 * gib)}}},
+		devices:   map[string]*planDevice{"GPU-B": {lease: "lea_run"}},
+		leases:    map[string]*planLease{"lea_run": {id: "lea_run", nodeID: "b", label: "run", devices: []string{"GPU-B"}}},
+		leaseIDs:  []string{"lea_run"},
+		leaseEnds: map[string]time.Time{"lea_run": stamp.Add(20 * time.Minute)},
+	}
+	p := newPlanner(m, false)
+	ranks := []planRank{{demand: planDemand{gpus: []gpuDemand{{count: 1, policy: conflictPolicy{External: "wait", Unattributed: "wait", Stale: "wait"}}}}}}
+	continuation := func(id string) *planCandidate {
+		c := &planCandidate{endsIn: 2 * time.Hour}
+		c.execution.ID = id
+		return c
+	}
+	first, second := continuation("exe_first"), continuation("exe_second")
+	on := planExecutor{nodeID: "b"}
+	if start, known, possible := p.expectedStart(second, ranks, on); !possible || !known || !start.Equal(stamp.Add(20*time.Minute)) {
+		t.Fatalf("before any landing: start %v known %v possible %v", start, known, possible)
+	}
+	p.holdForLanding(first, ranks, &landingView{node: "b", bytes: 1 << 20, created: stamp}, "a")
+	if start, known, _ := p.expectedStart(second, ranks, on); known && start.Before(stamp.Add(20*time.Minute+2*time.Hour)) {
+		t.Fatalf("another continuation expected to start on b at %v, on the GPU freeing for the first one's landing", start.Sub(stamp))
 	}
 }

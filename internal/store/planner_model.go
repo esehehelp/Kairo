@@ -835,7 +835,7 @@ func (m *planModel) fit(node string, demand planDemand, ov planOverlay, freed fu
 			if !g.total.Valid || g.total.Int64 < d.constraints.MinTotal {
 				continue
 			}
-			if !released && (!g.free.Valid || g.free.Int64 < d.constraints.MinFree) {
+			if !released && (!g.free.Valid || g.free.Int64 < d.constraints.MinFree) || released && g.total.Int64 < d.constraints.MinFree {
 				lowMemory = true
 				continue
 			}
@@ -1076,7 +1076,7 @@ func (m *planModel) neverHolds(node string, demand planDemand, kept func(string)
 			if usable == d.count {
 				break
 			}
-			if taken[g.device] || d.constraints.Device != "" && g.device != d.constraints.Device || g.total.Valid && g.total.Int64 < d.constraints.MinTotal {
+			if taken[g.device] || d.constraints.Device != "" && g.device != d.constraints.Device || g.total.Valid && (g.total.Int64 < d.constraints.MinTotal || g.total.Int64 < d.constraints.MinFree) {
 				continue
 			}
 			if device := m.devices[g.device]; device != nil && device.lease != "" && kept(device.lease) {

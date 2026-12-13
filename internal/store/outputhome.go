@@ -199,8 +199,8 @@ func (p *planner) planOutput(c *planCandidate, ranks []planRank, options [][]pla
 	if h == nil {
 		return planPlacement{}, false
 	}
-	if _, live := p.m.executor(h.ExecutorID); live && c.gangID == "" && o.reason == "continuation" && o.landing == nil && !o.runBusy {
-		if est, ok := p.chooseNode(c, ranks, options, *h); ok {
+	if _, live := p.m.executor(h.ExecutorID); live && c.gangID == "" && o.reason == "continuation" && o.landing.movable() && !o.runBusy {
+		if est, ok := p.chooseNode(c, ranks, options, *h, o.landing.failedTo()); ok {
 			move := &planMove{to: est.To, home: *h, estimate: est}
 			p.holdForLanding(c, ranks, &landingView{node: est.To, bytes: h.Bytes, created: p.m.stamp, fromRun: h.RunID}, h.NodeID)
 			return planPlacement{move: move, wait: planWait{reason: "output_moving", node: est.To,
@@ -283,7 +283,20 @@ func (p *planner) holdForLanding(c *planCandidate, ranks []planRank, l *landingV
 	if from.Before(p.m.stamp) {
 		from = p.m.stamp
 	}
-	f := p.m.fit(l.node, ranks[0].demand, p.overlayFor(nil), noneFreed)
+	demand := ranks[0].demand
+	f := p.m.fit(l.node, demand, p.overlayFor(nil), noneFreed)
+	if !f.ok {
+		if freed := p.m.fit(l.node, demand, newOverlay(), p.m.transientlyFreed); freed.ok {
+			if start, gones, known := p.startFreeing(c, ranks[:1], []planSlot{{rank: ranks[0].rank, fit: freed}}); known {
+				if start.After(from) {
+					from = start
+				}
+				all := p.overlayAt(c, from)
+				f = p.heldPart(p.m.fit(l.node, demand, all, noneFreed), demand, all, gones[0])
+				p.claim(c, from, gones[0])
+			}
+		}
+	}
 	p.holds = append(p.holds, planHold{from: from, fit: f, by: c.execution.ID})
 }
 
@@ -303,18 +316,29 @@ func (p *planner) unavailableNow(node string, demand planDemand) string {
 	if p.m.neverHolds(node, demand, p.m.keptOn) != "" {
 		return ""
 	}
-	if f := p.m.fit(node, demand, newOverlay(), allFreed); !f.terminal {
+	if f := p.m.fit(node, demand, newOverlay(), p.m.transientlyFreed); !f.terminal {
 		return f.reason
 	}
 	return ""
 }
 
-func (p *planner) chooseNode(c *planCandidate, ranks []planRank, options [][]planExecutor, h data.OutputHome) (moveEstimate, bool) {
+func (l *landingView) movable() bool {
+	return l == nil || l.state == data.LandingFailed && l.reason != data.LandingCheckpoint
+}
+
+func (l *landingView) failedTo() string {
+	if l == nil {
+		return ""
+	}
+	return l.node
+}
+
+func (p *planner) chooseNode(c *planCandidate, ranks []planRank, options [][]planExecutor, h data.OutputHome, failed string) (moveEstimate, bool) {
 	est := moveEstimate{RunID: h.RunID, Bytes: h.Bytes, From: h.NodeID, RemainingSeconds: c.endsIn.Seconds()}
 	homeSpeed := p.m.speed(h.NodeID, ranks[0].demand)
 	seen := map[string]bool{}
 	for _, e := range options[0] {
-		if seen[e.nodeID] || e.nodeID != h.NodeID && !p.m.landable[e.nodeID] {
+		if seen[e.nodeID] || e.nodeID != h.NodeID && (!p.m.landable[e.nodeID] || e.nodeID == failed) {
 			continue
 		}
 		seen[e.nodeID] = true

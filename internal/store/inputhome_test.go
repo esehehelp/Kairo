@@ -534,6 +534,18 @@ func TestAHomeIsWeighedAsUnavailableOnlyWhileWaitingThereCanStartIt(t *testing.T
 			strong(m, "GPU-0")
 			return m
 		}(), planDemand{gpus: []gpuDemand{one("wait")}}, "stale_observation"},
+		{"one of two GPUs kept by strong persistent work and observed now, the other out of date", func() *planModel {
+			m := model(gpu("GPU-0", true), gpu("GPU-1", false))
+			strong(m, "GPU-0")
+			return m
+		}(), planDemand{gpus: []gpuDemand{one("wait")}}, "stale_observation"},
+		{"its only GPU too small for the memory it needs free once a lease is released", func() *planModel {
+			m := model(gpu("GPU-0", false))
+			m.leases["lea_run"] = &planLease{id: "lea_run", nodeID: "a", label: "run", devices: []string{"GPU-0"}}
+			m.leaseIDs = append(m.leaseIDs, "lea_run")
+			m.devices["GPU-0"].lease = "lea_run"
+			return m
+		}(), planDemand{gpus: []gpuDemand{{count: 1, constraints: gpuConstraints{MinFree: 16 * gib}, policy: conflictPolicy{External: "wait", Unattributed: "wait", Stale: "wait"}}}}, ""},
 	} {
 		if got := newPlanner(c.m, false).unavailableNow("a", c.demand); got != c.want {
 			t.Errorf("%s: unavailable %q, want %q", c.name, got, c.want)
@@ -626,5 +638,32 @@ task = "make"
 	}
 	if got := selectors.Node(selector); got != "node" {
 		t.Fatalf("pinned to %q, where make's output, not packed yet, cannot be brought; want node, where it is", got)
+	}
+}
+
+func TestAGPUIsWeighedForWhatItCouldEverHold(t *testing.T) {
+	known := func(v int64) sql.NullInt64 { return sql.NullInt64{Int64: v, Valid: true} }
+	gpu := func(device string, total int64) planGPU {
+		return planGPU{id: device, nodeID: "a", device: device, fresh: true, total: known(total), free: known(total)}
+	}
+	model := func(gpus ...planGPU) *planModel {
+		m := &planModel{stamp: time.Now().UTC(), gpus: map[string][]planGPU{"a": gpus}, devices: map[string]*planDevice{}, leases: map[string]*planLease{}}
+		for _, g := range gpus {
+			m.devices[g.device] = &planDevice{}
+		}
+		return m
+	}
+	wait := conflictPolicy{External: "wait", Unattributed: "wait", Stale: "wait"}
+
+	m := model(gpu("GPU-0", 24*gib))
+	m.leases["lea_run"] = &planLease{id: "lea_run", nodeID: "a", label: "run", devices: []string{"GPU-0"}}
+	m.leaseIDs = []string{"lea_run"}
+	m.devices["GPU-0"].lease = "lea_run"
+	big := planDemand{gpus: []gpuDemand{{count: 1, constraints: gpuConstraints{MinFree: 32 * gib}, policy: wait}}}
+	if f := m.fit("a", big, newOverlay(), allFreed); f.ok {
+		t.Error("a 24 GiB GPU fits work needing 32 GiB free once its lease is released")
+	}
+	if why := m.neverHolds("a", big, noneFreed); why == "" {
+		t.Error("a 24 GiB GPU may hold work needing 32 GiB free")
 	}
 }
