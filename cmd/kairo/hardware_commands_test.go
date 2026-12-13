@@ -206,3 +206,26 @@ func TestADeviceGivenOnlyItsHostsFanIsInSync(t *testing.T) {
 		t.Fatalf("desired %q", got)
 	}
 }
+
+func TestHardwareShowWarnsOfTheAlertsFirst(t *testing.T) {
+	server := fakeAPI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/alerts":
+			writeJSONResponse(w, http.StatusOK, map[string]any{"alerts": []store.ControlAlert{{Kind: "executor_polls_failing", Subject: "windows-wslc", NodeID: "windows-host-1",
+				Since: "2026-12-05T08:06:00Z", Message: "executor windows-wslc's polls have failed 3 times in a row, so it reserves no work: agent API 500"}}})
+		default:
+			writeJSONResponse(w, http.StatusOK, map[string]any{"hosts": []store.HardwareHost{}})
+		}
+	}))
+	defer server.Close()
+	var warned bytes.Buffer
+	before := alertsOut
+	alertsOut = &warned
+	defer func() { alertsOut = before }()
+	if _, err := captureStdout(t, func() error { return run([]string{"hardware", "show", "--api", server.URL}) }); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(warned.String(), "WARNING executor_polls_failing on windows-host-1 since ") || !strings.Contains(warned.String(), "polls have failed 3 times in a row") {
+		t.Fatalf("warned %q", warned.String())
+	}
+}

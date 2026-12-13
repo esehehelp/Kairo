@@ -37,6 +37,9 @@ func hardwareShow(args []string) error {
 	if err != nil {
 		return err
 	}
+	if !*asJSON {
+		printAlerts(client)
+	}
 	payload, err := client.call(http.MethodGet, path, nil)
 	if err != nil {
 		return err

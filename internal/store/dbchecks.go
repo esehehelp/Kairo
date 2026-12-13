@@ -4,10 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type DatabaseZeroPages struct {
@@ -50,6 +52,7 @@ const (
 	AlertDatabaseIntegrity = "database_integrity"
 	AlertImportsKept       = "imports_kept"
 	AlertPersistentPaused  = "persistent_paused"
+	AlertExecutorPolls     = "executor_polls_failing"
 	segmentPages           = 131072
 )
 
@@ -257,5 +260,16 @@ func (s *Store) ControlAlerts(ctx context.Context) ([]ControlAlert, error) {
 		out = append(out, a)
 		return nil
 	})
-	return out, err
+	if err != nil {
+		return out, err
+	}
+	for _, f := range s.polls.failingFor(time.Now().UTC(), pollAlertAfter) {
+		a := ControlAlert{Kind: AlertExecutorPolls, Subject: f.executorID, Since: formatInstant(f.since, time.UTC)}
+		if err = s.db.QueryRowContext(ctx, `SELECT node_id FROM executors WHERE id=$1`, f.executorID).Scan(&a.NodeID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return out, err
+		}
+		a.Message = fmt.Sprintf("executor %s's polls have failed %d time%s in a row, so it reserves no work: %s", f.executorID, f.count, map[bool]string{true: "", false: "s"}[f.count == 1], f.last)
+		out = append(out, a)
+	}
+	return out, nil
 }

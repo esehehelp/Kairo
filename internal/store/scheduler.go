@@ -89,7 +89,10 @@ type executionCandidate struct {
 type pollFailure struct {
 	since time.Time
 	last  string
+	count int
 }
+
+const pollAlertAfter = time.Minute
 
 type pollFailures struct {
 	mu     sync.Mutex
@@ -100,7 +103,10 @@ func (p *pollFailures) record(executorID string, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if err == nil {
-		delete(p.failed, executorID)
+		if f, ok := p.failed[executorID]; ok {
+			slog.Default().Info("an executor's polls succeed again", "executor_id", executorID, "failed_since", formatInstant(f.since, time.UTC), "failures", f.count)
+			delete(p.failed, executorID)
+		}
 		return
 	}
 	if p.failed == nil {
@@ -109,9 +115,29 @@ func (p *pollFailures) record(executorID string, err error) {
 	f, ok := p.failed[executorID]
 	if !ok {
 		f.since = time.Now().UTC()
+		slog.Default().Warn("an executor's poll failed: work placed on it waits until one succeeds", "executor_id", executorID, "error", err.Error())
 	}
 	f.last = err.Error()
+	f.count++
 	p.failed[executorID] = f
+}
+
+type failingPolls struct {
+	executorID string
+	pollFailure
+}
+
+func (p *pollFailures) failingFor(at time.Time, after time.Duration) []failingPolls {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var out []failingPolls
+	for id, f := range p.failed {
+		if at.Sub(f.since) >= after {
+			out = append(out, failingPolls{id, f})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].executorID < out[j].executorID })
+	return out
 }
 
 func (p *pollFailures) note(executorID string) string {
