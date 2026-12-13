@@ -234,6 +234,9 @@ func TestAnInputsNodeThatCanNeverHoldTheWorkIsLeft(t *testing.T) {
 	known := func(name string, start time.Duration) nodeEstimate {
 		return nodeEstimate{Node: name, start: now.Add(start), finish: now.Add(start + time.Hour), known: true}
 	}
+	unavailable := func(name string) nodeEstimate {
+		return nodeEstimate{Node: name, Unavailable: "owner_use"}
+	}
 	for _, c := range []struct {
 		name     string
 		nodes    []nodeEstimate
@@ -245,6 +248,8 @@ func TestAnInputsNodeThatCanNeverHoldTheWorkIsLeft(t *testing.T) {
 		{"home cannot hold it, replanned a minute ago", []nodeEstimate{unknown("near", 40)}, now.Add(-time.Minute), "near"},
 		{"home can, nothing known", []nodeEstimate{unknown("home", 0), unknown("near", 40)}, time.Time{}, ""},
 		{"home can, replanned a minute ago", []nodeEstimate{unknown("home", 0), known("b", 0)}, now.Add(-time.Minute), ""},
+		{"home unavailable since, replanned a minute ago, b starts now", []nodeEstimate{unavailable("home"), known("b", 0)}, now.Add(-time.Minute), "b"},
+		{"home unavailable since, replanned a minute ago, b starts in 3h", []nodeEstimate{unavailable("home"), known("b", 3*time.Hour)}, now.Add(-time.Minute), ""},
 		{"no node can", nil, time.Time{}, ""},
 	} {
 		got, ok := inputsMove(c.nodes, "home", now, c.replaned, 0)
