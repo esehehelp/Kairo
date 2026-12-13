@@ -188,6 +188,15 @@ func inputsFitWith(c *planCandidate, node string, output int64) (bool, string) {
 	return true, ""
 }
 
+func inputsReachable(costs []data.InputCost, node string) bool {
+	for _, in := range costs {
+		if !in.Nodes[node] && !in.Movable {
+			return false
+		}
+	}
+	return true
+}
+
 func (p *planner) inputsTransfer(costs []data.InputCost, node string) (time.Duration, bool) {
 	var total time.Duration
 	for _, in := range costs {

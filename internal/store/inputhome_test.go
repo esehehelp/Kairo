@@ -540,3 +540,91 @@ func TestAHomeIsWeighedAsUnavailableOnlyWhileWaitingThereCanStartIt(t *testing.T
 		}
 	}
 }
+
+func TestWorkIsPinnedForItsInputsOnlyWhereTheyCanAllBeBroughtNow(t *testing.T) {
+	store := inputsFixture(t)
+	ctx := context.Background()
+	total, free := int64(1<<40), int64(1<<39)
+	if err := store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: "a-scratch", ExecutorID: "executor", Root: "D:/kairo", Usable: true, TotalBytes: &total, FreeBytes: &free}); err != nil {
+		t.Fatal(err)
+	}
+	imported, err := store.ImportData(ctx, data.ImportRequest{Project: "chain", Node: "node2", Paths: []string{"/data/base"}, Name: "base"})
+	if err != nil || len(imported) != 1 {
+		t.Fatalf("import %+v %v", imported, err)
+	}
+	orders, err := store.PacksToMake(ctx, "exec2")
+	if err != nil || len(orders) != 1 {
+		t.Fatalf("pack orders %+v %v", orders, err)
+	}
+	sha := strings.Repeat("ab", 32)
+	if err := store.RecordPack(ctx, data.PackMade{ObjectID: orders[0].ObjectID, ExecutorID: "exec2", PackPath: "/srv/kairo-store/packs/" + orders[0].ObjectID + ".tar.zst",
+		ManifestPath: "/srv/kairo-store/packs/" + orders[0].ObjectID + ".tar.zst.files.tsv", PackBytes: 100, ContentBytes: 900, Files: 3, PackSHA256: sha, ManifestSHA256: sha}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ApplyProject(ctx, projectSpec(t, `schema_version = 1
+[project]
+name = "chain"
+[[tasks]]
+name = "make"
+queue = "q"
+depends_on = []
+policy = "RunToCompletion@v1"
+[tasks.execution]
+schema_version = 2
+argv = ["python", "make.py"]
+cwd = "/work"
+[tasks.execution.executor]
+labels = { environment = "wsl2", maker = "yes" }
+[[tasks]]
+name = "eval"
+queue = "q"
+depends_on = ["make"]
+policy = "RunToCompletion@v1"
+[tasks.execution]
+schema_version = 2
+argv = ["python", "eval.py"]
+cwd = "/work"
+[tasks.execution.executor]
+labels = { environment = "wsl2" }
+[[tasks.execution.inputs]]
+name = "base"
+data = "base"
+[[tasks.execution.inputs]]
+name = "corpus"
+task = "make"
+`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReconcileProjectTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	make := reserveOn(t, store, "executor")
+	if make == nil {
+		t.Fatal("make not placed on node")
+	}
+	if err := store.RecordRunOutput(ctx, data.RunOutput{AttemptID: make.Attempt.ID, LeaseID: make.Lease.ID, Epoch: make.Lease.CoordinationEpoch, RunID: make.RunID,
+		StoreID: "a-scratch", ExecutorID: "executor", Root: "D:/kairo", Path: "D:/kairo/outputs/" + make.RunID}); err != nil {
+		t.Fatal(err)
+	}
+	epoch := make.Lease.CoordinationEpoch
+	if err := store.ActivateLaunch(ctx, make.Attempt.ID, make.Lease.ID, epoch, make.AuthorizationToken, 100, "launcher:100"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RecordTerminal(ctx, make.Attempt.ID, make.Lease.ID, epoch, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.FinalizeQuiescence(ctx, make.Attempt.ID, make.Lease.ID, epoch); err != nil {
+		t.Fatal(err)
+	}
+	store.runs.invalidate()
+	if err := store.ReconcileProjectTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var selector string
+	if err := store.db.QueryRow(`SELECT e.executor_selector_json FROM execution_requests e JOIN orchestration_tasks t ON t.task_scope_id=e.task_scope_id WHERE t.name='eval'`).Scan(&selector); err != nil {
+		t.Fatal(err)
+	}
+	if got := selectors.Node(selector); got != "node" {
+		t.Fatalf("pinned to %q, where make's output, not packed yet, cannot be brought; want node, where it is", got)
+	}
+}
