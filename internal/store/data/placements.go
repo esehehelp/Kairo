@@ -466,6 +466,9 @@ func (s *Store) FetchData(ctx context.Context, req FetchRequest) ([]FetchedObjec
 	if err != nil {
 		return nil, err
 	}
+	if err = ProjectRemovingTx(ctx, tx, req.Project); err != nil {
+		return nil, err
+	}
 	declared, err := DeclaredStores(ctx, tx)
 	if err != nil {
 		return nil, err

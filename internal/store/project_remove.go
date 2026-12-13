@@ -141,6 +141,10 @@ func (s *Store) finishProjectRemoval(ctx context.Context, project, name, actor s
 		return false, err
 	}
 	defer tx.Rollback()
+	var asked bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM project_removals WHERE project_scope_id=$1)`, project).Scan(&asked); err != nil || !asked {
+		return false, err
+	}
 	var left int64
 	if err = tx.QueryRowContext(ctx, projectDataLeftSQL, project).Scan(&left); err != nil || left > 0 {
 		return false, err
@@ -171,19 +175,19 @@ type projectObject struct {
 func heldProjectDataTx(ctx context.Context, tx *sql.Tx, project string) ([]projectObject, []string, error) {
 	type row struct {
 		projectObject
-		state, transfer          string
+		state, transfer, source  string
 		kept, released, packHere bool
 		fetching, landing        int
 	}
 	var rows []row
-	err := eachRow(ctx, tx, `SELECT d.id,d.state,COALESCE(d.transfer_state,''),d.dropped_at IS NOT NULL,
-		d.source_state=$2 AND d.state='packed',d.kind<>'import' OR d.delete_source,`+data.PackOnNodeSQL+`,
+	err := eachRow(ctx, tx, `SELECT d.id,d.state,COALESCE(d.transfer_state,''),d.source_state,d.dropped_at IS NOT NULL,
+		d.source_state=$2 AND d.state='packed',d.kind IN('output','scratch') OR d.kind='import' AND d.delete_source,`+data.PackOnNodeSQL+`,
 		(SELECT COUNT(*) FROM object_copies WHERE object_id=d.id),(SELECT COUNT(*) FROM object_copies WHERE object_id=d.id AND state<>'verified'),
 		(SELECT COUNT(*) FROM object_placements WHERE object_id=d.id),(SELECT COUNT(*) FROM object_placements WHERE object_id=d.id AND state='fetching'),
 		(SELECT COUNT(*) FROM output_landings WHERE object_id=d.id)
 		FROM data_objects d WHERE d.project_scope_id=$1 ORDER BY d.created_at,d.id`, []any{project, data.SourceKept}, func(r *sql.Rows) error {
 		var o row
-		if err := r.Scan(&o.id, &o.state, &o.transfer, &o.dropped, &o.kept, &o.released, &o.packHere, &o.copies, &o.unverified, &o.placed, &o.fetching, &o.landing); err != nil {
+		if err := r.Scan(&o.id, &o.state, &o.transfer, &o.source, &o.dropped, &o.kept, &o.released, &o.packHere, &o.copies, &o.unverified, &o.placed, &o.fetching, &o.landing); err != nil {
 			return err
 		}
 		rows = append(rows, o)
@@ -201,6 +205,8 @@ func heldProjectDataTx(ctx context.Context, tx *sql.Tx, project string) ([]proje
 			why = append(why, o.id+" keeps its source directory on its node (kairo data release it first)")
 		case o.state == "packing":
 			why = append(why, o.id+" is being packed")
+		case o.source == data.SourceDeleting || o.source == data.SourceEvicting:
+			why = append(why, o.id+" has its source directory being deleted on its node")
 		case o.transfer != "":
 			why = append(why, o.id+" has a pack to bring it to a node being made or on its node still")
 		case o.unverified > 0:

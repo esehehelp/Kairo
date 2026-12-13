@@ -300,6 +300,10 @@ func TestAProjectWhoseDefaultImportWasCopiedIsRemoved(t *testing.T) {
 	if _, err := store.testExec(`INSERT INTO object_copies(object_id,store_id,executor_id,root,month,state,created_at,updated_at,verified_at) VALUES('obj_own','e-durable','win-exec','E:/kairo','202612','verified',$1,$1,$1)`, now()); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := store.testExec(`INSERT INTO data_objects(id,kind,source_id,store_id,executor_id,root,source_path,project_scope_id,state,source_state,created_at,updated_at)
+		SELECT 'obj_snap','run-snapshot','exe_gone~1','d-scratch','win-exec','D:/kairo','D:/kairo/outputs/exe_gone',id,'packed','kept',$1,$1 FROM coordination_scopes WHERE kind='project' AND external_key='imp'`, now()); err != nil {
+		t.Fatal(err)
+	}
 	got, err := store.RemoveProject(ctx, RemoveProjectRequest{Project: "imp", Actor: "tester"})
 	if err != nil || got.Removed || got.Dropped != 1 || got.Waiting != 1 {
 		t.Fatalf("removal of a project whose import, made without --delete-source, is left where it is: %+v %v", got, err)
@@ -367,5 +371,57 @@ func TestAProjectIsNotRemovedWhileAPackOfItsDataIsOnANode(t *testing.T) {
 	}
 	if removed, err := store.FinishProjectRemovals(ctx); err != nil || !slices.Equal(removed, []string{"imp"}) {
 		t.Fatalf("removed once its packs are gone: %v %v", removed, err)
+	}
+}
+
+func TestAProjectIsNotRemovedWhileASourceOfItsDataIsBeingDeletedNorFetchedFromWhileRemoved(t *testing.T) {
+	store := importFixture(t)
+	ctx := context.Background()
+	if err := store.ReconcileProjectTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CancelTask(ctx, "imp", "noop", "tester", false); err != nil {
+		t.Fatal(err)
+	}
+	var project string
+	if err := store.db.QueryRow(`SELECT id FROM coordination_scopes WHERE kind='project' AND external_key='imp'`).Scan(&project); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"obj_regen", "obj_kept"} {
+		if _, err := store.testExec(`INSERT INTO data_objects(id,kind,source_id,store_id,executor_id,root,source_path,project_scope_id,state,source_state,name,lifecycle,created_at,updated_at)
+			VALUES($1,'import',$1,'d-scratch','win-exec','D:/kairo','D:/data/'||$1,$2,'packed','evicting',$1,'temporal',$3,$3)`, id, project, now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.testExec(`UPDATE data_objects SET source_state='deleted',lifecycle='durable' WHERE id='obj_kept'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`INSERT INTO object_copies(object_id,store_id,executor_id,root,month,state,created_at,updated_at,verified_at) VALUES('obj_kept','e-durable','win-exec','E:/kairo','202612','verified',$1,$1,$1)`, now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RemoveProject(ctx, RemoveProjectRequest{Project: "imp", Actor: "tester"}); !errors.Is(err, ErrProjectRemovalRefused) || !strings.Contains(err.Error(), "obj_regen has its source directory being deleted") {
+		t.Fatalf("removed while an eviction deletes its data's directory: %v", err)
+	}
+	if _, err := store.testExec(`UPDATE data_objects SET source_state='evicted' WHERE id='obj_regen'`); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.RemoveProject(ctx, RemoveProjectRequest{Project: "imp", Actor: "tester"}); err != nil || got.Removed || got.Waiting != 1 {
+		t.Fatalf("removal %+v %v", got, err)
+	}
+	if _, err := store.FetchData(ctx, data.FetchRequest{Project: "imp", Node: "node", Objects: []string{"obj_regen"}}); !errors.Is(err, ErrProjectRemoving) {
+		t.Fatalf("a fetch of data of a project being removed: %v", err)
+	}
+	if _, err := store.testExec(`DELETE FROM object_copies WHERE object_id='obj_kept'`); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.RemoveProject(ctx, RemoveProjectRequest{Project: "imp", Actor: "tester"}); err != nil || !got.Removed {
+		t.Fatalf("removal once its copies are deleted %+v %v", got, err)
+	}
+	if done, err := store.finishProjectRemoval(ctx, project, "imp", "tester"); err != nil || done {
+		t.Fatalf("a removal finished again: %v %v", done, err)
+	}
+	var events int
+	if err := store.db.QueryRow(`SELECT COUNT(*) FROM coordination_events WHERE event_type='project_removed' AND aggregate_id=$1`, project).Scan(&events); err != nil || events != 1 {
+		t.Fatalf("%d project_removed events: %v", events, err)
 	}
 }
