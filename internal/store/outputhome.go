@@ -22,6 +22,7 @@ type candidateOutput struct {
 	home    *data.OutputHome
 	landing *landingView
 	runBusy bool
+	rooms   map[string]data.StoreRoom
 }
 
 type landingView struct {
@@ -125,6 +126,7 @@ func loadCandidateOutputs(ctx context.Context, tx *sql.Tx, m *planModel, candida
 			}
 		}
 	}
+	var rooms map[string]data.StoreRoom
 	for _, c := range candidates {
 		o := outputs[c.execution.ID]
 		if o == nil {
@@ -132,6 +134,14 @@ func loadCandidateOutputs(ctx context.Context, tx *sql.Tx, m *planModel, candida
 		}
 		if h := homes[o.runID]; h != nil && data.OutputOwnership(declared, h.NodeID, h.StoreID, h.Root, h.Path, h.RunID) == "" {
 			o.home = h
+			if o.reason == "continuation" {
+				if rooms == nil {
+					if rooms, err = inputRoomsTx(ctx, tx, declared); err != nil {
+						return err
+					}
+				}
+				o.rooms = rooms
+			}
 		}
 		o.landing = landings[c.execution.ID]
 		if other, ok := busy[o.runID]; ok && other != c.execution.ID {
@@ -344,6 +354,9 @@ func (p *planner) chooseNode(c *planCandidate, ranks []planRank, options [][]pla
 		seen[e.nodeID] = true
 		var transfer time.Duration
 		if e.nodeID != h.NodeID {
+			if room, ok := c.output.rooms[e.nodeID]; ok && !room.Holds(h.Bytes) {
+				continue
+			}
 			transfer = p.m.transferTime(h.Bytes, h.NodeID, e.nodeID)
 		}
 		if c.nodeFromInputs {

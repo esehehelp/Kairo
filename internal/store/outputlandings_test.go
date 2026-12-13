@@ -759,3 +759,60 @@ func TestALandingHoldsTheGPUThatFreesForItOnArrival(t *testing.T) {
 		t.Fatalf("another continuation expected to start on b at %v, on the GPU freeing for the first one's landing", start.Sub(stamp))
 	}
 }
+
+func TestAContinuationIsNotMovedToANodeWithoutRoomForItsRunsOutput(t *testing.T) {
+	store := landingFixture(t)
+	ctx := context.Background()
+	first := reserveOn(t, store, "executor")
+	if first == nil {
+		t.Fatal("train not placed on node")
+	}
+	runID := first.RunID
+	if err := store.RecordRunOutput(ctx, data.RunOutput{AttemptID: first.Attempt.ID, LeaseID: first.Lease.ID, Epoch: first.Lease.CoordinationEpoch, RunID: runID,
+		StoreID: "a-scratch", ExecutorID: "executor", Root: "D:/kairo", Path: "D:/kairo/outputs/" + runID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`UPDATE run_outputs SET bytes=$1 WHERE run_id=$2`, int64(40<<30), runID); err != nil {
+		t.Fatal(err)
+	}
+	suspendWith(t, store, first, "/kairo/output/ckpt/step-100")
+	hog := schedulerExecutionSpec("hog")
+	hog.Scope = ScopePath{Project: "hogs", Queue: "q", Task: "hog"}
+	if _, _, err := store.SubmitExecution(ctx, hog); err != nil {
+		t.Fatal(err)
+	}
+	if held := reserveOn(t, store, "executor"); held == nil {
+		t.Fatal("hog not placed on node")
+	}
+	observe := func(free int64) {
+		t.Helper()
+		total := int64(1 << 40)
+		if err := store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: "b-scratch", ExecutorID: "exec2", Root: "/srv/kairo-store", Usable: true, TotalBytes: &total, FreeBytes: &free}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	observe(10 << 30)
+	addNode2GPU(t, store)
+	if err := store.ReconcileProjectTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := reserveOn(t, store, "exec2"); got != nil {
+		t.Fatalf("launched %s", got.Execution.ID)
+	}
+	var continuation string
+	if err := store.db.QueryRow(`SELECT id FROM execution_requests WHERE state='waiting' AND input_continuation_ref='/kairo/output/ckpt/step-100'`).Scan(&continuation); err != nil {
+		t.Fatal(err)
+	}
+	var landings int
+	if err := store.db.QueryRow(`SELECT COUNT(*) FROM output_landings WHERE execution_id=$1`, continuation).Scan(&landings); err != nil || landings != 0 {
+		t.Fatalf("a 40 GiB output moved to a node with 10 GiB free: %d landings %v", landings, err)
+	}
+	observe(900 << 30)
+	observeGPU(t, store, "gpu-1")
+	if got := reserveOn(t, store, "exec2"); got != nil {
+		t.Fatalf("launched %s", got.Execution.ID)
+	}
+	if state, node, _, _ := landingState(t, store, continuation); state != data.LandingPacking || node != "node2" {
+		t.Fatalf("with room on node2: landing %s %s", state, node)
+	}
+}
