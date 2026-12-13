@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -144,6 +145,18 @@ func TestANameInTheTableIsAnsweredOverMDNS(t *testing.T) {
 	}
 }
 
+type testClock struct{ at atomic.Int64 }
+
+func newTestClock() *testClock {
+	c := &testClock{}
+	c.at.Store(time.Date(2026, 12, 14, 3, 0, 0, 0, time.UTC).UnixNano())
+	return c
+}
+
+func (c *testClock) now() time.Time { return time.Unix(0, c.at.Load()).UTC() }
+
+func (c *testClock) add(d time.Duration) { c.at.Add(int64(d)) }
+
 func resolverAt(address string, network string) *net.Resolver {
 	return &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		var d net.Dialer
@@ -181,14 +194,13 @@ func exchange(t *testing.T, network, at string, req []byte) dnsmessage.Message {
 }
 
 func TestTheNameServerAnswersOverUDPAndTCPWhileItsTableIsFresh(t *testing.T) {
-	now := time.Date(2026, 12, 14, 3, 0, 0, 0, time.UTC)
-	clock := func() time.Time { return now }
-	s, err := startNameServer(netip.MustParseAddr("127.0.0.1"), 0, "", clock, slog.Default())
+	clock := newTestClock()
+	s, err := startNameServer(netip.MustParseAddr("127.0.0.1"), 0, "", clock.now, slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.close()
-	s.set(testTable, now.Add(namesFresh))
+	s.set(testTable, clock.now().Add(namesFresh))
 	at := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), uint16(s.port())).String()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -206,11 +218,11 @@ func TestTheNameServerAnswersOverUDPAndTCPWhileItsTableIsFresh(t *testing.T) {
 			t.Fatalf("%s: another name: %+v", network, got.Header)
 		}
 	}
-	now = now.Add(namesFresh)
+	clock.add(namesFresh)
 	if got := exchange(t, "udp", at, query(t, 22, "chat.p2.kairo.local.", dnsmessage.TypeA)); got.Header.RCode != dnsmessage.RCodeRefused || len(got.Answers) != 0 {
 		t.Fatalf("answered from a table no sync renewed: %+v", got.Header)
 	}
-	s.set(tableOf(nil), now.Add(namesFresh))
+	s.set(tableOf(nil), clock.now().Add(namesFresh))
 	if got := exchange(t, "udp", at, query(t, 23, "chat.p2.kairo.local.", dnsmessage.TypeA)); got.Header.RCode != dnsmessage.RCodeNameError {
 		t.Fatalf("a name once it left the table: %+v", got.Header)
 	}
@@ -273,10 +285,10 @@ func (h *hostedLink) guardIngress(_ context.Context, _, _, _ string, _ int, _ []
 	return nil
 }
 
-func namesManager(t *testing.T, port int, view *store.FabricView, link *hostedLink, now *time.Time) *Manager {
+func namesManager(t *testing.T, port int, view *store.FabricView, link *hostedLink, clock *testClock) *Manager {
 	t.Helper()
 	m := &Manager{Interface: "kairo0", ListenPort: 51820, KeyFile: filepath.Join(t.TempDir(), "fabric.key"), link: link, Routing: true, NodeID: "w", RouterName: "kairo-frr", Names: "tf",
-		NamesPort: port, Now: func() time.Time { return *now },
+		NamesPort: port, Now: clock.now,
 		Sync: func(context.Context, store.FabricSelf) (store.FabricView, error) { return *view, nil }}
 	t.Cleanup(func() {
 		m.segMu.Lock()
@@ -307,8 +319,8 @@ func TestTheNamesOfTheServiceSegmentAreAnsweredOnTheHostsAddressThere(t *testing
 	port := freePort(t)
 	view := serviceView(map[string][]string{"chat.p1.kairo.local": {"10.210.0.3"}})
 	link := &hostedLink{fakeLink: fakeLink{handshakes: map[string]time.Time{}, endpoints: map[string]string{}}}
-	now := time.Date(2026, 12, 14, 3, 0, 0, 0, time.UTC)
-	m := namesManager(t, port, &view, link, &now)
+	clock := newTestClock()
+	m := namesManager(t, port, &view, link, clock)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := m.Once(ctx); err != nil {
@@ -331,7 +343,7 @@ func TestTheNamesOfTheServiceSegmentAreAnsweredOnTheHostsAddressThere(t *testing
 	if got, err := resolverAt(at, "udp").LookupHost(ctx, "chat.p1.kairo.local."); err != nil || !slices.Equal(got, []string{"10.210.0.9"}) {
 		t.Fatalf("chat.p1.kairo.local after the next sync %v %v", got, err)
 	}
-	now = now.Add(namesFresh)
+	clock.add(namesFresh)
 	if got := exchange(t, "udp", at, query(t, 5, "chat.p1.kairo.local.", dnsmessage.TypeA)); got.Header.RCode != dnsmessage.RCodeRefused {
 		t.Fatalf("answered with no sync for %s: %+v", namesFresh, got.Header)
 	}
@@ -365,8 +377,8 @@ func TestARestoredViewAnswersNoNameUntilTheDaemonIsHeard(t *testing.T) {
 	port := freePort(t)
 	view := serviceView(map[string][]string{"chat.p1.kairo.local": {"10.210.0.3"}})
 	link := &hostedLink{fakeLink: fakeLink{handshakes: map[string]time.Time{}, endpoints: map[string]string{}}}
-	now := time.Date(2026, 12, 14, 3, 0, 0, 0, time.UTC)
-	m := namesManager(t, port, &view, link, &now)
+	clock := newTestClock()
+	m := namesManager(t, port, &view, link, clock)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := m.Once(ctx); err != nil {
@@ -375,7 +387,7 @@ func TestARestoredViewAnswersNoNameUntilTheDaemonIsHeard(t *testing.T) {
 	m.segMu.Lock()
 	m.serveNames(nil)
 	m.segMu.Unlock()
-	restarted := namesManager(t, port, &view, link, &now)
+	restarted := namesManager(t, port, &view, link, clock)
 	restarted.KeyFile = m.KeyFile
 	if err := restarted.Restore(ctx); err != nil {
 		t.Fatal(err)
@@ -403,8 +415,8 @@ func TestTheIngressGuardIsOpenedOnlyForANameServerThatListens(t *testing.T) {
 	defer taken.Close()
 	view := serviceView(map[string][]string{"chat.p1.kairo.local": {"10.210.0.3"}})
 	link := &hostedLink{fakeLink: fakeLink{handshakes: map[string]time.Time{}, endpoints: map[string]string{}}}
-	now := time.Date(2026, 12, 14, 3, 0, 0, 0, time.UTC)
-	m := namesManager(t, taken.LocalAddr().(*net.UDPAddr).Port, &view, link, &now)
+	clock := newTestClock()
+	m := namesManager(t, taken.LocalAddr().(*net.UDPAddr).Port, &view, link, clock)
 	if err := m.Once(context.Background()); err != nil {
 		t.Fatal(err)
 	}
