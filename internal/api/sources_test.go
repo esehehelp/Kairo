@@ -3,6 +3,7 @@ package api
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -10,6 +11,8 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -172,5 +175,34 @@ func TestASnapshotSentTwiceAtOnceKeepsTheFilesItRecords(t *testing.T) {
 				t.Fatalf("round %d: the %s fetched is not the one recorded (%d)", round, file, resp.StatusCode)
 			}
 		}
+	}
+}
+
+func TestACodeSnapshotRemovedForAgeIsTakenAgainWhenSentAgain(t *testing.T) {
+	d := newTestDaemon(t, false)
+	pack, meta := testSourcePack(t, map[string]string{"src/a.py": "print('a')\n"}, "src/a.py")
+	if status, raw := d.sendSource(t, d.admin, meta, pack); status != http.StatusCreated {
+		t.Fatalf("send: %d %s", status, raw)
+	}
+	files := []string{filepath.Join(d.api.SourceDirectory, meta.ID+".tar.zst"), filepath.Join(d.api.SourceDirectory, meta.ID+".tar.zst.files.tsv")}
+	pruned, freed, err := d.api.PruneSources(context.Background(), time.Now().Add(time.Hour))
+	if err != nil || len(pruned) != 1 || pruned[0] != meta.ID || freed != meta.PackBytes {
+		t.Fatalf("pruned %v (%d bytes) %v", pruned, freed, err)
+	}
+	for _, f := range files {
+		if _, err := os.Stat(f); !os.IsNotExist(err) {
+			t.Fatalf("%s left after its snapshot was removed: %v", f, err)
+		}
+	}
+	if status, raw := d.sendSource(t, d.admin, meta, pack); status != http.StatusCreated || !strings.Contains(string(raw), `"stored":true`) {
+		t.Fatalf("a removed snapshot sent again: %d %s", status, raw)
+	}
+	for _, f := range files {
+		if _, err := os.Stat(f); err != nil {
+			t.Fatalf("%s not written again: %v", f, err)
+		}
+	}
+	if got, err := d.store.SourceSnapshotByID(context.Background(), meta.ID); err != nil || got.PrunedAt != "" {
+		t.Fatalf("taken again: pruned at %q %v", got.PrunedAt, err)
 	}
 }

@@ -30,6 +30,7 @@ type SourceSnapshot struct {
 	GitDirty     *bool    `json:"git_dirty,omitempty"`
 	CreatedBy    string   `json:"created_by,omitempty"`
 	CreatedAt    string   `json:"created_at"`
+	PrunedAt     string   `json:"pruned_at,omitempty"`
 	Tasks        []string `json:"tasks,omitempty"`
 }
 
@@ -81,14 +82,22 @@ func RecordSourceSnapshot(ctx context.Context, db *sql.DB, snap SourceSnapshot) 
 			projectID = &scope
 		}
 	}
+	var restoring bool
+	if err := tx.QueryRowContext(ctx, `SELECT pruned_at IS NOT NULL FROM source_snapshots WHERE id=$1`, snap.ID).Scan(&restoring); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
 	result, err := tx.ExecContext(ctx, `INSERT INTO source_snapshots(id,pack_bytes,pack_sha256,list_sha256,list,files,content_bytes,skipped,project,source_name,origin_host,origin_root,git_head,git_dirty,created_by,created_at)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) ON CONFLICT(id) DO NOTHING`,
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) ON CONFLICT(id) DO UPDATE SET pruned_at=NULL WHERE source_snapshots.pruned_at IS NOT NULL`,
 		snap.ID, snap.PackBytes, snap.PackSHA256, snap.ListSHA256, snap.List, snap.Files, snap.ContentBytes, snap.Skipped, dbtx.Nullable(snap.Project), dbtx.Nullable(snap.SourceName),
 		dbtx.Nullable(snap.OriginHost), dbtx.Nullable(snap.OriginRoot), dbtx.Nullable(snap.GitHead), snap.GitDirty, dbtx.Nullable(snap.CreatedBy), dbtx.Now())
 	if err != nil {
 		return err
 	}
-	if n, _ := result.RowsAffected(); n == 1 {
+	if n, _ := result.RowsAffected(); n == 1 && restoring {
+		if err = dbtx.AppendEvent(ctx, tx, "source_snapshot_restored", projectID, "source", snap.ID, nil, map[string]any{"pack_bytes": snap.PackBytes, "source": snap.SourceName}); err != nil {
+			return err
+		}
+	} else if n == 1 {
 		if err = dbtx.AppendEvent(ctx, tx, "source_snapshot_recorded", projectID, "source", snap.ID, nil, map[string]any{"files": snap.Files, "content_bytes": snap.ContentBytes, "pack_bytes": snap.PackBytes, "source": snap.SourceName}); err != nil {
 			return err
 		}
@@ -96,12 +105,12 @@ func RecordSourceSnapshot(ctx context.Context, db *sql.DB, snap SourceSnapshot) 
 	return tx.Commit()
 }
 
-const sourceColumns = `s.id,s.pack_bytes,s.pack_sha256,s.list_sha256,s.files,s.content_bytes,s.skipped,COALESCE(s.project,''),COALESCE(s.source_name,''),COALESCE(s.origin_host,''),COALESCE(s.origin_root,''),COALESCE(s.git_head,''),s.git_dirty,COALESCE(s.created_by,''),s.created_at`
+const sourceColumns = `s.id,s.pack_bytes,s.pack_sha256,s.list_sha256,s.files,s.content_bytes,s.skipped,COALESCE(s.project,''),COALESCE(s.source_name,''),COALESCE(s.origin_host,''),COALESCE(s.origin_root,''),COALESCE(s.git_head,''),s.git_dirty,COALESCE(s.created_by,''),s.created_at,COALESCE(s.pruned_at,'')`
 
 func scanSource(rows interface{ Scan(...any) error }, snap *SourceSnapshot, extra ...any) error {
 	var dirty sql.NullBool
 	dest := append([]any{&snap.ID, &snap.PackBytes, &snap.PackSHA256, &snap.ListSHA256, &snap.Files, &snap.ContentBytes, &snap.Skipped, &snap.Project, &snap.SourceName,
-		&snap.OriginHost, &snap.OriginRoot, &snap.GitHead, &dirty, &snap.CreatedBy, &snap.CreatedAt}, extra...)
+		&snap.OriginHost, &snap.OriginRoot, &snap.GitHead, &dirty, &snap.CreatedBy, &snap.CreatedAt, &snap.PrunedAt}, extra...)
 	if err := rows.Scan(dest...); err != nil {
 		return err
 	}
@@ -182,7 +191,7 @@ func TaskSource(ctx context.Context, q dbtx.Queryer, taskScopeID string) (string
 
 func SourceKnown(ctx context.Context, q dbtx.Queryer, id string) (bool, error) {
 	var known bool
-	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM source_snapshots WHERE id=$1)`, id).Scan(&known)
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM source_snapshots WHERE id=$1 AND pruned_at IS NULL)`, id).Scan(&known)
 	return known, err
 }
 

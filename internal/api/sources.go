@@ -2,6 +2,7 @@ package api
 
 import (
 	"archive/tar"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 
@@ -85,10 +87,10 @@ func (s *Server) uploadSource(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	if _, err := s.Store.SourceSnapshotByID(r.Context(), meta.ID); err == nil {
+	if known, err := s.Store.SourceSnapshotByID(r.Context(), meta.ID); err == nil && known.PrunedAt == "" {
 		writeJSON(w, http.StatusOK, map[string]any{"id": meta.ID, "stored": false})
 		return
-	} else if !errors.Is(err, store.ErrNotFound) {
+	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
 		writeError(w, err)
 		return
 	}
@@ -128,10 +130,10 @@ func (s *Server) uploadSource(w http.ResponseWriter, r *http.Request) {
 	}
 	s.sourceMu.Lock()
 	defer s.sourceMu.Unlock()
-	if _, err := s.Store.SourceSnapshotByID(r.Context(), meta.ID); err == nil {
+	if known, err := s.Store.SourceSnapshotByID(r.Context(), meta.ID); err == nil && known.PrunedAt == "" {
 		writeJSON(w, http.StatusOK, map[string]any{"id": meta.ID, "stored": false})
 		return
-	} else if !errors.Is(err, store.ErrNotFound) {
+	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
 		writeError(w, err)
 		return
 	}
@@ -149,6 +151,23 @@ func (s *Server) uploadSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"id": meta.ID, "stored": true})
+}
+
+func (s *Server) PruneSources(ctx context.Context, before time.Time) ([]string, int64, error) {
+	if s.ObserveOnly || s.SourceDirectory == "" {
+		return nil, 0, nil
+	}
+	s.sourceMu.Lock()
+	defer s.sourceMu.Unlock()
+	return s.Store.PruneSourceSnapshots(ctx, before, func(id string) error {
+		pack := filepath.Join(s.SourceDirectory, id+".tar.zst")
+		for _, path := range []string{pack, pack + ".files.tsv"} {
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func writeFileAtomic(path string, body []byte) error {

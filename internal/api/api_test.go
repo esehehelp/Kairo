@@ -18,6 +18,7 @@ type testDaemon struct {
 	store  *store.Store
 	dsn    string
 	server *httptest.Server
+	api    *Server
 	admin  string
 	logs   string
 }
@@ -34,12 +35,13 @@ func newTestDaemon(t *testing.T, observeOnly bool) *testDaemon {
 		t.Fatal(err)
 	}
 	logs := t.TempDir()
-	server := httptest.NewServer((&Server{Store: st, ObserveOnly: observeOnly, LogDirectory: logs, SourceDirectory: t.TempDir()}).Handler())
+	api := &Server{Store: st, ObserveOnly: observeOnly, LogDirectory: logs, SourceDirectory: t.TempDir()}
+	server := httptest.NewServer(api.Handler())
 	t.Cleanup(func() {
 		server.Close()
 		st.Close()
 	})
-	return &testDaemon{store: st, dsn: dsn, server: server, admin: admin, logs: logs}
+	return &testDaemon{store: st, dsn: dsn, server: server, api: api, admin: admin, logs: logs}
 }
 
 func (d *testDaemon) token(t *testing.T, name, role, node string) string {

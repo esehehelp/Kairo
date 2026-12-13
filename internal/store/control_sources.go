@@ -32,7 +32,7 @@ func unkeptSourcesTx(ctx context.Context, q queryer) ([]string, error) {
 
 func unkeptSourcesBeforeTx(ctx context.Context, q queryer, before string) ([]string, error) {
 	var out []string
-	err := eachRow(ctx, q, `SELECT id FROM source_snapshots WHERE id NOT IN(`+keptSourcesSQL+`)
+	err := eachRow(ctx, q, `SELECT id FROM source_snapshots WHERE pruned_at IS NULL AND id NOT IN(`+keptSourcesSQL+`)
 		AND ($1='' OR created_at::timestamptz<$1::timestamptz) ORDER BY created_at,id`, []any{before}, func(rows *sql.Rows) error {
 		var id string
 		if err := rows.Scan(&id); err != nil {

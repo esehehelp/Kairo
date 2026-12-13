@@ -186,10 +186,11 @@ func serve(args []string) error {
 			return fmt.Errorf("read TLS CA: %w", err)
 		}
 	}
-	handler := (&api.Server{Store: st, ObserveOnly: daemonConfig.ObserveOnly, CentralRoom: !daemonConfig.ObserveOnly, LogDirectory: daemonConfig.LogDirectory, SourceDirectory: daemonConfig.SourceDirectory, TempDirectory: controlTemp, Logger: logger, ServiceCA: serviceCA,
+	apiServer := &api.Server{Store: st, ObserveOnly: daemonConfig.ObserveOnly, CentralRoom: !daemonConfig.ObserveOnly, LogDirectory: daemonConfig.LogDirectory, SourceDirectory: daemonConfig.SourceDirectory, TempDirectory: controlTemp, Logger: logger, ServiceCA: serviceCA,
 		FabricPrefix: daemonConfig.Fabric.Prefix, FabricASN: daemonConfig.Fabric.ASN, FabricVXLANPort: daemonConfig.Fabric.VXLANPort,
 		FabricSegmentPrefix: daemonConfig.Fabric.SegmentPrefix,
-		DumpDatabase:        func(ctx context.Context, w io.Writer) error { return pgDumpTo(ctx, pgDump, dsn, w) }, ControlFiles: controlFiles}).Handler()
+		DumpDatabase:        func(ctx context.Context, w io.Writer) error { return pgDumpTo(ctx, pgDump, dsn, w) }, ControlFiles: controlFiles}
+	handler := apiServer.Handler()
 	server := &http.Server{
 		Addr:              daemonConfig.Listen,
 		Handler:           handler,
@@ -429,6 +430,26 @@ func serve(args []string) error {
 	}
 	if !daemonConfig.ObserveOnly {
 		go runRoomLoop(ctx, st, logger)
+	}
+	if !daemonConfig.ObserveOnly {
+		go func() {
+			ticker := time.NewTicker(time.Hour)
+			defer ticker.Stop()
+			for {
+				pruned, freed, err := apiServer.PruneSources(ctx, time.Now().Add(-store.SourceRetention))
+				if len(pruned) > 0 {
+					logger.Info("code snapshots used by no live task removed", "snapshots", len(pruned), "pack_bytes", freed, "older_than", store.SourceRetention.String())
+				}
+				if err != nil && ctx.Err() == nil {
+					logger.Error("code snapshot pruning failed", "error", err)
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+				}
+			}
+		}()
 	}
 	if !daemonConfig.ObserveOnly {
 		go func() {

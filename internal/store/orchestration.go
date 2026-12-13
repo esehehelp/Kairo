@@ -937,6 +937,15 @@ func planTaskExecutionDecision(ctx context.Context, tx *sql.Tx, task orchestrati
 	if id, _ := trigger["source_snapshot_id"].(string); reason == "rerun" && id != "" {
 		spec.SourceSnapshot = id
 	}
+	if spec.SourceSnapshot != "" {
+		var pruned sql.NullString
+		if err := tx.QueryRowContext(ctx, `SELECT pruned_at FROM source_snapshots WHERE id=$1`, spec.SourceSnapshot).Scan(&pruned); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return plannedOrchestrationDecision{}, err
+		}
+		if pruned.Valid {
+			return plannedOrchestrationDecision{}, unrunnableTask{reason: fmt.Sprintf("its code snapshot %s was removed at %s, older than %s and used by no live task: apply the project again, or rerun the task with a newer source", spec.SourceSnapshot, pruned.String, formatAbout(SourceRetention))}
+		}
+	}
 	if spec.InputCheckpointCommand == "" && len(template.StreamStarts) > 0 {
 		if stages, err = planStreamStartsTx(ctx, tx, &spec, template.StreamStarts); err != nil {
 			return plannedOrchestrationDecision{}, err

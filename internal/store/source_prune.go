@@ -1,0 +1,79 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"time"
+
+	"kairo/internal/store/dbtx"
+)
+
+const SourceRetention = 14 * 24 * time.Hour
+
+const sourcePruneBatch = 100
+
+const sourcePrunableSQL = `SELECT s.id,COALESCE(s.project,''),s.pack_bytes FROM source_snapshots s
+	WHERE s.pruned_at IS NULL AND s.created_at::timestamptz<$1::timestamptz
+	AND NOT EXISTS(SELECT 1 FROM orchestration_tasks t WHERE t.source_snapshot_id=s.id AND t.state IN('pending','running','blocked'))
+	AND NOT EXISTS(SELECT 1 FROM execution_requests e WHERE e.source_snapshot_id=s.id AND e.state<>'terminal')
+	AND NOT EXISTS(SELECT 1 FROM execution_requests e JOIN orchestration_tasks t ON t.task_scope_id=e.task_scope_id
+		WHERE e.source_snapshot_id=s.id AND t.state IN('pending','running','blocked'))
+	AND NOT EXISTS(SELECT 1 FROM orchestration_task_reruns r JOIN orchestration_tasks t ON t.task_scope_id=r.task_scope_id
+		WHERE r.source_snapshot_id=s.id AND t.state IN('pending','running','blocked'))
+	AND NOT EXISTS(SELECT 1 FROM project_sources p WHERE p.snapshot_id=s.id)
+	AND NOT EXISTS(SELECT 1 FROM control_source_runs c JOIN execution_requests e ON e.id=c.execution_id WHERE c.source_id=s.id AND e.state<>'terminal')
+	ORDER BY s.created_at,s.id LIMIT $2`
+
+func (s *Store) PruneSourceSnapshots(ctx context.Context, before time.Time, remove func(id string) error) ([]string, int64, error) {
+	var pruned []string
+	var freed int64
+	for {
+		ids, bytes, err := s.pruneSourceBatch(ctx, before, remove)
+		pruned, freed = append(pruned, ids...), freed+bytes
+		if err != nil || len(ids) < sourcePruneBatch {
+			return pruned, freed, err
+		}
+	}
+}
+
+func (s *Store) pruneSourceBatch(ctx context.Context, before time.Time, remove func(id string) error) ([]string, int64, error) {
+	tx, err := s.beginWrite(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer tx.Rollback()
+	type prunable struct {
+		id, project string
+		bytes       int64
+	}
+	var found []prunable
+	err = eachRow(ctx, tx, sourcePrunableSQL, []any{before.UTC().Format(time.RFC3339Nano), sourcePruneBatch}, func(rows *sql.Rows) error {
+		var p prunable
+		if err := rows.Scan(&p.id, &p.project, &p.bytes); err != nil {
+			return err
+		}
+		found = append(found, p)
+		return nil
+	})
+	if err != nil || len(found) == 0 {
+		return nil, 0, err
+	}
+	t := dbtx.Now()
+	var ids []string
+	var freed int64
+	for _, p := range found {
+		if _, err = tx.ExecContext(ctx, `UPDATE source_snapshots SET pruned_at=$1 WHERE id=$2 AND pruned_at IS NULL`, t, p.id); err != nil {
+			return nil, 0, err
+		}
+		if err = dbtx.AppendEvent(ctx, tx, "source_snapshot_pruned", nil, "source", p.id, nil, map[string]any{"project": p.project, "pack_bytes": p.bytes, "older_than": formatAbout(SourceRetention)}); err != nil {
+			return nil, 0, err
+		}
+		ids, freed = append(ids, p.id), freed+p.bytes
+	}
+	for _, id := range ids {
+		if err = remove(id); err != nil {
+			return nil, 0, err
+		}
+	}
+	return ids, freed, tx.Commit()
+}
