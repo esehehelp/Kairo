@@ -760,6 +760,43 @@ func TestALandingHoldsTheGPUThatFreesForItOnArrival(t *testing.T) {
 	}
 }
 
+func TestAHoldForLandingOrInputsIsNotLostToAHoldBeginningAfterTheWorkWouldEnd(t *testing.T) {
+	stamp := time.Now().UTC()
+	known := func(v int64) sql.NullInt64 { return sql.NullInt64{Int64: v, Valid: true} }
+	ranks := []planRank{{demand: planDemand{gpus: []gpuDemand{{count: 1, policy: conflictPolicy{External: "wait", Unattributed: "wait", Stale: "wait"}}}}}}
+	candidate := func(id string) *planCandidate {
+		c := &planCandidate{endsIn: time.Hour}
+		c.execution.ID = id
+		return c
+	}
+	for _, how := range []string{"landing", "inputs"} {
+		m := &planModel{stamp: stamp,
+			gpus:    map[string][]planGPU{"b": {{id: "GPU-B", nodeID: "b", device: "GPU-B", fresh: true, total: known(24 * gib), free: known(24 * gib)}}},
+			devices: map[string]*planDevice{"GPU-B": {}},
+			leases:  map[string]*planLease{},
+		}
+		p := newPlanner(m, false)
+		later := m.fit("b", ranks[0].demand, newOverlay(), noneFreed)
+		if !later.ok {
+			t.Fatalf("%s: the GPU does not fit at all", how)
+		}
+		p.holds = append(p.holds, planHold{from: stamp.Add(5 * time.Hour), fit: later, by: "exe_later"})
+		held := candidate("exe_held")
+		switch how {
+		case "landing":
+			p.holdForLanding(held, ranks, &landingView{node: "b", bytes: 1 << 20, created: stamp}, "a")
+		case "inputs":
+			p.holdForInputs(held, ranks, "b", []nodeEstimate{{Node: "b", start: stamp, known: true}})
+		}
+		if h := p.holds[len(p.holds)-1]; h.by != "exe_held" || !h.fit.ok {
+			t.Fatalf("%s: the hold for an hour's work starting now holds nothing, for a hold beginning in 5 h: %+v", how, h)
+		}
+		if start, known, _ := p.expectedStart(candidate("exe_other"), ranks, planExecutor{nodeID: "b"}); known && start.Equal(stamp) {
+			t.Fatalf("%s: other work expected to start now on the GPU held for exe_held", how)
+		}
+	}
+}
+
 func TestAContinuationIsNotMovedToANodeWithoutRoomForItsRunsOutput(t *testing.T) {
 	store := landingFixture(t)
 	ctx := context.Background()

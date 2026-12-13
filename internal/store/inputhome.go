@@ -114,7 +114,7 @@ func (p *planner) holdForInputs(c *planCandidate, ranks []planRank, node string,
 			}
 		}
 		endedBy := func(id string) bool { return gone[id] }
-		f := p.m.fit(node, ranks[0].demand, p.overlayFor(nil), endedBy)
+		f := p.m.fit(node, ranks[0].demand, p.overlayAt(c, from), endedBy)
 		p.holds = append(p.holds, planHold{from: from, fit: f, by: c.execution.ID})
 		if n.known {
 			p.claim(c, from, gone)

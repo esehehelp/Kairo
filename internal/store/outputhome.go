@@ -294,7 +294,7 @@ func (p *planner) holdForLanding(c *planCandidate, ranks []planRank, l *landingV
 		from = p.m.stamp
 	}
 	demand := ranks[0].demand
-	f := p.m.fit(l.node, demand, p.overlayFor(nil), noneFreed)
+	f := p.m.fit(l.node, demand, p.overlayAt(c, from), noneFreed)
 	if !f.ok {
 		if freed := p.m.fit(l.node, demand, newOverlay(), p.m.transientlyFreed); freed.ok {
 			if start, gones, known := p.startFreeing(c, ranks[:1], []planSlot{{rank: ranks[0].rank, fit: freed}}); known {
