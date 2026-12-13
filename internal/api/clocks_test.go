@@ -61,6 +61,17 @@ func TestObservationsOfAnAgentWhoseClockIsOffAreTakenAtTheDaemonsTime(t *testing
 			t.Fatalf("a clock that was ahead and is set right is still shifted after %d batches: %s, not %s", clockSettled, got.Observations[0].ObservedAt, stamp(at))
 		}
 	}
+	var restarted agentClocks
+	at = base
+	for i := range clockConfirmed {
+		at = at.Add(15 * time.Second)
+		late := batch("s", at, 0)
+		late.SentAt = stamp(at.Add(-3 * time.Second))
+		got := restarted.atDaemonTime(late, at)
+		if shiftedBy := got.Observations[0].ObservedAt != late.Observations[0].ObservedAt; shiftedBy != (i == clockConfirmed-1) {
+			t.Fatalf("batch %d sent 3 s before it arrived: shifted %v", i, shiftedBy)
+		}
+	}
 	var low agentClocks
 	floor := batch("r", base, -10*time.Minute)
 	floor.Observations[0].Evidence = []byte(`{"under_floor_since":"` + stamp(base.Add(-10*time.Minute-time.Minute)) + `","free":1}`)

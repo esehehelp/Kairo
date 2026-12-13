@@ -11,9 +11,11 @@ import (
 )
 
 const (
-	clockSamples   = 8
-	clockSettled   = 2
-	clockTolerance = time.Second
+	clockSamples    = 8
+	clockSettled    = 2
+	clockConfirmed  = 3
+	clockTolerance  = time.Second
+	clockPlainlyOff = time.Minute
 )
 
 type agentClocks struct {
@@ -39,7 +41,7 @@ func (c *agentClocks) behind(provider string, lag time.Duration) time.Duration {
 		least = min(lags[0], lags[1])
 	}
 	c.lags[provider] = lags
-	if least.Abs() < clockTolerance {
+	if least.Abs() < clockTolerance || len(lags) < clockConfirmed && least.Abs() < clockPlainlyOff {
 		least = 0
 	}
 	if (least - c.told[provider]).Abs() >= clockTolerance {
