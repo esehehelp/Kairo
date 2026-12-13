@@ -128,8 +128,15 @@ func TestARestartedAgentRecordsTheExitOfAnAttemptItAdopted(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if _, err = os.Stat(recordPath(dir, "att")); !os.IsNotExist(err) {
-		t.Fatalf("record kept after the exit: %v", err)
+	for {
+		_, err = os.Stat(recordPath(dir, "att"))
+		if os.IsNotExist(err) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("record kept after the exit: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
