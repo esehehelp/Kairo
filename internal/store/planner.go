@@ -205,7 +205,7 @@ type planModel struct {
 }
 
 type roomMade struct {
-	at     time.Time
+	until  time.Time
 	strong bool
 }
 
@@ -223,6 +223,7 @@ func (k roomKills) until() time.Time {
 
 const (
 	roomGrace         = 2 * time.Minute
+	roomMadeMax       = 10 * time.Minute
 	roomKillsWindow   = 6 * time.Hour
 	roomKillsMaxPause = 2 * time.Hour
 	roomPatience      = 10 * time.Minute
@@ -932,8 +933,8 @@ func (p *planner) keepOffRoomMade(options [][]planExecutor) (planWait, bool) {
 			allStrong := true
 			for _, node := range nodes {
 				made := p.m.roomMade[node]
-				if at := made.at.Add(roomGrace); at.After(until) {
-					until = at
+				if made.until.After(until) {
+					until = made.until
 				}
 				allStrong = allStrong && made.strong
 			}
@@ -941,7 +942,7 @@ func (p *planner) keepOffRoomMade(options [][]planExecutor) (planWait, bool) {
 			if allStrong {
 				forWork = "strong persistent work"
 			}
-			return planWait{reason: "room_made", node: nodes[0], message: strings.Join(nodes, ", ") + ": persistent work there was killed for " + forWork + ", which is given the room first; persistent work may start there again from " + formatInstant(until, time.UTC)}, true
+			return planWait{reason: "room_made", node: nodes[0], message: strings.Join(nodes, ", ") + ": persistent work there was killed for " + forWork + ", which is given the room first; persistent work may start there again from " + formatInstant(until, time.UTC) + " at the latest, or once that work no longer waits there"}, true
 		}
 	}
 	return planWait{}, false

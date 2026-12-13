@@ -137,6 +137,81 @@ func TestPlannerKeepsPersistentWorkOffRoomMadeForWorkStillWaiting(t *testing.T) 
 	if _, err := c.store.testExec(`UPDATE yield_terminations SET requested_at=$1`, time.Now().UTC().Add(-3*time.Minute).Format(time.RFC3339Nano)); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := c.store.testExec(`UPDATE attempts SET quiesced_at=$1 WHERE id=$2`, time.Now().UTC().Add(-3*time.Minute).Format(time.RFC3339Nano), serve.Attempt.ID); err != nil {
+		t.Fatal(err)
+	}
+	c.expectReserved("exec-a", again)
+}
+
+func roomMadeAndKept(t *testing.T) (*planCluster, ExecutionRequest, ExecutionRequest, string) {
+	t.Helper()
+	c := newPlanCluster(t)
+	c.node("a", 1, 16000, 64, 500)
+	c.ranHolding(persistent(planSpec("serve", "p1", 1)), 4*gib)
+	c.ranHolding(planSpec("waiter", "p2", 1), 40*gib)
+	c.submit(persistent(planSpec("serve", "p1", 1)))
+	serve := c.start("exec-a")
+	waiter := c.submit(planSpec("waiter", "p2", 1))
+	if asked, err := c.store.EnsureRoom(c.ctx, "exec-a"); err != nil || len(asked) != 1 {
+		t.Fatalf("room: %v %v", asked, err)
+	}
+	epoch := serve.Lease.CoordinationEpoch
+	if err := c.store.MarkQuarantineTerminated(c.ctx, serve.Attempt.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.store.RecordTerminal(c.ctx, serve.Attempt.ID, serve.Lease.ID, epoch, 143, ""); err != nil {
+		t.Fatal(err)
+	}
+	c.observe("gpu-GPU-a-0", 24*gib, 23*gib)
+	if err := c.store.FinalizeQuiescence(c.ctx, serve.Attempt.ID, serve.Lease.ID, epoch); err != nil {
+		t.Fatal(err)
+	}
+	c.observe("a-ram", 64*gib, 30*gib)
+	ago := func(d time.Duration) string { return time.Now().UTC().Add(-d).Format(time.RFC3339Nano) }
+	if _, err := c.store.testExec(`UPDATE yield_terminations SET requested_at=$1`, ago(3*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.store.testExec(`UPDATE attempts SET quiesced_at=$1 WHERE id=$2`, ago(time.Minute), serve.Attempt.ID); err != nil {
+		t.Fatal(err)
+	}
+	again := c.submit(persistent(planSpec("serve-again", "p1", 1)))
+	return c, waiter, again, serve.Attempt.ID
+}
+
+func TestPlannerKeepsPersistentWorkOffRoomMadeUntilAWhileAfterItsVictimQuiesced(t *testing.T) {
+	c, _, again, _ := roomMadeAndKept(t)
+	if r := c.reserve("exec-a"); r != nil {
+		t.Fatalf("reserved %s on room made 3 min ago whose victim quiesced a minute ago", r.Execution.ClientRequestID)
+	}
+	if w := c.wait(again.ID); w.Reason != "room_made" || !strings.Contains(w.Message, "or once that work no longer waits there") {
+		t.Fatalf("serve-again waits for %+v", w)
+	}
+}
+
+func TestPlannerKeepsPersistentWorkOffRoomMadeNoLongerThanItsCap(t *testing.T) {
+	c, _, again, attempt := roomMadeAndKept(t)
+	if _, err := c.store.testExec(`UPDATE yield_terminations SET requested_at=$1`, time.Now().UTC().Add(-roomMadeMax-time.Minute).Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.store.testExec(`UPDATE attempts SET quiesced_at=NULL WHERE id=$1`, attempt); err != nil {
+		t.Fatal(err)
+	}
+	c.expectReserved("exec-a", again)
+}
+
+func TestPlannerLetsPersistentWorkBackOnRoomMadeForWorkThatWaitsElsewhereNow(t *testing.T) {
+	c, waiter, again, _ := roomMadeAndKept(t)
+	if r := c.reserve("exec-a"); r != nil {
+		t.Fatalf("reserved %s on room made for work waiting there", r.Execution.ClientRequestID)
+	}
+	if w := c.wait(waiter.ID); w.NodeID == nil || *w.NodeID != "a" {
+		t.Fatalf("waiter waits for %+v", w)
+	}
+	if result, err := c.store.testExec(`UPDATE admission_waits SET node_id='b' WHERE execution_id=$1`, waiter.ID); err != nil {
+		t.Fatal(err)
+	} else if n, _ := result.RowsAffected(); n != 1 {
+		t.Fatalf("%d waits of the waiter", n)
+	}
 	c.expectReserved("exec-a", again)
 }
 

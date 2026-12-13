@@ -504,9 +504,13 @@ func (m *planModel) loadLeases(ctx context.Context, tx *sql.Tx) error {
 	if err = terminating.Err(); err != nil {
 		return err
 	}
-	made, err := tx.QueryContext(ctx, `SELECT y.node_id,MAX(y.requested_at::timestamptz),BOOL_AND(e.persistent_strong) FROM yield_terminations y
+	made, err := tx.QueryContext(ctx, `SELECT y.node_id,MAX(LEAST(GREATEST(y.requested_at::timestamptz,COALESCE(a.quiesced_at::timestamptz,'infinity'::timestamptz))+make_interval(secs=>$3),
+		y.requested_at::timestamptz+make_interval(secs=>$4))),BOOL_AND(e.persistent_strong) FROM yield_terminations y
 		JOIN execution_requests e ON e.id=substring(y.reason FROM '^`+roomFor+`(\S+)') AND e.state='waiting'
-		WHERE y.requested_at::timestamptz>$1::timestamptz GROUP BY y.node_id`, m.stamp.Add(-roomGrace).Format(time.RFC3339Nano))
+		JOIN attempts a ON a.id=y.attempt_id LEFT JOIN admission_waits w ON w.execution_id=e.id
+		WHERE y.requested_at::timestamptz>$2::timestamptz AND (y.requested_at::timestamptz>$1::timestamptz
+			OR COALESCE(w.node_id,'') IN('',y.node_id) AND (a.quiesced_at IS NULL OR a.quiesced_at::timestamptz>$1::timestamptz))
+		GROUP BY y.node_id`, m.stamp.Add(-roomGrace).Format(time.RFC3339Nano), m.stamp.Add(-roomMadeMax).Format(time.RFC3339Nano), roomGrace.Seconds(), roomMadeMax.Seconds())
 	if err != nil {
 		return err
 	}
@@ -514,12 +518,12 @@ func (m *planModel) loadLeases(ctx context.Context, tx *sql.Tx) error {
 	m.roomMade = map[string]roomMade{}
 	for made.Next() {
 		var node string
-		var at time.Time
+		var until time.Time
 		var strong bool
-		if err = made.Scan(&node, &at, &strong); err != nil {
+		if err = made.Scan(&node, &until, &strong); err != nil {
 			return err
 		}
-		m.roomMade[node] = roomMade{at: at, strong: strong}
+		m.roomMade[node] = roomMade{until: until, strong: strong}
 	}
 	if err = made.Err(); err != nil {
 		return err
