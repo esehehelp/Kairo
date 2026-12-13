@@ -253,7 +253,7 @@ func (g *wslcEngine) keep(ctx context.Context, base string, total int64, idle fu
 		}
 	}
 	unlinked := name != "" && !g.linked(base, name)
-	if !moving && !reclaim && !unlinked && giveRAM == "" && name != "" {
+	if !moving && !reclaim && !unlinked && name != "" && (giveRAM == "" || !idle()) {
 		swept, _ := g.sweep(base)
 		return append(done, swept...), nil
 	}

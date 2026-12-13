@@ -432,8 +432,13 @@ func TestAnIdleEnginesSessionIsStartedAgainWhenItsVMHoldsRAMTheHostIsShortOf(t *
 		t.Fatalf("started again while the host has RAM: %v %v %v", done, err, f.calls)
 	}
 	free = 2 << 30
-	if done, err := g.keep(ctx, base, 0, func() bool { return false }); err != nil || len(done) != 0 || f.restarts() != 0 {
-		t.Fatalf("started again while busy: %v %v %v", done, err, f.calls)
+	disk(t, genDir(base, generation+5), "storage.vhdx", 70)
+	g.swept = time.Time{}
+	if done, err := g.keep(ctx, base, 0, func() bool { return false }); err != nil || len(done) != 1 || !strings.Contains(done[0], "old session disks") || f.restarts() != 0 {
+		t.Fatalf("started again, or not swept, while busy: %v %v %v", done, err, f.calls)
+	}
+	if exists(genDir(base, generation+5)) {
+		t.Fatal("an old generation not swept while its VM held RAM the host was short of and work ran")
 	}
 	done, err := g.keep(ctx, base, 0, func() bool { return true })
 	if err != nil || len(done) != 1 || !strings.Contains(done[0], "started again with nothing running, its disks kept: its VM held 12.0 GiB of RAM while the host had 2.0 GiB of 32.0 GiB free") || f.restarts() != 1 {
