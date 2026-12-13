@@ -2,6 +2,9 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"fmt"
 
 	"kairo/internal/store/provenance"
 )
@@ -66,4 +69,16 @@ func (s *Store) SourcesInUse(ctx context.Context, _ string) ([]string, error) {
 		out = append(out, id)
 	}
 	return out, rows.Err()
+}
+
+func refusePrunedSourceTx(ctx context.Context, q queryer, name, id string) error {
+	var pruned bool
+	err := q.QueryRowContext(ctx, `SELECT pruned_at IS NOT NULL FROM source_snapshots WHERE id=$1`, id).Scan(&pruned)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && !pruned {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("%w: snapshot %s of source %q was removed for age and not sent again (kairo project apply sends it)", ErrSourceInvalid, id, name)
 }

@@ -157,6 +157,9 @@ func applyProjectTx(ctx context.Context, tx *sql.Tx, spec orchestration.Validate
 			return ApplyResult{}, err
 		}
 		if !known {
+			if err := refusePrunedSourceTx(ctx, tx, name, id); err != nil {
+				return ApplyResult{}, err
+			}
 			continue
 		}
 		if _, err = tx.ExecContext(ctx, `INSERT INTO project_sources(project_scope_id,source_name,snapshot_id,applied_at) VALUES($1,$2,$3,$4)
@@ -937,15 +940,6 @@ func planTaskExecutionDecision(ctx context.Context, tx *sql.Tx, task orchestrati
 	if id, _ := trigger["source_snapshot_id"].(string); reason == "rerun" && id != "" {
 		spec.SourceSnapshot = id
 	}
-	if spec.SourceSnapshot != "" {
-		var pruned sql.NullString
-		if err := tx.QueryRowContext(ctx, `SELECT pruned_at FROM source_snapshots WHERE id=$1`, spec.SourceSnapshot).Scan(&pruned); err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return plannedOrchestrationDecision{}, err
-		}
-		if pruned.Valid {
-			return plannedOrchestrationDecision{}, unrunnableTask{reason: fmt.Sprintf("its code snapshot %s was removed at %s, older than %s and used by no live task: apply the project again, or rerun the task with a newer source", spec.SourceSnapshot, pruned.String, formatAbout(SourceRetention))}
-		}
-	}
 	if spec.InputCheckpointCommand == "" && len(template.StreamStarts) > 0 {
 		if stages, err = planStreamStartsTx(ctx, tx, &spec, template.StreamStarts); err != nil {
 			return plannedOrchestrationDecision{}, err
@@ -953,6 +947,18 @@ func planTaskExecutionDecision(ctx context.Context, tx *sql.Tx, task orchestrati
 	}
 	if stages != "" && stages != spec.SourceSnapshot {
 		spec.StreamSnapshot = stages
+	}
+	for _, id := range []string{spec.SourceSnapshot, spec.StreamSnapshot} {
+		if id == "" {
+			continue
+		}
+		var pruned sql.NullString
+		if err := tx.QueryRowContext(ctx, `SELECT pruned_at FROM source_snapshots WHERE id=$1`, id).Scan(&pruned); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return plannedOrchestrationDecision{}, err
+		}
+		if pruned.Valid {
+			return plannedOrchestrationDecision{}, unrunnableTask{reason: fmt.Sprintf("its code snapshot %s was removed at %s, older than %s and used by no live task: send it again (kairo project apply) and rerun the task, or rerun it with a newer source", id, pruned.String, formatAbout(SourceRetention))}
+		}
 	}
 	if reason == "rerun" {
 		node, err := rerunNodeTx(ctx, tx, task.taskScopeID, ordinal)

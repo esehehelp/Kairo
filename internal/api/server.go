@@ -49,6 +49,7 @@ type Server struct {
 
 	logMu    sync.Mutex
 	sourceMu sync.Mutex
+	pruneMu  sync.RWMutex
 	logDirMu sync.Mutex
 	logDir   string
 }

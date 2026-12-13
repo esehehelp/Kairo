@@ -28,62 +28,83 @@ func TestCodeSnapshotsOldAndUsedByNoLiveTaskAreRemoved(t *testing.T) {
 		}
 		return v
 	}
-	ended, current, unused, live, recent := testSnapshot(t, store, "a"), testSnapshot(t, store, "b"), testSnapshot(t, store, "c"), testSnapshot(t, store, "d"), testSnapshot(t, store, "e")
-	if _, err := store.ApplyProject(ctx, spec(ended, "train")); err != nil {
+	made, ended, current, unused, live, staged, recent := testSnapshot(t, store, "m"), testSnapshot(t, store, "a"), testSnapshot(t, store, "b"),
+		testSnapshot(t, store, "c"), testSnapshot(t, store, "d"), testSnapshot(t, store, "s"), testSnapshot(t, store, "e")
+	for _, a := range []struct {
+		snapshot, task string
+	}{{made, "prep"}, {ended, "train"}, {current, "eval"}} {
+		if _, err := store.ApplyProject(ctx, spec(a.snapshot, a.task)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.ReconcileProjectTasks(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.ApplyProject(ctx, spec(current, "train", "eval")); err != nil {
-		t.Fatal(err)
-	}
+	insertPacked(t, store, "obj_made", "executor", "d-scratch", "D:/kairo", strings.Repeat("ab", 32))
 	old := time.Now().Add(-SourceRetention - 24*time.Hour).UTC().Format(time.RFC3339Nano)
 	for _, statement := range []string{
-		`UPDATE orchestration_tasks SET state='succeeded' WHERE name='train'`,
+		`UPDATE execution_requests SET state='terminal' WHERE task_scope_id IN(SELECT task_scope_id FROM orchestration_tasks WHERE name IN('prep','train'))`,
+		`UPDATE orchestration_tasks SET state='succeeded' WHERE name IN('prep','train')`,
 		`UPDATE orchestration_tasks SET source_snapshot_id='` + live + `' WHERE name='eval'`,
-		`UPDATE source_snapshots SET created_at='` + old + `' WHERE id IN('` + strings.Join([]string{ended, current, unused, live}, "','") + `')`,
+		`UPDATE execution_requests SET stream_snapshot_id='` + staged + `' WHERE task_scope_id=(SELECT task_scope_id FROM orchestration_tasks WHERE name='eval')`,
+		`UPDATE data_objects SET lifecycle='temporal',producer_task_scope_id=(SELECT task_scope_id FROM orchestration_tasks WHERE name='prep') WHERE id='obj_made'`,
+		`UPDATE source_snapshots SET created_at='` + old + `' WHERE id<>'` + recent + `'`,
 	} {
 		if _, err := store.testExec(statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	var removed []string
-	pruned, _, err := store.PruneSourceSnapshots(ctx, time.Now().Add(-SourceRetention), func(id string) error {
-		removed = append(removed, id)
-		return nil
-	})
+	pruned, _, err := store.PruneSourceSnapshots(ctx, time.Now().Add(-SourceRetention))
 	slices.Sort(pruned)
-	slices.Sort(removed)
 	want := []string{ended, unused}
 	slices.Sort(want)
-	if err != nil || !slices.Equal(pruned, want) || !slices.Equal(removed, want) {
-		t.Fatalf("removed %v (files of %v) %v; want %v: of a finished task's and an unused one, not the project's current %s, a pending task's %s nor the recent %s", pruned, removed, err, want, current, live, recent)
+	if err != nil || !slices.Equal(pruned, want) {
+		t.Fatalf("removed %v %v; want %v: a finished task's and an unused one, not the project's current %s, a pending task's %s, a waiting run's stages %s, a regenerable output's producer's %s nor the recent %s",
+			pruned, err, want, current, live, staged, made, recent)
 	}
-	for _, id := range want {
-		if known, err := sourceKnownTx(ctx, store.db, id); err != nil || known {
-			t.Fatalf("a removed snapshot %s still known to an apply: %v %v", id, known, err)
-		}
+	gone, err := store.PrunedSources(ctx, []string{ended, unused, current, "src_unknown"})
+	if err != nil || len(gone) != 2 || !gone[ended] || !gone[unused] {
+		t.Fatalf("pruned sources %v %v", gone, err)
 	}
-	if again, _, err := store.PruneSourceSnapshots(ctx, time.Now().Add(-SourceRetention), func(string) error { return nil }); err != nil || len(again) != 0 {
+	if known, err := sourceKnownTx(ctx, store.db, ended); err != nil || known {
+		t.Fatalf("a removed snapshot still known to an apply: %v %v", known, err)
+	}
+	if _, err := store.ApplyProject(ctx, spec(ended, "late")); err == nil || !strings.Contains(err.Error(), "removed for age") {
+		t.Fatalf("an apply naming a removed snapshot: %v", err)
+	}
+	if again, _, err := store.PruneSourceSnapshots(ctx, time.Now().Add(-SourceRetention)); err != nil || len(again) != 0 {
 		t.Fatalf("removed again: %v %v", again, err)
 	}
-	if _, err := store.testExec(`UPDATE orchestration_tasks SET state='pending' WHERE name='train'`); err != nil {
+	if _, err := store.ApplyProject(ctx, spec(current, "late")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`UPDATE orchestration_tasks SET source_snapshot_id='` + ended + `' WHERE name='late'`); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.ReconcileProjectTasks(ctx); err != nil {
 		t.Fatal(err)
 	}
 	var state, result string
-	if err := store.db.QueryRowContext(ctx, `SELECT state,COALESCE(result_json,'') FROM orchestration_tasks WHERE name='train'`).Scan(&state, &result); err != nil {
+	if err := store.db.QueryRowContext(ctx, `SELECT state,COALESCE(result_json,'') FROM orchestration_tasks WHERE name='late'`).Scan(&state, &result); err != nil {
 		t.Fatal(err)
 	}
 	if state != "blocked" || !strings.Contains(result, "was removed") {
 		t.Fatalf("a task whose code snapshot was removed: %s %s", state, result)
 	}
-	testSnapshot(t, store, "a")
-	if known, err := sourceKnownTx(ctx, store.db, ended); err != nil || !known {
-		t.Fatalf("a removed snapshot sent again is not known: %v %v", known, err)
+	snap, err := store.SourceSnapshotByID(ctx, ended)
+	if err != nil {
+		t.Fatal(err)
 	}
-	var restored int
-	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM coordination_events WHERE event_type='source_snapshot_restored' AND aggregate_id=$1`, ended).Scan(&restored); err != nil || restored != 1 {
-		t.Fatalf("restored events %d %v", restored, err)
+	snap.PackBytes, snap.PackSHA256 = 77, strings.Repeat("cd", 32)
+	if err := store.RecordSourceSnapshot(ctx, snap); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := store.SourceSnapshotByID(ctx, ended)
+	if err != nil || restored.PrunedAt != "" || restored.PackBytes != 77 || restored.PackSHA256 != snap.PackSHA256 || restored.CreatedAt <= old {
+		t.Fatalf("sent again: pruned at %q, %d bytes, sha %s, made %s %v", restored.PrunedAt, restored.PackBytes, restored.PackSHA256, restored.CreatedAt, err)
+	}
+	var events int
+	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM coordination_events WHERE event_type='source_snapshot_restored' AND aggregate_id=$1`, ended).Scan(&events); err != nil || events != 1 {
+		t.Fatalf("restored events %d %v", events, err)
 	}
 }

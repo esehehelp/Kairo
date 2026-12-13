@@ -130,6 +130,10 @@ func (s *Server) controlSnapshot(w http.ResponseWriter, r *http.Request, sources
 		}
 		return f, err
 	}
+	if sources {
+		s.pruneMu.RLock()
+		defer s.pruneMu.RUnlock()
+	}
 	dumpOut, dumpIn := io.Pipe()
 	go func() { dumpIn.CloseWithError(s.DumpDatabase(ctx, dumpIn)) }()
 	type entry struct{ name, path string }

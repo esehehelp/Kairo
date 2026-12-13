@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/klauspost/compress/zstd"
@@ -87,7 +88,10 @@ func (s *Server) uploadSource(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	if known, err := s.Store.SourceSnapshotByID(r.Context(), meta.ID); err == nil && known.PrunedAt == "" {
+	s.sourceMu.Lock()
+	known, err := s.Store.SourceSnapshotByID(r.Context(), meta.ID)
+	s.sourceMu.Unlock()
+	if err == nil && known.PrunedAt == "" {
 		writeJSON(w, http.StatusOK, map[string]any{"id": meta.ID, "stored": false})
 		return
 	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -157,17 +161,37 @@ func (s *Server) PruneSources(ctx context.Context, before time.Time) ([]string, 
 	if s.ObserveOnly || s.SourceDirectory == "" {
 		return nil, 0, nil
 	}
+	s.pruneMu.Lock()
+	defer s.pruneMu.Unlock()
 	s.sourceMu.Lock()
 	defer s.sourceMu.Unlock()
-	return s.Store.PruneSourceSnapshots(ctx, before, func(id string) error {
+	pruned, freed, err := s.Store.PruneSourceSnapshots(ctx, before)
+	if err != nil {
+		return pruned, freed, err
+	}
+	entries, err := os.ReadDir(s.SourceDirectory)
+	if err != nil {
+		return pruned, freed, err
+	}
+	var present []string
+	for _, e := range entries {
+		if id, ok := strings.CutSuffix(e.Name(), ".tar.zst"); ok && sourcesnap.ValidID(id) {
+			present = append(present, id)
+		}
+	}
+	gone, err := s.Store.PrunedSources(ctx, present)
+	if err != nil {
+		return pruned, freed, err
+	}
+	for id := range gone {
 		pack := filepath.Join(s.SourceDirectory, id+".tar.zst")
 		for _, path := range []string{pack, pack + ".files.tsv"} {
 			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
+				return pruned, freed, err
 			}
 		}
-		return nil
-	})
+	}
+	return pruned, freed, nil
 }
 
 func writeFileAtomic(path string, body []byte) error {
@@ -271,7 +295,10 @@ func (s *Server) agentSourceFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, store.ErrNotFound)
 		return
 	}
-	if _, err := s.Store.SourceSnapshotByID(r.Context(), id); err != nil {
+	if known, err := s.Store.SourceSnapshotByID(r.Context(), id); err != nil || known.PrunedAt != "" {
+		if err == nil {
+			err = store.ErrNotFound
+		}
 		writeError(w, err)
 		return
 	}

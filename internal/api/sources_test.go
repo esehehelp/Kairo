@@ -194,6 +194,26 @@ func TestACodeSnapshotRemovedForAgeIsTakenAgainWhenSentAgain(t *testing.T) {
 			t.Fatalf("%s left after its snapshot was removed: %v", f, err)
 		}
 	}
+	if err := os.WriteFile(files[0], pack, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	node := d.token(t, "agent", store.RoleNode, "node")
+	req, _ := http.NewRequest(http.MethodGet, d.server.URL+"/api/agent/sources/"+meta.ID+"/pack", nil)
+	req.Header.Set("Authorization", "Bearer "+node)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("a removed snapshot's pack left on disk served to an agent: %d", resp.StatusCode)
+	}
+	if again, _, err := d.api.PruneSources(context.Background(), time.Now().Add(time.Hour)); err != nil || len(again) != 0 {
+		t.Fatalf("pruned again: %v %v", again, err)
+	}
+	if _, err := os.Stat(files[0]); !os.IsNotExist(err) {
+		t.Fatalf("a removed snapshot's pack left on disk not swept: %v", err)
+	}
 	if status, raw := d.sendSource(t, d.admin, meta, pack); status != http.StatusCreated || !strings.Contains(string(raw), `"stored":true`) {
 		t.Fatalf("a removed snapshot sent again: %d %s", status, raw)
 	}

@@ -19,8 +19,9 @@ func rebuildKeyTx(ctx context.Context, q queryer, task orchestration.Task, snaps
 		return "", nil
 	}
 	var list string
-	err := q.QueryRowContext(ctx, `SELECT list FROM source_snapshots WHERE id=$1`, snapshotID).Scan(&list)
-	if errors.Is(err, sql.ErrNoRows) {
+	var pruned bool
+	err := q.QueryRowContext(ctx, `SELECT list,pruned_at IS NOT NULL FROM source_snapshots WHERE id=$1`, snapshotID).Scan(&list, &pruned)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && pruned {
 		return "", fmt.Errorf("task %q: snapshot %s of its source was not sent to the daemon", task.Name, snapshotID)
 	}
 	if err != nil {
