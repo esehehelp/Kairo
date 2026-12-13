@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"kairo/internal/machine"
 	"kairo/internal/store/dbtx"
 )
 
@@ -52,13 +53,14 @@ func (s *Store) ReleaseSources(ctx context.Context, req ReleaseRequest, actor st
 	type row struct {
 		ReleasedSource
 		root, state, sourceState, nodeID string
+		createdAt                        string
 		executorEnabled, nodeEnabled     bool
 		deleteSource                     bool
 		projectID                        sql.NullString
 	}
 	var rows []row
 	query := `SELECT d.id,d.kind,d.source_id,d.store_id,d.root,d.source_path,COALESCE(d.content_bytes,0),COALESCE(d.source_reason,''),d.state,d.source_state,
-		COALESCE(x.node_id,''),COALESCE(x.enabled,false),COALESCE(n.enabled,false),d.project_scope_id,d.delete_source
+		COALESCE(x.node_id,''),COALESCE(x.enabled,false),COALESCE(n.enabled,false),d.project_scope_id,d.delete_source,d.created_at
 		FROM data_objects d LEFT JOIN executors x ON x.id=d.executor_id LEFT JOIN nodes n ON n.id=x.node_id`
 	args := []any{}
 	if req.All {
@@ -70,7 +72,7 @@ func (s *Store) ReleaseSources(ctx context.Context, req ReleaseRequest, actor st
 	err = dbtx.EachRow(ctx, tx, query+` ORDER BY d.store_id,d.id FOR UPDATE OF d`, args, func(r *sql.Rows) error {
 		var x row
 		if err := r.Scan(&x.ObjectID, &x.Kind, &x.SourceID, &x.StoreID, &x.root, &x.Path, &x.Bytes, &x.Kept, &x.state, &x.sourceState,
-			&x.nodeID, &x.executorEnabled, &x.nodeEnabled, &x.projectID, &x.deleteSource); err != nil {
+			&x.nodeID, &x.executorEnabled, &x.nodeEnabled, &x.projectID, &x.deleteSource, &x.createdAt); err != nil {
 			return err
 		}
 		rows = append(rows, x)
@@ -115,6 +117,15 @@ func (s *Store) ReleaseSources(ctx context.Context, req ReleaseRequest, actor st
 			r.Gone = true
 		default:
 			r.Released = true
+		}
+		if r.Released && x.Kind == ObjectImport {
+			newer, err := newerImportOverTx(ctx, tx, x.nodeID, x.ObjectID, x.createdAt, x.Path)
+			if err != nil {
+				return nil, err
+			}
+			if newer != "" {
+				r.Released, r.Refused = false, newer
+			}
 		}
 		out = append(out, r)
 		if !req.Confirm || r.Refused != "" {
@@ -174,6 +185,23 @@ func (s *Store) ReleaseSources(ctx context.Context, req ReleaseRequest, actor st
 		return out, nil
 	}
 	return out, tx.Commit()
+}
+
+func newerImportOverTx(ctx context.Context, tx *sql.Tx, nodeID, objectID, createdAt, dir string) (string, error) {
+	var refused string
+	err := dbtx.EachRow(ctx, tx, `SELECT d.id,d.source_path FROM data_objects d JOIN executors x ON x.id=d.executor_id
+		WHERE d.kind='import' AND x.node_id=$1 AND d.id<>$2 AND d.created_at>=$3 AND d.source_state NOT IN('deleted','evicted')
+		ORDER BY d.created_at,d.id`, []any{nodeID, objectID, createdAt}, func(r *sql.Rows) error {
+		var id, other string
+		if err := r.Scan(&id, &other); err != nil {
+			return err
+		}
+		if refused == "" && machine.RootsOverlap(dir, other) {
+			refused = fmt.Sprintf("%s was imported again since as %s (%s): the directory is that import's now", dir, id, other)
+		}
+		return nil
+	})
+	return refused, err
 }
 
 func uniqueStrings(ids []string) []string {

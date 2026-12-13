@@ -161,3 +161,47 @@ func TestDroppedDataKeepsOnlyItsFileList(t *testing.T) {
 		t.Fatalf("again %+v %v", got, err)
 	}
 }
+
+func TestDataIsNotDroppedOnACopyOnAStoreNoLongerDeclared(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	addTestDisk(t, store, "node", "D:")
+	ctx := context.Background()
+	if err := store.UpsertExecutor(ctx, Executor{ID: "durable-exec", NodeID: "node", Kind: "windows", Attributes: json.RawMessage(`{"environment":"windows"}`), Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	declareTestStore(t, store,
+		machine.Store{ID: "e-durable", Class: machine.StoreDurable, Node: "node", Executor: "durable-exec", Root: "E:/kairo", Filesystem: "D:"},
+		machine.Store{ID: "d-scratch", Class: machine.StoreVolatile, Node: "node", Executor: "durable-exec", Root: "D:/kairo", Filesystem: "D:"},
+	)
+	if _, err := store.testExec(`INSERT INTO coordination_scopes(id,kind,external_key,created_at,updated_at) VALUES('scp_corpus','project','corpus','2026-11-06T01:02:03Z','2026-11-06T01:02:03Z')`); err != nil {
+		t.Fatal(err)
+	}
+	insertPacked(t, store, "obj_lone", "executor", "d-scratch", "D:/kairo", strings.Repeat("cd", 32))
+	if _, err := store.testExec(`UPDATE data_objects SET project_scope_id='scp_corpus',name='datasets/lone',kind='import' WHERE id='obj_lone'`); err != nil {
+		t.Fatal(err)
+	}
+	copied := func(storeID, root string) {
+		t.Helper()
+		if _, err := store.testExec(`INSERT INTO object_copies(object_id,store_id,executor_id,root,month,state,created_at,updated_at,verified_at)
+			VALUES('obj_lone',$1,'durable-exec',$2,'202611','verified','2026-11-06T01:02:03Z','2026-11-06T01:02:03Z','2026-11-06T01:02:03Z')`, storeID, root); err != nil {
+			t.Fatal(err)
+		}
+	}
+	drop := func() data.DroppedObject {
+		t.Helper()
+		got, err := store.DropData(ctx, data.DropRequest{Project: "corpus", Objects: []string{"obj_lone"}}, "tester")
+		if err != nil || len(got) != 1 {
+			t.Fatalf("drop %+v %v", got, err)
+		}
+		return got[0]
+	}
+	copied("f-gone", "F:/kairo")
+	if got := drop(); got.Refused == "" || !strings.Contains(got.Refused, "declared") {
+		t.Fatalf("dropped on a copy on a store no longer declared: %+v", got)
+	}
+	copied("e-durable", "E:/kairo")
+	if got := drop(); got.Refused != "" {
+		t.Fatalf("not dropped on a copy as declared: %+v", got)
+	}
+}

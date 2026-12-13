@@ -203,3 +203,73 @@ func TestAMissingScratchOnARetiredNodeIsReleased(t *testing.T) {
 		t.Fatalf("source %s, scratch %s", source, scratch)
 	}
 }
+
+func TestAnImportIsNotReleasedOnceItsDirectoryWasImportedAgain(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	addTestDisk(t, store, "node", "D:")
+	ctx := context.Background()
+	if err := store.UpsertExecutor(ctx, Executor{ID: "executor", NodeID: "node", Kind: "local", Attributes: json.RawMessage(`{"pack_addr":"192.0.2.10:7475"}`), Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	declareTestStore(t, store,
+		machine.Store{ID: "e-durable", Class: machine.StoreDurable, Node: "node", Executor: "executor", Root: "E:/kairo", Filesystem: "D:"},
+		machine.Store{ID: "d-scratch", Class: machine.StoreVolatile, Node: "node", Executor: "executor", Root: "D:/kairo", Filesystem: "D:"},
+	)
+	sha := strings.Repeat("ab", 32)
+	imported := func(id, dir, created string, deleteSource bool) {
+		t.Helper()
+		insertPacked(t, store, id, "executor", "d-scratch", "D:/kairo", sha)
+		if _, err := store.testExec(`UPDATE data_objects SET kind='import',source_path=$2,delete_source=$3,created_at=$4,source_state='kept',
+			source_reason='not deleted: the source has changed since it was packed' WHERE id=$1`, id, dir, deleteSource, created); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.testExec(`INSERT INTO object_copies(object_id,store_id,executor_id,root,month,state,created_at,updated_at,verified_at)
+			VALUES($1,'e-durable','executor','E:/kairo','202611','verified',$2,$2,$2)`, id, now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	imported("obj_old", "D:/data/ds", "2026-11-06T01:02:03Z", true)
+	imported("obj_again", "D:/data/ds", "2026-11-07T01:02:03Z", false)
+	imported("obj_inner", "D:/data/set/part", "2026-11-06T01:02:03Z", true)
+	imported("obj_outer", "D:/data/set", "2026-11-08T01:02:03Z", false)
+	imported("obj_alone", "D:/data/alone", "2026-11-06T01:02:03Z", true)
+	imported("obj_later", "D:/data/later", "2026-11-09T01:02:03Z", true)
+	imported("obj_before", "D:/data/later", "2026-11-05T01:02:03Z", false)
+	release := func(confirm bool, objects ...string) map[string]data.ReleasedSource {
+		t.Helper()
+		out, err := store.ReleaseSources(ctx, data.ReleaseRequest{Objects: objects, All: len(objects) == 0, Confirm: confirm}, "operator-test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		by := map[string]data.ReleasedSource{}
+		for _, r := range out {
+			by[r.ObjectID] = r
+		}
+		return by
+	}
+	if got := release(false, "obj_old"); got["obj_old"].Released || !strings.Contains(got["obj_old"].Refused, "obj_again") {
+		t.Fatalf("an import whose directory was imported again released: %+v", got)
+	}
+	got := release(true)
+	if got["obj_old"].Released || got["obj_inner"].Released || !strings.Contains(got["obj_inner"].Refused, "obj_outer") || !got["obj_alone"].Released || !got["obj_later"].Released {
+		t.Fatalf("released %+v", got)
+	}
+	orders, err := store.DeletionsToMake(ctx, "executor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ordered := map[string]bool{}
+	for _, o := range orders {
+		ordered[o.ObjectID] = true
+	}
+	if len(orders) != 2 || !ordered["obj_alone"] || !ordered["obj_later"] {
+		t.Fatalf("deletion orders %+v, want obj_alone and obj_later only", orders)
+	}
+	if _, err := store.testExec(`UPDATE data_objects SET source_state='deleted' WHERE id='obj_again'`); err != nil {
+		t.Fatal(err)
+	}
+	if got := release(false, "obj_old"); !got["obj_old"].Released {
+		t.Fatalf("an import whose later import is gone not released: %+v", got)
+	}
+}

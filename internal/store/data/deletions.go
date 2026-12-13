@@ -57,6 +57,10 @@ func goodCopyTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, o
 	if empty {
 		return true, nil
 	}
+	return declaredCopyTx(ctx, q, declared, objectID)
+}
+
+func declaredCopyTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, objectID string) (bool, error) {
 	good := false
 	err := dbtx.EachRow(ctx, q, `SELECT store_id,root FROM object_copies WHERE object_id=$1 AND state='verified' AND check_problem IS NULL`, []any{objectID}, func(rows *sql.Rows) error {
 		var storeID, root string

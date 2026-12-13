@@ -406,7 +406,10 @@ func checkAgainstList(ctx context.Context, sr *os.Root, src, marker string, list
 					return fmt.Errorf("%w: %s is a link (not packed)", errSourceChanged, rel)
 				}
 				if links == nil {
-					if links, err = packLinks(); err != nil {
+					if links, err = packLinks(); errors.Is(err, fs.ErrNotExist) {
+						return fmt.Errorf("%w: %s is a link, and no pack holds its links (its files were only identified)", errSourceChanged, rel)
+					}
+					if err != nil {
 						return err
 					}
 				}

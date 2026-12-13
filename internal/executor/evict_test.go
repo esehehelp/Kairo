@@ -137,3 +137,43 @@ func TestEvictionsDeleteWhatCanBeHadAgain(t *testing.T) {
 		t.Fatalf("again: %s", got)
 	}
 }
+
+func TestAnIdentifiedDirectoryHoldingALinkIsKeptRatherThanLeftEvicting(t *testing.T) {
+	ctx := context.Background()
+	base := t.TempDir()
+	volatile := filepath.Join(base, "volatile")
+	if err := os.MkdirAll(volatile, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	imported := filepath.Join(base, "datasets", "v9")
+	if err := os.MkdirAll(imported, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(imported, "rows.tsv"), []byte("a\tb\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("rows.tsv", filepath.Join(imported, "latest")); err != nil {
+		t.Skipf("no symbolic link made here: %v", err)
+	}
+	if _, err := (localStoreFS{}).IdentifyDir(ctx, volatile, imported, "obj_5"); err != nil {
+		t.Fatal(err)
+	}
+	if exists(filepath.Join(volatile, packsDirName, "obj_5"+packSuffix)) {
+		t.Fatal("an identified directory was packed")
+	}
+	fake := &fakeEvictions{fakeCopies: newFakeCopies()}
+	var logs bytes.Buffer
+	e := storesExecutor(t, fake, &logs)
+	e.storeWork().stores = []servedStore{{decl: machine.Store{ID: "c-scratch", Class: machine.StoreVolatile, Root: volatile}, fs: localStoreFS{}, usable: true}}
+	fake.evictions = []store.EvictionOrder{{ObjectID: "obj_5", Kind: store.EvictTemporal, ObjectKind: store.ObjectImport, SourceID: "obj_5", StoreID: "c-scratch", Root: volatile, Path: imported}}
+	e.storeWork().evictDue(ctx)
+	fake.emu.Lock()
+	settled := append([]store.EvictionSettled(nil), fake.settled...)
+	fake.emu.Unlock()
+	if len(settled) != 1 || settled[0].Evicted || !strings.Contains(settled[0].Reason, "latest") {
+		t.Fatalf("settled %+v, want obj_5 kept for its link", settled)
+	}
+	if !exists(filepath.Join(imported, "rows.tsv")) || !exists(filepath.Join(imported, "latest")) {
+		t.Fatal("a kept directory lost its files")
+	}
+}

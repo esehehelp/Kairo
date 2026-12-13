@@ -15,7 +15,7 @@ func HandOverRetiredDataTx(ctx context.Context, tx *sql.Tx, nodeID string) (int6
 	const retired = `(SELECT id FROM executors WHERE node_id=$1 AND NOT enabled)`
 	statements := []string{
 		`UPDATE data_objects SET executor_id=$2 WHERE store_id=$3 AND executor_id IN ` + retired + `
-			AND (state='packing' OR state='packed' AND (source_state IN('present','deleting') OR transfer_state IS NOT NULL))`,
+			AND (state='packing' OR state='packed' AND (source_state IN('present','deleting','evicting') OR transfer_state IS NOT NULL))`,
 		`UPDATE run_outputs SET executor_id=$2 WHERE store_id=$3 AND executor_id IN ` + retired + ` AND state='active'`,
 		`UPDATE attempt_scratch SET executor_id=$2 WHERE store_id=$3 AND executor_id IN ` + retired + `
 			AND settled_at IS NULL AND state IN('active','missing','deleting','kept')`,

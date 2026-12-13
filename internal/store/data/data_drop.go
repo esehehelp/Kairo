@@ -85,6 +85,10 @@ func (s *Store) DropData(ctx context.Context, req DropRequest, actor string) ([]
 	if len(missing) > 0 {
 		return nil, fmt.Errorf("%w: project %s has no object %s", ErrDropRefused, req.Project, strings.Join(missing, ", "))
 	}
+	declared, err := DeclaredStores(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
 	t := dbtx.Now()
 	out := make([]DroppedObject, 0, len(rows))
 	for _, x := range rows {
@@ -107,16 +111,19 @@ func (s *Store) DropData(ctx context.Context, req DropRequest, actor string) ([]
 			}
 		}
 		if o.Refused == "" && !o.Dropped {
-			var fetching, verified int
-			if err := tx.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM object_placements WHERE object_id=$1 AND state='fetching'),
-				(SELECT COUNT(*) FROM object_copies WHERE object_id=$1 AND state='verified' AND check_problem IS NULL)`, o.ObjectID).Scan(&fetching, &verified); err != nil {
+			var fetching int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM object_placements WHERE object_id=$1 AND state='fetching'`, o.ObjectID).Scan(&fetching); err != nil {
+				return nil, err
+			}
+			good, err := declaredCopyTx(ctx, tx, declared, o.ObjectID)
+			if err != nil {
 				return nil, err
 			}
 			switch {
 			case fetching > 0:
 				o.Refused = "being brought to a node"
-			case !x.listed && verified == 0:
-				o.Refused = "no good copy to keep its file list from"
+			case !x.listed && !good:
+				o.Refused = "no good copy on a durable store as declared to keep its file list from"
 			}
 		}
 		if o.Refused == "" && !o.Dropped && req.Confirm {
