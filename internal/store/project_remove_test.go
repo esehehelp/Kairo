@@ -42,8 +42,8 @@ func TestAProjectIsRemovedOnceTheCopiesOfItsDataAreDeleted(t *testing.T) {
 		}
 	}
 	for _, id := range []string{"obj_copied", "obj_bare"} {
-		if _, err := store.testExec(`INSERT INTO data_objects(id,kind,source_id,store_id,executor_id,root,source_path,project_scope_id,state,name,created_at,updated_at)
-			SELECT $1,'import',$1,'s','executor','/r','/p/'||$1,id,'packed',$1,'2026-11-26','2026-11-26' FROM coordination_scopes WHERE kind='project' AND external_key='gone'`, id); err != nil {
+		if _, err := store.testExec(`INSERT INTO data_objects(id,kind,source_id,store_id,executor_id,root,source_path,project_scope_id,state,name,delete_source,created_at,updated_at)
+			SELECT $1,'import',$1,'s','executor','/r','/p/'||$1,id,'packed',$1,TRUE,'2026-11-26','2026-11-26' FROM coordination_scopes WHERE kind='project' AND external_key='gone'`, id); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -281,5 +281,91 @@ func TestAProjectWhosePackIsOnAStoreNoLongerDeclaredIsRemoved(t *testing.T) {
 	}
 	if got, err := store.RemoveProject(ctx, RemoveProjectRequest{Project: "imp", Actor: "tester"}); err != nil || !got.Removed {
 		t.Fatalf("removal %+v %v", got, err)
+	}
+}
+
+func TestAProjectWhoseDefaultImportWasCopiedIsRemoved(t *testing.T) {
+	store := importFixture(t)
+	ctx := context.Background()
+	if err := store.ReconcileProjectTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CancelTask(ctx, "imp", "noop", "tester", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`INSERT INTO data_objects(id,kind,source_id,store_id,executor_id,root,source_path,pack_path,project_scope_id,state,source_state,name,created_at,updated_at)
+		SELECT 'obj_own','import','obj_own','d-scratch','win-exec','D:/kairo','D:/data/own','D:/kairo/packs/obj_own.tar.zst',id,'packed','kept','own',$1,$1 FROM coordination_scopes WHERE kind='project' AND external_key='imp'`, now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`INSERT INTO object_copies(object_id,store_id,executor_id,root,month,state,created_at,updated_at,verified_at) VALUES('obj_own','e-durable','win-exec','E:/kairo','202612','verified',$1,$1,$1)`, now()); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.RemoveProject(ctx, RemoveProjectRequest{Project: "imp", Actor: "tester"})
+	if err != nil || got.Removed || got.Dropped != 1 || got.Waiting != 1 {
+		t.Fatalf("removal of a project whose import, made without --delete-source, is left where it is: %+v %v", got, err)
+	}
+	if _, err := store.testExec(`DELETE FROM object_copies WHERE object_id='obj_own'`); err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := store.FinishProjectRemovals(ctx); err != nil || !slices.Equal(removed, []string{"imp"}) {
+		t.Fatalf("removed once its copies are deleted: %v %v", removed, err)
+	}
+}
+
+func TestAProjectIsNotRemovedWhileAPackOfItsDataIsOnANode(t *testing.T) {
+	store := importFixture(t)
+	ctx := context.Background()
+	if err := store.ReconcileProjectTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CancelTask(ctx, "imp", "noop", "tester", false); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"obj_dropped", "obj_moving"} {
+		if _, err := store.testExec(`INSERT INTO data_objects(id,kind,source_id,store_id,executor_id,root,source_path,pack_path,project_scope_id,state,name,delete_source,created_at,updated_at)
+			SELECT $1,'import',$1,'d-scratch','win-exec','D:/kairo','D:/data/'||$1,'D:/kairo/packs/'||$1||'.tar.zst',id,'packed',$1,TRUE,$2,$2 FROM coordination_scopes WHERE kind='project' AND external_key='imp'`, id, now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.testExec(`UPDATE data_objects SET lifecycle='temporal',dropped_at=$1 WHERE id='obj_dropped'`, now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`UPDATE data_objects SET source_state='deleted',transfer_state='packing',pack_path=NULL WHERE id='obj_moving'`); err != nil {
+		t.Fatal(err)
+	}
+	refused := func(when, why string) {
+		t.Helper()
+		if _, err := store.RemoveProject(ctx, RemoveProjectRequest{Project: "imp", Actor: "tester"}); !errors.Is(err, ErrProjectRemovalRefused) || !strings.Contains(err.Error(), why) {
+			t.Fatalf("removed %s: %v", when, err)
+		}
+	}
+	refused("with a dropped object's pack on its node", "obj_dropped has its pack on its node still")
+	if _, err := store.testExec(`UPDATE data_objects SET source_state='deleted' WHERE id='obj_dropped'`); err != nil {
+		t.Fatal(err)
+	}
+	refused("while a pack to bring its data to a node is made", "obj_moving has a pack to bring it to a node")
+	if _, err := store.testExec(`UPDATE data_objects SET transfer_state=NULL WHERE id='obj_moving'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`INSERT INTO object_copies(object_id,store_id,executor_id,root,month,state,created_at,updated_at,verified_at) VALUES('obj_moving','e-durable','win-exec','E:/kairo','202612','verified',$1,$1,$1)`, now()); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.RemoveProject(ctx, RemoveProjectRequest{Project: "imp", Actor: "tester"}); err != nil || got.Removed || got.Waiting != 1 {
+		t.Fatalf("removal %+v %v", got, err)
+	}
+	if _, err := store.testExec(`DELETE FROM object_copies WHERE object_id='obj_moving'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`UPDATE data_objects SET transfer_state='packed',pack_path='D:/kairo/transfers/obj_moving.tar.zst' WHERE id='obj_moving'`); err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := store.FinishProjectRemovals(ctx); !errors.Is(err, ErrProjectRemovalRefused) || !strings.Contains(err.Error(), "obj_moving has a pack to bring it to a node") || len(removed) != 0 {
+		t.Fatalf("finished with a pack to bring its data to a node on the node: %v %v", removed, err)
+	}
+	if _, err := store.testExec(`UPDATE data_objects SET transfer_state=NULL,pack_path=NULL WHERE id='obj_moving'`); err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := store.FinishProjectRemovals(ctx); err != nil || !slices.Equal(removed, []string{"imp"}) {
+		t.Fatalf("removed once its packs are gone: %v %v", removed, err)
 	}
 }

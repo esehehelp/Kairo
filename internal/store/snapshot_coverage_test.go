@@ -54,6 +54,9 @@ func TestARunSnapshotIsDroppedOnceItsRunsOutputIsCopied(t *testing.T) {
 	object("obj_s7", data.ObjectRunSnapshot, "exe_7~1", true)
 	object("obj_out8", data.ObjectOutput, "exe_8", true)
 	object("obj_s8", data.ObjectRunSnapshot, "exe_8~1", true)
+	if _, err := store.testExec(`UPDATE data_objects SET source_state='kept' WHERE kind=$1`, data.ObjectRunSnapshot); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := store.testExec(`UPDATE object_copies SET check_problem='its pack does not read back' WHERE object_id='obj_out6'`); err != nil {
 		t.Fatal(err)
 	}

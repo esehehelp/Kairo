@@ -85,6 +85,17 @@ func TestDroppedDataKeepsOnlyItsFileList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, o := range orders {
+		if o.Drop {
+			t.Fatalf("a copy removed while the object's pack is on its node still: %+v", o)
+		}
+	}
+	if _, err := store.testExec(`UPDATE data_objects SET source_state='deleted' WHERE id='obj_mix'`); err != nil {
+		t.Fatal(err)
+	}
+	if orders, err = store.CopiesToMake(ctx, "durable-exec"); err != nil {
+		t.Fatal(err)
+	}
 	var drops []data.CopyOrder
 	for _, o := range orders {
 		if o.Drop {

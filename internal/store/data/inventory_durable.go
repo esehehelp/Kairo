@@ -176,9 +176,15 @@ func (s *Store) AdoptCopies(ctx context.Context, executorID, storeID, root strin
 		err = tx.QueryRowContext(ctx, `SELECT pack_sha256,manifest_sha256,pack_bytes FROM data_objects WHERE id=$1`, d.ObjectID).Scan(&packSHA, &listSHA, &packBytes)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
-			var projectID any
+			var projectID, dropped any
+			lifecycle := LifecycleDurable
 			if d.Project != nil && *d.Project != "" {
 				if projectID, err = s.orch.EnsureProject(ctx, tx, *d.Project); err != nil {
+					return 0, err
+				}
+				if err = ProjectRemovingTx(ctx, tx, *d.Project); errors.Is(err, ErrProjectRemoving) {
+					lifecycle, dropped = LifecycleTemporal, t
+				} else if err != nil {
 					return 0, err
 				}
 			}
@@ -194,10 +200,10 @@ func (s *Store) AdoptCopies(ctx context.Context, executorID, storeID, root strin
 				return 0, err
 			}
 			result, err := tx.ExecContext(ctx, `INSERT INTO data_objects(id,kind,source_id,store_id,executor_id,root,source_path,project_scope_id,state,content_bytes,files,skipped,pack_bytes,pack_sha256,manifest_sha256,
-				created_at,updated_at,packed_at,source_state,source_reason,name,lifecycle)
-				VALUES($1,$2,$3,$4,$5,$6,$7,$8,'packed',$9,$10,0,$11,$12,$13,$14,$15,$16,'kept',$17,$18,'durable') ON CONFLICT DO NOTHING`,
+				created_at,updated_at,packed_at,source_state,source_reason,name,lifecycle,dropped_at)
+				VALUES($1,$2,$3,$4,$5,$6,$7,$8,'packed',$9,$10,0,$11,$12,$13,$14,$15,$16,'kept',$17,$18,$19,$20) ON CONFLICT DO NOTHING`,
 				d.ObjectID, d.Kind, d.SourceID, d.PackedOn, executorID, packRoot, d.SourcePath, projectID, d.ContentBytes, d.Files, d.PackBytes, d.PackSHA256, d.ManifestSHA256,
-				d.CreatedAt, t, packedAt, "adopted from durable store "+storeID+" (its records were lost)", d.Name)
+				d.CreatedAt, t, packedAt, "adopted from durable store "+storeID+" (its records were lost)", d.Name, lifecycle, dropped)
 			if err != nil {
 				return 0, err
 			}

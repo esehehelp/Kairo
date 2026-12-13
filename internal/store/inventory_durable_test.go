@@ -91,3 +91,37 @@ func TestADurableStoresDirectoryIsAdoptedAndChecked(t *testing.T) {
 		t.Fatal("an empty listing of a store with copies was believed")
 	}
 }
+
+func TestACopyOfAProjectBeingRemovedIsAdoptedAsDropped(t *testing.T) {
+	store := importFixture(t)
+	ctx := context.Background()
+	if err := store.ReconcileProjectTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CancelTask(ctx, "imp", "noop", "tester", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`INSERT INTO data_objects(id,kind,source_id,store_id,executor_id,root,source_path,project_scope_id,state,source_state,name,created_at,updated_at)
+		SELECT 'obj_held','import','obj_held','d-scratch','win-exec','D:/kairo','D:/data/held',id,'packed','deleted','held',$1,$1 FROM coordination_scopes WHERE kind='project' AND external_key='imp'`, now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`INSERT INTO object_copies(object_id,store_id,executor_id,root,month,state,created_at,updated_at,verified_at) VALUES('obj_held','e-durable','win-exec','E:/kairo','202612','verified',$1,$1,$1)`, now()); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.RemoveProject(ctx, RemoveProjectRequest{Project: "imp", Actor: "tester"}); err != nil || got.Removed {
+		t.Fatalf("removal %+v %v", got, err)
+	}
+	sha := strings.Repeat("ab", 32)
+	project, name, files, content := "imp", "datasets/found", int64(3), int64(300)
+	described := data.ObjectDescription{Format: data.DescriptionFormat, ObjectID: "obj_found", Kind: data.ObjectImport, Lifecycle: data.LifecycleDurable, Project: &project, Name: &name,
+		SourceID: "obj_found", SourcePath: "D:/data/found", Node: "node", PackedOn: "d-scratch", Files: &files, ContentBytes: &content,
+		PackBytes: 120, PackSHA256: sha, ManifestSHA256: sha, CreatedAt: "2026-12-01T10:00:00Z"}
+	if n, err := store.AdoptCopies(ctx, "win-exec", "e-durable", "E:/kairo", []data.AdoptedCopy{{Month: "202612", Description: described}}); err != nil || n != 1 {
+		t.Fatalf("adopted %d %v", n, err)
+	}
+	var lifecycle string
+	var dropped bool
+	if err := store.db.QueryRow(`SELECT lifecycle,dropped_at IS NOT NULL FROM data_objects WHERE id='obj_found'`).Scan(&lifecycle, &dropped); err != nil || lifecycle != data.LifecycleTemporal || !dropped {
+		t.Fatalf("a copy of a project being removed adopted as %s, dropped %v: %v", lifecycle, dropped, err)
+	}
+}

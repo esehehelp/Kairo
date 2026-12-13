@@ -5,10 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
-	"kairo/internal/machine"
 	"kairo/internal/store/data"
 )
 
@@ -66,57 +64,9 @@ func (s *Store) RemoveProject(ctx context.Context, req RemoveProjectRequest) (Re
 	if err = removableProjectTx(ctx, tx, project, req.Project); err != nil {
 		return out, err
 	}
-	type object struct {
-		id, state, sourceState     string
-		store, root                string
-		dropped, pack              bool
-		copies, unverified, placed int
-		fetching, landing          int
-	}
-	var objects []object
-	err = eachRow(ctx, tx, `SELECT d.id,d.state,d.source_state,d.store_id,d.root,d.dropped_at IS NOT NULL,d.pack_path IS NOT NULL AND d.source_state IN('present','deleting'),
-		(SELECT COUNT(*) FROM object_copies WHERE object_id=d.id),(SELECT COUNT(*) FROM object_copies WHERE object_id=d.id AND state<>'verified'),
-		(SELECT COUNT(*) FROM object_placements WHERE object_id=d.id),(SELECT COUNT(*) FROM object_placements WHERE object_id=d.id AND state='fetching'),
-		(SELECT COUNT(*) FROM output_landings WHERE object_id=d.id)
-		FROM data_objects d WHERE d.project_scope_id=$1 ORDER BY d.created_at,d.id`, []any{project}, func(rows *sql.Rows) error {
-		var o object
-		if err := rows.Scan(&o.id, &o.state, &o.sourceState, &o.store, &o.root, &o.dropped, &o.pack, &o.copies, &o.unverified, &o.placed, &o.fetching, &o.landing); err != nil {
-			return err
-		}
-		objects = append(objects, o)
-		return nil
-	})
+	objects, why, err := heldProjectDataTx(ctx, tx, project)
 	if err != nil {
 		return out, err
-	}
-	declared, err := data.DeclaredStores(ctx, tx)
-	if err != nil {
-		return out, err
-	}
-	var why []string
-	for _, o := range objects {
-		switch {
-		case o.sourceState == data.SourceKept:
-			why = append(why, o.id+" keeps its source directory on its node (kairo data release it first)")
-		case o.state == "packing":
-			why = append(why, o.id+" is being packed")
-		case o.unverified > 0:
-			why = append(why, o.id+" is being copied")
-		case o.fetching > 0:
-			why = append(why, o.id+" is being brought to a node")
-		case o.landing > 0:
-			why = append(why, o.id+" is landing")
-		case o.pack && !o.dropped && slices.ContainsFunc(declared, func(s machine.Store) bool { return s.ID == o.store && s.Root == o.root }):
-			why = append(why, o.id+" has its pack on its node still (it goes once copied to a durable store)")
-		case !o.dropped && o.copies+o.placed > 0:
-			pinned, err := data.PinnedSourceTx(ctx, tx, o.id)
-			if err != nil {
-				return out, err
-			}
-			if pinned != "" {
-				why = append(why, o.id+" is in use: "+pinned)
-			}
-		}
 	}
 	if len(why) > 0 {
 		return out, fmt.Errorf("%w: project %s has data not to delete now: %s", ErrProjectRemovalRefused, req.Project, strings.Join(why, "; "))
@@ -198,16 +148,8 @@ func (s *Store) finishProjectRemoval(ctx context.Context, project, name, actor s
 	if err = removableProjectTx(ctx, tx, project, name); err != nil {
 		return false, err
 	}
-	var held []string
-	if err = eachRow(ctx, tx, `SELECT id||CASE WHEN state='packing' THEN ' is being packed' ELSE ' keeps its source directory on its node (kairo data release it first)' END
-		FROM data_objects WHERE project_scope_id=$1 AND (state='packing' OR source_state=$2) ORDER BY id`, []any{project, data.SourceKept}, func(rows *sql.Rows) error {
-		var why string
-		if err := rows.Scan(&why); err != nil {
-			return err
-		}
-		held = append(held, why)
-		return nil
-	}); err != nil {
+	_, held, err := heldProjectDataTx(ctx, tx, project)
+	if err != nil {
 		return false, err
 	}
 	if len(held) > 0 {
@@ -218,6 +160,68 @@ func (s *Store) finishProjectRemoval(ctx context.Context, project, name, actor s
 		return false, err
 	}
 	return true, tx.Commit()
+}
+
+type projectObject struct {
+	id                         string
+	dropped                    bool
+	copies, unverified, placed int
+}
+
+func heldProjectDataTx(ctx context.Context, tx *sql.Tx, project string) ([]projectObject, []string, error) {
+	type row struct {
+		projectObject
+		state, transfer          string
+		kept, released, packHere bool
+		fetching, landing        int
+	}
+	var rows []row
+	err := eachRow(ctx, tx, `SELECT d.id,d.state,COALESCE(d.transfer_state,''),d.dropped_at IS NOT NULL,
+		d.source_state=$2 AND d.state='packed',d.kind<>'import' OR d.delete_source,`+data.PackOnNodeSQL+`,
+		(SELECT COUNT(*) FROM object_copies WHERE object_id=d.id),(SELECT COUNT(*) FROM object_copies WHERE object_id=d.id AND state<>'verified'),
+		(SELECT COUNT(*) FROM object_placements WHERE object_id=d.id),(SELECT COUNT(*) FROM object_placements WHERE object_id=d.id AND state='fetching'),
+		(SELECT COUNT(*) FROM output_landings WHERE object_id=d.id)
+		FROM data_objects d WHERE d.project_scope_id=$1 ORDER BY d.created_at,d.id`, []any{project, data.SourceKept}, func(r *sql.Rows) error {
+		var o row
+		if err := r.Scan(&o.id, &o.state, &o.transfer, &o.dropped, &o.kept, &o.released, &o.packHere, &o.copies, &o.unverified, &o.placed, &o.fetching, &o.landing); err != nil {
+			return err
+		}
+		rows = append(rows, o)
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	objects := make([]projectObject, 0, len(rows))
+	var why []string
+	for _, o := range rows {
+		objects = append(objects, o.projectObject)
+		switch {
+		case o.kept && o.released:
+			why = append(why, o.id+" keeps its source directory on its node (kairo data release it first)")
+		case o.state == "packing":
+			why = append(why, o.id+" is being packed")
+		case o.transfer != "":
+			why = append(why, o.id+" has a pack to bring it to a node being made or on its node still")
+		case o.unverified > 0:
+			why = append(why, o.id+" is being copied")
+		case o.fetching > 0:
+			why = append(why, o.id+" is being brought to a node")
+		case o.landing > 0:
+			why = append(why, o.id+" is landing")
+		case o.packHere:
+			why = append(why, o.id+" has its pack on its node still (it goes once copied to a durable store)")
+		case !o.dropped && o.copies+o.placed > 0:
+			pinned, err := data.PinnedSourceTx(ctx, tx, o.id)
+			if err != nil {
+				return nil, nil, err
+			}
+			if pinned != "" {
+				why = append(why, o.id+" is in use: "+pinned)
+			}
+		}
+	}
+	return objects, why, nil
 }
 
 func projectRemovingTx(ctx context.Context, tx *sql.Tx, project string) error {
