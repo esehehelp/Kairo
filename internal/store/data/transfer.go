@@ -108,7 +108,15 @@ func recordTransferTx(ctx context.Context, tx *sql.Tx, made PackMade, root strin
 		if err := checkTransition(recTransfer, transfer.String, noRecord); err != nil {
 			return err
 		}
+		var nodeID string
+		var freed int64
+		if err := tx.QueryRowContext(ctx, `SELECT x.node_id,COALESCE(d.pack_bytes,0) FROM data_objects d JOIN executors x ON x.id=d.executor_id WHERE d.id=$1`, made.ObjectID).Scan(&nodeID, &freed); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE data_objects SET transfer_state=NULL,pack_path=NULL,pack_bytes=0,pack_sha256=NULL,updated_at=$1 WHERE id=$2`, t, made.ObjectID); err != nil {
+			return err
+		}
+		if err := requestTrimTx(ctx, tx, nodeID, freed, t); err != nil {
 			return err
 		}
 		if err := dbtx.AppendEvent(ctx, tx, "transfer_dropped", project, "object", made.ObjectID, nil, nil); err != nil {

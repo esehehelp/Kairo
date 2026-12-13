@@ -221,6 +221,10 @@ func TestTemporalDataIsBroughtFromWhereItIs(t *testing.T) {
 	if orders, err = store.PacksToMake(ctx, "win-exec"); err != nil || len(orders) != 0 {
 		t.Fatalf("orders %+v %v", orders, err)
 	}
+	var trimmed int64
+	if err = store.db.QueryRowContext(ctx, `SELECT requested_bytes FROM node_trims WHERE node_id='node'`).Scan(&trimmed); err != nil || trimmed != 3 {
+		t.Fatalf("the node of the removed pack asked to trim %d bytes: %v", trimmed, err)
+	}
 }
 
 func TestTemporalDataIsNotPackedToBeBroughtWhereItCannotBeHeld(t *testing.T) {
