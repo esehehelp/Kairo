@@ -69,3 +69,32 @@ func TestAPersistentServerIsStillKilledForRAMReallyShortOnceItsRAMIsMeasured(t *
 		t.Fatalf("big waits for %+v", w)
 	}
 }
+
+func TestAPersistentServerWhoseRAMIsNeverMeasuredIsStoppedAgainAfterTwiceTheSettleTime(t *testing.T) {
+	c, serve := justStartedServe(t)
+	c.using(serve, 2*gib)
+	if _, err := c.store.exec(c.ctx, `UPDATE attempt_usage SET observed_at=$1 WHERE attempt_id=$2`, time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano), serve.Attempt.ID); err != nil {
+		t.Fatal(err)
+	}
+	c.started(serve, 15*time.Minute)
+	diag := c.submit(planSpec("diag", "p2", 0))
+	if asked, err := c.store.EnsureRoom(c.ctx, "exec-a"); err != nil || len(asked) != 0 {
+		t.Fatalf("room within twice the settle time: %v %v", asked, err)
+	}
+	c.reserve("exec-a")
+	if w := c.wait(diag.ID); w.Reason != "ram_unknown" || !strings.Contains(w.Message, "it waits for p1/serve (persistent)'s RAM to be measured, until ") {
+		t.Fatalf("diag waits for %+v", w)
+	}
+	c.started(serve, 21*time.Minute)
+	if _, err := c.store.exec(c.ctx, `UPDATE admission_waits SET updated_at=$1 WHERE execution_id=$2`, time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano), diag.ID); err != nil {
+		t.Fatal(err)
+	}
+	c.reserve("exec-a")
+	if w := c.wait(diag.ID); w.Reason != "ram_unknown" || !strings.Contains(w.Message, "; p1/serve (persistent)'s RAM was never measured in the 20 min since it started, so it may be stopped for it") {
+		t.Fatalf("diag waits for %+v", w)
+	}
+	asked, err := c.store.EnsureRoom(c.ctx, "exec-a")
+	if err != nil || len(asked) != 1 || asked[0] != serve.Attempt.ID {
+		t.Fatalf("room: %v %v", asked, err)
+	}
+}

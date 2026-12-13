@@ -235,6 +235,7 @@ const (
 	roomKillsMaxPause = 2 * time.Hour
 	roomPatience      = 10 * time.Minute
 	roomWorthShare    = 4
+	ramMeasureWait    = 2
 	roomFor           = "room for "
 )
 

@@ -338,7 +338,7 @@ func (p *planner) commit(c *planCandidate, slots []planSlot) {
 }
 
 func (p *planner) makeRoom(c *planCandidate, ranks []planRank, target []planSlot, ov planOverlay) ([]*planLease, []planSlot, bool) {
-	servers := p.speculatingServers(target)
+	servers, _ := p.speculatingServers(target)
 	p.m.unspeculated = servers
 	defer func() { p.m.unspeculated = nil }()
 	held := p.contention(ranks, target, ov)
@@ -420,34 +420,45 @@ func (p *planner) makeRoom(c *planCandidate, ranks []planRank, target []planSlot
 	return nil, nil, false
 }
 
-func (p *planner) speculatingServers(target []planSlot) map[string]bool {
+func (p *planner) speculatingServers(target []planSlot) (map[string]bool, []string) {
 	var servers map[string]bool
+	var overdue []string
 	for _, s := range target {
 		for _, id := range p.m.speculating[s.fit.node] {
-			if l := p.m.leases[id]; l != nil && l.weakPersistent() && !l.terminating && !l.suspending {
-				if servers == nil {
-					servers = map[string]bool{}
-				}
-				servers[id] = true
+			l := p.m.leases[id]
+			if l == nil || !l.weakPersistent() || l.terminating || l.suspending {
+				continue
 			}
+			if started, err := time.Parse(time.RFC3339Nano, l.attemptStarted); err != nil || !p.m.stamp.Before(started.Add(ramMeasureWait*p.m.policy.RAMSettle)) {
+				overdue = append(overdue, id)
+				continue
+			}
+			if servers == nil {
+				servers = map[string]bool{}
+			}
+			servers[id] = true
 		}
 	}
-	return servers
+	return servers, overdue
 }
 
 func (p *planner) measuringNote(ranks []planRank, target []planSlot, ov planOverlay) string {
-	servers := p.speculatingServers(target)
+	servers, overdue := p.speculatingServers(target)
+	note := ""
+	for _, id := range overdue {
+		note += fmt.Sprintf("; %s's RAM was never measured in the %s since it started, so it may be stopped for it", p.m.leaseLabel(id), formatAbout(ramMeasureWait*p.m.policy.RAMSettle))
+	}
 	if len(servers) == 0 {
-		return ""
+		return note
 	}
 	p.m.unspeculated = servers
 	defer func() { p.m.unspeculated = nil }()
 	for i, s := range target {
 		if !p.m.fit(s.fit.node, ranks[i].demand, ov, noneFreed).ok {
-			return ""
+			return note
 		}
 	}
-	return p.measuredNote(servers, nil)
+	return p.measuredNote(servers, nil) + note
 }
 
 func (p *planner) measuredNote(servers, chosen map[string]bool) string {
