@@ -324,10 +324,19 @@ func moveWaitingFetchesTx(ctx context.Context, tx *sql.Tx, me executorInfo, exec
 			mine = append(mine, s.store)
 		}
 	}
+	raws, err := LoadRawNeedsTx(ctx, tx)
+	if err != nil {
+		return err
+	}
 	for _, w := range fetches {
 		room, err := fetchRoomTx(ctx, tx, mine, w.objectID)
 		if err != nil {
 			return err
+		}
+		for id, free := range room {
+			if free != unknownRoom {
+				room[id] = free - raws.ToBring(id)
+			}
 		}
 		if _, declaredHere := byID[w.storeID]; declaredHere && room[w.storeID] >= w.bytes {
 			continue

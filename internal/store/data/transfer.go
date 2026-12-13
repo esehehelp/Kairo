@@ -255,18 +255,22 @@ func roomHeldByTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store,
 		bytes int64
 	}
 	var fetches, kept []holder
-	err := dbtx.EachRow(ctx, q, `SELECT p.object_id,d.content_bytes,d.pack_bytes FROM object_placements p JOIN data_objects d ON d.id=p.object_id
+	err := dbtx.EachRow(ctx, q, `SELECT p.object_id FROM object_placements p
 		WHERE p.store_id=$1 AND p.root=$2 AND p.state='fetching' AND p.object_id<>$3`, []any{d.ID, d.Root, objectID}, func(rows *sql.Rows) error {
 		var id string
-		var content, pack sql.NullInt64
-		if err := rows.Scan(&id, &content, &pack); err != nil {
+		if err := rows.Scan(&id); err != nil {
 			return err
 		}
-		fetches = append(fetches, holder{id, bringBytes(content, pack)})
+		fetches = append(fetches, holder{id: id})
 		return nil
 	})
 	if err != nil {
 		return "", err
+	}
+	for i := range fetches {
+		if fetches[i].bytes, err = FetchNeedTx(ctx, q, fetches[i].id); err != nil {
+			return "", err
+		}
 	}
 	var nodeID string
 	if err := q.QueryRowContext(ctx, `SELECT node_id FROM executors WHERE id=$1`, executorID).Scan(&nodeID); err != nil {

@@ -148,6 +148,31 @@ func TestAFetchRefusedForRoomIsToldToTheDaemon(t *testing.T) {
 	}
 }
 
+func TestAnUnpackLeftByAnEarlierTryIsRemovedBeforeTheRoomIsWeighed(t *testing.T) {
+	volatile := t.TempDir()
+	partial := filepath.Join(volatile, inputsDirName, "obj_d"+partialSuffix)
+	if err := os.MkdirAll(partial, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(partial, "half.bin"), make([]byte, 4096), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakeFetches{}
+	var logs bytes.Buffer
+	e := storesExecutor(t, fake, &logs)
+	e.storeWork().stores = []servedStore{
+		{decl: machine.Store{ID: "c-scratch", Class: machine.StoreVolatile, Root: volatile, ReserveFreeBytes: math.MaxInt64}, fs: localStoreFS{}, usable: true},
+	}
+	fake.orders = []store.FetchOrder{{ObjectID: "obj_d", StoreID: "c-scratch", Root: volatile, PackBytes: 100, ContentBytes: 900}}
+	e.storeWork().fetchDue(context.Background())
+	if len(fake.refused) != 1 {
+		t.Fatalf("made %+v, refused %+v\n%s", fake.made, fake.refused, logs.String())
+	}
+	if exists(partial) {
+		t.Fatal("the unpack an earlier try left still took room when this fetch's room was weighed")
+	}
+}
+
 func TestFetchNeedsRoomOnlyForTheTree(t *testing.T) {
 	order := store.FetchOrder{PackBytes: 100, ContentBytes: 900}
 	if got := fetchBytesNeeded(order); got != 900 {

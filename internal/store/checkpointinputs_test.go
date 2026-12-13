@@ -261,6 +261,32 @@ func TestATaskAtACheckpointIsReadAsItsSnapshotsUpToIt(t *testing.T) {
 }
 
 func TestAnHourOldFetchOfACheckpointsChainMovesToAStoreThatHoldsTheWholeChain(t *testing.T) {
+	need, head, storeID := hourOldChainFetch(t, nil)
+	if storeID != "f-scratch" {
+		t.Fatalf("an hour-old fetch of a chain needing %d, with room for its head (%d) only, stayed on %s", need, head, storeID)
+	}
+}
+
+func TestAnHourOldFetchIsNotMovedToAStoreWhoseRoomIsKeptForStreamFiles(t *testing.T) {
+	need, _, storeID := hourOldChainFetch(t, func(store *Store, executionID string, need int64) {
+		body, err := json.Marshal(streamOf("https://example.org/corpus", 200*need))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.testExec(`UPDATE execution_requests SET streams_json=$2 WHERE id=$1`, executionID, string(body)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.testExec(`UPDATE leases SET store_id='f-scratch' WHERE execution_id=$1`, executionID); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if storeID != "d-scratch" {
+		t.Fatalf("an hour-old fetch needing %d moved to %s, whose room is kept for stream files of a running execution", need, storeID)
+	}
+}
+
+func hourOldChainFetch(t *testing.T, before func(store *Store, executionID string, need int64)) (int64, int64, string) {
+	t.Helper()
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
 	addTestDisk(t, store, "node", "D:")
@@ -318,11 +344,15 @@ func TestAnHourOldFetchOfACheckpointsChainMovesToAStoreThatHoldsTheWholeChain(t 
 	if _, err := store.testExec(`INSERT INTO object_placements(object_id,store_id,executor_id,root,path,state,created_at,updated_at) VALUES('obj_s3','d-scratch','executor','D:/kairo','D:/kairo/inputs/obj_s3','fetching',$1,$1)`, old); err != nil {
 		t.Fatal(err)
 	}
+	if before != nil {
+		before(store, train.Execution.ID, need)
+	}
 	if _, err := store.FetchesToMake(ctx, "executor"); err != nil {
 		t.Fatal(err)
 	}
 	var storeID string
-	if err := store.db.QueryRowContext(ctx, `SELECT store_id FROM object_placements WHERE object_id='obj_s3'`).Scan(&storeID); err != nil || storeID != "f-scratch" {
-		t.Fatalf("an hour-old fetch of a chain needing %d, with room for its head (%d) only, stayed on %s %v", need, head, storeID, err)
+	if err := store.db.QueryRowContext(ctx, `SELECT store_id FROM object_placements WHERE object_id='obj_s3'`).Scan(&storeID); err != nil {
+		t.Fatal(err)
 	}
+	return need, head, storeID
 }

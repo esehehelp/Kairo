@@ -126,6 +126,11 @@ func (e *storeWorker) fetchOne(ctx context.Context, s servedStore, o store.Fetch
 		return made, nil
 	}
 	packName := o.ObjectID + packSuffix
+	unpacking := o.ObjectID + partialSuffix
+	removeChainParts(dir, o)
+	if err = dir.RemoveAll(unpacking); err != nil {
+		return made, err
+	}
 	needed := fetchBytesNeeded(o) + chainBytesNeeded(o)
 	if free := freeOn(ctx, s); free >= 0 && free-needed < headroom(s, o.LeaveFree) {
 		return made, &fetchNoRoom{store: s.decl.ID, free: free, need: needed, leave: headroom(s, o.LeaveFree)}
@@ -141,12 +146,7 @@ func (e *storeWorker) fetchOne(ctx context.Context, s servedStore, o store.Fetch
 	defer release()
 	listName := packName + manifestSuffix
 	dirPath := filepath.Join(root, inputsDirName)
-	removeChainParts(dir, o)
 	chained := o.PresentListed || len(o.Chain) != 0
-	unpacking := o.ObjectID + partialSuffix
-	if err = dir.RemoveAll(unpacking); err != nil {
-		return made, err
-	}
 	if err = dir.Mkdir(unpacking, 0o755); err != nil {
 		return made, err
 	}
