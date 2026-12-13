@@ -198,6 +198,7 @@ type planModel struct {
 
 	roomMade  map[string]roomMade
 	roomKills map[[2]string]roomKills
+	roomFor   map[[2]string]roomHeld
 	waiters   map[string]string
 
 	speculating map[string][]string
@@ -207,6 +208,11 @@ type planModel struct {
 type roomMade struct {
 	until  time.Time
 	strong bool
+}
+
+type roomHeld struct {
+	until   time.Time
+	devices []string
 }
 
 type roomKills struct {
@@ -230,6 +236,14 @@ const (
 	roomWorthShare    = 4
 	roomFor           = "room for "
 )
+
+const roomTakenSQL = `EXISTS(SELECT 1 FROM leases vl JOIN lease_items vi ON vi.lease_id=vl.id AND vi.kind='gpu' AND vi.resource_id IS NOT NULL
+	JOIN lease_items oi ON oi.resource_id=vi.resource_id AND oi.kind='gpu' JOIN leases ol ON ol.id=oi.lease_id
+	JOIN execution_requests oe ON oe.id=ol.execution_id JOIN execution_requests ve ON ve.id=vl.execution_id
+	WHERE vl.attempt_id=y.attempt_id AND ol.id<>vl.id AND oe.id<>substring(y.reason FROM '^` + roomFor + `(\S+)')
+	AND oe.task_scope_id IS DISTINCT FROM ve.task_scope_id AND ol.created_at::timestamptz>y.requested_at::timestamptz
+	AND NOT EXISTS(SELECT 1 FROM leases wl WHERE wl.execution_id=substring(y.reason FROM '^` + roomFor + `(\S+)')
+		AND wl.created_at::timestamptz>y.requested_at::timestamptz AND wl.created_at::timestamptz<=ol.created_at::timestamptz))`
 
 type rootPool struct {
 	filesystem string
@@ -397,6 +411,13 @@ type planner struct {
 	claimed map[string][]planClaim
 
 	persistentStays bool
+
+	waited []waitedAhead
+}
+
+type waitedAhead struct {
+	c      *planCandidate
+	reason string
 }
 
 func (p *planner) reachesAll(node string, others map[string]bool) bool {
@@ -535,6 +556,10 @@ func (p *planner) slotsFor(selector string, gang bool) []planExecutor {
 
 func (p *planner) place(c *planCandidate) planPlacement {
 	placement, start := p.decide(c)
+	if len(placement.slots) == 0 && placement.terminal == "" && len(placement.victims) == 0 {
+		p.waited = append(p.waited, waitedAhead{c: c, reason: placement.wait.reason})
+		placement.wait.message += p.holdRoomMade(c)
+	}
 	if len(placement.slots) == 0 && placement.terminal == "" {
 		placement.wait.message += p.deadlineNote(c, start)
 		if c.nodeFromInputs && placement.replan == nil {
@@ -767,15 +792,26 @@ func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 	if !p.onlyNotBeforeInTheWay(c, ranks, options) {
 		stuck = p.stillShort(c, ranks, target, ov)
 	}
+	aheadNote := ""
 	if p.room && !p.onlyNotBeforeInTheWay(c, ranks, options) {
 		var victims []*planLease
 		var slots []planSlot
 		ok := false
+		try := func(on []planSlot) {
+			if victims, slots, ok = p.makeRoom(c, ranks, on, ov); ok {
+				if who := p.aheadTakes(c, slots, victims); who != "" {
+					ok = false
+					if aheadNote == "" {
+						aheadNote = fmt.Sprintf("; nothing on %s is stopped for it, as %s, ahead of it, would take the room", slots[0].fit.node, who)
+					}
+				}
+			}
+		}
 		if stuck.reason == "" {
-			victims, slots, ok = p.makeRoom(c, ranks, target, ov)
+			try(target)
 		}
 		for i := 0; !ok && i < len(others); i++ {
-			victims, slots, ok = p.makeRoom(c, ranks, others[i], ov)
+			try(others[i])
 		}
 		if ok {
 			for _, v := range victims {
@@ -841,6 +877,7 @@ func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 			}
 		}
 	}
+	wait.message += aheadNote
 	if start.After(p.m.stamp) {
 		wait.message += "; expected to start in about " + formatAbout(start.Sub(p.m.stamp)) +
 			" by estimated run times, and work expected to end before then may use what it holds"
@@ -914,6 +951,50 @@ func (p *planner) passedOver(demand planDemand, slots []planExecutor, used map[s
 		return ""
 	}
 	return "; " + strings.Join(notes, "; ")
+}
+
+func (p *planner) holdRoomMade(c *planCandidate) string {
+	var notes []string
+	for _, key := range slices.SortedFunc(maps.Keys(p.m.roomFor), func(a, b [2]string) int { return strings.Compare(a[1], b[1]) }) {
+		held, node := p.m.roomFor[key], key[1]
+		if key[0] != c.execution.ID || !p.m.stamp.Before(held.until) || len(held.devices) == 0 {
+			continue
+		}
+		p.holds = append(p.holds, planHold{from: p.m.stamp, fit: planFit{ok: true, node: node, devices: held.devices}, by: c.execution.ID})
+		notes = append(notes, fmt.Sprintf("the room made for it on %s is held for it until %s, and only work ahead of it may take it", node, formatInstant(held.until, time.UTC)))
+	}
+	if len(notes) == 0 {
+		return ""
+	}
+	return "; " + strings.Join(notes, "; ")
+}
+
+func roomWaitReason(reason string) bool {
+	return reason == "gpu_leased" || reason == "held_for_earlier" || reason == "gpu_memory_low" || strings.HasPrefix(reason, "insufficient_")
+}
+
+func (p *planner) aheadTakes(c *planCandidate, slots []planSlot, victims []*planLease) string {
+	freed := map[string]bool{}
+	for _, v := range victims {
+		freed[v.id] = true
+	}
+	gone := func(id string) bool { return freed[id] }
+	for _, w := range p.waited {
+		e := w.c
+		if e == c || e.gangID != "" || e.execution.Persistent && !e.execution.PersistentStrong || !roomWaitReason(w.reason) {
+			continue
+		}
+		on := p.slotsFor(e.selectorJSON, false)
+		for _, s := range slots {
+			if !slices.ContainsFunc(on, func(x planExecutor) bool { return x.nodeID == s.fit.node }) {
+				continue
+			}
+			if p.m.fit(s.fit.node, e.demand, p.ov, gone).ok {
+				return e.label
+			}
+		}
+	}
+	return ""
 }
 
 func (p *planner) keepOffRoomMade(options [][]planExecutor) (planWait, bool) {

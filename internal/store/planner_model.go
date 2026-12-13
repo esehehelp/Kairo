@@ -528,9 +528,33 @@ func (m *planModel) loadLeases(ctx context.Context, tx *sql.Tx) error {
 	if err = made.Err(); err != nil {
 		return err
 	}
+	m.roomFor = map[[2]string]roomHeld{}
+	err = eachRow(ctx, tx, `SELECT e.id,y.node_id,MAX(y.requested_at::timestamptz)+make_interval(secs=>$2),
+		COALESCE(string_agg(DISTINCT r.stable_identity,',' ORDER BY r.stable_identity),'') FROM yield_terminations y
+		JOIN execution_requests e ON e.id=substring(y.reason FROM '^`+roomFor+`(\S+)') AND e.state='waiting'
+		LEFT JOIN admission_waits w ON w.execution_id=e.id
+		LEFT JOIN leases vl ON vl.attempt_id=y.attempt_id LEFT JOIN lease_items vi ON vi.lease_id=vl.id AND vi.kind='gpu'
+		LEFT JOIN resource_instances r ON r.id=vi.resource_id
+		WHERE y.requested_at::timestamptz>$1::timestamptz AND COALESCE(w.node_id,'') IN('',y.node_id)
+		AND NOT `+roomTakenSQL+` GROUP BY 1,2`,
+		[]any{m.stamp.Add(-roomMadeMax).Format(time.RFC3339Nano), roomMadeMax.Seconds()}, func(rows *sql.Rows) error {
+			var waiter, node, devices string
+			var held roomHeld
+			if err := rows.Scan(&waiter, &node, &held.until, &devices); err != nil {
+				return err
+			}
+			if devices != "" {
+				held.devices = strings.Split(devices, ",")
+			}
+			m.roomFor[[2]string{waiter, node}] = held
+			return nil
+		})
+	if err != nil {
+		return err
+	}
 	m.roomKills = map[[2]string]roomKills{}
 	err = eachRow(ctx, tx, `SELECT substring(y.reason FROM '^`+roomFor+`(\S+)'),y.node_id,COUNT(DISTINCT date_trunc('minute',y.requested_at::timestamptz)),MAX(y.requested_at::timestamptz)
-		FROM yield_terminations y WHERE y.reason LIKE '`+roomFor+`%' AND y.requested_at::timestamptz>$1::timestamptz GROUP BY 1,2`,
+		FROM yield_terminations y WHERE y.reason LIKE '`+roomFor+`%' AND y.requested_at::timestamptz>$1::timestamptz AND NOT `+roomTakenSQL+` GROUP BY 1,2`,
 		[]any{m.stamp.Add(-roomKillsWindow).Format(time.RFC3339Nano)}, func(rows *sql.Rows) error {
 			var waiter, node string
 			var k roomKills
