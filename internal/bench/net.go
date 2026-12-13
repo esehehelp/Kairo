@@ -253,6 +253,7 @@ func prepareNetBandwidth(ctx context.Context, cfg *Config, p *plan) error {
 	p.device = connectionDevice(conns[0])
 	p.work = func(ctx context.Context, m *meter) error {
 		defer unblockOnDone(ctx, conns...)()
+		work := ctx
 		err := runWorkers(ctx, len(conns), func(ctx context.Context, i int) error {
 			buf := make([]byte, bulkBufferBytes)
 			fillPattern(buf, uint64(i)+11)
@@ -268,7 +269,7 @@ func prepareNetBandwidth(ctx context.Context, cfg *Config, p *plan) error {
 					m.add(1, uint64(n))
 				}
 				if err != nil {
-					if ctx.Err() != nil {
+					if ctx.Err() != nil || work.Err() != nil {
 						return nil
 					}
 					return fmt.Errorf("stream %d: %w", i, err)
