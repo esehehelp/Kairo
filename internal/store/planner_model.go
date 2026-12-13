@@ -811,7 +811,7 @@ func (m *planModel) fit(node string, demand planDemand, ov planOverlay, freed fu
 		return f
 	}
 	for _, id := range m.speculating[node] {
-		if !freed(id) {
+		if !freed(id) && !m.unspeculated[id] {
 			f.fail("ram_unknown", fmt.Sprintf("%s: how much RAM %s uses is not known yet, so nothing else is placed there until it has run %s", node, m.leaseLabel(id), formatAbout(m.policy.RAMSettle)), false)
 			return f
 		}

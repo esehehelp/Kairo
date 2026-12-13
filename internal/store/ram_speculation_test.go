@@ -1,0 +1,71 @@
+package store
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+func justStartedServe(t *testing.T, ran ...ExecutionSpec) (*planCluster, *Launch) {
+	t.Helper()
+	c := newPlanCluster(t)
+	c.store.SetSchedulingPolicy(SchedulingPolicy{RAMSettle: 10 * time.Minute})
+	c.node("a", 2, 16000, 64, 500)
+	for _, spec := range ran {
+		c.ranHolding(spec, 24*gib)
+	}
+	c.submit(persistent(planSpec("serve", "p1", 1)))
+	launch := c.start("exec-a")
+	var unknown bool
+	if err := c.store.db.QueryRow(`SELECT ram_unknown FROM leases WHERE id=$1`, launch.Lease.ID).Scan(&unknown); err != nil || !unknown {
+		t.Fatalf("lease of serve: ram_unknown %v %v", unknown, err)
+	}
+	return c, launch
+}
+
+func (c *planCluster) using(launch *Launch, ram int64) {
+	c.t.Helper()
+	if err := c.store.RecordAttemptUsage(c.ctx, launch.Attempt.ID, AttemptUsage{RAMBytes: &ram}); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+func TestAPersistentServerIsNotKilledForWorkItsOwnRAMNotKnownYetHoldsBack(t *testing.T) {
+	c, serve := justStartedServe(t)
+	c.using(serve, 2*gib)
+	diag := c.submit(planSpec("diag", "p2", 0))
+	asked, err := c.store.EnsureRoom(c.ctx, "exec-a")
+	if err != nil || len(asked) != 0 {
+		t.Fatalf("room: %v %v", asked, err)
+	}
+	if r := c.reserve("exec-a"); r != nil {
+		t.Fatalf("reserved %s beside a server whose RAM is not known", r.Execution.ClientRequestID)
+	}
+	w := c.wait(diag.ID)
+	if w.Reason != "ram_unknown" || !strings.Contains(w.Message, "; nothing is stopped for it: it waits for p1/serve (persistent)'s RAM to be measured, until ") {
+		t.Fatalf("diag waits for %+v", w)
+	}
+	c.started(serve, 11*time.Minute)
+	c.using(serve, 2*gib)
+	if asked, err := c.store.EnsureRoom(c.ctx, "exec-a"); err != nil || len(asked) != 0 {
+		t.Fatalf("room once settled: %v %v", asked, err)
+	}
+	c.expectReserved("exec-a", diag)
+}
+
+func TestAPersistentServerIsStillKilledForRAMReallyShortOnceItsRAMIsMeasured(t *testing.T) {
+	c, serve := justStartedServe(t, planSpec("big", "p2", 0))
+	c.started(serve, 11*time.Minute)
+	c.using(serve, 50*gib)
+	big := c.submit(planSpec("big", "p2", 0))
+	asked, err := c.store.EnsureRoom(c.ctx, "exec-a")
+	if err != nil || len(asked) != 1 || asked[0] != serve.Attempt.ID {
+		t.Fatalf("room: %v %v", asked, err)
+	}
+	if r := c.reserve("exec-a"); r != nil {
+		t.Fatalf("reserved %s before the kill", r.Execution.ClientRequestID)
+	}
+	if w := c.wait(big.ID); w.Reason != "insufficient_ram" {
+		t.Fatalf("big waits for %+v", w)
+	}
+}

@@ -338,6 +338,9 @@ func (p *planner) commit(c *planCandidate, slots []planSlot) {
 }
 
 func (p *planner) makeRoom(c *planCandidate, ranks []planRank, target []planSlot, ov planOverlay) ([]*planLease, []planSlot, bool) {
+	servers := p.speculatingServers(target)
+	p.m.unspeculated = servers
+	defer func() { p.m.unspeculated = nil }()
 	held := p.contention(ranks, target, ov)
 	pool := p.contended(c, p.victimPool(c, target), held)
 	p.persistentStays = true
@@ -404,7 +407,66 @@ func (p *planner) makeRoom(c *planCandidate, ranks []planRank, target []planSlot
 		}
 		chosen[picked[i].id] = true
 	}
-	return picked, slots, true
+	if len(servers) == 0 {
+		return picked, slots, true
+	}
+	p.m.unspeculated = nil
+	if slots, ok = fits(chosen); ok {
+		return picked, slots, true
+	}
+	if p.measuring == "" {
+		p.measuring = p.measuredNote(servers, chosen)
+	}
+	return nil, nil, false
+}
+
+func (p *planner) speculatingServers(target []planSlot) map[string]bool {
+	var servers map[string]bool
+	for _, s := range target {
+		for _, id := range p.m.speculating[s.fit.node] {
+			if l := p.m.leases[id]; l != nil && l.weakPersistent() && !l.terminating && !l.suspending {
+				if servers == nil {
+					servers = map[string]bool{}
+				}
+				servers[id] = true
+			}
+		}
+	}
+	return servers
+}
+
+func (p *planner) measuringNote(ranks []planRank, target []planSlot, ov planOverlay) string {
+	servers := p.speculatingServers(target)
+	if len(servers) == 0 {
+		return ""
+	}
+	p.m.unspeculated = servers
+	defer func() { p.m.unspeculated = nil }()
+	for i, s := range target {
+		if !p.m.fit(s.fit.node, ranks[i].demand, ov, noneFreed).ok {
+			return ""
+		}
+	}
+	return p.measuredNote(servers, nil)
+}
+
+func (p *planner) measuredNote(servers, chosen map[string]bool) string {
+	var waits []string
+	for _, id := range p.m.leaseIDs {
+		if !servers[id] || chosen[id] {
+			continue
+		}
+		l := p.m.leases[id]
+		wait := p.m.leaseLabel(id) + "'s RAM to be measured"
+		if started, err := time.Parse(time.RFC3339Nano, l.attemptStarted); err == nil {
+			wait += ", until " + formatInstant(started.Add(p.m.policy.RAMSettle), time.UTC)
+		}
+		waits = append(waits, wait)
+	}
+	if len(waits) == 0 {
+		return ""
+	}
+	return "; nothing is stopped for it: it waits for " + strings.Join(waits, " and ")
 }
 
 func (p *planner) victimPool(c *planCandidate, target []planSlot) []*planLease {

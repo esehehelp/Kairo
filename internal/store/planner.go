@@ -201,8 +201,9 @@ type planModel struct {
 	roomFor   map[[2]string]roomHeld
 	waiters   map[string]string
 
-	speculating map[string][]string
-	ramTracked  map[string]bool
+	speculating  map[string][]string
+	unspeculated map[string]bool
+	ramTracked   map[string]bool
 }
 
 type roomMade struct {
@@ -413,6 +414,8 @@ type planner struct {
 	persistentStays bool
 
 	waited []waitedAhead
+
+	measuring string
 }
 
 type waitedAhead struct {
@@ -793,6 +796,7 @@ func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 		stuck = p.stillShort(c, ranks, target, ov)
 	}
 	aheadNote := ""
+	p.measuring = ""
 	if p.room && !p.onlyNotBeforeInTheWay(c, ranks, options) {
 		var victims []*planLease
 		var slots []planSlot
@@ -877,7 +881,10 @@ func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 			}
 		}
 	}
-	wait.message += aheadNote
+	if p.measuring == "" && wait.reason == "ram_unknown" {
+		p.measuring = p.measuringNote(ranks, target, ov)
+	}
+	wait.message += aheadNote + p.measuring
 	if start.After(p.m.stamp) {
 		wait.message += "; expected to start in about " + formatAbout(start.Sub(p.m.stamp)) +
 			" by estimated run times, and work expected to end before then may use what it holds"
