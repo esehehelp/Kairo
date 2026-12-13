@@ -216,7 +216,8 @@ func TestFileListsCompareWithoutMtimes(t *testing.T) {
 	}
 }
 
-func TestTemporalDataIsNotOrderedMadeAgainWhereItsTaskCannotRun(t *testing.T) {
+func temporalDataEvicted(t *testing.T) (*Store, string) {
+	t.Helper()
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
 	addTestDisk(t, store, "node", "/")
@@ -281,34 +282,72 @@ labels = { environment = "wsl2" }
 	if _, err = store.testExec(`UPDATE run_outputs SET state='deleted' WHERE run_id=$1`, build.RunID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = store.testExec(`UPDATE executors SET attributes_json='{}' WHERE id='executor'`); err != nil {
+	return store, object
+}
+
+func temporalDataReader(t *testing.T, store *Store, object string) ExecutionRequest {
+	t.Helper()
+	reader := schedulerExecutionSpec("reader")
+	reader.Scope.Project = "sumire"
+	reader.Exclusive, reader.Checkpointable, reader.Preemptible = []ExclusiveRequest{}, false, false
+	reader.Inputs = []datainput.Input{{Name: "data", Object: object}}
+	execution, _, err := store.SubmitExecution(context.Background(), reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return execution
+}
+
+func temporalDataOrderedAgain(t *testing.T, store *Store, object string) bool {
+	t.Helper()
+	ctx := context.Background()
+	for i := 0; i < 2; i++ {
+		if err := store.ReconcileProjectTasks(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var ordered *int64
+	if err := store.db.QueryRowContext(ctx, `SELECT regeneration_ordinal FROM data_objects WHERE id=$1`, object).Scan(&ordered); err != nil {
+		t.Fatal(err)
+	}
+	return ordered != nil
+}
+
+func TestTemporalDataIsNotOrderedMadeAgainForWorkBehindAClosedGateUntilItOpens(t *testing.T) {
+	store, object := temporalDataEvicted(t)
+	ctx := context.Background()
+	execution := temporalDataReader(t, store, object)
+	if _, err := store.PauseScope(ctx, execution.ProjectScopeID, "test", "pause-sumire"); err != nil {
+		t.Fatal(err)
+	}
+	if temporalDataOrderedAgain(t, store, object) {
+		t.Fatal("ordered made again for work behind a closed gate")
+	}
+	if _, err := store.ResumeScope(ctx, execution.ProjectScopeID, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if !temporalDataOrderedAgain(t, store, object) {
+		t.Fatal("not ordered made again once the gate opened")
+	}
+}
+
+func TestTemporalDataIsNotOrderedMadeAgainWhereItsTaskCannotRun(t *testing.T) {
+	store, object := temporalDataEvicted(t)
+	ctx := context.Background()
+	if _, err := store.testExec(`UPDATE executors SET attributes_json='{}' WHERE id='executor'`); err != nil {
 		t.Fatal(err)
 	}
 	declared, err := data.DeclaredStores(ctx, store.db)
 	if err != nil {
 		t.Fatal(err)
 	}
-	reader := schedulerExecutionSpec("reader")
-	reader.Scope.Project = "sumire"
-	reader.Exclusive, reader.Checkpointable, reader.Preemptible = []ExclusiveRequest{}, false, false
-	in := datainput.Input{Name: "data", Object: object}
-	reader.Inputs = []datainput.Input{in}
-	execution, _, err := store.SubmitExecution(ctx, reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, _ := json.Marshal([]datainput.Input{in})
+	execution := temporalDataReader(t, store, object)
+	body, _ := json.Marshal([]datainput.Input{{Name: "data", Object: object}})
 	why, err := data.InputsWaitTx(ctx, store.db, declared, execution.ProjectScopeID, string(execution.ExecutorSelector), string(body))
 	if err != nil || !strings.Contains(why, "cannot make again on node") {
 		t.Fatalf("wait: %q %v", why, err)
 	}
-	for i := 0; i < 2; i++ {
-		if err = store.ReconcileProjectTasks(ctx); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var ordered *int64
-	if err = store.db.QueryRowContext(ctx, `SELECT regeneration_ordinal FROM data_objects WHERE id=$1`, object).Scan(&ordered); err != nil || ordered != nil {
-		t.Fatalf("ordered made again where its task cannot run: %v %v", ordered, err)
+	if temporalDataOrderedAgain(t, store, object) {
+		t.Fatal("ordered made again where its task cannot run")
 	}
 }

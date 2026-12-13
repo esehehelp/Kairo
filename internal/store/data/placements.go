@@ -829,7 +829,7 @@ func (s *Store) OrderInputFetches(ctx context.Context) error {
 	defer tx.Rollback()
 	type waiting struct{ id, project, selector, inputs string }
 	var found []waiting
-	err = dbtx.EachRow(ctx, tx, `SELECT id,project_scope_id,executor_selector_json,inputs_json FROM execution_requests WHERE state='waiting' AND inputs_json IS NOT NULL`, nil, func(rows *sql.Rows) error {
+	err = dbtx.EachRow(ctx, tx, `SELECT e.id,e.project_scope_id,e.executor_selector_json,e.inputs_json FROM execution_requests e WHERE e.state='waiting' AND e.inputs_json IS NOT NULL AND `+executionGateOpenSQL, nil, func(rows *sql.Rows) error {
 		var w waiting
 		if err := rows.Scan(&w.id, &w.project, &w.selector, &w.inputs); err != nil {
 			return err

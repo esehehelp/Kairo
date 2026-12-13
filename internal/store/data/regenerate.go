@@ -26,7 +26,7 @@ func (s *Store) OrderRegenerations(ctx context.Context) error {
 	}
 	type waiting struct{ projectID, selector, inputs string }
 	var found []waiting
-	err = dbtx.EachRow(ctx, tx, `SELECT project_scope_id,executor_selector_json,inputs_json FROM execution_requests WHERE state='waiting' AND inputs_json IS NOT NULL ORDER BY submitted_at,id`, nil, func(rows *sql.Rows) error {
+	err = dbtx.EachRow(ctx, tx, `SELECT e.project_scope_id,e.executor_selector_json,e.inputs_json FROM execution_requests e WHERE e.state='waiting' AND e.inputs_json IS NOT NULL AND `+executionGateOpenSQL+` ORDER BY e.submitted_at,e.id`, nil, func(rows *sql.Rows) error {
 		var w waiting
 		if err := rows.Scan(&w.projectID, &w.selector, &w.inputs); err != nil {
 			return err

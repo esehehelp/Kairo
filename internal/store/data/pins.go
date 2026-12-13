@@ -14,6 +14,8 @@ import (
 	"kairo/internal/store/dbtx"
 )
 
+const executionGateOpenSQL = `NOT EXISTS(SELECT 1 FROM admission_gates g WHERE g.scope_id IN(e.project_scope_id,e.queue_scope_id,e.task_scope_id) AND g.state<>'open')`
+
 type pinReader struct {
 	who     string
 	inputs  []map[string]any
@@ -76,8 +78,10 @@ func loadPinsTx(ctx context.Context, q dbtx.Queryer) (*pinIndex, error) {
 			}
 		}
 	}
-	err := dbtx.EachRow(ctx, q, `SELECT project_scope_id,name,COALESCE(execution_template_json::jsonb->'inputs','[]'::jsonb)::text FROM orchestration_tasks
-		WHERE state IN('pending','running') AND jsonb_typeof(execution_template_json::jsonb->'inputs')='array' ORDER BY name`, nil, func(rows *sql.Rows) error {
+	err := dbtx.EachRow(ctx, q, `SELECT t.project_scope_id,t.name,COALESCE(t.execution_template_json::jsonb->'inputs','[]'::jsonb)::text FROM orchestration_tasks t
+		JOIN coordination_scopes ts ON ts.id=t.task_scope_id
+		WHERE t.state IN('pending','running') AND jsonb_typeof(t.execution_template_json::jsonb->'inputs')='array'
+		AND NOT EXISTS(SELECT 1 FROM admission_gates g WHERE g.scope_id IN(t.project_scope_id,ts.parent_id,t.task_scope_id) AND g.state<>'open') ORDER BY t.name`, nil, func(rows *sql.Rows) error {
 		var project, name, inputs string
 		if err := rows.Scan(&project, &name, &inputs); err != nil {
 			return err
@@ -94,7 +98,8 @@ func loadPinsTx(ctx context.Context, q dbtx.Queryer) (*pinIndex, error) {
 	}
 	err = dbtx.EachRow(ctx, q, `SELECT e.id,COALESCE(e.project_scope_id,''),COALESCE(e.inputs_json,''),COALESCE(e.streams_json,''),COALESCE(e.executor_selector_json::jsonb->>'node',''),
 		COALESCE((SELECT string_agg(DISTINCT x.node_id,',') FROM leases l JOIN executors x ON x.id=l.executor_id WHERE l.execution_id=e.id AND l.state IN('reserved','prepared','active','releasing')),'')
-		FROM execution_requests e WHERE e.state IN('waiting','authorized','started') AND (e.inputs_json IS NOT NULL OR e.streams_json IS NOT NULL) ORDER BY e.id`, nil, func(rows *sql.Rows) error {
+		FROM execution_requests e WHERE e.state IN('waiting','authorized','started') AND (e.inputs_json IS NOT NULL OR e.streams_json IS NOT NULL)
+		AND (e.state<>'waiting' OR `+executionGateOpenSQL+`) ORDER BY e.id`, nil, func(rows *sql.Rows) error {
 		var id, project, inputs, streams, node, leased string
 		if err := rows.Scan(&id, &project, &inputs, &streams, &node, &leased); err != nil {
 			return err
