@@ -578,6 +578,7 @@ func (s *Server) agentRegister(ctx context.Context, b agentops.RegisterRequest) 
 		if err := s.Store.UpsertProvider(ctx, p.ID, b.Node.ID, p.Kind, nil); err != nil {
 			return none, err
 		}
+		s.clocks.forget(p.ID)
 	}
 	stale := map[string]int{}
 	adopted := []string{}

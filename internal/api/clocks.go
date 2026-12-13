@@ -18,32 +18,55 @@ const (
 	clockPlainlyOff = time.Minute
 )
 
-type agentClocks struct {
-	mu   sync.Mutex
-	lags map[string][]time.Duration
-	told map[string]time.Duration
+type clockSample struct {
+	lag      time.Duration
+	received time.Time
 }
 
-func (c *agentClocks) behind(provider string, lag time.Duration) time.Duration {
+type agentClocks struct {
+	mu      sync.Mutex
+	samples map[string][]clockSample
+	used    map[string]time.Duration
+	told    map[string]time.Duration
+}
+
+func (c *agentClocks) forget(provider string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.lags == nil {
-		c.lags, c.told = map[string][]time.Duration{}, map[string]time.Duration{}
+	delete(c.samples, provider)
+	delete(c.used, provider)
+	delete(c.told, provider)
+}
+
+func (c *agentClocks) behind(provider string, received time.Time, lag time.Duration) time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.samples == nil {
+		c.samples, c.used, c.told = map[string][]clockSample{}, map[string]time.Duration{}, map[string]time.Duration{}
 	}
-	lags := append(c.lags[provider], lag)
-	lags = lags[max(0, len(lags)-clockSamples):]
-	least := lags[0]
-	for _, l := range lags[1:] {
-		least = min(least, l)
+	samples := c.samples[provider]
+	if n := len(samples); n > 0 && received.Before(samples[n-1].received) {
+		return c.used[provider]
 	}
-	if n := len(lags); n > clockSettled && lags[n-1]-least >= clockTolerance && lags[n-2]-least >= clockTolerance {
-		lags = lags[n-clockSettled:]
-		least = min(lags[0], lags[1])
+	samples = append(samples, clockSample{lag: lag, received: received})
+	samples = samples[max(0, len(samples)-clockSamples):]
+	least := samples[0].lag
+	for _, s := range samples[1:] {
+		least = min(least, s.lag)
 	}
-	c.lags[provider] = lags
-	if least.Abs() < clockTolerance || len(lags) < clockConfirmed && least.Abs() < clockPlainlyOff {
+	if n := len(samples); n > clockSettled && samples[n-1].lag-least >= clockTolerance && samples[n-2].lag-least >= clockTolerance &&
+		(samples[n-1].lag-samples[n-2].lag).Abs() < clockTolerance {
+		samples = samples[n-clockSettled:]
+		least = min(samples[0].lag, samples[1].lag)
+	}
+	c.samples[provider] = samples
+	switch {
+	case least.Abs() < clockTolerance:
 		least = 0
+	case len(samples) < clockConfirmed && least > 0 && least < clockPlainlyOff:
+		least = c.used[provider]
 	}
+	c.used[provider] = least
 	if (least - c.told[provider]).Abs() >= clockTolerance {
 		c.told[provider] = least
 		slog.Default().Warn("an agent's clock differs from the daemon's: its observations are taken at the daemon's time", "provider_id", provider, "behind_seconds", least.Seconds())
@@ -87,7 +110,7 @@ func (c *agentClocks) atDaemonTime(b agentops.ObservationRequest, received time.
 	if err != nil {
 		return b
 	}
-	by := c.behind(b.ProviderID, received.Sub(sent))
+	by := c.behind(b.ProviderID, received, received.Sub(sent))
 	if by == 0 {
 		return b
 	}
