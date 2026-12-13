@@ -10,6 +10,8 @@ import (
 	"strings"
 )
 
+func SessionVMRAM(string) (int64, int64, int64, bool) { return 0, 0, 0, false }
+
 func (p *Host) Observe(context.Context) (Snapshot, error) {
 	total, available, err := readMeminfo("/proc/meminfo")
 	if err != nil {

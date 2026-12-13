@@ -18,6 +18,7 @@ import (
 
 	"kairo/internal/config"
 	"kairo/internal/machine"
+	"kairo/internal/provider"
 )
 
 const (
@@ -38,6 +39,11 @@ var engineDisks = []string{"storage.vhdx", "swap.vhdx"}
 var (
 	engineDiskSlack int64 = 16 << 30
 	engineSwapMost  int64 = 8 << 30
+
+	engineVMOverhead   int64 = 1 << 30
+	engineVMSlackMost  int64 = 2 << 30
+	engineHostShortOf  int64 = 5
+	engineRAMRestartIn       = 30 * time.Minute
 )
 
 type wslcEngine struct {
@@ -46,7 +52,9 @@ type wslcEngine struct {
 	run      func(ctx context.Context, args ...string) ([]byte, error)
 	procs    func() ([]sessionProc, error)
 	kill     func(sessionProc) error
+	ram      func(session string) (int64, int64, int64, bool)
 	at       time.Time
+	ramAt    time.Time
 	swept    time.Time
 	problem  string
 
@@ -65,7 +73,7 @@ func newWslcEngine() *wslcEngine {
 	}
 	return &wslcEngine{settings: filepath.Join(home, "wslc", "settings.yaml"), home: home,
 		run:   func(ctx context.Context, args ...string) ([]byte, error) { return wslcRaw(ctx, args...) },
-		procs: wslcSessionProcs, kill: killSessionProc}
+		procs: wslcSessionProcs, kill: killSessionProc, ram: provider.SessionVMRAM}
 }
 
 func (e *Local) wslcEngine() *wslcEngine {
@@ -238,8 +246,14 @@ func (g *wslcEngine) keep(ctx context.Context, base string, total int64, idle fu
 			return done, err
 		}
 	}
+	giveRAM := ""
+	if name != "" && !moving && !reclaim && g.ram != nil && (g.ramAt.IsZero() || time.Since(g.ramAt) >= engineRAMRestartIn) {
+		if total, free, resident, ok := g.ram(name); ok && resident-engineVMOverhead >= engineVMSlackMost && free < total/engineHostShortOf {
+			giveRAM = fmt.Sprintf("its VM held %s of RAM while the host had %s of %s free", formatBytes(resident), formatBytes(free), formatBytes(total))
+		}
+	}
 	unlinked := name != "" && !g.linked(base, name)
-	if !moving && !reclaim && !unlinked && name != "" {
+	if !moving && !reclaim && !unlinked && giveRAM == "" && name != "" {
 		swept, _ := g.sweep(base)
 		return append(done, swept...), nil
 	}
@@ -277,6 +291,9 @@ func (g *wslcEngine) keep(ctx context.Context, base string, total int64, idle fu
 	if err != nil {
 		return done, err
 	}
+	if giveRAM != "" {
+		g.ramAt = time.Now()
+	}
 	if restarted.name != "" && restarted.name != name {
 		if err := writeEngineSession(base, restarted.name); err != nil {
 			return done, err
@@ -288,6 +305,8 @@ func (g *wslcEngine) keep(ctx context.Context, base string, total int64, idle fu
 	switch {
 	case reclaim:
 		done = append(done, fmt.Sprintf("its session (%s) made again on new disks: %s", restarted.name, why))
+	case giveRAM != "" && !unlinked && restarted.removed == "":
+		done = append(done, fmt.Sprintf("its session (%s) started again with nothing running, its disks kept: %s", restarted.name, giveRAM))
 	case restarted.removed != "":
 		done = append(done, fmt.Sprintf("its session (%s) moved under %s, its old disks removed (%s)", restarted.name, base, restarted.removed))
 	default:

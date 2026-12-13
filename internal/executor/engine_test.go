@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestTheEnginesSettingsAreWrittenKeepingTheRest(t *testing.T) {
@@ -407,5 +408,47 @@ func TestAnotherSessionsDirectoryIsNeverSweptEvenWhenRetired(t *testing.T) {
 	}
 	if exists(sessionDir(base, "mine")) {
 		t.Fatal("its own retired directory not swept")
+	}
+}
+
+func TestAnIdleEnginesSessionIsStartedAgainWhenItsVMHoldsRAMTheHostIsShortOf(t *testing.T) {
+	ctx := context.Background()
+	home := filepath.Join(t.TempDir(), "home")
+	base := filepath.Join(t.TempDir(), "store", engineDirName)
+	disk(t, sessionDir(base, "s"), "storage.vhdx", 500)
+	if err := writeEngineSession(base, "s"); err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeWslc{t: t, base: base, ours: "s", next: 1, running: map[string]string{"1": "s", "2": "other"}, images: `{"Size":"450B"}` + "\n"}
+	total, free, resident := int64(32<<30), int64(16<<30), int64(12<<30)
+	g := &wslcEngine{settings: filepath.Join(home, "wslc", "settings.yaml"), home: home, run: f.run,
+		ram: func(session string) (int64, int64, int64, bool) { return total, free, resident, session == "s" }}
+	if _, err := g.keep(ctx, base, 0, func() bool { return true }); err != nil || f.restarts() != 1 {
+		t.Fatalf("its session's directory made a link: %v %v", err, f.calls)
+	}
+	generation := readGeneration(base)
+	f.calls = nil
+	if done, err := g.keep(ctx, base, 0, func() bool { return true }); err != nil || len(done) != 0 || f.restarts() != 0 {
+		t.Fatalf("started again while the host has RAM: %v %v %v", done, err, f.calls)
+	}
+	free = 2 << 30
+	if done, err := g.keep(ctx, base, 0, func() bool { return false }); err != nil || len(done) != 0 || f.restarts() != 0 {
+		t.Fatalf("started again while busy: %v %v %v", done, err, f.calls)
+	}
+	done, err := g.keep(ctx, base, 0, func() bool { return true })
+	if err != nil || len(done) != 1 || !strings.Contains(done[0], "started again with nothing running, its disks kept: its VM held 12.0 GiB of RAM while the host had 2.0 GiB of 32.0 GiB free") || f.restarts() != 1 {
+		t.Fatalf("not started again for the RAM its VM holds: %v %v %v", done, err, f.calls)
+	}
+	if size, _ := fileSize(filepath.Join(sessionDir(base, "s"), "storage.vhdx")); size != 500 || readGeneration(base) != generation {
+		t.Fatalf("its disk is %d bytes in generation %d (was %d)", size, readGeneration(base), generation)
+	}
+	f.calls = nil
+	if done, err := g.keep(ctx, base, 0, func() bool { return true }); err != nil || len(done) != 0 || f.restarts() != 0 {
+		t.Fatalf("started again within %s of the last: %v %v %v", engineRAMRestartIn, done, err, f.calls)
+	}
+	g.ramAt = time.Now().Add(-engineRAMRestartIn)
+	resident = engineVMOverhead + engineVMSlackMost - 1
+	if done, err := g.keep(ctx, base, 0, func() bool { return true }); err != nil || len(done) != 0 || f.restarts() != 0 {
+		t.Fatalf("started again for a VM holding little: %v %v %v", done, err, f.calls)
 	}
 }

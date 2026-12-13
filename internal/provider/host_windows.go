@@ -34,6 +34,16 @@ func (p *Host) Observe(context.Context) (Snapshot, error) {
 	return p.snapshot(int64(m.TotalPhys), int64(m.AvailPhys)), nil
 }
 
+func SessionVMRAM(session string) (int64, int64, int64, bool) {
+	m := memoryStatusEx{}
+	m.Length = uint32(unsafe.Sizeof(m))
+	if ok, _, _ := procGlobalMemoryStatusEx.Call(uintptr(unsafe.Pointer(&m))); ok == 0 {
+		return 0, 0, 0, false
+	}
+	resident, found := vmResident("vmmem" + session)
+	return int64(m.TotalPhys), int64(m.AvailPhys), resident, found
+}
+
 func vmResident(name string) (int64, bool) {
 	var resident, newest int64
 	found := false
