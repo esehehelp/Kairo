@@ -63,7 +63,7 @@ func TestACopyIsReadThroughItsStoresServerNow(t *testing.T) {
 	}
 	spec := stores(machine.Store{ID: "z-durable", Class: machine.StoreDurable, Node: "node3", Root: "/srv/durable", Filesystem: "/"})
 	spec.Stores = storesWithout(spec.Stores, "d-scratch")
-	if _, err := store.ApplyMachines(ctx, spec, false); err != nil {
+	if _, err := store.ApplyMachinesForced(ctx, spec, false, true); err != nil {
 		t.Fatal(err)
 	}
 	reader := schedulerExecutionSpec("reader")

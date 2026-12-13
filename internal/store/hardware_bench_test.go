@@ -212,7 +212,7 @@ func TestBenchRefusesDevicesItMayNotChange(t *testing.T) {
 	}
 	host := testHost
 	host.Devices = []machine.Device{{ID: "GPU-S", Control: new(false)}}
-	if _, err := store.ApplyMachines(ctx, hostSpec(host), false); err != nil {
+	if _, err := store.ApplyMachinesForced(ctx, hostSpec(host), false, true); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.CreateBenchRun(ctx, BenchRequest{HostID: "h", DeviceID: "GPU-S"}); err == nil || !strings.Contains(err.Error(), "control = false") {
@@ -220,7 +220,7 @@ func TestBenchRefusesDevicesItMayNotChange(t *testing.T) {
 	}
 	host = testHost
 	host.Controller = ""
-	if _, err := store.ApplyMachines(ctx, hostSpec(host), false); err != nil {
+	if _, err := store.ApplyMachinesForced(ctx, hostSpec(host), false, true); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.CreateBenchRun(ctx, BenchRequest{HostID: "h", DeviceID: "cpu"}); err == nil || !strings.Contains(err.Error(), "no controller") {
@@ -328,7 +328,7 @@ func TestHostCPUPolicySettingBelongsToTheHostAndGoesWithItsPolicy(t *testing.T) 
 	if err != nil || len(apply.ClearedSettings) != 1 || apply.ClearedSettings[0].Owner.Kind != OwnerPolicy {
 		t.Fatalf("dry run: %+v %v", apply, err)
 	}
-	if _, err = store.ApplyMachines(ctx, hostSpec(host), false); err != nil {
+	if _, err = store.ApplyMachinesForced(ctx, hostSpec(host), false, true); err != nil {
 		t.Fatal(err)
 	}
 	if d := polled(t, store, "cpu"); !d.Settings.IsDefault() {
@@ -434,7 +434,7 @@ func TestStorageBenchNeedsNoControllerAndHoldsItsDisk(t *testing.T) {
 	}
 	host := testHost
 	host.Controller = ""
-	if _, err := store.ApplyMachines(ctx, hostSpec(host), false); err != nil {
+	if _, err := store.ApplyMachinesForced(ctx, hostSpec(host), false, true); err != nil {
 		t.Fatal(err)
 	}
 	plan, err := store.CreateBenchRun(ctx, BenchRequest{HostID: "h", DeviceID: "disk:/srv", Kinds: []string{"disk-rand"}, DryRun: true})

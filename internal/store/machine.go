@@ -59,6 +59,10 @@ type Machines struct {
 }
 
 func (s *Store) ApplyMachines(ctx context.Context, spec machine.Spec, dryRun bool) (MachineApplyResult, error) {
+	return s.ApplyMachinesForced(ctx, spec, dryRun, false)
+}
+
+func (s *Store) ApplyMachinesForced(ctx context.Context, spec machine.Spec, dryRun, force bool) (MachineApplyResult, error) {
 	if err := spec.Validate(); err != nil {
 		return MachineApplyResult{}, err
 	}
@@ -141,6 +145,11 @@ func (s *Store) ApplyMachines(ctx context.Context, spec machine.Spec, dryRun boo
 		}
 		if err = data.CheckStoresInUseTx(ctx, tx, result.StoreChanges, spec.Stores); err != nil {
 			return MachineApplyResult{}, err
+		}
+		if !force {
+			if err = data.CheckStoresLetGoTx(ctx, tx, result.StoreChanges, spec.Stores); err != nil {
+				return MachineApplyResult{}, err
+			}
 		}
 	}
 	policies := spec.DevicePolicies()

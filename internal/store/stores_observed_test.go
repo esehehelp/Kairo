@@ -12,7 +12,7 @@ import (
 
 func declareTestStore(t *testing.T, store *Store, stores ...machine.Store) {
 	t.Helper()
-	if _, err := store.ApplyMachines(context.Background(), storesSpec(stores...), false); err != nil {
+	if _, err := store.ApplyMachinesForced(context.Background(), storesSpec(stores...), false, true); err != nil {
 		t.Fatal(err)
 	}
 }

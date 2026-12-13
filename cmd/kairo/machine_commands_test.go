@@ -44,6 +44,29 @@ func TestMachineApplySendsTheDeclarationAndPrintsTheChanges(t *testing.T) {
 	}
 }
 
+func TestMachineApplySendsForceOnlyWhenAskedTo(t *testing.T) {
+	var bodies []map[string]any
+	server := fakeAPI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var got map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		bodies = append(bodies, got)
+		writeJSONResponse(w, http.StatusOK, store.MachineApplyResult{})
+	}))
+	defer server.Close()
+	path := filepath.Join(t.TempDir(), "machines.toml")
+	if err := os.WriteFile(path, []byte("[[nodes]]\nid = \"win\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"machine", "apply", "--api", server.URL, path}, {"machine", "apply", "--force", "--api", server.URL, path}} {
+		if _, err := captureStdout(t, func() error { return run(args) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(bodies) != 2 || bodies[0]["force"] != nil || bodies[1]["force"] != true {
+		t.Fatalf("request bodies %+v", bodies)
+	}
+}
+
 func TestMachineApplyRejectsAnInvalidFileLocally(t *testing.T) {
 	isolateClientEnv(t)
 	path := filepath.Join(t.TempDir(), "machines.toml")

@@ -16,6 +16,7 @@ func machineApply(args []string) error {
 	fs := newFlags("machine apply")
 	api := apiFlag(fs)
 	dryRun := fs.Bool("dry-run", false, "print the changes without applying them")
+	force := fs.Bool("force", false, "let go of a volatile store that holds kept scratch, or that is its node's last volatile store")
 	asJSON := fs.Bool("json", false, "print the daemon's response")
 	positional, err := parseFlags(fs, args)
 	if err != nil {
@@ -39,7 +40,8 @@ func machineApply(args []string) error {
 	payload, err := client.call(http.MethodPost, "/api/machines", struct {
 		machine.Spec
 		DryRun bool `json:"dry_run"`
-	}{spec, *dryRun})
+		Force  bool `json:"force,omitempty"`
+	}{spec, *dryRun, *force})
 	if err != nil {
 		return err
 	}

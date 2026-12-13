@@ -78,7 +78,7 @@ func TestApplyMachinesDeclaresStores(t *testing.T) {
 	if err != nil || len(changed.StoreChanges) != 1 || changed.StoreChanges[0].From == nil || changed.StoreChanges[0].From.Root != "D:/kairo" || changed.StoreChanges[0].To.Root != "D:/kairo2" {
 		t.Fatalf("changed: %+v %v", changed, err)
 	}
-	dropped, err := store.ApplyMachines(ctx, storesSpec(), false)
+	dropped, err := store.ApplyMachinesForced(ctx, storesSpec(), false, true)
 	if err != nil || len(dropped.StoreChanges) != 1 || dropped.StoreChanges[0].To != nil {
 		t.Fatalf("dropped: %+v %v", dropped, err)
 	}

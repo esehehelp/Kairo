@@ -194,7 +194,7 @@ func init() {
 		}},
 		{name: "machine", summary: "declare which node holds which GPU and which host holds which node (apply), and show it", group: &commandGroup{
 			subs: []command{
-				{"apply", "FILE [--dry-run] [--json]", "replace the machine declaration with FILE's", machineApply},
+				{"apply", "FILE [--dry-run] [--force] [--json]", "replace the machine declaration with FILE's", machineApply},
 				{"show", "[--json]", "declared GPUs and their state, GPUs reported but not declared, hosts and their devices' policies", machineShow},
 			},
 			aliases: map[string]string{

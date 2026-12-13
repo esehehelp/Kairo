@@ -71,12 +71,13 @@ func (s *Server) applyMachines(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		machine.Spec
 		DryRun bool `json:"dry_run"`
+		Force  bool `json:"force"`
 	}
 	if err := decode(r, &body); err != nil {
 		writeError(w, err)
 		return
 	}
-	result, err := s.Store.ApplyMachines(r.Context(), body.Spec, body.DryRun)
+	result, err := s.Store.ApplyMachinesForced(r.Context(), body.Spec, body.DryRun, body.Force)
 	if err != nil {
 		writeError(w, err)
 		return
