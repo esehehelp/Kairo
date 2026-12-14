@@ -5,6 +5,10 @@ $logs = Join-Path $state 'logs'
 $exe = Join-Path $bin 'kairo-agent.exe'
 $cfg = Join-Path $env:APPDATA 'kairo\agent.toml'
 $hold = Join-Path $state 'agent-supervisor.hold'
+$alive = Join-Path $state 'agent.alive'
+$env:KAIRO_AGENT_ALIVE = $alive
+$staleAfter = [TimeSpan]::FromMinutes(5)
+$staleFor = [TimeSpan]::FromMinutes(2)
 New-Item -ItemType Directory -Force $logs | Out-Null
 
 $mutex = New-Object System.Threading.Mutex($false, 'Global\kairo-agent-supervisor')
@@ -32,6 +36,10 @@ function Find-Agent {
 function Watch-Agent([int]$id) {
   try { $p = Get-Process -Id $id -ErrorAction Stop; $null = $p.Handle; return $p } catch { return $null }
 }
+function Test-Stale($seen, $started, [datetime]$now) {
+  return [bool]($seen -and $started -and $seen.LastWriteTime -gt $started -and ($now - $seen.LastWriteTime) -gt $staleAfter)
+}
+
 function Log-Exit($p) {
   if (-not $p) { return }
   try {
@@ -47,9 +55,14 @@ $found = $null
 try { $found = Find-Agent } catch { Log "agents not listed at start: $($_.Exception.Message)" }
 $agent = if ($found) { Watch-Agent $found.ProcessId } else { $null }
 $swept = [datetime]::MinValue
+$staleSince = $null
+$lastRound = Get-Date
 Log "supervisor started (agent=$($found.ProcessId))"
 while ($true) {
   try {
+  $now = Get-Date
+  if (($now - $lastRound) -gt [TimeSpan]::FromMinutes(1)) { $staleSince = $null }
+  $lastRound = $now
   if ((Get-Date) -gt $swept.AddHours(1)) {
     $swept = Get-Date
     Remove-OldLogs
@@ -63,6 +76,22 @@ while ($true) {
     $running = Find-Agent
     if ($running -and (-not $agent -or $agent.Id -ne $running.ProcessId)) {
       $agent = Watch-Agent $running.ProcessId
+      $staleSince = $null
+    }
+    if ($running -and $agent) {
+      $seen = Get-Item $alive -ErrorAction SilentlyContinue
+      $started = try { $agent.StartTime } catch { $null }
+      if (-not (Test-Stale $seen $started $now)) {
+        $staleSince = $null
+      } elseif (-not $staleSince) {
+        $staleSince = $now
+      } elseif (($now - $staleSince) -ge $staleFor) {
+        Log ("agent pid {0} has shown no progress since {1:o}; stopping it to start it again" -f $agent.Id, $seen.LastWriteTime)
+        Stop-Process -Id $agent.Id -Force -ErrorAction SilentlyContinue
+        $null = $agent.WaitForExit(30000)
+        $staleSince = $null
+        $running = $null
+      }
     }
     if (-not $running) {
       Log-Exit $agent

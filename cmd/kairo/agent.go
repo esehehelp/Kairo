@@ -272,8 +272,10 @@ func agentCommand(args []string) error {
 			}
 		}()
 	}
+	ticking := append([]*executor.Local(nil), running...)
 	if len(running) == 0 && len(providerSet) > 0 {
 		observer := executor.NewLocal(cfg.Node.ID, client, cfg.LogDirectory, logger)
+		ticking = append(ticking, observer)
 		observer.NodeID = cfg.Node.ID
 		observer.ObserveOnly = true
 		observer.ObservationInterval = time.Duration(cfg.ObservationIntervalSeconds) * time.Second
@@ -313,12 +315,57 @@ func agentCommand(args []string) error {
 	if check := (dbcheck.Config{Container: cfg.Database.Container, DataDirectory: cfg.Database.DataDirectory, Database: cfg.Database.Name, Bin: cfg.Database.PGBin}); check.Enabled() {
 		go runDatabaseChecks(ctx, client, check, cfg.Node.ID, cfg.Database.Interval(), logger)
 	}
+	if path := os.Getenv(aliveFileEnv); path != "" {
+		go keepAlive(ctx, path, aliveEvery, aliveWindow, func() time.Time { return oldestTick(ticking) }, logger)
+	}
 	select {
 	case <-ctx.Done():
 		shipper.SweepLast()
 		return nil
 	case err := <-errCh:
 		return err
+	}
+}
+
+const (
+	aliveFileEnv = "KAIRO_AGENT_ALIVE"
+	aliveEvery   = 30 * time.Second
+	aliveWindow  = 15 * time.Minute
+)
+
+func oldestTick(ticking []*executor.Local) time.Time {
+	oldest := time.Now()
+	for _, e := range ticking {
+		if at := e.LastTick(); at.Before(oldest) {
+			oldest = at
+		}
+	}
+	return oldest
+}
+
+func keepAlive(ctx context.Context, path string, every, window time.Duration, lastTick func() time.Time, logger *slog.Logger) {
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	quiet, failing := false, false
+	for {
+		if since := time.Since(lastTick()); since < window {
+			err := os.WriteFile(path, []byte(fmt.Sprintf("%d %s\n", os.Getpid(), time.Now().UTC().Format(time.RFC3339))), 0o644)
+			if err != nil && !failing {
+				logger.Warn("agent alive file not written", "path", path, "error", err)
+			}
+			if quiet {
+				logger.Info("agent shows progress again: marking it alive", "path", path)
+			}
+			quiet, failing = false, err != nil
+		} else if !quiet {
+			logger.Warn("agent shows no progress: no longer marking it alive", "path", path, "last_tick_seconds_ago", since.Seconds())
+			quiet = true
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
 	}
 }
 

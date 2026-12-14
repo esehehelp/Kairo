@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"kairo/internal/config"
@@ -42,6 +43,7 @@ type Local struct {
 	StallThreshold      time.Duration
 	Providers           map[string]provider.Provider
 	lastObservation     time.Time
+	ticked              atomic.Int64
 	Segments            func(ctx context.Context, seg store.FabricSegment) (string, error)
 	ServesNames         func(address string) bool
 	APIProxy            string
@@ -145,9 +147,11 @@ func (e *Local) Run(ctx context.Context) error {
 	}
 	ticker := time.NewTicker(e.Interval)
 	defer ticker.Stop()
+	e.ticked.Store(time.Now().UnixNano())
 	for {
 		var err error
 		e.runGuarded(ctx, "tick", func(ctx context.Context) { err = e.tick(ctx) })
+		e.ticked.Store(time.Now().UnixNano())
 		if err != nil && ctx.Err() == nil {
 			e.Logger.Error("executor tick failed", "error", err)
 		}
@@ -352,6 +356,13 @@ func (e *Local) prepareReservation(ctx context.Context, reservation *store.Reser
 }
 
 const defaultStallThreshold = 30 * time.Second
+
+func (e *Local) LastTick() time.Time {
+	if at := e.ticked.Load(); at != 0 {
+		return time.Unix(0, at)
+	}
+	return time.Now()
+}
 
 const defaultProviderCallTimeout = 45 * time.Second
 
