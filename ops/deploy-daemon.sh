@@ -17,6 +17,8 @@ keep=${KAIRO_DB_DUMP_KEEP:-5}
 days=${KAIRO_DB_DUMP_DAYS:-14}
 case $keep in *[!0-9]* | "" | 0) echo "site.env: KAIRO_DB_DUMP_KEEP is a whole number of at least 1, not $keep" >&2; exit 1 ;; esac
 case $days in *[!0-9]* | "") echo "site.env: KAIRO_DB_DUMP_DAYS is a whole number, not $days" >&2; exit 1 ;; esac
+keep_bins=${KAIRO_DAEMON_BIN_KEEP:-10}
+case $keep_bins in *[!0-9]* | "" | 0) echo "site.env: KAIRO_DAEMON_BIN_KEEP is a whole number of at least 1, not $keep_bins" >&2; exit 1 ;; esac
 dump=$dumps/kairo-before-$name-$(date +%Y%m%d-%H%M%S).dump
 dumpfns=$(tr -d '\r' < ops/dumps.sh)
 pve "$dumpfns
@@ -49,10 +51,13 @@ done
 pve "set -e
 pct exec $KAIRO_DAEMON_VMID -- bash -c 'set -e; cd /srv/kairo/bin; mv kairo.new kairo; systemctl restart kairo-daemon; sleep 6; systemctl is-active kairo-daemon; journalctl -u kairo-daemon --since -1min --no-pager | tail -12'"
 say "daemon replaced by $sha (old: /srv/kairo/bin/kairo.before-$name)"
+pruned=$(pve "pct exec $KAIRO_DAEMON_VMID -- bash -c 'cd /srv/kairo/bin && ls -1t kairo.before-* 2>/dev/null | tail -n +$((keep_bins + 1)) | while read -r old; do rm -f -- \"\$old\" && echo \"\$old\"; done | wc -l'")
+say "$pruned older daemon binaries removed from /srv/kairo/bin (the newest $keep_bins kairo.before-* kept)"
 cli=$(command -v kairo || true)
 if [ -n "$cli" ]; then
   case $cli in *.exe) ;; *) [ -e "$cli.exe" ] && cli=$cli.exe ;; esac
   mv "$cli" "${cli%.exe}.old-$(date +%Y%m%d%H%M%S).exe"
   cp "$win" "$cli"
+  ls -1t "${cli%.exe}".old-*.exe 2>/dev/null | tail -n +4 | while read -r old; do rm -f -- "$old"; done
 fi
 kairo version
