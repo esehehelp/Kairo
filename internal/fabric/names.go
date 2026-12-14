@@ -241,17 +241,17 @@ func listenDNS(addr netip.Addr, port int) (*net.UDPConn, *net.TCPListener, error
 	}
 	var err error
 	for range tries {
-		var udp *net.UDPConn
-		udp, err = net.ListenUDP("udp4", net.UDPAddrFromAddrPort(netip.AddrPortFrom(addr, uint16(port))))
+		var tcp *net.TCPListener
+		tcp, err = net.ListenTCP("tcp4", net.TCPAddrFromAddrPort(netip.AddrPortFrom(addr, uint16(port))))
 		if err != nil {
 			return nil, nil, err
 		}
-		at := netip.AddrPortFrom(addr, uint16(udp.LocalAddr().(*net.UDPAddr).Port))
-		var tcp *net.TCPListener
-		if tcp, err = net.ListenTCP("tcp4", net.TCPAddrFromAddrPort(at)); err == nil {
+		at := netip.AddrPortFrom(addr, uint16(tcp.Addr().(*net.TCPAddr).Port))
+		var udp *net.UDPConn
+		if udp, err = net.ListenUDP("udp4", net.UDPAddrFromAddrPort(at)); err == nil {
 			return udp, tcp, nil
 		}
-		udp.Close()
+		tcp.Close()
 	}
 	return nil, nil, err
 }
