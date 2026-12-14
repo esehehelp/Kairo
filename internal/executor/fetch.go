@@ -109,9 +109,13 @@ func (e *storeWorker) fetchDue(ctx context.Context) {
 func (e *storeWorker) discardBrought(ctx context.Context, s servedStore, o store.FetchOrder, made store.FetchMade, why error) {
 	root := filepath.Clean(s.decl.Root)
 	var err error
-	if o.RunID != "" {
-		err = removeKindDir(ctx, root, kindOutput, made.Path, o.RunID, false)
-	} else {
+	switch {
+	case o.RunID != "" && e.inUse(kindOutput, o.RunID):
+		e.Logger.Warn("brought here with no record to take it, in use here: left", "object_id", o.ObjectID, "run_id", o.RunID, "path", made.Path, "why", why)
+		return
+	case o.RunID != "":
+		err = s.fs.RemoveKind(ctx, root, kindOutput, made.Path, o.RunID, false)
+	default:
 		err = removeBrought(root, o.ObjectID)
 	}
 	if err != nil {

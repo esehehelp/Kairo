@@ -318,10 +318,6 @@ func (s *Store) RefuseFetch(ctx context.Context, refused FetchRefused) error {
 		return err
 	}
 	if room.Holds(need) {
-		if _, err = tx.ExecContext(ctx, `UPDATE object_placements SET refused_at=$4 WHERE object_id=$1 AND store_id=$2 AND executor_id=$3 AND state='fetching'`,
-			refused.ObjectID, refused.StoreID, refused.ExecutorID, dbtx.Now()); err != nil {
-			return err
-		}
 		return tx.Commit()
 	}
 	if _, err = tx.ExecContext(ctx, `DELETE FROM object_placements WHERE object_id=$1 AND store_id=$2 AND executor_id=$3 AND state='fetching'`, refused.ObjectID, refused.StoreID, refused.ExecutorID); err != nil {

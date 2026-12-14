@@ -99,3 +99,18 @@ func TestWhatIsBroughtWithNoRecordToTakeItIsRemovedIfJustMade(t *testing.T) {
 		t.Fatalf("a directory there before the record was refused was removed: %v\n%s", err, logs.String())
 	}
 }
+
+func TestAnOutputDirectoryInUseHereIsNotLandedOver(t *testing.T) {
+	_, to, _, fake, w, logs := landingSetup(t)
+	stale := outputTree(t, to, "exe_run")
+	w.mu.Lock()
+	w.outputRuns = map[string]string{"att_running": "exe_run"}
+	w.mu.Unlock()
+	w.fetchDue(context.Background())
+	if len(fake.made) != 0 {
+		t.Fatalf("landed over a run's directory in use here: %+v\n%s", fake.made, logs.String())
+	}
+	if body, err := os.ReadFile(filepath.Join(stale, "ckpt", "step-100.pt")); err != nil || len(body) != 4096 {
+		t.Fatalf("the directory in use: %d bytes, %v", len(body), err)
+	}
+}

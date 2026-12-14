@@ -43,8 +43,10 @@ func (e *storeWorker) landOne(ctx context.Context, s servedStore, o store.FetchO
 	case there && landed == o.ObjectID:
 		made.Bytes, err = s.fs.Size(ctx, made.Path)
 		return made, err
+	case there && e.inUse(kindOutput, o.RunID):
+		return made, fmt.Errorf("%s, not landed from %s (%q), is in use here: not landed over", made.Path, o.ObjectID, landed)
 	case there:
-		if err = removeKindDir(ctx, root, kindOutput, made.Path, o.RunID, false); err != nil {
+		if err = s.fs.RemoveKind(ctx, root, kindOutput, made.Path, o.RunID, false); err != nil {
 			return made, fmt.Errorf("%s, not landed from %s (%q), not removed: %w", made.Path, o.ObjectID, landed, err)
 		}
 		e.Logger.Info("run's output directory not landed from this object removed, to land it again", "run_id", o.RunID, "object_id", o.ObjectID, "landed_from", landed, "path", made.Path)

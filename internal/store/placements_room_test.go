@@ -98,15 +98,6 @@ func TestAFetchGoesWhereThereIsRoom(t *testing.T) {
 	if _, err = store.testExec(`UPDATE object_placements SET created_at=$1 WHERE object_id=$2`, old, first); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = store.FetchesToMake(ctx, "exec2"); err != nil {
-		t.Fatal(err)
-	}
-	if got := storeOf(first); got != "a-small" {
-		t.Fatalf("an hour-old fetch its agent has not refused, one under way, was moved to %s", got)
-	}
-	if _, err = store.testExec(`UPDATE object_placements SET refused_at=$1 WHERE object_id=$2`, time.Now().UTC().Format(time.RFC3339Nano), first); err != nil {
-		t.Fatal(err)
-	}
 	if orders, err = store.FetchesToMake(ctx, "exec2"); err != nil {
 		t.Fatal(err)
 	}
@@ -291,13 +282,13 @@ func TestAStoreBeingMovedTakesNoFetch(t *testing.T) {
 		t.Fatalf("a fetch onto a store being moved stayed: %v", got)
 	}
 	if _, err := store.testExec(`INSERT INTO object_placements(object_id,store_id,executor_id,root,path,state,created_at,updated_at) VALUES($1,'a-moved','exec2','/srv/kairo-store',$2,'fetching',$3,$3)`,
-		second, "/srv/kairo-store/inputs/"+second, time.Now().Add(-2*data.FetchMoveAfter).UTC().Format(time.RFC3339Nano)); err != nil {
+		second, "/srv/kairo-store/inputs/"+second, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.FetchesToMake(ctx, "exec2"); err != nil {
 		t.Fatal(err)
 	}
 	if got := placedOn(second); len(got) != 1 || got[0] != "b-other:fetching" {
-		t.Fatalf("a stale fetch to the old root stays: %v", got)
+		t.Fatalf("a fetch to the old root, which no agent fetches there, stays: %v", got)
 	}
 }

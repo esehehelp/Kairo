@@ -347,9 +347,6 @@ func hourOldChainFetch(t *testing.T, before func(store *Store, executionID strin
 	if before != nil {
 		before(store, train.Execution.ID, need)
 	}
-	if _, err := store.testExec(`UPDATE object_placements SET refused_at=$1 WHERE object_id='obj_s3'`, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := store.FetchesToMake(ctx, "executor"); err != nil {
 		t.Fatal(err)
 	}
