@@ -195,7 +195,8 @@ func (s *Store) GrantService(ctx context.Context, e ServiceEndpoint) (string, er
 }
 
 func (s *Store) AuthorizeService(ctx context.Context, nodeID, attemptID string, hostPort int, token string) (string, error) {
-	result, err := s.exec(ctx, `DELETE FROM service_grants WHERE token_hash=$1 AND node_id=$2 AND attempt_id=$3 AND host_port=$4 AND expires_at>$5`, hashToken(token), nodeID, attemptID, hostPort, time.Now().UTC())
+	result, err := s.exec(ctx, `DELETE FROM service_grants WHERE token_hash=$1 AND node_id=$2 AND attempt_id=$3 AND host_port=$4 AND expires_at>$5
+		AND EXISTS(SELECT 1 FROM attempts a JOIN leases l ON l.attempt_id=a.id AND l.state='active' WHERE a.id=$3 AND a.state='running')`, hashToken(token), nodeID, attemptID, hostPort, time.Now().UTC())
 	if err != nil {
 		return "", err
 	}
