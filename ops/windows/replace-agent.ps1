@@ -45,9 +45,12 @@ $copied = $false
 for ($i = 0; $i -lt 30 -and -not $copied; $i++) {
   try { Copy-Item $New $exe -Force -ErrorAction Stop; $copied = $true } catch { Start-Sleep -Seconds 1 }
 }
-if (-not $copied) { Move-Item $backup $exe -Force }
-Remove-Item $hold -Force -ErrorAction SilentlyContinue
-if (-not $copied) { Log "copy of $New failed; the old agent starts again"; exit 1 }
+if (-not $copied) {
+  Move-Item $backup $exe -Force
+  Remove-Item $hold -Force -ErrorAction SilentlyContinue
+  Log "copy of $New failed; the old agent starts again"
+  exit 1
+}
 $linuxNew = $New -replace '\.exe$', '-linux'
 if (Test-Path $linuxNew) {
   $linux = Join-Path $bin 'kairo-linux'
@@ -56,10 +59,19 @@ if (Test-Path $linuxNew) {
   Log "installed $linuxNew as $linux (the init of wslc containers)"
 }
 $supervisor = Join-Path $bin 'supervise-agent.ps1'
+$restart = $false
 if ((Get-FileHash (Join-Path $PSScriptRoot 'supervise-agent.ps1')).Hash -ne (Get-FileHash $supervisor -ErrorAction SilentlyContinue).Hash) {
+  Stop-ScheduledTask -TaskName 'kairo-agent' -ErrorAction SilentlyContinue
+  foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='pwsh.exe'" | Where-Object { $_.CommandLine -like '*supervise-agent.ps1*' })) {
+    Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
+    Log "stopped supervisor pid $($p.ProcessId)"
+  }
   Copy-Item (Join-Path $PSScriptRoot 'supervise-agent.ps1') $supervisor -Force
-  Log "installed supervise-agent.ps1 (taken up when the supervisor next starts)"
+  $restart = $true
+  Log "installed supervise-agent.ps1; the supervisor starts again with it"
 }
+Remove-Item $hold -Force -ErrorAction SilentlyContinue
+if ($restart) { Start-ScheduledTask -TaskName 'kairo-agent' }
 Log "installed $version as $exe; the supervisor starts it within 15 s"
 } finally {
   Remove-Item $hold -Force -ErrorAction SilentlyContinue
