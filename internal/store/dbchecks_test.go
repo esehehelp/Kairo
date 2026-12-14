@@ -107,3 +107,22 @@ func TestAnExecutorWhosePollsKeepFailingIsAlertedOn(t *testing.T) {
 		t.Fatalf("alerted once a poll succeeded: %+v", got)
 	}
 }
+
+func TestADatabaseCheckLooksAtNoMoreThanItsPageLimit(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	ctx := context.Background()
+	saved := databaseCheckPages
+	databaseCheckPages = 3
+	t.Cleanup(func() { databaseCheckPages = saved })
+	var path string
+	if err := store.db.QueryRow(`SELECT pg_relation_filepath('nodes')`).Scan(&path); err != nil {
+		t.Fatal(err)
+	}
+	flood := DatabaseCheck{NodeID: "db-host", CheckedAt: "2026-12-03T00:00:00Z", AmcheckOK: true, Files: 10,
+		ZeroPages: []DatabaseZeroPages{{File: path, Pages: []int64{1000, 1001, 1002, 1003, 1004, 1005}, FilePages: 2000}}}
+	r, err := store.RecordDatabaseCheck(ctx, flood)
+	if err != nil || r.EmptyZero+len(r.Latent) != 3 || !strings.Contains(r.Alert, "6 zero pages were reported, and only the first 3") {
+		t.Fatalf("a check reporting more zero pages than the limit: %+v %v", r, err)
+	}
+}

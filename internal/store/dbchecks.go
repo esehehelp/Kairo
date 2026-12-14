@@ -57,6 +57,8 @@ const (
 	segmentPages           = 131072
 )
 
+var databaseCheckPages = 4096
+
 func (s *Store) RecordDatabaseCheck(ctx context.Context, c DatabaseCheck) (DatabaseCheckResult, error) {
 	var result DatabaseCheckResult
 	relations := map[string]string{}
@@ -71,6 +73,10 @@ func (s *Store) RecordDatabaseCheck(ctx context.Context, c DatabaseCheck) (Datab
 	if err != nil {
 		return result, err
 	}
+	examined, reported := 0, 0
+	for _, z := range c.ZeroPages {
+		reported += len(z.Pages)
+	}
 	for _, z := range c.ZeroPages {
 		base, segment, _ := strings.Cut(z.File, ".")
 		rel, heap := relations[base]
@@ -83,9 +89,10 @@ func (s *Store) RecordDatabaseCheck(ctx context.Context, c DatabaseCheck) (Datab
 			first = n * segmentPages
 		}
 		for _, p := range z.Pages {
-			if !heap {
+			if !heap || examined >= databaseCheckPages {
 				continue
 			}
+			examined++
 			page := first + p
 			rows, err := s.rowsOnPage(ctx, rel, page)
 			if err != nil {
@@ -120,6 +127,9 @@ func (s *Store) RecordDatabaseCheck(ctx context.Context, c DatabaseCheck) (Datab
 	}
 	if c.ScanError != "" {
 		problems = append(problems, "the pages on disk were not read: "+c.ScanError)
+	}
+	if reported > databaseCheckPages && examined >= databaseCheckPages {
+		problems = append(problems, fmt.Sprintf("%d zero pages were reported, and only the first %d of the tables' pages were looked at", reported, databaseCheckPages))
 	}
 	result.Alert = strings.Join(problems, "; ")
 	zeros, err := json.Marshal(c.ZeroPages)
