@@ -98,6 +98,15 @@ func TestAFetchGoesWhereThereIsRoom(t *testing.T) {
 	if _, err = store.testExec(`UPDATE object_placements SET created_at=$1 WHERE object_id=$2`, old, first); err != nil {
 		t.Fatal(err)
 	}
+	if _, err = store.FetchesToMake(ctx, "exec2"); err != nil {
+		t.Fatal(err)
+	}
+	if got := storeOf(first); got != "a-small" {
+		t.Fatalf("an hour-old fetch its agent has not refused, one under way, was moved to %s", got)
+	}
+	if _, err = store.testExec(`UPDATE object_placements SET refused_at=$1 WHERE object_id=$2`, time.Now().UTC().Format(time.RFC3339Nano), first); err != nil {
+		t.Fatal(err)
+	}
 	if orders, err = store.FetchesToMake(ctx, "exec2"); err != nil {
 		t.Fatal(err)
 	}

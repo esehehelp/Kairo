@@ -229,6 +229,8 @@ func fetchingBytesTx(ctx context.Context, q dbtx.Queryer, s machine.Store, excep
 
 const FetchMoveAfter = time.Hour
 
+const FetchRefusedLately = 15 * time.Minute
+
 const MinFetchHeadroom = 1 << 30
 
 func placementStoreTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, nodeID string) (machine.Store, string, bool, error) {
@@ -296,15 +298,17 @@ func moveWaitingFetchesTx(ctx context.Context, tx *sql.Tx, me executorInfo, exec
 		bytes                        int64
 	}
 	var fetches []waiting
-	err := dbtx.EachRow(ctx, tx, `SELECT p.object_id,p.store_id,p.root,p.created_at::timestamptz<$2::text::timestamptz,COALESCE(d.project_scope_id,''),`+bringSQL+` FROM object_placements p JOIN data_objects d ON d.id=p.object_id
-		WHERE p.executor_id=$1 AND p.state='fetching' ORDER BY p.created_at,p.object_id`, []any{executorID, time.Now().UTC().Add(-FetchMoveAfter).Format(time.RFC3339Nano)}, func(rows *sql.Rows) error {
+	err := dbtx.EachRow(ctx, tx, `SELECT p.object_id,p.store_id,p.root,p.created_at::timestamptz<$2::text::timestamptz,
+		COALESCE(p.refused_at::timestamptz>$3::text::timestamptz,false),COALESCE(d.project_scope_id,''),`+bringSQL+` FROM object_placements p JOIN data_objects d ON d.id=p.object_id
+		WHERE p.executor_id=$1 AND p.state='fetching' ORDER BY p.created_at,p.object_id`, []any{executorID, time.Now().UTC().Add(-FetchMoveAfter).Format(time.RFC3339Nano),
+		time.Now().UTC().Add(-FetchRefusedLately).Format(time.RFC3339Nano)}, func(rows *sql.Rows) error {
 		var w waiting
 		var root string
-		var old bool
-		if err := rows.Scan(&w.objectID, &w.storeID, &root, &old, &w.projectID, &w.bytes); err != nil {
+		var old, refused bool
+		if err := rows.Scan(&w.objectID, &w.storeID, &root, &old, &refused, &w.projectID, &w.bytes); err != nil {
 			return err
 		}
-		if d, ok := byID[w.storeID]; old || ok && d.MovedFrom != "" && d.Root == root {
+		if d, ok := byID[w.storeID]; old && refused || ok && (d.MovedFrom != "" || d.Root != root) {
 			fetches = append(fetches, w)
 		}
 		return nil
@@ -356,7 +360,7 @@ func moveWaitingFetchesTx(ctx context.Context, tx *sql.Tx, me executorInfo, exec
 		moved := false
 		for _, s := range to {
 			t := dbtx.Now()
-			result, err := tx.ExecContext(ctx, `UPDATE object_placements SET store_id=$1,root=$2,path=$3,token_hash=NULL,token_expires_at=NULL,updated_at=$4
+			result, err := tx.ExecContext(ctx, `UPDATE object_placements SET store_id=$1,root=$2,path=$3,token_hash=NULL,token_expires_at=NULL,refused_at=NULL,updated_at=$4
 				WHERE object_id=$5 AND store_id=$6 AND executor_id=$7 AND state='fetching'
 				AND NOT EXISTS(SELECT 1 FROM object_placements o WHERE o.object_id=$5 AND o.store_id=$1)`, s.ID, s.Root, inputDirOf(s.Root, w.objectID), t, w.objectID, w.storeID, executorID)
 			if err != nil {
