@@ -272,7 +272,74 @@ func Adopted(records []AttemptRecord) []store.AdoptedAttempt {
 
 var adoptPoll = time.Second
 
-var unkeptStopWait = 2 * time.Minute
+var (
+	unkeptStopWait  = 2 * time.Minute
+	unkeptStopRetry = time.Minute
+)
+
+type stopping struct {
+	record  AttemptRecord
+	running bool
+	retryAt time.Time
+}
+
+func (e *Local) StopLost(records []AttemptRecord, absent []store.AbsentAttempt) {
+	told := map[string]bool{}
+	for _, a := range absent {
+		told[a.AttemptID] = true
+	}
+	for _, r := range records {
+		if r.ExecutorID == e.ID && !told[r.AttemptID] {
+			e.Logger.Warn("lost attempt's processes still there: they are stopped", "attempt_id", r.AttemptID)
+			e.queueStop(r)
+		}
+	}
+}
+
+func (e *Local) queueStop(r AttemptRecord) {
+	e.mu.Lock()
+	if e.stopping == nil {
+		e.stopping = map[string]*stopping{}
+	}
+	s := e.stopping[r.AttemptID]
+	if s == nil {
+		s = &stopping{record: r}
+		e.stopping[r.AttemptID] = s
+	}
+	start := !s.running
+	s.running = true
+	e.mu.Unlock()
+	if start {
+		go e.stopUnkept(r)
+	}
+}
+
+func (e *Local) retryStops() {
+	now := time.Now()
+	e.mu.Lock()
+	var due []AttemptRecord
+	for _, s := range e.stopping {
+		if !s.running && !now.Before(s.retryAt) {
+			due = append(due, s.record)
+		}
+	}
+	e.mu.Unlock()
+	for _, r := range due {
+		e.queueStop(r)
+	}
+}
+
+func (e *Local) stopEnded(attemptID string, stopped bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if stopped {
+		delete(e.stopping, attemptID)
+		return
+	}
+	if s := e.stopping[attemptID]; s != nil {
+		s.running, s.retryAt = false, time.Now().Add(unkeptStopRetry)
+	}
+}
 
 func ForgetAbsent(logDir string, absent []store.AbsentAttempt) {
 	for _, a := range absent {
@@ -309,7 +376,8 @@ func (e *Local) stopUnkept(r AttemptRecord) {
 			break
 		}
 		if ctx.Err() != nil {
-			e.Logger.Warn("attempt not adopted by the daemon still runs after its kill: its record is kept for the next start", "attempt_id", r.AttemptID, "error", err)
+			e.Logger.Warn("attempt not adopted by the daemon, or lost, still runs after its kill: tried again", "attempt_id", r.AttemptID, "error", err)
+			e.stopEnded(r.AttemptID, false)
 			return
 		}
 		_ = e.killTree(ctx, t)
@@ -318,14 +386,16 @@ func (e *Local) stopUnkept(r AttemptRecord) {
 		case <-time.After(adoptPoll):
 		}
 	}
-	forgetRecord(e.LogDir, r.AttemptID)
 	report, stop := context.WithTimeout(context.Background(), 30*time.Second)
 	defer stop()
 	if err := e.Store.ReportAttemptsAbsent(report, e.ID, []store.AbsentAttempt{{AttemptID: r.AttemptID, ExecutorID: e.ID}}); err != nil {
-		e.Logger.Warn("attempt not adopted by the daemon stopped, its absence not told", "attempt_id", r.AttemptID, "error", err)
+		e.Logger.Warn("attempt not adopted by the daemon, or lost, stopped; its absence not told: tried again", "attempt_id", r.AttemptID, "error", err)
+		e.stopEnded(r.AttemptID, false)
 		return
 	}
-	e.Logger.Info("attempt not adopted by the daemon stopped, its absence told", "attempt_id", r.AttemptID)
+	forgetRecord(e.LogDir, r.AttemptID)
+	e.stopEnded(r.AttemptID, true)
+	e.Logger.Info("attempt not adopted by the daemon, or lost, stopped and its absence told", "attempt_id", r.AttemptID)
 }
 
 func (e *Local) Adopt(records []AttemptRecord, adopted []string) {
@@ -339,7 +409,7 @@ func (e *Local) Adopt(records []AttemptRecord, adopted []string) {
 		}
 		if !kept[r.AttemptID] {
 			e.Logger.Warn("attempt not adopted by the daemon: its processes are stopped", "attempt_id", r.AttemptID)
-			go e.stopUnkept(r)
+			e.queueStop(r)
 			continue
 		}
 		tree, err := openTree(r.Job)

@@ -267,6 +267,7 @@ func agentCommand(args []string) error {
 			exec.APIProxy = net.JoinHostPort(u.Hostname(), port)
 		}
 		exec.Adopt(records, adopted)
+		exec.StopLost(lost, absent)
 		go func() {
 			if err := exec.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 				errCh <- err

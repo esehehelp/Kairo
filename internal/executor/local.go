@@ -43,6 +43,7 @@ type Local struct {
 	Providers           map[string]provider.Provider
 	lastObservation     time.Time
 	progress            progressMarks
+	stopping            map[string]*stopping
 	engineWaited        bool
 	Segments            func(ctx context.Context, seg store.FabricSegment) (string, error)
 	ServesNames         func(address string) bool

@@ -72,6 +72,7 @@ func (e *Local) tryCleanup(ctx context.Context, c *pendingCleanup) bool {
 }
 
 func (e *Local) retryCleanups(ctx context.Context) {
+	e.retryStops()
 	now := time.Now()
 	e.mu.Lock()
 	var due []pendingCleanup
