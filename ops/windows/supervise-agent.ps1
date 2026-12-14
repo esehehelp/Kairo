@@ -9,6 +9,7 @@ $alive = Join-Path $state 'agent.alive'
 $env:KAIRO_AGENT_ALIVE = $alive
 $staleAfter = [TimeSpan]::FromMinutes(5)
 $staleFor = [TimeSpan]::FromMinutes(2)
+$holdFor = [TimeSpan]::FromMinutes(5)
 New-Item -ItemType Directory -Force $logs | Out-Null
 
 $mutex = New-Object System.Threading.Mutex($false, 'Global\kairo-agent-supervisor')
@@ -66,6 +67,11 @@ while ($true) {
   if ((Get-Date) -gt $swept.AddHours(1)) {
     $swept = Get-Date
     Remove-OldLogs
+  }
+  $holding = Get-Item $hold -ErrorAction SilentlyContinue
+  if ($holding -and ($now - $holding.LastWriteTime) -gt $holdFor) {
+    Log ("hold file left since {0:o}, longer than a replace takes; removed, and the agent starts again" -f $holding.LastWriteTime)
+    Remove-Item $hold -Force -ErrorAction SilentlyContinue
   }
   if (Test-Path $hold) {
     if (-not $held) { Log 'hold file present: not starting the agent' }
