@@ -297,8 +297,12 @@ func TestPlannerCountsRunningWorkUpToThePeakRunsLikeItReached(t *testing.T) {
 			if r := c.reserve("exec-a"); r != nil {
 				t.Fatalf("reserved %s beside a run whose like reached 6 GiB", r.Execution.ClientRequestID)
 			}
-			if w := c.wait(other.ID); w.Reason != "insufficient_ram" || !strings.Contains(w.Message, "5.5 GiB ram needed") {
+			w := c.wait(other.ID)
+			if w.Reason != "insufficient_ram" || !strings.Contains(w.Message, "5.5 GiB ram needed") {
 				t.Fatalf("other waits for %+v", w)
+			}
+			if held := strings.Contains(w.Message, "held for p1/compress-9 to grow to 6.0 GiB, the most runs like it used,"); held != tc.sampled {
+				t.Fatalf("other's wait names the room held for compress-9 to grow (%v, its use sampled %v): %s", held, tc.sampled, w.Message)
 			}
 		})
 	}

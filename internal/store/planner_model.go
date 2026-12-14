@@ -1008,11 +1008,47 @@ func (m *planModel) fitRAM(f *planFit, node string, demand planDemand, ov planOv
 	case demand.ramUnknown:
 		why = "the least a run is tried with: no run like it has ended yet"
 	}
-	kept := ""
+	var notes []string
 	if row.floor > 0 {
-		kept = " (" + formatBytes(row.floor) + " kept free on the node)"
+		notes = append(notes, formatBytes(row.floor)+" kept free on the node")
+	}
+	notes = append(notes, m.growthHeld(key, freed)...)
+	kept := ""
+	if len(notes) != 0 {
+		kept = " (" + strings.Join(notes, "; ") + ")"
 	}
 	f.fail("insufficient_ram", fmt.Sprintf("%s: %s ram needed (%s), %s free%s%s", node, formatBytes(demand.ramNeed), why, formatBytes(max(0, available)), kept, m.heldNote(key, ov)), false)
+}
+
+const growthNoted = 1 << 30
+
+func (m *planModel) growthHeld(key capKey, freed func(string) bool) []string {
+	type growth struct {
+		id                 string
+		by, capacity, used int64
+	}
+	var grown []growth
+	for _, id := range m.leaseIDs {
+		l := m.leases[id]
+		if l.nodeID != key.node || freed(id) || l.ramHistory <= max(l.ramUsed, l.ramPeak) {
+			continue
+		}
+		used, measured := l.used[key]
+		if by := l.capacity[key] - used; measured && by >= growthNoted {
+			grown = append(grown, growth{id: id, by: by, capacity: l.capacity[key], used: used})
+		}
+	}
+	sort.Slice(grown, func(i, j int) bool {
+		return grown[i].by > grown[j].by || grown[i].by == grown[j].by && grown[i].id < grown[j].id
+	})
+	var notes []string
+	for i, g := range grown {
+		if i == 2 {
+			break
+		}
+		notes = append(notes, fmt.Sprintf("%s held for %s to grow to %s, the most runs like it used, %s used now", formatBytes(g.by), m.leaseLabel(g.id), formatBytes(g.capacity), formatBytes(g.used)))
+	}
+	return notes
 }
 
 func (m *planModel) capacityDemands(node string, demand planDemand) []capDemand {
