@@ -54,6 +54,10 @@ func TestCodeSnapshotsOldAndUsedByNoLiveTaskAreRemoved(t *testing.T) {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
+	original, err := store.SourceSnapshotByID(ctx, ended)
+	if err != nil {
+		t.Fatal(err)
+	}
 	pruned, _, err := store.PruneSourceSnapshots(ctx, time.Now().Add(-SourceRetention))
 	slices.Sort(pruned)
 	want := []string{ended, unused}
@@ -68,6 +72,10 @@ func TestCodeSnapshotsOldAndUsedByNoLiveTaskAreRemoved(t *testing.T) {
 	}
 	if known, err := sourceKnownTx(ctx, store.db, ended); err != nil || known {
 		t.Fatalf("a removed snapshot still known to an apply: %v %v", known, err)
+	}
+	var list, listSHA string
+	if err := store.db.QueryRowContext(ctx, `SELECT list,list_sha256 FROM source_snapshots WHERE id=$1`, ended).Scan(&list, &listSHA); err != nil || list != "" || listSHA != original.ListSHA256 {
+		t.Fatalf("a removed snapshot keeps its list (%d bytes) or lost its checksum (%q) %v", len(list), listSHA, err)
 	}
 	if _, err := store.ApplyProject(ctx, spec(ended, "late")); err == nil || !strings.Contains(err.Error(), "removed for age") {
 		t.Fatalf("an apply naming a removed snapshot: %v", err)
@@ -91,16 +99,13 @@ func TestCodeSnapshotsOldAndUsedByNoLiveTaskAreRemoved(t *testing.T) {
 	if state != "blocked" || !strings.Contains(result, "was removed") {
 		t.Fatalf("a task whose code snapshot was removed: %s %s", state, result)
 	}
-	snap, err := store.SourceSnapshotByID(ctx, ended)
-	if err != nil {
-		t.Fatal(err)
-	}
+	snap := original
 	snap.PackBytes, snap.PackSHA256 = 77, strings.Repeat("cd", 32)
 	if err := store.RecordSourceSnapshot(ctx, snap); err != nil {
 		t.Fatal(err)
 	}
 	restored, err := store.SourceSnapshotByID(ctx, ended)
-	if err != nil || restored.PrunedAt != "" || restored.PackBytes != 77 || restored.PackSHA256 != snap.PackSHA256 || restored.CreatedAt <= old {
+	if err != nil || restored.PrunedAt != "" || restored.PackBytes != 77 || restored.PackSHA256 != snap.PackSHA256 || restored.CreatedAt <= old || restored.List != original.List {
 		t.Fatalf("sent again: pruned at %q, %d bytes, sha %s, made %s %v", restored.PrunedAt, restored.PackBytes, restored.PackSHA256, restored.CreatedAt, err)
 	}
 	var events int

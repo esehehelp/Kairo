@@ -29,6 +29,9 @@ const sourcePrunableSQL = `SELECT s.id,COALESCE(s.project,''),s.pack_bytes FROM 
 func (s *Store) PruneSourceSnapshots(ctx context.Context, before time.Time) ([]string, int64, error) {
 	var pruned []string
 	var freed int64
+	if _, err := s.exec(ctx, `UPDATE source_snapshots SET list='' WHERE pruned_at IS NOT NULL AND list<>''`); err != nil {
+		return nil, 0, err
+	}
 	for {
 		ids, bytes, err := s.pruneSourceBatch(ctx, before)
 		pruned, freed = append(pruned, ids...), freed+bytes
@@ -80,7 +83,7 @@ func (s *Store) pruneSourceBatch(ctx context.Context, before time.Time) ([]strin
 	var ids []string
 	var freed int64
 	for _, p := range found {
-		if _, err = tx.ExecContext(ctx, `UPDATE source_snapshots SET pruned_at=$1 WHERE id=$2 AND pruned_at IS NULL`, t, p.id); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE source_snapshots SET pruned_at=$1,list='' WHERE id=$2 AND pruned_at IS NULL`, t, p.id); err != nil {
 			return nil, 0, err
 		}
 		if err = dbtx.AppendEvent(ctx, tx, "source_snapshot_pruned", nil, "source", p.id, nil, map[string]any{"project": p.project, "pack_bytes": p.bytes, "older_than": formatAbout(SourceRetention)}); err != nil {
