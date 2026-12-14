@@ -79,4 +79,17 @@ func TestAPlanningPassWeighsEachStoresEvictablesOnce(t *testing.T) {
 	if rooms != plainRooms || again != 0 || evictable >= plainEvictable {
 		t.Fatalf("within a pass: rooms %d (alone %d), again %d, evictable %d (alone %d) queries", rooms, plainRooms, again, evictable, plainEvictable)
 	}
+	cached := store.WithRoomsCache(ctx)
+	if first, _, _ := measure(withRoomsMemo(data.WithPassMemo(cached))); first != plainRooms {
+		t.Fatalf("the first pass with the cache: rooms %d queries, want %d", first, plainRooms)
+	}
+	if next, _, _ := measure(withRoomsMemo(data.WithPassMemo(cached))); next != 0 {
+		t.Fatalf("the next pass within %s weighed the rooms again: %d queries", roomsCacheLife, next)
+	}
+	store.rooms.mu.Lock()
+	store.rooms.at = store.rooms.at.Add(-2 * roomsCacheLife)
+	store.rooms.mu.Unlock()
+	if later, _, _ := measure(withRoomsMemo(data.WithPassMemo(cached))); later != plainRooms {
+		t.Fatalf("a pass after %s took the old rooms: %d queries, want %d", roomsCacheLife, later, plainRooms)
+	}
 }

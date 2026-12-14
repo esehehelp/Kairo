@@ -60,6 +60,7 @@ type Store struct {
 	polls    pollFailures
 	runs     runHistoryCache
 	perf     perfCache
+	rooms    roomsCache
 	thermal  ThermalPolicy
 
 	passThrottle time.Duration

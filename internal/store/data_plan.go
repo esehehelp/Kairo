@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"kairo/internal/machine"
@@ -160,6 +161,20 @@ func bringsInputs(costs []data.InputCost) bool {
 	return false
 }
 
+const roomsCacheLife = 3 * time.Second
+
+type roomsCache struct {
+	mu    sync.Mutex
+	at    time.Time
+	rooms map[string]data.StoreRoom
+}
+
+type roomsCacheKey struct{}
+
+func (s *Store) WithRoomsCache(ctx context.Context) context.Context {
+	return context.WithValue(ctx, roomsCacheKey{}, &s.rooms)
+}
+
 type roomsMemoKey struct{}
 
 type roomsMemo struct {
@@ -176,11 +191,31 @@ func inputRoomsTx(ctx context.Context, tx *sql.Tx, declared []machine.Store) (ma
 	if memo != nil && memo.set {
 		return memo.rooms, nil
 	}
+	cache, _ := ctx.Value(roomsCacheKey{}).(*roomsCache)
+	if cache != nil {
+		cache.mu.Lock()
+		rooms, fresh := cache.rooms, time.Since(cache.at) < roomsCacheLife
+		cache.mu.Unlock()
+		if rooms != nil && fresh {
+			if memo != nil {
+				memo.rooms, memo.set = rooms, true
+			}
+			return rooms, nil
+		}
+	}
 	rooms, err := nodeRoomsTx(ctx, tx, declared)
-	if err == nil && memo != nil {
+	if err != nil {
+		return nil, err
+	}
+	if memo != nil {
 		memo.rooms, memo.set = rooms, true
 	}
-	return rooms, err
+	if cache != nil {
+		cache.mu.Lock()
+		cache.rooms, cache.at = rooms, time.Now()
+		cache.mu.Unlock()
+	}
+	return rooms, nil
 }
 
 func nodeRoomsTx(ctx context.Context, tx *sql.Tx, declared []machine.Store) (map[string]data.StoreRoom, error) {
