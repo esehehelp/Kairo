@@ -473,7 +473,7 @@ func (s *Store) tasksDue(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if event == s.tasksEvent.Load() && time.Since(time.Unix(0, s.lastTasks.Load())) < s.passThrottle {
+	if event == s.tasksEvent.Load() && time.Since(time.Unix(0, s.lastTasks.Load())) < max(s.passThrottle, idlePassInterval) {
 		return false, nil
 	}
 	s.tasksEvent.Store(event)
