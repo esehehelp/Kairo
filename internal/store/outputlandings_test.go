@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"kairo/internal/store/plan"
 	"strings"
 	"testing"
@@ -278,6 +279,20 @@ func TestAContinuationMovesWithItsRunsOutputToWhereItEndsSooner(t *testing.T) {
 	}
 	if state, _, _, _ := landingState(t, store, continuation); state != data.LandingPlaced {
 		t.Fatalf("landing %s", state)
+	}
+	made := data.FetchMade{ObjectID: objectID, StoreID: "b-scratch", ExecutorID: "exec2", Path: "/srv/kairo-store/outputs/" + runID, Bytes: 20, RunID: runID}
+	if err = store.RecordFetch(ctx, made); err != nil {
+		t.Fatalf("a landing recorded again once placed: %v", err)
+	}
+	for _, statement := range []string{`UPDATE output_landings SET state='failed' WHERE run_id=$1 AND store_id='b-scratch'`, `UPDATE output_landings SET state='placed' WHERE run_id=$1 AND store_id='b-scratch'`} {
+		if _, err = store.testExec(statement, runID); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(statement, "failed") {
+			if err = store.RecordFetch(ctx, made); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("a landing that failed while its agent was bringing it, recorded: %v", err)
+			}
+		}
 	}
 
 	if got := reserveOn(t, store, "executor"); got != nil {

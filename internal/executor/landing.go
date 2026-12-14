@@ -13,7 +13,10 @@ import (
 	"kairo/internal/store"
 )
 
-const landingPrefix = "land-"
+const (
+	landingPrefix = "land-"
+	landedMarker  = ".kairo-landed"
+)
 
 func (e *storeWorker) landOne(ctx context.Context, s servedStore, o store.FetchOrder, served map[string]servedStore) (store.FetchMade, error) {
 	made := store.FetchMade{ObjectID: o.ObjectID, StoreID: o.StoreID, ExecutorID: e.ID, RunID: o.RunID}
@@ -31,18 +34,34 @@ func (e *storeWorker) landOne(ctx context.Context, s servedStore, o store.FetchO
 	if err != nil {
 		return made, err
 	}
-	there, err := landedThere(outs, o.RunID)
+	there, landed, err := landedThere(outs, o.RunID)
 	outs.Close()
 	if err != nil {
 		return made, fmt.Errorf("%s: %w", made.Path, err)
 	}
-	if there {
+	switch {
+	case there && landed == o.ObjectID:
 		made.Bytes, err = s.fs.Size(ctx, made.Path)
 		return made, err
+	case there:
+		if err = removeKindDir(ctx, root, kindOutput, made.Path, o.RunID, false); err != nil {
+			return made, fmt.Errorf("%s, not landed from %s (%q), not removed: %w", made.Path, o.ObjectID, landed, err)
+		}
+		e.Logger.Info("run's output directory not landed from this object removed, to land it again", "run_id", o.RunID, "object_id", o.ObjectID, "landed_from", landed, "path", made.Path)
 	}
 	if o.Empty {
-		made.Path, err = s.fs.CreateKind(ctx, root, kindOutput, o.RunID)
-		return made, err
+		if made.Path, err = s.fs.CreateKind(ctx, root, kindOutput, o.RunID); err != nil {
+			return made, err
+		}
+		ar, err := openDirPath(made.Path, false)
+		if err != nil {
+			return made, err
+		}
+		defer ar.Close()
+		if err = writeMarkerOf(ar, landedMarker, o.ObjectID); err != nil && !errors.Is(err, fs.ErrExist) {
+			return made, err
+		}
+		return made, nil
 	}
 	if err = checkParentNotMounted(root, kindOutput); err != nil {
 		return made, err
@@ -82,6 +101,9 @@ func (e *storeWorker) landOne(ctx context.Context, s servedStore, o store.FetchO
 	if err == nil {
 		err = writeMarkerOf(into, kindOutput.marker, o.RunID)
 	}
+	if err == nil {
+		err = writeMarkerOf(into, landedMarker, o.ObjectID)
+	}
 	into.Close()
 	if err == nil && len(skipped) != 0 {
 		err = fmt.Errorf("%w: %s", errLinkNotMade, strings.Join(skipped, ", "))
@@ -108,19 +130,28 @@ func (e *storeWorker) landOne(ctx context.Context, s servedStore, o store.FetchO
 	return made, nil
 }
 
-func landedThere(outs *os.Root, runID string) (bool, error) {
+func landedThere(outs *os.Root, runID string) (bool, string, error) {
 	fi, err := outs.Lstat(runID)
 	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
+		return false, "", nil
 	}
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	if !fi.IsDir() || isLink(fi) {
-		return false, errors.New("something other than a directory is there")
+		return false, "", errors.New("something other than a directory is there")
 	}
 	if named, err := readKindMarker(outs, kindOutput, runID); err != nil || named != runID {
-		return false, fmt.Errorf("%w: a directory not the run's is there (%v)", errScratchMarker, err)
+		return false, "", fmt.Errorf("%w: a directory not the run's is there (%v)", errScratchMarker, err)
 	}
-	return true, nil
+	ar, err := openPlainDir(outs, runID)
+	if err != nil {
+		return false, "", err
+	}
+	defer ar.Close()
+	landed, err := readMarkerOf(ar, landedMarker)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return false, "", err
+	}
+	return true, landed, nil
 }

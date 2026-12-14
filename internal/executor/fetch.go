@@ -69,6 +69,12 @@ func (e *storeWorker) fetchDue(ctx context.Context) {
 		started := time.Now()
 		var made store.FetchMade
 		var err error
+		target := filepath.Join(filepath.Clean(s.decl.Root), inputsDirName, o.ObjectID)
+		if o.RunID != "" {
+			target = kindPath(s.fs, filepath.Clean(s.decl.Root), kindOutput, o.RunID)
+		}
+		_, statErr := os.Lstat(target)
+		fresh := errors.Is(statErr, fs.ErrNotExist)
 		if o.RunID != "" {
 			made, err = e.landOne(ctx, s, o, served)
 		} else {
@@ -76,6 +82,9 @@ func (e *storeWorker) fetchDue(ctx context.Context) {
 		}
 		if err == nil {
 			err = e.Store.RecordFetch(ctx, made)
+			if errors.Is(err, store.ErrNotFound) && fresh {
+				e.discardBrought(ctx, s, o, made, err)
+			}
 		}
 		var noRoom *fetchNoRoom
 		if errors.As(err, &noRoom) {
@@ -95,6 +104,21 @@ func (e *storeWorker) fetchDue(ctx context.Context) {
 		e.Logger.Info(what+" brought here", "object_id", o.ObjectID, "run_id", o.RunID, "store_id", o.StoreID, "path", made.Path, "bytes", made.Bytes,
 			"local", o.Source.Local, "seconds", time.Since(started).Seconds())
 	}
+}
+
+func (e *storeWorker) discardBrought(ctx context.Context, s servedStore, o store.FetchOrder, made store.FetchMade, why error) {
+	root := filepath.Clean(s.decl.Root)
+	var err error
+	if o.RunID != "" {
+		err = removeKindDir(ctx, root, kindOutput, made.Path, o.RunID, false)
+	} else {
+		err = removeBrought(root, o.ObjectID)
+	}
+	if err != nil {
+		e.Logger.Warn("brought here with no record to take it, not removed", "object_id", o.ObjectID, "run_id", o.RunID, "path", made.Path, "why", why, "error", err)
+		return
+	}
+	e.Logger.Info("brought here with no record to take it, removed", "object_id", o.ObjectID, "run_id", o.RunID, "path", made.Path, "why", why)
 }
 
 func (e *storeWorker) fetchOne(ctx context.Context, s servedStore, o store.FetchOrder, served map[string]servedStore) (store.FetchMade, error) {

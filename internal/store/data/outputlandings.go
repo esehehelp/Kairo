@@ -331,8 +331,12 @@ func recordLandingTx(ctx context.Context, tx *sql.Tx, made FetchMade) error {
 	case made.Bytes < 0:
 		return fmt.Errorf("run %s's output: impossible size", made.RunID)
 	}
-	if state != LandingBringing {
+	switch state {
+	case LandingBringing:
+	case LandingPlaced, LandingDone:
 		return nil
+	default:
+		return fmt.Errorf("%w: run %s's landing on %s is %s, no longer bringing", dbtx.ErrNotFound, made.RunID, made.StoreID, state)
 	}
 	if why := OutputOwnership(declared, nodeID, made.StoreID, root, made.Path, made.RunID); why != "" {
 		return fmt.Errorf("output directory of run %s refused: %s", made.RunID, why)

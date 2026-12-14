@@ -22,6 +22,7 @@ type fakeFetches struct {
 	orders  []store.FetchOrder
 	made    []store.FetchMade
 	refused []store.FetchRefused
+	gone    bool
 }
 
 func (f *fakeFetches) RefuseFetch(_ context.Context, refused store.FetchRefused) error {
@@ -41,6 +42,9 @@ func (f *fakeFetches) RecordFetch(_ context.Context, made store.FetchMade) error
 	f.fmu.Lock()
 	defer f.fmu.Unlock()
 	f.made = append(f.made, made)
+	if f.gone {
+		return store.ErrNotFound
+	}
 	return nil
 }
 
