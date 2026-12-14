@@ -298,9 +298,9 @@ func (s *Store) reserveNext(ctx context.Context, executorID string) (*Reservatio
 
 const idlePassInterval = 10 * time.Second
 
-var placementQuietEvents = []string{"copy_checked", "copy_ordered", "copy_verified", "copy_shed", "pack_ordered", "packed", "identified", "identity_kept",
+var placementQuietEvents = []string{"copy_checked", "copy_ordered", "pack_ordered", "packed",
 	"source_kept", "source_snapshot_recorded", "source_snapshot_pruned", "source_snapshot_restored", "device_setting_applied", "device_setting_requested",
-	"device_setting_cleared", "device_policy_decision", "database_checked", "stream_epoch", "scope_created", "output_created", "scratch_created", "scratch_deleted", "scratch_kept"}
+	"device_setting_cleared", "device_policy_decision", "database_checked", "stream_epoch", "scope_created", "output_created", "scratch_created", "scratch_kept"}
 
 func (s *Store) SetPassThrottle(d time.Duration) { s.passThrottle = d }
 

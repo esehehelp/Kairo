@@ -282,6 +282,13 @@ func now() string                    { return dbtx.Now() }
 func bind(args *[]any, v any) string { return dbtx.Bind(args, v) }
 func uniqueViolation(err error) bool { return dbtx.UniqueViolation(err) }
 
+func (s *Store) WriterLockHolding(longer time.Duration) []dbtx.LockHold {
+	if s.holds == nil {
+		return nil
+	}
+	return s.holds.Holding(longer)
+}
+
 func (s *Store) WriterLockHolds() ([]dbtx.LockHold, time.Duration) {
 	if s.holds == nil {
 		return nil, 0

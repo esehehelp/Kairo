@@ -47,6 +47,7 @@ type deviceState struct {
 	lastError    string
 	thermal      *thermalState
 	kept         []string
+	keptSettings string
 }
 
 type thermalState struct {
@@ -166,7 +167,7 @@ func (p *Policy) evaluate(ctx context.Context, d store.PolicyDevice, now time.Ti
 		have = current.Settings
 	}
 	want := decision.Settings.String()
-	if want == have.String() || unclear && len(st.kept) != 0 && current != nil && current.Owner.Ref == owner.Ref {
+	if want == have.String() || unclear && len(st.kept) != 0 && current != nil && current.Owner.Ref == owner.Ref && have.String() == st.keptSettings {
 		st.pending, st.pendingCount = "", 0
 		if want == have.String() {
 			st.keep(decision)
@@ -236,9 +237,9 @@ func (p *Policy) accrue(ctx context.Context, d store.PolicyDevice, elapsed float
 func (st *deviceState) keep(decision store.PolicyDecision) {
 	switch decision.Basis {
 	case store.BasisProfile, store.BasisDefault:
-		st.kept = slices.Clone(decision.Candidates)
+		st.kept, st.keptSettings = slices.Clone(decision.Candidates), decision.Settings.String()
 	case store.BasisFallback:
-		st.kept = nil
+		st.kept, st.keptSettings = nil, ""
 	}
 }
 

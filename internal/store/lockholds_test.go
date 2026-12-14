@@ -45,3 +45,23 @@ func TestTheWriterLockIsTimedPerHolder(t *testing.T) {
 		t.Fatalf("taken twice: %+v", again)
 	}
 }
+
+func TestAWriterLockStillHeldIsReported(t *testing.T) {
+	store := openCoordinationStore(t)
+	tx, err := store.beginWrite(dbtx.WithHolder(context.Background(), "a stuck writer"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	holding := store.WriterLockHolding(10 * time.Millisecond)
+	if len(holding) != 1 || holding[0].Holder != "a stuck writer" || holding[0].Total < 10*time.Millisecond {
+		t.Fatalf("holding: %+v", holding)
+	}
+	if long := store.WriterLockHolding(time.Hour); len(long) != 0 {
+		t.Fatalf("held an hour: %+v", long)
+	}
+	tx.Rollback()
+	if after := store.WriterLockHolding(0); len(after) != 0 {
+		t.Fatalf("after its rollback: %+v", after)
+	}
+}

@@ -54,3 +54,24 @@ func TestAKindMatchedForALeaseIsKeptAtTheEdgeOfItsTolerance(t *testing.T) {
 		t.Fatalf("after falling back, usage 16.4 points from gemm's is matched with the plain tolerance: %+v (%d decisions)", d, len(f.decisions))
 	}
 }
+
+func TestUnclearUsageDoesNotKeepASettingThePolicyDidNotChooseForTheKind(t *testing.T) {
+	f := &fakeStore{devices: []store.PolicyDevice{gpuDevice(0.1)}, runs: map[string][]store.BenchRun{}}
+	f.runs["GPU-1"] = []store.BenchRun{profileRun("bnc_1", map[string][2][2]float64{"gemm": {{0.98, 250}, {0.93, 200}}},
+		map[string]store.Fingerprint{"gemm": {UtilGPUPct: 95, UtilMemPct: 62}})}
+	p, c := newPolicy(f)
+	d := f.device("GPU-1")
+	d.Usage = store.PolicyUsage{UtilGPUPct: []float64{95, 96, 95, 96, 95}, UtilMemPct: []float64{62, 63, 62, 61, 62}}
+	p.steps(c, 4)
+	if len(f.decisions) != 1 || f.decisions[0].Basis != store.BasisProfile {
+		t.Fatalf("gemm-like usage: %+v", f.decisions)
+	}
+	capped := 1900
+	other := store.DeviceSetting{DeviceID: "GPU-1", Owner: d.Effective.Owner, Settings: store.DeviceSettings{GraphicsClockMaxMHz: &capped}}
+	d.Settings, d.Effective, d.Applied = []store.DeviceSetting{other}, &other, &other.Settings
+	d.Usage = store.PolicyUsage{UtilGPUPct: []float64{40, 95, 40, 95, 60}, UtilMemPct: []float64{20, 80, 20, 80, 50}}
+	p.steps(c, 10)
+	if last := f.decisions[len(f.decisions)-1]; len(f.decisions) != 2 || last.Basis != store.BasisFallback {
+		t.Fatalf("unclear usage over a setting the profile did not choose (a thermal cap, say) kept it: %+v", f.decisions)
+	}
+}

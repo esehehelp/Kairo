@@ -438,6 +438,9 @@ func serve(args []string) error {
 				return
 			case <-ticker.C:
 			}
+			for _, h := range st.WriterLockHolding(30 * time.Second) {
+				logger.Warn("writer lock still held", "holder", h.Holder, "seconds", h.Total.Seconds())
+			}
 			holds, window := st.WriterLockHolds()
 			var total time.Duration
 			for _, h := range holds {

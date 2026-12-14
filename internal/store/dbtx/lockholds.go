@@ -105,6 +105,19 @@ func (h *LockHolds) Take() ([]LockHold, time.Duration) {
 	return out, window
 }
 
+func (h *LockHolds) Holding(longer time.Duration) []LockHold {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []LockHold
+	for _, was := range h.held {
+		if took := h.now().Sub(was.since); took >= longer {
+			out = append(out, LockHold{Holder: was.holder, Count: 1, Total: took, Max: took})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Total > out[j].Total })
+	return out
+}
+
 type Tracers []pgx.QueryTracer
 
 func (t Tracers) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
