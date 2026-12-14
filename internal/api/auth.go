@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"kairo/internal/buildinfo"
 	"kairo/internal/store"
@@ -38,7 +39,13 @@ const (
 	sessionHeader = "X-Kairo-Session"
 )
 
-var ErrReasonNeeded = errors.New("a change made with an agent token needs a reason")
+var (
+	ErrReasonNeeded  = errors.New("a change made with an agent token needs a reason")
+	ErrAuditDown     = errors.New("the audit log cannot be written, so a change made with an agent token is refused")
+	auditedReads     = map[string]bool{"/api/control/snapshot": true}
+	auditTextLimit   = 1024
+	auditTextInvalid = errors.New("is not UTF-8 text of at most 1 KiB")
+)
 
 func (p Principal) agent() bool { return p.Kind == store.TokenAgent }
 
@@ -121,9 +128,16 @@ func actorOr(r *http.Request, actor string) string {
 	return p.Name
 }
 
+func auditText(header, value string) (string, error) {
+	if !utf8.ValidString(value) || len(value) > auditTextLimit {
+		return "", fmt.Errorf("%s %w", header, auditTextInvalid)
+	}
+	return value, nil
+}
+
 func (s *Server) audited(pattern string, next http.HandlerFunc) http.HandlerFunc {
 	method, route, _ := strings.Cut(pattern, " ")
-	if method == http.MethodGet || method == http.MethodHead {
+	if (method == http.MethodGet || method == http.MethodHead) && !auditedReads[route] {
 		return next
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -132,15 +146,13 @@ func (s *Server) audited(pattern string, next http.HandlerFunc) http.HandlerFunc
 			next(w, r)
 			return
 		}
-		reason := strings.TrimSpace(r.Header.Get(reasonHeader))
-		session := strings.TrimSpace(r.Header.Get(sessionHeader))
-		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
-		if p.agent() && reason == "" {
-			writeError(sw, fmt.Errorf("%w: send it in the %s header (kairo sends KAIRO_REASON)", ErrReasonNeeded, reasonHeader))
-		} else {
-			next(sw, r)
+		reason, rerr := auditText(reasonHeader, strings.TrimSpace(r.Header.Get(reasonHeader)))
+		session, serr := auditText(sessionHeader, strings.TrimSpace(r.Header.Get(sessionHeader)))
+		if err := errors.Join(rerr, serr); err != nil {
+			writeError(w, err)
+			return
 		}
-		entry := store.AuditEntry{TokenID: p.TokenID, Principal: p.Name, Kind: p.Kind, Method: method, Route: route, Path: r.URL.Path, Status: sw.status}
+		entry := store.AuditEntry{TokenID: p.TokenID, Principal: p.Name, Kind: p.Kind, Method: method, Route: route, Path: r.URL.Path}
 		if entry.Kind == "" {
 			entry.Kind = store.TokenHuman
 		}
@@ -153,14 +165,34 @@ func (s *Server) audited(pattern string, next http.HandlerFunc) http.HandlerFunc
 		if reason != "" {
 			entry.Reason = &reason
 		}
+		logger := s.Logger
+		if logger == nil {
+			logger = slog.Default()
+		}
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
 		defer cancel()
-		if err := s.Store.RecordAudit(ctx, entry); err != nil {
-			logger := s.Logger
-			if logger == nil {
-				logger = slog.Default()
+		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+		if p.agent() && reason == "" {
+			writeError(sw, fmt.Errorf("%w: send it in the %s header (kairo sends KAIRO_REASON)", ErrReasonNeeded, reasonHeader))
+			entry.Status = sw.status
+			if err := s.Store.RecordAudit(ctx, entry); err != nil {
+				logger.Warn("audit entry of a refused change not recorded", "principal", p.Name, "route", pattern, "path", r.URL.Path, "error", err)
 			}
-			logger.Warn("audit entry not recorded", "principal", p.Name, "route", pattern, "path", r.URL.Path, "status", sw.status, "error", err)
+			return
+		}
+		id, err := s.Store.BeginAudit(ctx, entry)
+		if err != nil {
+			logger.Warn("audit entry not recorded", "principal", p.Name, "route", pattern, "path", r.URL.Path, "error", err)
+			if p.agent() {
+				writeError(w, fmt.Errorf("%w: %v", ErrAuditDown, err))
+				return
+			}
+		}
+		next(sw, r)
+		if id != 0 {
+			if err := s.Store.FinishAudit(ctx, id, sw.status); err != nil {
+				logger.Warn("audit entry's outcome not recorded", "id", id, "principal", p.Name, "route", pattern, "status", sw.status, "error", err)
+			}
 		}
 	}
 }

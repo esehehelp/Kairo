@@ -28,16 +28,34 @@ type AuditFilter struct {
 }
 
 func (s *Store) RecordAudit(ctx context.Context, e AuditEntry) error {
+	_, err := s.BeginAudit(ctx, e)
+	return err
+}
+
+func (s *Store) BeginAudit(ctx context.Context, e AuditEntry) (int64, error) {
 	if e.At == "" {
 		e.At = now()
 	}
 	tx, err := s.beginUnlockedWrite(ctx)
 	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var id int64
+	if err = tx.QueryRowContext(ctx, `INSERT INTO audit_log(at,token_id,principal,kind,on_behalf_of,session,method,route,path,status,reason) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
+		e.At, nullable(e.TokenID), e.Principal, e.Kind, e.OnBehalfOf, e.Session, e.Method, e.Route, e.Path, e.Status, e.Reason).Scan(&id); err != nil {
+		return 0, err
+	}
+	return id, tx.Commit()
+}
+
+func (s *Store) FinishAudit(ctx context.Context, id int64, status int) error {
+	tx, err := s.beginUnlockedWrite(ctx)
+	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, `INSERT INTO audit_log(at,token_id,principal,kind,on_behalf_of,session,method,route,path,status,reason) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
-		e.At, nullable(e.TokenID), e.Principal, e.Kind, e.OnBehalfOf, e.Session, e.Method, e.Route, e.Path, e.Status, e.Reason); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE audit_log SET status=$1 WHERE id=$2`, status, id); err != nil {
 		return err
 	}
 	return tx.Commit()

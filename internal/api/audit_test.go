@@ -3,10 +3,14 @@ package api
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"net/http"
 	"testing"
+	"time"
+
+	_ "github.com/jackc/pgx/v5/stdlib"
 
 	"kairo/internal/store"
 )
@@ -112,5 +116,62 @@ func TestAnAgentsChangeNeedsAReasonAndEveryChangeIsAudited(t *testing.T) {
 	status, body = d.callWith(t, http.MethodGet, "/api/audit?since=1h&principal=owner", reader, nil, nil)
 	if err := json.Unmarshal(body, &got); status != http.StatusOK || err != nil || len(got.Entries) != 2 {
 		t.Fatalf("the changes of the agents acting for owner: %d %d %v", status, len(got.Entries), err)
+	}
+}
+
+func TestAnAgentsChangeIsRefusedWhenItsAuditCannotBeWrittenOrItsReasonIsNotText(t *testing.T) {
+	d := newTestDaemon(t, false)
+	ctx := context.Background()
+	for _, id := range []string{"n1", "n2", "n3"} {
+		if err := d.store.UpsertNode(ctx, store.Node{ID: id, Name: id, OS: "linux", Architecture: "amd64", Enabled: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, agent, err := d.store.CreateAPITokenFor(ctx, "claude-test", store.RoleAdmin, "", "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	quarantined := func(node string) bool {
+		t.Helper()
+		qs, err := d.store.ListNodeQuarantines(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, q := range qs {
+			if q.NodeID == node {
+				return true
+			}
+		}
+		return false
+	}
+	status, body := d.callWith(t, http.MethodPost, "/api/nodes/n1/quarantine", agent, map[string]string{"X-Kairo-Reason": "\xff\xfe not text"}, nil)
+	if status != http.StatusBadRequest || !bytes.Contains(body, []byte("audit_text")) || quarantined("n1") {
+		t.Fatalf("a reason that is not UTF-8: %d %s, quarantined %v", status, body, quarantined("n1"))
+	}
+	if status, body = d.callWith(t, http.MethodGet, "/api/control/snapshot", agent, nil, nil); status != http.StatusPreconditionRequired {
+		t.Fatalf("an agent taking the control snapshot with no reason: %d %s", status, body)
+	}
+	d.callWith(t, http.MethodGet, "/api/control/snapshot", agent, map[string]string{"X-Kairo-Reason": "backup check"}, nil)
+	entries, err := d.store.ListAudit(ctx, store.AuditFilter{Since: time.Now().Add(-time.Hour)})
+	if err != nil || len(entries) != 2 || entries[0].Route != "/api/control/snapshot" || entries[0].Reason == nil || entries[0].Status == 0 {
+		t.Fatalf("the control snapshot taken: %+v %v", entries, err)
+	}
+	db, err := sql.Open("pgx", d.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`ALTER TABLE audit_log RENAME TO audit_log_away`); err != nil {
+		t.Fatal(err)
+	}
+	status, body = d.callWith(t, http.MethodPost, "/api/nodes/n2/quarantine", agent, map[string]string{"X-Kairo-Reason": "disk"}, nil)
+	if status != http.StatusServiceUnavailable || !bytes.Contains(body, []byte("audit_down")) || quarantined("n2") {
+		t.Fatalf("an agent's change with the audit log down: %d %s, quarantined %v", status, body, quarantined("n2"))
+	}
+	if status, body = d.callWith(t, http.MethodPost, "/api/nodes/n3/quarantine", d.admin, nil, nil); status != http.StatusAccepted || !quarantined("n3") {
+		t.Fatalf("a person's change with the audit log down: %d %s", status, body)
+	}
+	if _, err := db.Exec(`ALTER TABLE audit_log_away RENAME TO audit_log`); err != nil {
+		t.Fatal(err)
 	}
 }
