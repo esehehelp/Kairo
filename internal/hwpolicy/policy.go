@@ -3,6 +3,7 @@ package hwpolicy
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"time"
 
 	"kairo/internal/hwbench"
@@ -45,6 +46,7 @@ type deviceState struct {
 	lastChange   time.Time
 	lastError    string
 	thermal      *thermalState
+	kept         []string
 }
 
 type thermalState struct {
@@ -146,17 +148,17 @@ func (p *Policy) evaluate(ctx context.Context, d store.PolicyDevice, now time.Ti
 		}
 	}
 	if st.owner != owner.Ref {
-		st.owner, st.pending, st.pendingCount = owner.Ref, "", 0
+		st.owner, st.pending, st.pendingCount, st.kept = owner.Ref, "", 0, nil
 	}
 	runs, err := p.Store.ListBenchRuns(ctx, d.HostID, d.DeviceID, true)
 	if err != nil {
 		p.logger().Warn("policy cannot read the bench profile", "device", d.HostID+"/"+d.DeviceID, "error", err)
 		return
 	}
-	decision := Decide(d, runs)
+	decision, unclear := decide(d, runs, st.kept)
 	if d.Kind != machine.CPU {
 		if hot, ok := thermalDecision(d, st, decision, now); ok {
-			decision = hot
+			decision, unclear = hot, false
 		}
 	}
 	have := store.DeviceSettings{}
@@ -164,8 +166,11 @@ func (p *Policy) evaluate(ctx context.Context, d store.PolicyDevice, now time.Ti
 		have = current.Settings
 	}
 	want := decision.Settings.String()
-	if want == have.String() {
+	if want == have.String() || unclear && len(st.kept) != 0 && current != nil && current.Owner.Ref == owner.Ref {
 		st.pending, st.pendingCount = "", 0
+		if want == have.String() {
+			st.keep(decision)
+		}
 		return
 	}
 	if want == st.pending {
@@ -190,6 +195,7 @@ func (p *Policy) evaluate(ctx context.Context, d store.PolicyDevice, now time.Ti
 		return
 	}
 	st.pending, st.pendingCount, st.lastChange, st.lastError = "", 0, now, ""
+	st.keep(decision)
 	decision.DecidedAt = now.UTC().Format(time.RFC3339Nano)
 	if err = p.Store.RecordPolicyDecision(ctx, decision); err != nil {
 		p.logger().Warn("cannot record a policy decision", "device", d.HostID+"/"+d.DeviceID, "error", err)
@@ -227,7 +233,22 @@ func (p *Policy) accrue(ctx context.Context, d store.PolicyDevice, elapsed float
 	}
 }
 
+func (st *deviceState) keep(decision store.PolicyDecision) {
+	switch decision.Basis {
+	case store.BasisProfile, store.BasisDefault:
+		st.kept = slices.Clone(decision.Candidates)
+	case store.BasisFallback:
+		st.kept = nil
+	}
+}
+
 func Decide(d store.PolicyDevice, runs []store.BenchRun) store.PolicyDecision {
+	decision, _ := decide(d, runs, nil)
+	return decision
+}
+
+func decide(d store.PolicyDevice, runs []store.BenchRun, kept []string) (store.PolicyDecision, bool) {
+	unclear := false
 	s := d.MaxSlowdown
 	decision := store.PolicyDecision{HostID: d.HostID, DeviceID: d.DeviceID, MaxSlowdown: s}
 	if d.Lease != nil {
@@ -256,7 +277,12 @@ func Decide(d store.PolicyDevice, runs []store.BenchRun) store.PolicyDecision {
 		}
 		chosen = sweptCurves
 	default:
-		fp, candidates, confident := hwbench.Classify(d.Usage, curves, swept)
+		keptKinds := map[string]bool{}
+		for _, kind := range kept {
+			keptKinds[kind] = true
+		}
+		fp, candidates, confident := hwbench.ClassifyKeeping(d.Usage, curves, swept, keptKinds)
+		unclear = !confident
 		if confident {
 			decision.Fingerprint = &fp
 		}
@@ -281,7 +307,7 @@ func Decide(d store.PolicyDevice, runs []store.BenchRun) store.PolicyDecision {
 				decision.Basis = store.BasisDefault
 				decision.Reason = "the defaults use the least energy within max_slowdown"
 			}
-			return decision
+			return decision, unclear
 		}
 		decision.Reason = "the bench profile has no energy for these kinds"
 	}
@@ -295,8 +321,8 @@ func Decide(d store.PolicyDevice, runs []store.BenchRun) store.PolicyDecision {
 	if !ok {
 		decision.Basis = store.BasisDefault
 		decision.Reason += "; no maximum clock to cap from"
-		return decision
+		return decision, unclear
 	}
 	decision.Settings, decision.Basis = fallback, store.BasisFallback
-	return decision
+	return decision, unclear
 }

@@ -171,11 +171,16 @@ func SelectCommon(curves []Curve, s float64) (Choice, bool) {
 
 const (
 	FingerprintTolerance = 15.0
+	KeptTolerance        = 5.0
 	MaxUsageSpread       = 15.0
 	MinUsageSamples      = 5
 )
 
 func Classify(usage store.PolicyUsage, curves map[string]Curve, sweeps map[string]bool) (store.Fingerprint, []string, bool) {
+	return ClassifyKeeping(usage, curves, sweeps, nil)
+}
+
+func ClassifyKeeping(usage store.PolicyUsage, curves map[string]Curve, sweeps map[string]bool, kept map[string]bool) (store.Fingerprint, []string, bool) {
 	if len(usage.UtilGPUPct) < MinUsageSamples || len(usage.UtilMemPct) < MinUsageSamples {
 		return store.Fingerprint{}, nil, false
 	}
@@ -189,7 +194,11 @@ func Classify(usage store.PolicyUsage, curves map[string]Curve, sweeps map[strin
 		if !sweeps[kind] || ref == nil {
 			continue
 		}
-		if math.Abs(ref.UtilGPUPct-fp.UtilGPUPct) <= FingerprintTolerance && math.Abs(ref.UtilMemPct-fp.UtilMemPct) <= FingerprintTolerance {
+		tolerance := FingerprintTolerance
+		if kept[kind] {
+			tolerance += KeptTolerance
+		}
+		if math.Abs(ref.UtilGPUPct-fp.UtilGPUPct) <= tolerance && math.Abs(ref.UtilMemPct-fp.UtilMemPct) <= tolerance {
 			candidates = append(candidates, kind)
 		}
 	}
