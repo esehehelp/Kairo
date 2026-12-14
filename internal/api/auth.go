@@ -44,6 +44,7 @@ var (
 	ErrAuditDown     = errors.New("the audit log cannot be written, so a change made with an agent token is refused")
 	auditedReads     = map[string]bool{"/api/control/snapshot": true}
 	auditTextLimit   = 1024
+	auditWriteFor    = 10 * time.Second
 	auditTextInvalid = errors.New("is not UTF-8 text of at most 1 KiB")
 )
 
@@ -152,7 +153,7 @@ func (s *Server) audited(pattern string, next http.HandlerFunc) http.HandlerFunc
 			writeError(w, err)
 			return
 		}
-		entry := store.AuditEntry{TokenID: p.TokenID, Principal: p.Name, Kind: p.Kind, Method: method, Route: route, Path: r.URL.Path}
+		entry := store.AuditEntry{TokenID: p.TokenID, Principal: p.Name, Kind: p.Kind, Method: method, Route: route, Path: strings.ToValidUTF8(r.URL.Path, "\uFFFD")}
 		if entry.Kind == "" {
 			entry.Kind = store.TokenHuman
 		}
@@ -169,20 +170,23 @@ func (s *Server) audited(pattern string, next http.HandlerFunc) http.HandlerFunc
 		if logger == nil {
 			logger = slog.Default()
 		}
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
+		auditCtx := func() (context.Context, context.CancelFunc) {
+			return context.WithTimeout(context.WithoutCancel(r.Context()), auditWriteFor)
+		}
+		ctx, cancel := auditCtx()
 		defer cancel()
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		if p.agent() && reason == "" {
 			writeError(sw, fmt.Errorf("%w: send it in the %s header (kairo sends KAIRO_REASON)", ErrReasonNeeded, reasonHeader))
 			entry.Status = sw.status
 			if err := s.Store.RecordAudit(ctx, entry); err != nil {
-				logger.Warn("audit entry of a refused change not recorded", "principal", p.Name, "route", pattern, "path", r.URL.Path, "error", err)
+				logger.Warn("audit entry of a refused change not recorded", "principal", p.Name, "route", pattern, "path", entry.Path, "error", err)
 			}
 			return
 		}
 		id, err := s.Store.BeginAudit(ctx, entry)
 		if err != nil {
-			logger.Warn("audit entry not recorded", "principal", p.Name, "route", pattern, "path", r.URL.Path, "error", err)
+			logger.Warn("audit entry not recorded", "principal", p.Name, "route", pattern, "path", entry.Path, "error", err)
 			if p.agent() {
 				writeError(w, fmt.Errorf("%w: %v", ErrAuditDown, err))
 				return
@@ -190,7 +194,9 @@ func (s *Server) audited(pattern string, next http.HandlerFunc) http.HandlerFunc
 		}
 		next(sw, r)
 		if id != 0 {
-			if err := s.Store.FinishAudit(ctx, id, sw.status); err != nil {
+			after, done := auditCtx()
+			defer done()
+			if err := s.Store.FinishAudit(after, id, sw.status); err != nil {
 				logger.Warn("audit entry's outcome not recorded", "id", id, "principal", p.Name, "route", pattern, "status", sw.status, "error", err)
 			}
 		}

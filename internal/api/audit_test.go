@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -173,5 +174,32 @@ func TestAnAgentsChangeIsRefusedWhenItsAuditCannotBeWrittenOrItsReasonIsNotText(
 	}
 	if _, err := db.Exec(`ALTER TABLE audit_log_away RENAME TO audit_log`); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestTheOutcomeOfAChangeLongerThanTheAuditWriteTimeIsRecorded(t *testing.T) {
+	d := newTestDaemon(t, false)
+	ctx := context.Background()
+	saved := auditWriteFor
+	auditWriteFor = 300 * time.Millisecond
+	t.Cleanup(func() { auditWriteFor = saved })
+	s := &Server{Store: d.store}
+	slow := s.audited("POST /api/slow/{id}", func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(600 * time.Millisecond)
+		w.WriteHeader(http.StatusAccepted)
+	})
+	owner := "owner"
+	r := httptest.NewRequest(http.MethodPost, "/api/slow/x", nil)
+	r.Header.Set(reasonHeader, "slow change")
+	r.URL.Path = "/api/slow/\xff"
+	r = r.WithContext(context.WithValue(r.Context(), principalKey{}, Principal{Role: roleAdmin, Name: "claude-test", Kind: store.TokenAgent, OnBehalfOf: owner}))
+	w := httptest.NewRecorder()
+	slow(w, r)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("the slow change: %d %s", w.Code, w.Body)
+	}
+	entries, err := d.store.ListAudit(ctx, store.AuditFilter{Since: time.Now().Add(-time.Hour)})
+	if err != nil || len(entries) != 1 || entries[0].Status != http.StatusAccepted || entries[0].Path != "/api/slow/\uFFFD" {
+		t.Fatalf("a change longer than the audit write time: %+v %v", entries, err)
 	}
 }
