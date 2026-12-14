@@ -98,3 +98,42 @@ func TestAPersistentServerWhoseRAMIsNeverMeasuredIsStoppedAgainAfterTwiceTheSett
 		t.Fatalf("room: %v %v", asked, err)
 	}
 }
+
+func TestNothingIsKilledForWaitingWorkThatWorkAheadOfItWithRAMNotKnownYetWouldHoldOffTheNode(t *testing.T) {
+	c := newPlanCluster(t)
+	c.store.SetSchedulingPolicy(SchedulingPolicy{RAMSettle: 10 * time.Minute})
+	c.node("a", 2, 16000, 64, 500)
+	c.ranHolding(persistent(planSpec("serve", "p1", 1)), 8*gib)
+	c.ranHolding(planSpec("waiter", "p2", 1), gib)
+	c.submit(persistent(planSpec("serve", "p1", 1)))
+	serve := c.start("exec-a")
+	c.started(serve, 11*time.Minute)
+	c.using(serve, 8*gib)
+	ahead := c.submit(planSpec("ahead", "p2", 1))
+	if _, err := c.store.testExec(`UPDATE execution_requests SET submitted_at=$1 WHERE id=$2`, time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano), ahead.ID); err != nil {
+		t.Fatal(err)
+	}
+	waiter := c.submit(planSpec("waiter", "p2", 1))
+	if asked, err := c.store.EnsureRoom(c.ctx, "exec-a"); err != nil || len(asked) != 0 {
+		t.Fatalf("killed %v (%v) for work that the work ahead of it, its RAM not known yet, would hold off the node for the settle time", asked, err)
+	}
+	first := c.start("exec-a")
+	if first.Execution.ID != ahead.ID {
+		t.Fatalf("started %s first", first.Execution.ClientRequestID)
+	}
+	c.using(first, 2*gib)
+	if r := c.reserve("exec-a"); r != nil {
+		t.Fatalf("reserved %s beside work whose RAM is not known", r.Execution.ClientRequestID)
+	}
+	if w := c.wait(waiter.ID); w.Reason != "ram_unknown" {
+		t.Fatalf("waiter waits for %+v", w)
+	}
+	if asked, err := c.store.EnsureRoom(c.ctx, "exec-a"); err != nil || len(asked) != 0 {
+		t.Fatalf("killed %v (%v) while the work ahead's RAM is not known", asked, err)
+	}
+	c.started(first, 11*time.Minute)
+	c.using(first, 2*gib)
+	if asked, err := c.store.EnsureRoom(c.ctx, "exec-a"); err != nil || len(asked) != 1 || asked[0] != serve.Attempt.ID {
+		t.Fatalf("room once the work ahead's RAM is measured: %v %v", asked, err)
+	}
+}

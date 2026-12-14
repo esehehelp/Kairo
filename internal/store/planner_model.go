@@ -816,6 +816,10 @@ func (m *planModel) fit(node string, demand planDemand, ov planOverlay, freed fu
 			return f
 		}
 	}
+	if by := ov.speculating[node]; by != "" && m.policy.RAMSettle > 0 {
+		f.fail("ram_unknown", fmt.Sprintf("%s: how much RAM %s, placed there first, uses is not known yet, so nothing else is placed there until it has run %s", node, m.waiterLabel(by), formatAbout(m.policy.RAMSettle)), false)
+		return f
+	}
 	taken := map[string]bool{}
 	for _, d := range demand.gpus {
 		var chosen int64

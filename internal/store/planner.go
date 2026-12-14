@@ -262,14 +262,15 @@ const (
 )
 
 type planOverlay struct {
-	devices  map[string]string
-	capacity map[capKey]int64
-	ports    map[string]string
-	takers   map[capKey][]string
+	devices     map[string]string
+	capacity    map[capKey]int64
+	ports       map[string]string
+	takers      map[capKey][]string
+	speculating map[string]string
 }
 
 func newOverlay() planOverlay {
-	return planOverlay{devices: map[string]string{}, capacity: map[capKey]int64{}, ports: map[string]string{}, takers: map[capKey][]string{}}
+	return planOverlay{devices: map[string]string{}, capacity: map[capKey]int64{}, ports: map[string]string{}, takers: map[capKey][]string{}, speculating: map[string]string{}}
 }
 
 func (o planOverlay) clone() planOverlay {
@@ -285,6 +286,9 @@ func (o planOverlay) clone() planOverlay {
 	}
 	for k, v := range o.takers {
 		c.takers[k] = append([]string(nil), v...)
+	}
+	for k, v := range o.speculating {
+		c.speculating[k] = v
 	}
 	return c
 }
@@ -363,7 +367,17 @@ func (o planOverlay) take(f planFit, executionID string) {
 	}
 }
 
+func (o planOverlay) place(f planFit, executionID string) {
+	o.take(f, executionID)
+	if f.ramUnknown {
+		o.speculating[f.node] = executionID
+	}
+}
+
 func (o planOverlay) give(f planFit, executionID string) {
+	if o.speculating[f.node] == executionID {
+		delete(o.speculating, f.node)
+	}
 	for _, d := range f.devices {
 		if o.devices[d] == executionID {
 			delete(o.devices, d)
@@ -823,7 +837,7 @@ func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 				p.victims[v.id] = true
 			}
 			for _, s := range slots {
-				p.ov.take(s.fit, c.execution.ID)
+				p.ov.place(s.fit, c.execution.ID)
 			}
 			var killed, suspended []string
 			for _, v := range victims {

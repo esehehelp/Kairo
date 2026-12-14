@@ -333,7 +333,7 @@ func (p *planner) assign(ranks []planRank, options [][]planExecutor, ov planOver
 
 func (p *planner) commit(c *planCandidate, slots []planSlot) {
 	for _, s := range slots {
-		p.ov.take(s.fit, c.execution.ID)
+		p.ov.place(s.fit, c.execution.ID)
 	}
 }
 
