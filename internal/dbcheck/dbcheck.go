@@ -27,15 +27,29 @@ type Config struct {
 
 func (c Config) Enabled() bool { return c.Container > 0 && c.DataDirectory != "" }
 
+var RecheckAfter = 10 * time.Minute
+
 func Check(ctx context.Context, c Config, nodeID string) store.DatabaseCheck {
 	out := store.DatabaseCheck{NodeID: nodeID, CheckedAt: time.Now().UTC().Format(time.RFC3339Nano)}
 	root, err := containerRoot(ctx, c.Container)
 	if err != nil {
 		out.ScanError = err.Error()
 	} else {
-		out.ZeroPages, out.Files, err = ScanZeroPages(filepath.Join(root, c.DataDirectory))
+		dir := filepath.Join(root, c.DataDirectory)
+		out.ZeroPages, out.Files, err = ScanZeroPages(dir)
 		if err != nil {
 			out.ScanError = err.Error()
+		} else if len(out.ZeroPages) > 0 {
+			select {
+			case <-ctx.Done():
+			case <-time.After(RecheckAfter):
+			}
+			again, err := rescanZeroPages(dir, out.ZeroPages)
+			if err != nil {
+				out.ScanError = err.Error()
+			} else {
+				out.ZeroPages = StillZero(out.ZeroPages, again)
+			}
 		}
 	}
 	out.AmcheckOK, out.Amcheck = amcheck(ctx, c)
@@ -121,6 +135,48 @@ func ScanZeroPages(dataDir string) ([]store.DatabaseZeroPages, int, error) {
 		out = append(out, store.DatabaseZeroPages{File: filepath.ToSlash(rel), Pages: inside, FilePages: pages})
 	}
 	return out, len(files), nil
+}
+
+func rescanZeroPages(dataDir string, first []store.DatabaseZeroPages) ([]store.DatabaseZeroPages, error) {
+	var out []store.DatabaseZeroPages
+	for _, f := range first {
+		zeros, pages, err := zeroPagesOf(filepath.Join(dataDir, filepath.FromSlash(f.File)))
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return nil, fmt.Errorf("%s: %w", f.File, err)
+		}
+		if inside := insidePages(zeros, pages); len(inside) > 0 {
+			out = append(out, store.DatabaseZeroPages{File: f.File, Pages: inside, FilePages: pages})
+		}
+	}
+	return out, nil
+}
+
+func StillZero(first, again []store.DatabaseZeroPages) []store.DatabaseZeroPages {
+	later := map[string]map[int64]bool{}
+	pages := map[string]int64{}
+	for _, f := range again {
+		later[f.File] = map[int64]bool{}
+		for _, p := range f.Pages {
+			later[f.File][p] = true
+		}
+		pages[f.File] = f.FilePages
+	}
+	var out []store.DatabaseZeroPages
+	for _, f := range first {
+		var kept []int64
+		for _, p := range f.Pages {
+			if later[f.File][p] {
+				kept = append(kept, p)
+			}
+		}
+		if len(kept) > 0 {
+			out = append(out, store.DatabaseZeroPages{File: f.File, Pages: kept, FilePages: pages[f.File]})
+		}
+	}
+	return out
 }
 
 func relationFile(name string) bool {

@@ -3,6 +3,8 @@ package dbcheck
 import (
 	"reflect"
 	"testing"
+
+	"kairo/internal/store"
 )
 
 func TestOnlyZeroPagesBeforeAFilesLastDataAreReported(t *testing.T) {
@@ -25,5 +27,27 @@ func TestOnlyZeroPagesBeforeAFilesLastDataAreReported(t *testing.T) {
 		if relationFile(name) != want {
 			t.Fatalf("%s: %v", name, !want)
 		}
+	}
+}
+
+func TestOnlyPagesStillZeroWhenScannedAgainAreReported(t *testing.T) {
+	first := []store.DatabaseZeroPages{
+		{File: "base/1/2000", Pages: []int64{3, 4, 5}, FilePages: 10},
+		{File: "base/1/3000", Pages: []int64{7}, FilePages: 12},
+		{File: "base/1/4000", Pages: []int64{1}, FilePages: 4},
+	}
+	again := []store.DatabaseZeroPages{
+		{File: "base/1/2000", Pages: []int64{4, 9}, FilePages: 11},
+		{File: "base/1/4000", Pages: []int64{1}, FilePages: 4},
+	}
+	want := []store.DatabaseZeroPages{
+		{File: "base/1/2000", Pages: []int64{4}, FilePages: 11},
+		{File: "base/1/4000", Pages: []int64{1}, FilePages: 4},
+	}
+	if got := StillZero(first, again); !reflect.DeepEqual(got, want) {
+		t.Fatalf("still zero %v, want %v: pages written since the first scan (a relation extended before a checkpoint) or zero only in the second are not reported", got, want)
+	}
+	if got := StillZero(first, nil); got != nil {
+		t.Fatalf("nothing zero when scanned again: %v", got)
 	}
 }
