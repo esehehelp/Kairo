@@ -116,3 +116,34 @@ func TestABusyOrStuckWriterLockIsAnAlert(t *testing.T) {
 		t.Fatalf("after it let go: %+v", a)
 	}
 }
+
+func TestAHoldSpanningTwoWindowsIsCountedInEach(t *testing.T) {
+	store := openCoordinationStore(t)
+	store.WriterLockHolds()
+	tx, err := store.beginWrite(dbtx.WithHolder(context.Background(), "a long writer"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(60 * time.Millisecond)
+	first, _ := store.WriterLockHolds()
+	time.Sleep(60 * time.Millisecond)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	second, window := store.WriterLockHolds()
+	find := func(holds []dbtx.LockHold) dbtx.LockHold {
+		for _, h := range holds {
+			if h.Holder == "a long writer" {
+				return h
+			}
+		}
+		return dbtx.LockHold{}
+	}
+	a, b := find(first), find(second)
+	if a.Total < 50*time.Millisecond || a.Count != 0 {
+		t.Fatalf("the window it was taken in, still held: %+v", a)
+	}
+	if b.Count != 1 || b.Total < 50*time.Millisecond || b.Total > window || b.Max < 110*time.Millisecond {
+		t.Fatalf("the window it ended in (%s): %+v; its part before is not counted again, its whole length is its max", window, b)
+	}
+}

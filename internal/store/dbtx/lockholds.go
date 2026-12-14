@@ -35,6 +35,7 @@ type lockingKey struct{}
 type held struct {
 	holder string
 	since  time.Time
+	began  time.Time
 }
 
 type LockHolds struct {
@@ -67,7 +68,8 @@ func (h *LockHolds) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.
 		return
 	}
 	h.mu.Lock()
-	h.held[conn] = held{holder: holder, since: h.now()}
+	at := h.now()
+	h.held[conn] = held{holder: holder, since: at, began: at}
 	h.mu.Unlock()
 }
 
@@ -79,20 +81,32 @@ func (h *LockHolds) end(conn *pgx.Conn) {
 		return
 	}
 	delete(h.held, conn)
-	took := h.now().Sub(was.since)
-	s := h.stats[was.holder]
-	if s == nil {
-		s = &LockHold{Holder: was.holder}
-		h.stats[was.holder] = s
-	}
+	s := h.stat(was.holder)
 	s.Count++
-	s.Total += took
-	s.Max = max(s.Max, took)
+	s.Total += h.now().Sub(was.since)
+	s.Max = max(s.Max, h.now().Sub(was.began))
+}
+
+func (h *LockHolds) stat(holder string) *LockHold {
+	s := h.stats[holder]
+	if s == nil {
+		s = &LockHold{Holder: holder}
+		h.stats[holder] = s
+	}
+	return s
 }
 
 func (h *LockHolds) Take() ([]LockHold, time.Duration) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	at := h.now()
+	for conn, was := range h.held {
+		s := h.stat(was.holder)
+		s.Total += at.Sub(was.since)
+		s.Max = max(s.Max, at.Sub(was.began))
+		was.since = at
+		h.held[conn] = was
+	}
 	out := make([]LockHold, 0, len(h.stats))
 	for _, s := range h.stats {
 		out = append(out, *s)
@@ -110,7 +124,7 @@ func (h *LockHolds) Holding(longer time.Duration) []LockHold {
 	defer h.mu.Unlock()
 	var out []LockHold
 	for _, was := range h.held {
-		if took := h.now().Sub(was.since); took >= longer {
+		if took := h.now().Sub(was.began); took >= longer {
 			out = append(out, LockHold{Holder: was.holder, Count: 1, Total: took, Max: took})
 		}
 	}

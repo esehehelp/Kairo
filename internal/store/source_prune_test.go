@@ -105,8 +105,12 @@ func TestCodeSnapshotsOldAndUsedByNoLiveTaskAreRemoved(t *testing.T) {
 		t.Fatal(err)
 	}
 	restored, err := store.SourceSnapshotByID(ctx, ended)
-	if err != nil || restored.PrunedAt != "" || restored.PackBytes != 77 || restored.PackSHA256 != snap.PackSHA256 || restored.CreatedAt <= old || restored.List != original.List {
-		t.Fatalf("sent again: pruned at %q, %d bytes, sha %s, made %s %v", restored.PrunedAt, restored.PackBytes, restored.PackSHA256, restored.CreatedAt, err)
+	if err != nil || restored.PrunedAt != "" || restored.PackBytes != 77 || restored.PackSHA256 != snap.PackSHA256 || restored.CreatedAt != original.CreatedAt || restored.List != original.List {
+		t.Fatalf("sent again: pruned at %q, %d bytes, sha %s, made %s (was %s) %v", restored.PrunedAt, restored.PackBytes, restored.PackSHA256, restored.CreatedAt, original.CreatedAt, err)
+	}
+	var sent string
+	if err := store.db.QueryRowContext(ctx, `SELECT COALESCE(sent_at,'') FROM source_snapshots WHERE id=$1`, ended).Scan(&sent); err != nil || sent <= old {
+		t.Fatalf("a snapshot sent again is not counted as sent now for its retention: %q %v", sent, err)
 	}
 	var events int
 	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM coordination_events WHERE event_type='source_snapshot_restored' AND aggregate_id=$1`, ended).Scan(&events); err != nil || events != 1 {

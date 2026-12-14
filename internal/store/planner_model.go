@@ -1024,8 +1024,8 @@ const growthNoted = 1 << 30
 
 func (m *planModel) growthHeld(key capKey, freed func(string) bool) []string {
 	type growth struct {
-		id                 string
-		by, capacity, used int64
+		id                       string
+		by, capacity, used, peak int64
 	}
 	var grown []growth
 	for _, id := range m.leaseIDs {
@@ -1035,7 +1035,7 @@ func (m *planModel) growthHeld(key capKey, freed func(string) bool) []string {
 		}
 		used, measured := l.used[key]
 		if by := l.capacity[key] - used; measured && by >= growthNoted {
-			grown = append(grown, growth{id: id, by: by, capacity: l.capacity[key], used: used})
+			grown = append(grown, growth{id: id, by: by, capacity: l.capacity[key], used: used, peak: max(used, l.ramPeak)})
 		}
 	}
 	sort.Slice(grown, func(i, j int) bool {
@@ -1046,7 +1046,11 @@ func (m *planModel) growthHeld(key capKey, freed func(string) bool) []string {
 		if i == 2 {
 			break
 		}
-		notes = append(notes, fmt.Sprintf("%s held for %s to grow to %s, the most runs like it used, %s used now", formatBytes(g.by), m.leaseLabel(g.id), formatBytes(g.capacity), formatBytes(g.used)))
+		own := formatBytes(g.used) + " used now"
+		if g.peak-g.used >= growthNoted/4 {
+			own = fmt.Sprintf("its own peak %s, %s used now", formatBytes(g.peak), formatBytes(g.used))
+		}
+		notes = append(notes, fmt.Sprintf("%s held for %s to grow to %s, the most runs like it used (%s)", formatBytes(g.by), m.leaseLabel(g.id), formatBytes(g.capacity), own))
 	}
 	return notes
 }

@@ -23,7 +23,7 @@ const sourcePrunableSQL = `WITH starts(a,b) AS MATERIALIZED (SELECT e.source_sna
 		JOIN execution_requests e ON e.id=c.execution_id
 		WHERE t.state IN('pending','running','blocked') AND i.input->>'name'=st.input AND (i.input->>'checkpoint'=c.id OR i.input->>'checkpoint'='latest'))
 	SELECT s.id,COALESCE(s.project,''),s.pack_bytes FROM source_snapshots s
-	WHERE s.pruned_at IS NULL AND s.created_at::timestamptz<$1::timestamptz
+	WHERE s.pruned_at IS NULL AND COALESCE(s.sent_at,s.created_at)::timestamptz<$1::timestamptz
 	AND NOT EXISTS(SELECT 1 FROM starts WHERE starts.a=s.id OR starts.b=s.id)
 	AND NOT EXISTS(SELECT 1 FROM orchestration_tasks t WHERE t.source_snapshot_id=s.id AND t.state IN('pending','running','blocked'))
 	AND NOT EXISTS(SELECT 1 FROM execution_requests e WHERE (e.source_snapshot_id=s.id OR e.stream_snapshot_id=s.id) AND e.state<>'terminal')
@@ -38,7 +38,7 @@ const sourcePrunableSQL = `WITH starts(a,b) AS MATERIALIZED (SELECT e.source_sna
 	ORDER BY s.created_at,s.id LIMIT $2`
 
 func (s *Store) TouchSourceSnapshot(ctx context.Context, id string) error {
-	_, err := s.exec(ctx, `UPDATE source_snapshots SET created_at=$1 WHERE id=$2 AND pruned_at IS NULL`, now(), id)
+	_, err := s.exec(ctx, `UPDATE source_snapshots SET sent_at=$1 WHERE id=$2 AND pruned_at IS NULL`, now(), id)
 	return err
 }
 

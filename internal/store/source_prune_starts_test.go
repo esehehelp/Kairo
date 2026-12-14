@@ -103,8 +103,15 @@ func TestARemovedSnapshotIsKeptFromAReuploadAndARerun(t *testing.T) {
 	if _, err := store.testExec(`UPDATE source_snapshots SET created_at=$1`, old); err != nil {
 		t.Fatal(err)
 	}
+	before, err := store.SourceSnapshotByID(ctx, kept)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := store.TouchSourceSnapshot(ctx, kept); err != nil {
 		t.Fatal(err)
+	}
+	if after, err := store.SourceSnapshotByID(ctx, kept); err != nil || after.CreatedAt != before.CreatedAt {
+		t.Fatalf("sending a kept snapshot again changed when it was made: %s, was %s %v", after.CreatedAt, before.CreatedAt, err)
 	}
 	if pruned, _, err := store.PruneSourceSnapshots(ctx, time.Now().Add(-SourceRetention)); err != nil || len(pruned) != 0 {
 		t.Fatalf("removed %v %v right after it was sent again", pruned, err)

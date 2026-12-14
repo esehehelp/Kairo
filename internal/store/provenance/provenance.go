@@ -88,7 +88,7 @@ func RecordSourceSnapshot(ctx context.Context, db *sql.DB, snap SourceSnapshot) 
 	}
 	result, err := tx.ExecContext(ctx, `INSERT INTO source_snapshots(id,pack_bytes,pack_sha256,list_sha256,list,files,content_bytes,skipped,project,source_name,origin_host,origin_root,git_head,git_dirty,created_by,created_at)
 		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) ON CONFLICT(id) DO UPDATE SET pruned_at=NULL,pack_bytes=EXCLUDED.pack_bytes,pack_sha256=EXCLUDED.pack_sha256,list_sha256=EXCLUDED.list_sha256,list=EXCLUDED.list,
-		files=EXCLUDED.files,content_bytes=EXCLUDED.content_bytes,skipped=EXCLUDED.skipped,created_at=EXCLUDED.created_at WHERE source_snapshots.pruned_at IS NOT NULL`,
+		files=EXCLUDED.files,content_bytes=EXCLUDED.content_bytes,skipped=EXCLUDED.skipped,sent_at=EXCLUDED.created_at WHERE source_snapshots.pruned_at IS NOT NULL`,
 		snap.ID, snap.PackBytes, snap.PackSHA256, snap.ListSHA256, snap.List, snap.Files, snap.ContentBytes, snap.Skipped, dbtx.Nullable(snap.Project), dbtx.Nullable(snap.SourceName),
 		dbtx.Nullable(snap.OriginHost), dbtx.Nullable(snap.OriginRoot), dbtx.Nullable(snap.GitHead), snap.GitDirty, dbtx.Nullable(snap.CreatedBy), dbtx.Now())
 	if err != nil {

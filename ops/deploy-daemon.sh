@@ -31,8 +31,13 @@ pruned=$(pve "$dumpfns
 set -e
 dumps_prune $dumps $keep $days")
 say "$KAIRO_PVE_HOST: $pruned"
+scp -q -o BatchMode=yes "$linux" "$KAIRO_PVE_HOST:/tmp/kairo-$name"
+pve "set -e
+pct push $KAIRO_DAEMON_VMID /tmp/kairo-$name /srv/kairo/bin/kairo.new
+rm /tmp/kairo-$name
+pct exec $KAIRO_DAEMON_VMID -- bash -c 'set -e; cd /srv/kairo/bin; chmod 755 kairo.new; ./kairo.new version | head -1; test -e kairo.before-$name || cp -a kairo kairo.before-$name'"
 snapshots_running() {
-  pve "pct exec $KAIRO_DB_VMID -- su postgres -c \"psql -d kairo -XAt -c \\\"SELECT count(*) FROM execution_requests e JOIN orchestration_task_executions o ON o.execution_id=e.id JOIN orchestration_tasks t ON t.task_scope_id=o.task_scope_id WHERE t.queue_name='control-snapshot' AND e.state='started'\\\"\""
+  pve "pct exec $KAIRO_DB_VMID -- su postgres -c \"psql -d kairo -XAt -c \\\"SELECT count(*) FROM execution_requests e JOIN orchestration_task_executions o ON o.execution_id=e.id JOIN orchestration_tasks t ON t.task_scope_id=o.task_scope_id WHERE t.queue_name='control-snapshot' AND e.state IN('authorized','started')\\\"\""
 }
 for i in $(seq 1 36); do
   running=$(snapshots_running) || break
@@ -41,11 +46,8 @@ for i in $(seq 1 36); do
   [ "$i" = 36 ] && say "the control snapshot still runs after 3 minutes; restarting anyway (it is taken again next hour)"
   sleep 5
 done
-scp -q -o BatchMode=yes "$linux" "$KAIRO_PVE_HOST:/tmp/kairo-$name"
 pve "set -e
-pct push $KAIRO_DAEMON_VMID /tmp/kairo-$name /srv/kairo/bin/kairo.new
-rm /tmp/kairo-$name
-pct exec $KAIRO_DAEMON_VMID -- bash -c 'set -e; cd /srv/kairo/bin; chmod 755 kairo.new; ./kairo.new version | head -1; test -e kairo.before-$name || cp -a kairo kairo.before-$name; mv kairo.new kairo; systemctl restart kairo-daemon; sleep 6; systemctl is-active kairo-daemon; journalctl -u kairo-daemon --since -1min --no-pager | tail -12'"
+pct exec $KAIRO_DAEMON_VMID -- bash -c 'set -e; cd /srv/kairo/bin; mv kairo.new kairo; systemctl restart kairo-daemon; sleep 6; systemctl is-active kairo-daemon; journalctl -u kairo-daemon --since -1min --no-pager | tail -12'"
 say "daemon replaced by $sha (old: /srv/kairo/bin/kairo.before-$name)"
 cli=$(command -v kairo || true)
 if [ -n "$cli" ]; then
