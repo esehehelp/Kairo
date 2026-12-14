@@ -72,6 +72,12 @@ if ((Get-FileHash (Join-Path $PSScriptRoot 'supervise-agent.ps1')).Hash -ne (Get
 }
 Remove-Item $hold -Force -ErrorAction SilentlyContinue
 if ($restart) { Start-ScheduledTask -TaskName 'kairo-agent'; $restart = $false }
+$old = @(Get-ChildItem -Path $bin -Filter 'kairo-agent-before-*.exe' -File | Sort-Object Name -Descending | Select-Object -Skip 5)
+$removed = 0
+foreach ($f in $old) {
+  try { Remove-Item $f.FullName -Force -ErrorAction Stop; $removed++ } catch { }
+}
+Log "$removed older agent binaries removed (the newest 5 kairo-agent-before-*.exe kept; one still running a shim stays)"
 Log "installed $version as $exe; the supervisor starts it within 15 s"
 } finally {
   Remove-Item $hold -Force -ErrorAction SilentlyContinue

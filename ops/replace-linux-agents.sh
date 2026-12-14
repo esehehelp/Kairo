@@ -44,6 +44,8 @@ for n in "$@"; do
   start=$(date +%s)
   on "$n" "set -e; systemctl stop kairo-agent; test -e bin/kairo.before-$sha || cp -a bin/kairo bin/kairo.before-$sha; mv bin/kairo.new bin/kairo; systemctl start kairo-agent; systemctl is-active kairo-agent; bin/kairo version | head -1"
   say "agent $n replaced by $sha (old: bin/kairo.before-$sha)"
+  pruned=$(on "$n" "ls -1t bin/kairo.before-* 2>/dev/null | tail -n +11 | while read -r old; do rm -f -- \"\$old\" && echo \"\$old\"; done | wc -l")
+  say "agent $n: $pruned older binaries removed (the newest 10 bin/kairo.before-* kept)"
   ok=False
   for _ in $(seq 1 24); do
     sleep 5
