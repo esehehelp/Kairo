@@ -316,7 +316,7 @@ func agentCommand(args []string) error {
 		go runDatabaseChecks(ctx, client, check, cfg.Node.ID, cfg.Database.Interval(), logger)
 	}
 	if path := os.Getenv(aliveFileEnv); path != "" {
-		go keepAlive(ctx, path, aliveEvery, aliveWindow, func() time.Time { return oldestTick(ticking) }, logger)
+		go keepAlive(ctx, path, aliveEvery, aliveWindow, func() time.Time { return oldestProgress(ticking) }, logger)
 	}
 	select {
 	case <-ctx.Done():
@@ -333,10 +333,10 @@ const (
 	aliveWindow  = 15 * time.Minute
 )
 
-func oldestTick(ticking []*executor.Local) time.Time {
+func oldestProgress(ticking []*executor.Local) time.Time {
 	oldest := time.Now()
 	for _, e := range ticking {
-		if at := e.LastTick(); at.Before(oldest) {
+		if at := e.LastProgress(); at.Before(oldest) {
 			oldest = at
 		}
 	}
@@ -358,7 +358,7 @@ func keepAlive(ctx context.Context, path string, every, window time.Duration, la
 			}
 			quiet, failing = false, err != nil
 		} else if !quiet {
-			logger.Warn("agent shows no progress: no longer marking it alive", "path", path, "last_tick_seconds_ago", since.Seconds())
+			logger.Warn("agent shows no progress: no longer marking it alive", "path", path, "last_progress_seconds_ago", since.Seconds())
 			quiet = true
 		}
 		select {

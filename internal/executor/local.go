@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"kairo/internal/config"
@@ -43,7 +42,8 @@ type Local struct {
 	StallThreshold      time.Duration
 	Providers           map[string]provider.Provider
 	lastObservation     time.Time
-	ticked              atomic.Int64
+	progress            progressMarks
+	engineWaited        bool
 	Segments            func(ctx context.Context, seg store.FabricSegment) (string, error)
 	ServesNames         func(address string) bool
 	APIProxy            string
@@ -139,19 +139,25 @@ func (e *Local) Run(ctx context.Context) error {
 	if err := os.MkdirAll(e.LogDir, 0o755); err != nil {
 		return err
 	}
+	e.markProgress("")
 	go e.guarded(ctx, "watch-steps", e.watchSteps)
 	go e.guarded(ctx, "engine", e.maintainEngine)
 	e.observeApart = len(e.Providers) != 0
+	for providerID := range e.Providers {
+		e.markProgress(providerID)
+	}
 	for providerID, p := range e.Providers {
 		go e.guarded(ctx, "observe:"+providerID, func(ctx context.Context) { e.observeLoop(ctx, providerID, p) })
 	}
 	ticker := time.NewTicker(e.Interval)
 	defer ticker.Stop()
-	e.ticked.Store(time.Now().UnixNano())
 	for {
 		var err error
+		e.engineWaited = false
 		e.runGuarded(ctx, "tick", func(ctx context.Context) { err = e.tick(ctx) })
-		e.ticked.Store(time.Now().UnixNano())
+		if !e.engineWaited {
+			e.markProgress("")
+		}
 		if err != nil && ctx.Err() == nil {
 			e.Logger.Error("executor tick failed", "error", err)
 		}
@@ -209,6 +215,7 @@ func (e *Local) tick(ctx context.Context) error {
 	}
 	e.endStep()
 	if !e.engineMu.TryLock() {
+		e.engineWaited = true
 		return nil
 	}
 	defer e.engineMu.Unlock()
@@ -254,6 +261,7 @@ func (e *Local) observeLoop(ctx context.Context, providerID string, p provider.P
 	retry := backoffs{}
 	for {
 		e.observeOne(ctx, providerID, p, retry)
+		e.markProgress(providerID)
 		select {
 		case <-ctx.Done():
 			return
@@ -357,11 +365,38 @@ func (e *Local) prepareReservation(ctx context.Context, reservation *store.Reser
 
 const defaultStallThreshold = 30 * time.Second
 
-func (e *Local) LastTick() time.Time {
-	if at := e.ticked.Load(); at != 0 {
-		return time.Unix(0, at)
+type progressMarks struct {
+	mu       sync.Mutex
+	tick     time.Time
+	observed map[string]time.Time
+}
+
+func (e *Local) markProgress(providerID string) {
+	e.progress.mu.Lock()
+	defer e.progress.mu.Unlock()
+	if providerID == "" {
+		e.progress.tick = time.Now()
+		return
 	}
-	return time.Now()
+	if e.progress.observed == nil {
+		e.progress.observed = map[string]time.Time{}
+	}
+	e.progress.observed[providerID] = time.Now()
+}
+
+func (e *Local) LastProgress() time.Time {
+	e.progress.mu.Lock()
+	defer e.progress.mu.Unlock()
+	oldest := e.progress.tick
+	if oldest.IsZero() {
+		oldest = time.Now()
+	}
+	for _, at := range e.progress.observed {
+		if at.Before(oldest) {
+			oldest = at
+		}
+	}
+	return oldest
 }
 
 const defaultProviderCallTimeout = 45 * time.Second

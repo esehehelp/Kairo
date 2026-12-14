@@ -61,18 +61,22 @@ if (Test-Path $linuxNew) {
 $supervisor = Join-Path $bin 'supervise-agent.ps1'
 $restart = $false
 if ((Get-FileHash (Join-Path $PSScriptRoot 'supervise-agent.ps1')).Hash -ne (Get-FileHash $supervisor -ErrorAction SilentlyContinue).Hash) {
+  $restart = $true
   Stop-ScheduledTask -TaskName 'kairo-agent' -ErrorAction SilentlyContinue
   foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='pwsh.exe'" | Where-Object { $_.CommandLine -like '*supervise-agent.ps1*' })) {
     Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
     Log "stopped supervisor pid $($p.ProcessId)"
   }
   Copy-Item (Join-Path $PSScriptRoot 'supervise-agent.ps1') $supervisor -Force
-  $restart = $true
   Log "installed supervise-agent.ps1; the supervisor starts again with it"
 }
 Remove-Item $hold -Force -ErrorAction SilentlyContinue
-if ($restart) { Start-ScheduledTask -TaskName 'kairo-agent' }
+if ($restart) { Start-ScheduledTask -TaskName 'kairo-agent'; $restart = $false }
 Log "installed $version as $exe; the supervisor starts it within 15 s"
 } finally {
   Remove-Item $hold -Force -ErrorAction SilentlyContinue
+  if ($restart) {
+    try { Start-ScheduledTask -TaskName 'kairo-agent' -ErrorAction Stop; Log 'the supervisor was stopped and the replace failed: its task started again' }
+    catch { Log "the supervisor was stopped and the replace failed; its task not started: $($_.Exception.Message)" }
+  }
 }
