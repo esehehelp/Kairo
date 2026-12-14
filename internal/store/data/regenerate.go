@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"kairo/internal/store/dbtx"
 	"kairo/internal/store/selectors"
@@ -69,6 +70,9 @@ func (s *Store) OrderRegenerations(ctx context.Context) error {
 		return err
 	}
 	if err = dropTransfersTx(ctx, tx, wanted); err != nil {
+		return err
+	}
+	if err = dropUnreachableFetchesTx(ctx, tx, wanted, time.Now().Add(-unreachableFetchAge)); err != nil {
 		return err
 	}
 	return tx.Commit()

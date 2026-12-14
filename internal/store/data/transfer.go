@@ -58,6 +58,52 @@ func bringTemporalTx(ctx context.Context, tx *sql.Tx, declared []machine.Store, 
 	return true, nil
 }
 
+const unreachableFetchAge = time.Hour
+
+func dropUnreachableFetchesTx(ctx context.Context, tx *sql.Tx, wanted map[string]bool, before time.Time) error {
+	type stuck struct {
+		objectID, storeID, executorID string
+		projectID                     sql.NullString
+	}
+	var found []stuck
+	err := dbtx.EachRow(ctx, tx, `SELECT p.object_id,p.store_id,p.executor_id,d.project_scope_id FROM object_placements p JOIN data_objects d ON d.id=p.object_id
+		WHERE p.state='fetching' AND d.lifecycle='temporal' AND p.created_at::timestamptz<$1::timestamptz
+		AND COALESCE(d.transfer_state,'') NOT IN('packing','packed')
+		AND NOT EXISTS(SELECT 1 FROM object_copies c WHERE c.object_id=d.id AND c.state='verified' AND c.check_problem IS NULL)
+		AND NOT EXISTS(SELECT 1 FROM manual_fetches m WHERE m.object_id=d.id)
+		ORDER BY p.created_at,p.object_id`, []any{before.UTC().Format(time.RFC3339Nano)}, func(rows *sql.Rows) error {
+		var s stuck
+		if err := rows.Scan(&s.objectID, &s.storeID, &s.executorID, &s.projectID); err != nil {
+			return err
+		}
+		if !wanted[s.objectID] {
+			found = append(found, s)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, s := range found {
+		result, err := tx.ExecContext(ctx, `DELETE FROM object_placements WHERE object_id=$1 AND store_id=$2 AND executor_id=$3 AND state='fetching'`, s.objectID, s.storeID, s.executorID)
+		if err != nil {
+			return err
+		}
+		if n, _ := result.RowsAffected(); n != 1 {
+			continue
+		}
+		var project *string
+		if s.projectID.Valid {
+			project = &s.projectID.String
+		}
+		if err = dbtx.AppendEvent(ctx, tx, "fetch_dropped", project, "object", s.objectID, nil, map[string]any{"store_id": s.storeID,
+			"reason": "temporal data no waiting work reads, which nothing can bring: no good copy, no transfer pack"}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func dropTransfersTx(ctx context.Context, tx *sql.Tx, wanted map[string]bool) error {
 	var packed []string
 	err := dbtx.EachRow(ctx, tx, `SELECT d.id FROM data_objects d WHERE d.transfer_state=$1
