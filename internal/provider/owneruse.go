@@ -25,11 +25,19 @@ type OwnerUse struct {
 	InputFile                         string
 	IgnoreGames                       bool
 	GamePaths                         []string
+	IgnoreGamePaths                   []string
 	GamePath                          func(pid int) (string, error)
 	Now                               func() time.Time
 }
 
-var DefaultGamePaths = []string{"/steamapps/common/", "/epic games/", "/xboxgames/", "/gog galaxy/games/", "/gog games/", "/riot games/", "/ubisoft game launcher/games/", "/ea games/"}
+var DefaultGamePaths = []string{"/steamapps/common/", "/epic games/", "/xboxgames/", "/gog galaxy/games/", "/gog games/", "/riot games/", "/ubisoft game launcher/games/", "/ea games/",
+	"/origin games/", "/amazon games/library/", "/itch/apps/", "/rockstar games/"}
+
+var DefaultNotGamePaths = []string{"/epic games/launcher/", "/epic games/epic online services/", "/riot games/riot client/", "/rockstar games/launcher/",
+	"/steamapps/common/wallpaper_engine/", "/steamapps/common/steamvr/", "/steamapps/common/steamworks shared/", "/steamapps/common/obs studio/",
+	"/steamapps/common/blender/", "/steamapps/common/lossless scaling/", "/steamapps/common/soundpad/"}
+
+const gameActive = ownerWindow
 
 func (o *OwnerUse) watchesGames() bool { return o.enabled() && !o.IgnoreGames }
 
@@ -47,6 +55,13 @@ func (o *OwnerUse) game(pid int) (string, bool) {
 		return "", false
 	}
 	key := gamePathKey(path)
+	for _, list := range [][]string{DefaultNotGamePaths, o.IgnoreGamePaths} {
+		for _, fragment := range list {
+			if f := gamePathKey(fragment); f != "" && strings.Contains(key, f) {
+				return "", false
+			}
+		}
+	}
 	for _, list := range [][]string{DefaultGamePaths, o.GamePaths} {
 		for _, fragment := range list {
 			if f := gamePathKey(fragment); f != "" && strings.Contains(key, f) {

@@ -39,6 +39,8 @@ type NVIDIA struct {
 	vm    wslcVRAM
 	owned gpuOwnerReadings
 	seen  seenGPUs
+	drew  map[int]time.Time
+	drawn sync.Mutex
 }
 
 const seenGPUsFresh = 5 * time.Second
@@ -306,7 +308,8 @@ func (p *NVIDIA) Observe(ctx context.Context) (Snapshot, error) {
 			fb, _ := strconv.Atoi(fields[cols.fb])
 			if ok && parseErr == nil && pid > 0 && strings.Contains(processType, "G") {
 				graphics[entry.uuid] = true
-				drawing[entry.uuid] = append(drawing[entry.uuid], ownerProcess{PID: pid, Name: name})
+				drew, _ := strconv.ParseFloat(fieldAt(fields, cols.sm), 64)
+				drawing[entry.uuid] = append(drawing[entry.uuid], ownerProcess{PID: pid, Name: name, SM: drew})
 				if sm, err := strconv.ParseFloat(fieldAt(fields, cols.sm), 64); err == nil && sm > 0 && !strings.HasPrefix(strings.ToLower(name), "vmmem") {
 					owner[entry.uuid] = append(owner[entry.uuid], ownerProcess{PID: pid, Name: name, SM: sm})
 				}
@@ -367,16 +370,38 @@ func (p *NVIDIA) Observe(ctx context.Context) (Snapshot, error) {
 	}
 	gaming := map[string]bool{}
 	if p.Owner.watchesGames() {
+		now := p.Owner.now()
+		present, _ := p.Owner.present()
+		p.drawn.Lock()
+		defer p.drawn.Unlock()
+		if p.drew == nil {
+			p.drew = map[int]time.Time{}
+		}
+		live := map[int]bool{}
 		for _, entry := range byIndex {
 			var games []map[string]any
 			for _, d := range drawing[entry.uuid] {
-				if path, ok := p.Owner.game(d.PID); ok {
-					games = append(games, map[string]any{"pid": d.PID, "name": d.Name, "path": path})
+				live[d.PID] = true
+				path, ok := p.Owner.game(d.PID)
+				if !ok {
+					continue
+				}
+				if d.SM > 0 {
+					p.drew[d.PID] = now
+				}
+				last, drew := p.drew[d.PID]
+				if drawn := drew && now.Sub(last) < gameActive; drawn || present {
+					games = append(games, map[string]any{"pid": d.PID, "name": d.Name, "path": path, "sm_percent": d.SM, "drawing": drawn})
 				}
 			}
 			if len(games) > 0 && entry.resource != "" {
 				gaming[entry.uuid] = true
-				snap.Claims = append(snap.Claims, ownerClaim(entry.resource, map[string]any{"source": "game", "gpu_uuid": entry.uuid, "games": games}))
+				snap.Claims = append(snap.Claims, ownerClaim(entry.resource, map[string]any{"source": "game", "gpu_uuid": entry.uuid, "games": games, "owner_present": present}))
+			}
+		}
+		for pid := range p.drew {
+			if !live[pid] {
+				delete(p.drew, pid)
 			}
 		}
 	}

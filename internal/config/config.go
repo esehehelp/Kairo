@@ -548,6 +548,7 @@ type OwnerUse struct {
 	InputFile           string   `toml:"input_file"`
 	IgnoreGames         bool     `toml:"ignore_games"`
 	GamePaths           []string `toml:"game_paths"`
+	IgnoreGamePaths     []string `toml:"ignore_game_paths"`
 }
 
 type Packs struct {

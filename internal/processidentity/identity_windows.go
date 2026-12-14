@@ -26,12 +26,18 @@ func ExecutablePath(pid int) (string, error) {
 		return "", err
 	}
 	defer windows.CloseHandle(handle)
-	buf := make([]uint16, windows.MAX_LONG_PATH)
-	n := uint32(len(buf))
-	if err = windows.QueryFullProcessImageName(handle, 0, &buf[0], &n); err != nil {
-		return "", err
+	for _, size := range []int{1024, windows.MAX_LONG_PATH} {
+		buf := make([]uint16, size)
+		n := uint32(len(buf))
+		err = windows.QueryFullProcessImageName(handle, 0, &buf[0], &n)
+		if err == nil {
+			return windows.UTF16ToString(buf[:n]), nil
+		}
+		if !errors.Is(err, windows.ERROR_INSUFFICIENT_BUFFER) {
+			return "", err
+		}
 	}
-	return windows.UTF16ToString(buf[:n]), nil
+	return "", err
 }
 
 func LineageOf(pid int, identity string) Lineage {
