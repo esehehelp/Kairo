@@ -43,11 +43,11 @@ func TestTheAgentMarksItselfAliveOnlyWhileItsTicksGoOn(t *testing.T) {
 		t.Fatalf("alive file holds %q", b)
 	}
 	last.Store(time.Now().Add(-2 * time.Second).UnixNano())
-	time.Sleep(50 * time.Millisecond)
+	time.Sleep(300 * time.Millisecond)
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(100 * time.Millisecond)
+	time.Sleep(200 * time.Millisecond)
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("marked alive with its last tick 2 s ago, past a window of 1 s: %v", err)
 	}

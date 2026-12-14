@@ -84,24 +84,46 @@ func shim(args []string, goAhead io.Reader) int {
 
 const exitLimit = 4096
 
+var exitWriteFor = 10 * time.Minute
+
 func writeShimExit(path string, code int) int {
+	deadline := time.Now().Add(exitWriteFor)
+	for wait := 100 * time.Millisecond; ; wait = min(2*wait, 10*time.Second) {
+		err := writeExitOnce(path, code)
+		if err == nil {
+			return code
+		}
+		if !time.Now().Before(deadline) {
+			fmt.Fprintln(os.Stderr, "kairo shim: exit not written, given up:", err)
+			return code
+		}
+		fmt.Fprintln(os.Stderr, "kairo shim: exit not written yet, tried again:", err)
+		time.Sleep(wait)
+	}
+}
+
+func writeExitOnce(path string, code int) error {
 	body, _ := json.Marshal(shimExit{ExitCode: code})
 	tmp := path + ".tmp"
 	_ = os.Remove(tmp)
 	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(body)
 	if err == nil {
-		_, err = f.Write(body)
-		if cerr := f.Close(); err == nil {
-			err = cerr
-		}
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
 	}
 	if err == nil {
 		err = os.Rename(tmp, path)
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "kairo shim: exit not written:", err)
+		_ = os.Remove(tmp)
 	}
-	return code
+	return err
 }
 
 type AttemptRecord struct {
@@ -179,7 +201,12 @@ func AdoptableAndLost(logDir string, executors map[string]bool, logger *slog.Log
 			_ = os.Remove(path)
 			continue
 		}
-		if !executors[r.ExecutorID] {
+		if enabled, known := executors[r.ExecutorID]; !enabled {
+			why := "an executor this agent does not run"
+			if known {
+				why = "an executor disabled in this agent's config"
+			}
+			logger.Warn("attempt record of "+why+": neither adopted nor stopped until it runs here again", "attempt_id", r.AttemptID, "executor_id", r.ExecutorID, "pid", r.PID)
 			continue
 		}
 		if _, exited := readExit(logDir, r.AttemptID); exited {
@@ -278,9 +305,10 @@ var (
 )
 
 type stopping struct {
-	record  AttemptRecord
-	running bool
-	retryAt time.Time
+	record   AttemptRecord
+	running  bool
+	retryAt  time.Time
+	failures int
 }
 
 func (e *Local) StopLost(records []AttemptRecord, absent []store.AbsentAttempt) {
@@ -337,8 +365,18 @@ func (e *Local) stopEnded(attemptID string, stopped bool) {
 		return
 	}
 	if s := e.stopping[attemptID]; s != nil {
-		s.running, s.retryAt = false, time.Now().Add(unkeptStopRetry)
+		s.failures++
+		s.running, s.retryAt = false, time.Now().Add(unkeptStopRetry*time.Duration(min(1<<min(s.failures-1, 5), 30)))
 	}
+}
+
+func (e *Local) stopFailures(attemptID string) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if s := e.stopping[attemptID]; s != nil {
+		return s.failures
+	}
+	return 0
 }
 
 func ForgetAbsent(logDir string, absent []store.AbsentAttempt) {
@@ -376,7 +414,9 @@ func (e *Local) stopUnkept(r AttemptRecord) {
 			break
 		}
 		if ctx.Err() != nil {
-			e.Logger.Warn("attempt not adopted by the daemon, or lost, still runs after its kill: tried again", "attempt_id", r.AttemptID, "error", err)
+			if n := e.stopFailures(r.AttemptID); n == 0 || n%10 == 0 {
+				e.Logger.Warn("attempt not adopted by the daemon, or lost, still runs after its kill: tried again", "attempt_id", r.AttemptID, "failures", n+1, "error", err)
+			}
 			e.stopEnded(r.AttemptID, false)
 			return
 		}
@@ -389,7 +429,9 @@ func (e *Local) stopUnkept(r AttemptRecord) {
 	report, stop := context.WithTimeout(context.Background(), 30*time.Second)
 	defer stop()
 	if err := e.Store.ReportAttemptsAbsent(report, e.ID, []store.AbsentAttempt{{AttemptID: r.AttemptID, ExecutorID: e.ID}}); err != nil {
-		e.Logger.Warn("attempt not adopted by the daemon, or lost, stopped; its absence not told: tried again", "attempt_id", r.AttemptID, "error", err)
+		if n := e.stopFailures(r.AttemptID); n == 0 || n%10 == 0 {
+			e.Logger.Warn("attempt not adopted by the daemon, or lost, stopped; its absence not told: tried again", "attempt_id", r.AttemptID, "failures", n+1, "error", err)
+		}
 		e.stopEnded(r.AttemptID, false)
 		return
 	}
