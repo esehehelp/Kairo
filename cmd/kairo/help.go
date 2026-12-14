@@ -291,9 +291,11 @@ func init() {
 		}},
 		{name: "controller", summary: "run this host's device controller (--config CONTROLLER.toml)", run: controllerCommand,
 			args: "[reset] --config CONTROLLER.toml", help: "keep this host's controlled devices at their desired settings (elevated / root); reset returns the devices it last controlled to their defaults (run after it stops, as by systemd's ExecStopPost)"},
+		{name: "audit", summary: "who changed what: the changes made through the API, by token, with an agent's reason", run: auditCommand,
+			args: "[--since D|TIME] [--principal NAME] [--limit N] [--json]", help: "list the changes (every call but a read) made with admin or read tokens, newest first: when, by which token (an AI agent's with the person it acts for and its reason), what and with what outcome"},
 		{name: "token", summary: "create, list or revoke API tokens (direct database access)", group: &commandGroup{
 			subs: []command{
-				{"create", "(--config DAEMON.toml | --database-url URL) --name NAME --role admin|read|node [--node NODE_ID] [--save | --out FILE] [--force]", "create a token", bind(tokenAction, "create")},
+				{"create", "(--config DAEMON.toml | --database-url URL) --name NAME --role admin|read|node [--node NODE_ID] [--for PERSON] [--save | --out FILE] [--force]", "create a token (--for: an AI agent's, acting for PERSON; each change it makes needs a reason)", bind(tokenAction, "create")},
 				{"list", "(--config DAEMON.toml | --database-url URL)", "list active tokens", bind(tokenAction, "list")},
 				{"revoke", "(--config DAEMON.toml | --database-url URL) ID_OR_NAME", "revoke a token", bind(tokenAction, "revoke")},
 			},

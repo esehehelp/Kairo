@@ -2,8 +2,13 @@ package api
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"kairo/internal/buildinfo"
 	"kairo/internal/store"
@@ -19,11 +24,23 @@ const (
 )
 
 type Principal struct {
-	Role   string                `json:"role"`
-	Name   string                `json:"name,omitempty"`
-	NodeID string                `json:"node_id,omitempty"`
-	Worker *store.WorkerIdentity `json:"-"`
+	Role       string                `json:"role"`
+	Name       string                `json:"name,omitempty"`
+	Kind       string                `json:"kind,omitempty"`
+	OnBehalfOf string                `json:"on_behalf_of,omitempty"`
+	TokenID    string                `json:"-"`
+	NodeID     string                `json:"node_id,omitempty"`
+	Worker     *store.WorkerIdentity `json:"-"`
 }
+
+const (
+	reasonHeader  = "X-Kairo-Reason"
+	sessionHeader = "X-Kairo-Session"
+)
+
+var ErrReasonNeeded = errors.New("a change made with an agent token needs a reason")
+
+func (p Principal) agent() bool { return p.Kind == store.TokenAgent }
 
 type principalKey struct{}
 
@@ -54,9 +71,12 @@ func (s *Server) authenticate(r *http.Request) (Principal, error) {
 	if err != nil {
 		return Principal{}, err
 	}
-	p := Principal{Role: value.Role, Name: value.Name}
+	p := Principal{Role: value.Role, Name: value.Name, Kind: value.Kind, TokenID: value.ID}
 	if value.NodeID != nil {
 		p.NodeID = *value.NodeID
+	}
+	if value.OnBehalfOf != nil {
+		p.OnBehalfOf = *value.OnBehalfOf
 	}
 	return p, nil
 }
@@ -91,15 +111,97 @@ func (s *Server) authorize(role string, next http.HandlerFunc) http.HandlerFunc 
 }
 
 func actorOr(r *http.Request, actor string) string {
+	p := principalOf(r)
+	if p.agent() {
+		return p.Name + " (agent for " + p.OnBehalfOf + ")"
+	}
 	if strings.TrimSpace(actor) != "" {
 		return actor
 	}
-	return principalOf(r).Name
+	return p.Name
+}
+
+func (s *Server) audited(pattern string, next http.HandlerFunc) http.HandlerFunc {
+	method, route, _ := strings.Cut(pattern, " ")
+	if method == http.MethodGet || method == http.MethodHead {
+		return next
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		p := principalOf(r)
+		if p.Role != roleAdmin && p.Role != roleRead {
+			next(w, r)
+			return
+		}
+		reason := strings.TrimSpace(r.Header.Get(reasonHeader))
+		session := strings.TrimSpace(r.Header.Get(sessionHeader))
+		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+		if p.agent() && reason == "" {
+			writeError(sw, fmt.Errorf("%w: send it in the %s header (kairo sends KAIRO_REASON)", ErrReasonNeeded, reasonHeader))
+		} else {
+			next(sw, r)
+		}
+		entry := store.AuditEntry{TokenID: p.TokenID, Principal: p.Name, Kind: p.Kind, Method: method, Route: route, Path: r.URL.Path, Status: sw.status}
+		if entry.Kind == "" {
+			entry.Kind = store.TokenHuman
+		}
+		if p.OnBehalfOf != "" {
+			entry.OnBehalfOf = &p.OnBehalfOf
+		}
+		if session != "" {
+			entry.Session = &session
+		}
+		if reason != "" {
+			entry.Reason = &reason
+		}
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
+		defer cancel()
+		if err := s.Store.RecordAudit(ctx, entry); err != nil {
+			logger := s.Logger
+			if logger == nil {
+				logger = slog.Default()
+			}
+			logger.Warn("audit entry not recorded", "principal", p.Name, "route", pattern, "path", r.URL.Path, "status", sw.status, "error", err)
+		}
+	}
+}
+
+func (s *Server) listAudit(w http.ResponseWriter, r *http.Request) {
+	f := store.AuditFilter{Since: time.Now().Add(-24 * time.Hour), Principal: r.URL.Query().Get("principal")}
+	if since := r.URL.Query().Get("since"); since != "" {
+		if d, err := time.ParseDuration(since); err == nil {
+			f.Since = time.Now().Add(-d)
+		} else if t, err := time.Parse(time.RFC3339Nano, since); err == nil {
+			f.Since = t
+		} else {
+			writeError(w, fmt.Errorf("since %q is neither a duration nor an RFC 3339 time", since))
+			return
+		}
+	}
+	if limit := r.URL.Query().Get("limit"); limit != "" {
+		n, err := strconv.Atoi(limit)
+		if err != nil {
+			writeError(w, fmt.Errorf("limit %q is not a number", limit))
+			return
+		}
+		f.Limit = n
+	}
+	entries, err := s.Store.ListAudit(r.Context(), f)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
 }
 
 func (s *Server) whoami(w http.ResponseWriter, r *http.Request) {
 	p := principalOf(r)
 	body := map[string]any{"role": p.Role, "name": p.Name, "version": buildinfo.Version()}
+	if p.Kind != "" {
+		body["kind"] = p.Kind
+	}
+	if p.OnBehalfOf != "" {
+		body["on_behalf_of"] = p.OnBehalfOf
+	}
 	if p.NodeID != "" {
 		body["node_id"] = p.NodeID
 	}

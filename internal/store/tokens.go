@@ -23,10 +23,17 @@ const (
 	RoleWorker = "worker"
 )
 
+const (
+	TokenHuman = "human"
+	TokenAgent = "agent"
+)
+
 type APIToken struct {
 	ID         string  `json:"id"`
 	Name       string  `json:"name"`
 	Role       string  `json:"role"`
+	Kind       string  `json:"kind"`
+	OnBehalfOf *string `json:"on_behalf_of,omitempty"`
 	NodeID     *string `json:"node_id,omitempty"`
 	CreatedAt  string  `json:"created_at"`
 	LastUsedAt *string `json:"last_used_at,omitempty"`
@@ -40,7 +47,14 @@ type WorkerIdentity struct {
 }
 
 func (s *Store) CreateAPIToken(ctx context.Context, name, role, nodeID string) (APIToken, string, error) {
-	name = strings.TrimSpace(name)
+	return s.CreateAPITokenFor(ctx, name, role, nodeID, "")
+}
+
+func (s *Store) CreateAPITokenFor(ctx context.Context, name, role, nodeID, onBehalfOf string) (APIToken, string, error) {
+	name, onBehalfOf = strings.TrimSpace(name), strings.TrimSpace(onBehalfOf)
+	if onBehalfOf != "" && role == RoleNode {
+		return APIToken{}, "", errors.New("a node token acts for no one")
+	}
 	if name == "" {
 		return APIToken{}, "", errors.New("token name is required")
 	}
@@ -60,11 +74,14 @@ func (s *Store) CreateAPIToken(ctx context.Context, name, role, nodeID string) (
 	if err != nil {
 		return APIToken{}, "", err
 	}
-	value := APIToken{ID: id.New("tok"), Name: name, Role: role, CreatedAt: now()}
+	value := APIToken{ID: id.New("tok"), Name: name, Role: role, Kind: TokenHuman, CreatedAt: now()}
 	if nodeID != "" {
 		value.NodeID = &nodeID
 	}
-	_, err = s.exec(ctx, `INSERT INTO api_tokens(id,name,role,node_id,token_hash,created_at) VALUES($1,$2,$3,$4,$5,$6)`, value.ID, value.Name, value.Role, value.NodeID, hash, value.CreatedAt)
+	if onBehalfOf != "" {
+		value.Kind, value.OnBehalfOf = TokenAgent, &onBehalfOf
+	}
+	_, err = s.exec(ctx, `INSERT INTO api_tokens(id,name,role,node_id,token_hash,created_at,kind,on_behalf_of) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, value.ID, value.Name, value.Role, value.NodeID, hash, value.CreatedAt, value.Kind, value.OnBehalfOf)
 	if uniqueViolation(err) {
 		return APIToken{}, "", fmt.Errorf("an active token named %q already exists", name)
 	}
@@ -75,7 +92,7 @@ func (s *Store) CreateAPIToken(ctx context.Context, name, role, nodeID string) (
 }
 
 func (s *Store) ListAPITokens(ctx context.Context) ([]APIToken, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,name,role,node_id,created_at,last_used_at,revoked_at FROM api_tokens ORDER BY created_at,id`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,name,role,kind,on_behalf_of,node_id,created_at,last_used_at,revoked_at FROM api_tokens ORDER BY created_at,id`)
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +100,7 @@ func (s *Store) ListAPITokens(ctx context.Context) ([]APIToken, error) {
 	values := []APIToken{}
 	for rows.Next() {
 		var value APIToken
-		if err := rows.Scan(&value.ID, &value.Name, &value.Role, &value.NodeID, &value.CreatedAt, &value.LastUsedAt, &value.RevokedAt); err != nil {
+		if err := rows.Scan(&value.ID, &value.Name, &value.Role, &value.Kind, &value.OnBehalfOf, &value.NodeID, &value.CreatedAt, &value.LastUsedAt, &value.RevokedAt); err != nil {
 			return nil, err
 		}
 		values = append(values, value)
@@ -107,7 +124,7 @@ func (s *Store) AuthenticateAPIToken(ctx context.Context, token string) (APIToke
 		return APIToken{}, ErrUnauthorized
 	}
 	var value APIToken
-	err := s.db.QueryRowContext(ctx, `SELECT id,name,role,node_id,created_at,last_used_at FROM api_tokens WHERE token_hash=$1 AND revoked_at IS NULL`, hashToken(token)).Scan(&value.ID, &value.Name, &value.Role, &value.NodeID, &value.CreatedAt, &value.LastUsedAt)
+	err := s.db.QueryRowContext(ctx, `SELECT id,name,role,kind,on_behalf_of,node_id,created_at,last_used_at FROM api_tokens WHERE token_hash=$1 AND revoked_at IS NULL`, hashToken(token)).Scan(&value.ID, &value.Name, &value.Role, &value.Kind, &value.OnBehalfOf, &value.NodeID, &value.CreatedAt, &value.LastUsedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return APIToken{}, ErrUnauthorized
 	}

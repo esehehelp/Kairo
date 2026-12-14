@@ -1,0 +1,63 @@
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"text/tabwriter"
+
+	"kairo/internal/store"
+)
+
+func auditCommand(args []string) error {
+	fs := newFlags("audit")
+	apiURL := apiFlag(fs)
+	since := fs.String("since", "24h", "how far back: a duration (24h) or an RFC 3339 time")
+	principal := fs.String("principal", "", "only the changes of this token, or of the agents acting for this person")
+	limit := fs.Int("limit", 100, "at most this many entries, newest first")
+	asJSON := fs.Bool("json", false, "print JSON")
+	positional, err := parseFlags(fs, leafArgs(args))
+	if err != nil {
+		return err
+	}
+	if len(positional) != 0 {
+		return usageError("audit takes no positional arguments")
+	}
+	client, err := newAPIClient(*apiURL)
+	if err != nil {
+		return err
+	}
+	q := url.Values{"since": {*since}, "limit": {strconv.Itoa(*limit)}}
+	if *principal != "" {
+		q.Set("principal", *principal)
+	}
+	path := "/api/audit?" + q.Encode()
+	if *asJSON {
+		return client.print(http.MethodGet, path, nil)
+	}
+	var got struct {
+		Entries []store.AuditEntry `json:"entries"`
+	}
+	if err := client.callJSON(http.MethodGet, path, nil, &got); err != nil {
+		return err
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "AT\tBY\tCHANGE\tSTATUS\tREASON")
+	for _, e := range got.Entries {
+		by := e.Principal
+		if e.OnBehalfOf != nil {
+			by += " (agent for " + *e.OnBehalfOf + ")"
+		}
+		if e.Session != nil {
+			by += " [" + *e.Session + "]"
+		}
+		reason := "-"
+		if e.Reason != nil {
+			reason = *e.Reason
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s %s\t%d\t%s\n", e.At, by, e.Method, e.Path, e.Status, reason)
+	}
+	return w.Flush()
+}

@@ -19,12 +19,13 @@ func tokenAction(action string, args []string) error {
 	fs := newFlags("token " + action)
 	configPath := fs.String("config", "", "daemon TOML configuration (its database is used)")
 	databaseURL := fs.String("database-url", "", "the daemon's PostgreSQL database")
-	var name, role, node, out *string
+	var name, role, node, out, onBehalfOf *string
 	var save, force *bool
 	if action == "create" {
 		name = fs.String("name", "", "token name (unique among active tokens)")
 		role = fs.String("role", "", "admin, read or node")
 		node = fs.String("node", "", "with --role node: the node the token is bound to")
+		onBehalfOf = fs.String("for", "", "an AI agent's token: the person it acts for (each change it makes then needs a reason)")
 		save = fs.Bool("save", false, "write the token to <user config dir>/kairo/token instead of printing it")
 		out = fs.String("out", "", "write the token to FILE instead of printing it")
 		force = fs.Bool("force", false, "with --save or --out: replace an existing file")
@@ -76,7 +77,7 @@ func tokenAction(action string, args []string) error {
 	ctx := context.Background()
 	switch action {
 	case "create":
-		return tokenCreate(ctx, st, *name, *role, *node, target, *force)
+		return tokenCreate(ctx, st, *name, *role, *node, *onBehalfOf, target, *force)
 	case "list":
 		return tokenList(ctx, st)
 	default:
@@ -129,12 +130,16 @@ func openTokenStore(configPath, databaseURL string) (*store.Store, error) {
 	return st, err
 }
 
-func tokenCreate(ctx context.Context, st *store.Store, name, role, node, target string, force bool) error {
-	token, plaintext, err := st.CreateAPIToken(ctx, name, role, node)
+func tokenCreate(ctx context.Context, st *store.Store, name, role, node, onBehalfOf, target string, force bool) error {
+	token, plaintext, err := st.CreateAPITokenFor(ctx, name, role, node, onBehalfOf)
 	if err != nil {
 		return err
 	}
-	note := fmt.Sprintf("kairo: %s token %q (%s); the token is shown only now and cannot be recovered", token.Role, token.Name, token.ID)
+	what := token.Role + " token"
+	if token.OnBehalfOf != nil {
+		what = fmt.Sprintf("%s agent token acting for %s (its changes need KAIRO_REASON)", token.Role, *token.OnBehalfOf)
+	}
+	note := fmt.Sprintf("kairo: %s %q (%s); the token is shown only now and cannot be recovered", what, token.Name, token.ID)
 	if target == "" {
 		fmt.Fprintln(os.Stderr, note)
 		fmt.Println(plaintext)
@@ -186,7 +191,7 @@ func tokenList(ctx context.Context, st *store.Store) error {
 		return err
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "ID\tNAME\tROLE\tNODE\tCREATED\tLAST USED\tREVOKED")
+	fmt.Fprintln(w, "ID\tNAME\tROLE\tKIND\tFOR\tNODE\tCREATED\tLAST USED\tREVOKED")
 	orDash := func(value *string) string {
 		if value == nil || *value == "" {
 			return "-"
@@ -194,7 +199,7 @@ func tokenList(ctx context.Context, st *store.Store) error {
 		return *value
 	}
 	for _, t := range tokens {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", t.ID, t.Name, t.Role, orDash(t.NodeID), t.CreatedAt, orDash(t.LastUsedAt), orDash(t.RevokedAt))
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", t.ID, t.Name, t.Role, t.Kind, orDash(t.OnBehalfOf), orDash(t.NodeID), t.CreatedAt, orDash(t.LastUsedAt), orDash(t.RevokedAt))
 	}
 	return w.Flush()
 }
