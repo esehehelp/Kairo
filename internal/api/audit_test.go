@@ -82,6 +82,9 @@ func TestAnAgentsChangeNeedsAReasonAndEveryChangeIsAudited(t *testing.T) {
 	if status, _ = d.callWith(t, http.MethodGet, "/api/sources", agent, nil, nil); status != http.StatusOK {
 		t.Fatalf("an agent's read with no reason: %d", status)
 	}
+	if status, body = d.callWith(t, http.MethodPost, "/api/services/p/chat/8000/v1/completions", agent, nil, map[string]string{"prompt": "hi"}); status == http.StatusPreconditionRequired {
+		t.Fatalf("a call through to a service, which changes nothing in Kairo, refused for a reason: %d %s", status, body)
+	}
 	status, body = d.callWith(t, http.MethodGet, "/api/audit?since=1h", reader, nil, nil)
 	if status != http.StatusOK {
 		t.Fatalf("audit: %d %s", status, body)
