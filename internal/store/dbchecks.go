@@ -53,6 +53,7 @@ const (
 	AlertImportsKept       = "imports_kept"
 	AlertPersistentPaused  = "persistent_paused"
 	AlertExecutorPolls     = "executor_polls_failing"
+	AlertWriterLockBusy    = "writer_lock_busy"
 	segmentPages           = 131072
 )
 
@@ -271,5 +272,5 @@ func (s *Store) ControlAlerts(ctx context.Context) ([]ControlAlert, error) {
 		a.Message = fmt.Sprintf("executor %s's polls have failed %d time%s in a row, so it reserves no work: %s", f.executorID, f.count, map[bool]string{true: "", false: "s"}[f.count == 1], f.last)
 		out = append(out, a)
 	}
-	return out, nil
+	return append(out, s.writerLockAlerts(time.Now())...), nil
 }

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -63,5 +64,55 @@ func TestAWriterLockStillHeldIsReported(t *testing.T) {
 	tx.Rollback()
 	if after := store.WriterLockHolding(0); len(after) != 0 {
 		t.Fatalf("after its rollback: %+v", after)
+	}
+}
+
+func TestABusyOrStuckWriterLockIsAnAlert(t *testing.T) {
+	store := openCoordinationStore(t)
+	ctx := context.Background()
+	busy := func() []ControlAlert {
+		t.Helper()
+		alerts, err := store.ControlAlerts(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []ControlAlert
+		for _, a := range alerts {
+			if a.Kind == AlertWriterLockBusy {
+				out = append(out, a)
+			}
+		}
+		return out
+	}
+	if a := busy(); len(a) != 0 {
+		t.Fatalf("an idle lock: %+v", a)
+	}
+	window := 10 * time.Minute
+	store.noteLockWindow([]dbtx.LockHold{{Holder: "room loop", Count: 33, Total: 280 * time.Second, Max: 27 * time.Second},
+		{Holder: "POST /api/agent/reserve-next", Count: 37, Total: 240 * time.Second, Max: 17 * time.Second}}, window, time.Now())
+	if a := busy(); len(a) != 1 || a[0].Subject != "daemon" || !strings.Contains(a[0].Message, "held 87%") || !strings.Contains(a[0].Message, "room loop 47% (at most 27.0 s)") {
+		t.Fatalf("a lock held 87%% of ten minutes: %+v", a)
+	}
+	store.noteLockWindow([]dbtx.LockHold{{Holder: "room loop", Count: 60, Total: 120 * time.Second, Max: time.Second}}, window, time.Now())
+	if a := busy(); len(a) != 0 {
+		t.Fatalf("a lock held 20%% of ten minutes: %+v", a)
+	}
+	store.noteLockWindow([]dbtx.LockHold{{Holder: "room loop", Count: 33, Total: 500 * time.Second, Max: 27 * time.Second}}, window, time.Now().Add(-20*time.Minute))
+	if a := busy(); len(a) != 0 {
+		t.Fatalf("a busy window that ended 20 minutes ago: %+v", a)
+	}
+	defer func(was time.Duration) { lockStuckAfter = was }(lockStuckAfter)
+	lockStuckAfter = 10 * time.Millisecond
+	tx, err := store.beginWrite(dbtx.WithHolder(ctx, "a stuck writer"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if a := busy(); len(a) != 1 || a[0].Subject != "a stuck writer" {
+		t.Fatalf("a writer holding the lock past the limit: %+v", a)
+	}
+	tx.Rollback()
+	if a := busy(); len(a) != 0 {
+		t.Fatalf("after it let go: %+v", a)
 	}
 }

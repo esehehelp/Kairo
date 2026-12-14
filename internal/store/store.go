@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -62,6 +63,8 @@ type Store struct {
 	perf     perfCache
 	rooms    roomsCache
 	holds    *dbtx.LockHolds
+	lockMu   sync.Mutex
+	lockLast lockWindow
 	thermal  ThermalPolicy
 
 	passThrottle time.Duration
@@ -293,5 +296,59 @@ func (s *Store) WriterLockHolds() ([]dbtx.LockHold, time.Duration) {
 	if s.holds == nil {
 		return nil, 0
 	}
-	return s.holds.Take()
+	holds, window := s.holds.Take()
+	s.noteLockWindow(holds, window, time.Now())
+	return holds, window
+}
+
+type lockWindow struct {
+	at     time.Time
+	window time.Duration
+	holds  []dbtx.LockHold
+}
+
+func (s *Store) noteLockWindow(holds []dbtx.LockHold, window time.Duration, at time.Time) {
+	s.lockMu.Lock()
+	defer s.lockMu.Unlock()
+	s.lockLast = lockWindow{at: at, window: window, holds: holds}
+}
+
+var (
+	lockBusyShare  = 0.75
+	lockBusyFresh  = 15 * time.Minute
+	lockStuckAfter = time.Minute
+)
+
+func (s *Store) writerLockAlerts(now time.Time) []ControlAlert {
+	var out []ControlAlert
+	if s.holds != nil {
+		for _, h := range s.holds.Holding(lockStuckAfter) {
+			out = append(out, ControlAlert{Kind: AlertWriterLockBusy, Subject: h.Holder, Since: formatInstant(now.Add(-h.Total), time.UTC),
+				Message: fmt.Sprintf("the writer lock has been held for %s by %s, so every agent request that writes waits behind it (the daemon logs 'writer lock still held' every ten minutes)", h.Total.Round(time.Second), h.Holder)})
+		}
+	}
+	s.lockMu.Lock()
+	last := s.lockLast
+	s.lockMu.Unlock()
+	if last.window <= 0 || now.Sub(last.at) > lockBusyFresh {
+		return out
+	}
+	var total time.Duration
+	for _, h := range last.holds {
+		total += h.Total
+	}
+	share := total.Seconds() / last.window.Seconds()
+	if share < lockBusyShare {
+		return out
+	}
+	var top []string
+	for i, h := range last.holds {
+		if i == 3 {
+			break
+		}
+		top = append(top, fmt.Sprintf("%s %.0f%% (at most %.1f s)", h.Holder, 100*h.Total.Seconds()/last.window.Seconds(), h.Max.Seconds()))
+	}
+	return append(out, ControlAlert{Kind: AlertWriterLockBusy, Subject: "daemon", Since: formatInstant(last.at.Add(-last.window), time.UTC),
+		Message: fmt.Sprintf("the writer lock was held %.0f%% of the %s to %s, so agent requests waited: %s", 100*share, last.window.Round(time.Minute),
+			formatInstant(last.at, time.UTC), strings.Join(top, ", "))})
 }
