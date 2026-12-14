@@ -292,13 +292,16 @@ func registerGPUTx(ctx context.Context, tx *sql.Tx, resource ResourceInstance, n
 	if !errors.Is(err, sql.ErrNoRows) {
 		return "", false, err
 	}
-	var fromNode string
-	err = tx.QueryRowContext(ctx, `SELECT node_id FROM resource_instances WHERE id=$1`, resource.ID).Scan(&fromNode)
+	var fromNode, fromIdentity string
+	err = tx.QueryRowContext(ctx, `SELECT node_id,stable_identity FROM resource_instances WHERE id=$1`, resource.ID).Scan(&fromNode, &fromIdentity)
 	if errors.Is(err, sql.ErrNoRows) {
 		return resource.ID, true, nil
 	}
 	if err != nil {
 		return "", false, err
+	}
+	if fromIdentity != resource.StableIdentity {
+		return resource.ID + "@" + nodeID, true, nil
 	}
 	var shared int
 	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM machine_gpus WHERE uuid=$1 AND node_id=$2`, resource.StableIdentity, fromNode).Scan(&shared); err != nil {

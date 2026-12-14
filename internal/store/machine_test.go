@@ -228,3 +228,23 @@ func TestSchedulerSkipsAnUndeclaredGPU(t *testing.T) {
 		t.Fatalf("declared GPU was not reserved: %+v %v", reservation, err)
 	}
 }
+
+func TestANodeCannotTakeOverAnotherNodesGPURowByNamingItsID(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupTwoGPUNodes(t, store)
+	ctx := context.Background()
+	if _, err := store.ApplyMachines(ctx, machine.Spec{Nodes: []machine.Node{{ID: "a", GPUs: []string{"GPU-A"}}, {ID: "b", GPUs: []string{"GPU-B"}}}}, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := gpuPoll(t, store, "a-gpu", "a", "GPU-A", false); err != nil {
+		t.Fatal(err)
+	}
+	stamp := time.Now().UTC()
+	total, free := int64(12<<30), int64(11<<30)
+	forged := []ResourceInstance{{ID: "gpu-GPU-A", NodeID: "b", ProviderID: "b-gpu", Kind: "gpu", StableIdentity: "GPU-B", Binding: json.RawMessage(`{}`)}}
+	observations := []Observation{{ResourceID: "gpu-GPU-A", ObservedAt: stamp.Format(time.RFC3339Nano), ValidUntil: stamp.Add(time.Minute).Format(time.RFC3339Nano), TotalBytes: &total, FreeBytes: &free}}
+	_ = store.ApplyObservationBatch(ctx, "b-gpu", forged, observations, nil)
+	if r := resourceByID(t, store, "gpu-GPU-A"); r.NodeID != "a" || r.ProviderID != "a-gpu" || r.StableIdentity != "GPU-A" {
+		t.Fatalf("node b's report of its own GPU-B under the id of a's GPU-A took a's row: %+v", r)
+	}
+}
