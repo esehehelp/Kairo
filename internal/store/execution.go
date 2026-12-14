@@ -442,12 +442,12 @@ func submitExecutionTx(ctx context.Context, tx *sql.Tx, spec ExecutionSpec, dige
 			if snapshot == "" {
 				continue
 			}
-			known, err := sourceKnownTx(ctx, tx, snapshot)
+			gone, err := snapshotGoneTx(ctx, tx, snapshot)
 			if err != nil {
 				return "", err
 			}
-			if !known {
-				return "", fmt.Errorf("source snapshot %s is not recorded (kairo source)", snapshot)
+			if gone != "" {
+				return "", errors.New(gone)
 			}
 		}
 		executionID, stamp := id.New("exe"), now()

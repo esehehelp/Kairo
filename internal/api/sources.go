@@ -90,6 +90,9 @@ func (s *Server) uploadSource(w http.ResponseWriter, r *http.Request) {
 	}
 	s.sourceMu.Lock()
 	known, err := s.Store.SourceSnapshotByID(r.Context(), meta.ID)
+	if err == nil && known.PrunedAt == "" {
+		err = s.Store.TouchSourceSnapshot(r.Context(), meta.ID)
+	}
 	s.sourceMu.Unlock()
 	if err == nil && known.PrunedAt == "" {
 		writeJSON(w, http.StatusOK, map[string]any{"id": meta.ID, "stored": false})
@@ -174,8 +177,10 @@ func (s *Server) PruneSources(ctx context.Context, before time.Time) ([]string, 
 		return pruned, freed, err
 	}
 	var present []string
+	seen := map[string]bool{}
 	for _, e := range entries {
-		if id, ok := strings.CutSuffix(e.Name(), ".tar.zst"); ok && sourcesnap.ValidID(id) {
+		if id, ok := strings.CutSuffix(strings.TrimSuffix(e.Name(), ".files.tsv"), ".tar.zst"); ok && sourcesnap.ValidID(id) && !seen[id] {
+			seen[id] = true
 			present = append(present, id)
 		}
 	}

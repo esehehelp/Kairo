@@ -24,6 +24,9 @@ func TestControlSnapshotHoldsTheDumpSourcesAndControlFiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(sources, "src_a", "main.py"), []byte("print(1)\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(sources, "src_b-123.partial"), []byte("half an upload"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	config := filepath.Join(t.TempDir(), "kairo.toml")
 	if err := os.WriteFile(config, []byte("listen = \":7474\"\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -61,6 +64,9 @@ func TestControlSnapshotHoldsTheDumpSourcesAndControlFiles(t *testing.T) {
 	}
 	if files["kairo.dump"] != "PGDMP" || files["sources/src_a/main.py"] != "print(1)\n" || files["config/kairo.toml"] == "" || files["SNAPSHOT.txt"] == "" {
 		t.Fatalf("snapshot holds %v", files)
+	}
+	if _, ok := files["sources/src_b-123.partial"]; ok {
+		t.Fatalf("snapshot holds an upload's temporary file: %v", files)
 	}
 	if status, body = get("/api/worker/control-snapshot", d.workerToken(t)); status != http.StatusNotFound {
 		t.Fatalf("an attempt of another task took it: %d %s", status, body)

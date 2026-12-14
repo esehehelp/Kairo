@@ -233,7 +233,7 @@ func (s *Server) controlSnapshot(w http.ResponseWriter, r *http.Request, sources
 	}
 	if err == nil && sources && s.SourceDirectory != "" {
 		err = filepath.WalkDir(s.SourceDirectory, func(p string, d fs.DirEntry, err error) error {
-			if err != nil || !d.Type().IsRegular() {
+			if err != nil || !d.Type().IsRegular() || strings.HasSuffix(d.Name(), ".partial") {
 				return err
 			}
 			rel, err := filepath.Rel(s.SourceDirectory, p)

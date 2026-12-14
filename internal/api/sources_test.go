@@ -211,6 +211,15 @@ func TestACodeSnapshotRemovedForAgeIsTakenAgainWhenSentAgain(t *testing.T) {
 	if again, _, err := d.api.PruneSources(context.Background(), time.Now().Add(time.Hour)); err != nil || len(again) != 0 {
 		t.Fatalf("pruned again: %v %v", again, err)
 	}
+	if err := os.WriteFile(files[1], []byte("left alone\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if again, _, err := d.api.PruneSources(context.Background(), time.Now().Add(time.Hour)); err != nil || len(again) != 0 {
+		t.Fatalf("pruned again: %v %v", again, err)
+	}
+	if _, err := os.Stat(files[1]); !os.IsNotExist(err) {
+		t.Fatalf("a removed snapshot's file list left on disk without its pack not swept: %v", err)
+	}
 	if _, err := os.Stat(files[0]); !os.IsNotExist(err) {
 		t.Fatalf("a removed snapshot's pack left on disk not swept: %v", err)
 	}

@@ -1262,6 +1262,18 @@ func submitOrchestrationDecisionTx(ctx context.Context, tx *sql.Tx, decision pla
 	if state != "planned" || taskState == "cancelled" {
 		return spec, "", nil
 	}
+	for _, snapshot := range []string{spec.SourceSnapshot, spec.StreamSnapshot} {
+		if snapshot == "" {
+			continue
+		}
+		gone, err := snapshotGoneTx(ctx, tx, snapshot)
+		if err != nil {
+			return spec, "", err
+		}
+		if gone != "" {
+			return spec, "", invalidDecision{errors.New(gone)}
+		}
+	}
 	executionID, _, err := submitExecutionTx(ctx, tx, spec, digest)
 	if err != nil {
 		return spec, "", err

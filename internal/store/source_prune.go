@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
 	"time"
 
 	"kairo/internal/store/dbtx"
@@ -12,8 +14,17 @@ const SourceRetention = 14 * 24 * time.Hour
 
 const sourcePruneBatch = 100
 
-const sourcePrunableSQL = `SELECT s.id,COALESCE(s.project,''),s.pack_bytes FROM source_snapshots s
+const sourcePrunableSQL = `WITH starts(a,b) AS MATERIALIZED (SELECT e.source_snapshot_id,e.stream_snapshot_id FROM orchestration_tasks t
+		CROSS JOIN LATERAL jsonb_each_text(COALESCE(t.execution_template_json::jsonb->'stream_starts','{}'::jsonb)) st(stream,input)
+		CROSS JOIN LATERAL jsonb_array_elements(COALESCE(t.execution_template_json::jsonb->'inputs','[]'::jsonb)) i(input)
+		JOIN orchestration_tasks r ON r.project_scope_id=t.project_scope_id AND r.name=i.input->>'task'
+		JOIN orchestration_task_executions te ON te.task_scope_id=r.task_scope_id
+		JOIN commands c ON c.execution_id=te.execution_id AND c.state='checkpointed'
+		JOIN execution_requests e ON e.id=c.execution_id
+		WHERE t.state IN('pending','running','blocked') AND i.input->>'name'=st.input AND (i.input->>'checkpoint'=c.id OR i.input->>'checkpoint'='latest'))
+	SELECT s.id,COALESCE(s.project,''),s.pack_bytes FROM source_snapshots s
 	WHERE s.pruned_at IS NULL AND s.created_at::timestamptz<$1::timestamptz
+	AND NOT EXISTS(SELECT 1 FROM starts WHERE starts.a=s.id OR starts.b=s.id)
 	AND NOT EXISTS(SELECT 1 FROM orchestration_tasks t WHERE t.source_snapshot_id=s.id AND t.state IN('pending','running','blocked'))
 	AND NOT EXISTS(SELECT 1 FROM execution_requests e WHERE (e.source_snapshot_id=s.id OR e.stream_snapshot_id=s.id) AND e.state<>'terminal')
 	AND NOT EXISTS(SELECT 1 FROM execution_requests e JOIN orchestration_tasks t ON t.task_scope_id=e.task_scope_id
@@ -25,6 +36,25 @@ const sourcePrunableSQL = `SELECT s.id,COALESCE(s.project,''),s.pack_bytes FROM 
 	AND NOT EXISTS(SELECT 1 FROM project_sources p WHERE p.snapshot_id=s.id)
 	AND NOT EXISTS(SELECT 1 FROM control_source_runs c JOIN execution_requests e ON e.id=c.execution_id WHERE c.source_id=s.id AND e.state<>'terminal')
 	ORDER BY s.created_at,s.id LIMIT $2`
+
+func (s *Store) TouchSourceSnapshot(ctx context.Context, id string) error {
+	_, err := s.exec(ctx, `UPDATE source_snapshots SET created_at=$1 WHERE id=$2 AND pruned_at IS NULL`, now(), id)
+	return err
+}
+
+func snapshotGoneTx(ctx context.Context, q queryer, id string) (string, error) {
+	var prunedAt sql.NullString
+	err := q.QueryRowContext(ctx, `SELECT pruned_at FROM source_snapshots WHERE id=$1`, id).Scan(&prunedAt)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return fmt.Sprintf("source snapshot %s is not recorded (kairo source)", id), nil
+	case err != nil:
+		return "", err
+	case prunedAt.Valid:
+		return fmt.Sprintf("source snapshot %s was removed at %s, as nothing used it for %d days: send the code again (kairo project apply) and rerun with the snapshot it records", id, prunedAt.String, int(SourceRetention.Hours()/24)), nil
+	}
+	return "", nil
+}
 
 func (s *Store) PruneSourceSnapshots(ctx context.Context, before time.Time) ([]string, int64, error) {
 	var pruned []string

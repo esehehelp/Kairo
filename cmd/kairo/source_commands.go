@@ -207,6 +207,9 @@ func sourceShow(args []string) error {
 	}
 	fmt.Printf("snapshot %s\n", snap.ID)
 	fmt.Printf("  project %s, source %s, made %s by %s\n", dash(snap.Project), dash(snap.SourceName), snap.CreatedAt, dash(snap.CreatedBy))
+	if snap.PrunedAt != "" {
+		fmt.Printf("  removed at %s, as nothing used it: its pack and file list are gone (kairo project apply sends the code again)\n", snap.PrunedAt)
+	}
 	fmt.Printf("  from %s:%s, git %s\n", dash(snap.OriginHost), dash(snap.OriginRoot), gitLabel(snap))
 	fmt.Printf("  %d files, %s (pack %s, sha256 %s)", snap.Files, byteSize(snap.ContentBytes), byteSize(snap.PackBytes), snap.PackSHA256)
 	if snap.Skipped > 0 {
@@ -250,6 +253,11 @@ func sourceDiff(args []string) error {
 	b, err := getSource(client, positional[1])
 	if err != nil {
 		return err
+	}
+	for _, s := range []store.SourceSnapshot{a, b} {
+		if s.PrunedAt != "" {
+			return fmt.Errorf("snapshot %s was removed at %s, as nothing used it, and its file list with it: it cannot be compared", s.ID, s.PrunedAt)
+		}
 	}
 	d, err := sourcesnap.Compare(a.List, b.List)
 	if err != nil {

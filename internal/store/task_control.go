@@ -585,13 +585,16 @@ func rerunSnapshotTx(ctx context.Context, tx *sql.Tx, task taskRow, template orc
 		}
 		return id, err
 	}
-	var project, sourceName sql.NullString
-	err := tx.QueryRowContext(ctx, `SELECT project,source_name FROM source_snapshots WHERE id=$1`, source).Scan(&project, &sourceName)
+	var project, sourceName, prunedAt sql.NullString
+	err := tx.QueryRowContext(ctx, `SELECT project,source_name,pruned_at FROM source_snapshots WHERE id=$1`, source).Scan(&project, &sourceName, &prunedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", taskConflict{fmt.Sprintf("snapshot %s is not one the daemon keeps", source)}
 	}
 	if err != nil {
 		return "", err
+	}
+	if prunedAt.Valid {
+		return "", taskConflict{fmt.Sprintf("snapshot %s was removed at %s, as nothing used it for %d days: send the code again (kairo project apply) and rerun with --source current", source, prunedAt.String, int(SourceRetention.Hours()/24))}
 	}
 	if project.Valid && project.String != task.project || sourceName.Valid && sourceName.String != template.Source {
 		return "", taskConflict{fmt.Sprintf("snapshot %s is of %s source %q, not of %s source %q", source, project.String, sourceName.String, task.project, template.Source)}
