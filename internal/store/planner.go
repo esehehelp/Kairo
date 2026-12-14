@@ -245,7 +245,7 @@ const roomTakenSQL = `EXISTS(SELECT 1 FROM leases vl JOIN lease_items vi ON vi.l
 	WHERE vl.attempt_id=y.attempt_id AND ol.id<>vl.id AND oe.id<>substring(y.reason FROM '^` + roomFor + `(\S+)')
 	AND oe.task_scope_id IS DISTINCT FROM ve.task_scope_id AND ol.created_at::timestamptz>y.requested_at::timestamptz
 	AND NOT EXISTS(SELECT 1 FROM leases wl WHERE wl.execution_id=substring(y.reason FROM '^` + roomFor + `(\S+)')
-		AND wl.created_at::timestamptz>y.requested_at::timestamptz AND wl.created_at::timestamptz<=ol.created_at::timestamptz))`
+		AND wl.created_at::timestamptz>y.requested_at::timestamptz AND wl.created_at::timestamptz<=ol.created_at::timestamptz) OFFSET 0)`
 
 type rootPool struct {
 	filesystem string
