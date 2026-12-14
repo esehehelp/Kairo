@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"kairo/internal/processidentity"
+	"kairo/internal/store"
 )
 
 type fakeExits struct {
@@ -86,8 +87,12 @@ func TestARestartedAgentRecordsTheExitOfAnAttemptItAdopted(t *testing.T) {
 	if len(records) != 1 || records[0].AttemptID != "att" {
 		t.Fatalf("adoptable: %+v", records)
 	}
+	if _, err = os.Stat(recordPath(dir, "gone")); err != nil {
+		t.Fatalf("the record of a shim gone without its exit went before its absence was told: %v", err)
+	}
+	ForgetAbsent(dir, []store.AbsentAttempt{{AttemptID: "gone", ExecutorID: "e"}})
 	if err = recordGone(recordPath(dir, "gone")); err != nil {
-		t.Fatalf("the record of a shim gone without its exit was kept: %v", err)
+		t.Fatalf("the record of a shim gone without its exit was kept once its absence was told: %v", err)
 	}
 	fake := &fakeExits{}
 	e := NewLocal("e", fake, dir, slog.Default())

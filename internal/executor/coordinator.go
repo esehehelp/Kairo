@@ -27,6 +27,7 @@ type Coordinator interface {
 	ReleaseReservation(ctx context.Context, leaseID string, epoch int64, reason string) error
 	ListUnlaunchedLeases(ctx context.Context, executorID string, olderThan time.Duration) ([]store.UnlaunchedLease, error)
 	ListQuarantineTerminations(ctx context.Context, executorID string) ([]store.QuarantineTermination, error)
+	ReportAttemptsAbsent(ctx context.Context, executorID string, absent []store.AbsentAttempt) error
 	MarkQuarantineTerminated(ctx context.Context, attemptID string) error
 	ForceStopOrders(ctx context.Context, executorID string) ([]store.ForceStopOrder, error)
 	AckForceStop(ctx context.Context, attemptID, phase string, detail json.RawMessage) error

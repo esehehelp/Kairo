@@ -665,6 +665,11 @@ type AbsentAttempt struct {
 	ExecutorID string `json:"executor_id"`
 }
 
+func (s *Store) ReportAttemptsAbsent(ctx context.Context, executorID string, absent []AbsentAttempt) error {
+	_, err := s.ConfirmAttemptsAbsent(ctx, executorID, absent)
+	return err
+}
+
 func (s *Store) ConfirmAttemptsAbsent(ctx context.Context, executorID string, absent []AbsentAttempt) (int, error) {
 	var ids []string
 	for _, a := range absent {

@@ -189,7 +189,6 @@ func AdoptableAndLost(logDir string, executors map[string]bool, logger *slog.Log
 		liveness, err := processidentity.HostProcessLiveness(r.PID, r.Identity)
 		if liveness == processidentity.LivenessAbsent {
 			logger.Warn("attempt's shim is gone without its exit: not adopted (lost)", "attempt_id", r.AttemptID, "pid", r.PID)
-			forgetRecord(logDir, r.AttemptID)
 			lost = append(lost, r)
 			continue
 		}
@@ -214,6 +213,13 @@ func ConfirmAbsent(ctx context.Context, kinds map[string]string, lost []AttemptR
 	for kind, records := range byKind {
 		rt, ok := runtimeFor(kind)
 		if !ok || rt == nil {
+			for _, r := range records {
+				if gone, err := hostTreeGone(ctx, r); gone {
+					out = append(out, store.AbsentAttempt{AttemptID: r.AttemptID, ExecutorID: r.ExecutorID})
+				} else {
+					logger.Warn("lost attempt's processes not found gone: its absence not reported", "attempt_id", r.AttemptID, "error", err)
+				}
+			}
 			continue
 		}
 		ctx, cancel := context.WithCancel(ctx)
@@ -266,6 +272,62 @@ func Adopted(records []AttemptRecord) []store.AdoptedAttempt {
 
 var adoptPoll = time.Second
 
+var unkeptStopWait = 2 * time.Minute
+
+func ForgetAbsent(logDir string, absent []store.AbsentAttempt) {
+	for _, a := range absent {
+		forgetRecord(logDir, a.AttemptID)
+	}
+}
+
+func recordTree(r AttemptRecord) processTree {
+	t := processTree{attemptID: r.AttemptID, identity: r.Identity, group: r.PID}
+	if liveness, _ := processidentity.HostProcessLiveness(r.PID, r.Identity); liveness == processidentity.LivenessAlive {
+		t.pid = r.PID
+	}
+	if tree, err := openTree(r.Job); err == nil {
+		t.handle = tree
+	}
+	return t
+}
+
+func hostTreeGone(ctx context.Context, r AttemptRecord) (bool, error) {
+	t := recordTree(r)
+	defer t.handle.close()
+	alive, err := (&Local{}).launcherTreeAlive(ctx, t)
+	return err == nil && !alive, err
+}
+
+func (e *Local) stopUnkept(r AttemptRecord) {
+	t := recordTree(r)
+	defer t.handle.close()
+	ctx, cancel := context.WithTimeout(context.Background(), unkeptStopWait)
+	defer cancel()
+	for {
+		alive, err := e.treeAlive(ctx, t)
+		if err == nil && !alive {
+			break
+		}
+		if ctx.Err() != nil {
+			e.Logger.Warn("attempt not adopted by the daemon still runs after its kill: its record is kept for the next start", "attempt_id", r.AttemptID, "error", err)
+			return
+		}
+		_ = e.killTree(ctx, t)
+		select {
+		case <-ctx.Done():
+		case <-time.After(adoptPoll):
+		}
+	}
+	forgetRecord(e.LogDir, r.AttemptID)
+	report, stop := context.WithTimeout(context.Background(), 30*time.Second)
+	defer stop()
+	if err := e.Store.ReportAttemptsAbsent(report, e.ID, []store.AbsentAttempt{{AttemptID: r.AttemptID, ExecutorID: e.ID}}); err != nil {
+		e.Logger.Warn("attempt not adopted by the daemon stopped, its absence not told", "attempt_id", r.AttemptID, "error", err)
+		return
+	}
+	e.Logger.Info("attempt not adopted by the daemon stopped, its absence told", "attempt_id", r.AttemptID)
+}
+
 func (e *Local) Adopt(records []AttemptRecord, adopted []string) {
 	kept := map[string]bool{}
 	for _, id := range adopted {
@@ -276,8 +338,8 @@ func (e *Local) Adopt(records []AttemptRecord, adopted []string) {
 			continue
 		}
 		if !kept[r.AttemptID] {
-			e.Logger.Warn("attempt not adopted by the daemon; its record is removed", "attempt_id", r.AttemptID)
-			forgetRecord(e.LogDir, r.AttemptID)
+			e.Logger.Warn("attempt not adopted by the daemon: its processes are stopped", "attempt_id", r.AttemptID)
+			go e.stopUnkept(r)
 			continue
 		}
 		tree, err := openTree(r.Job)

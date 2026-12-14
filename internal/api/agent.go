@@ -130,6 +130,13 @@ func (s *Server) agentOps() []agentOp {
 			func(ctx context.Context, b agentops.AttemptScratchRequest) (agentops.OK, error) {
 				return recorded(s.Store.RecordAttemptScratch(ctx, b.Scratch))
 			}),
+		handle(s, agentops.AttemptsAbsent,
+			func(ctx context.Context, b agentops.AttemptsAbsentRequest) (string, error) {
+				return s.Store.ExecutorNode(ctx, b.ExecutorID)
+			},
+			func(ctx context.Context, b agentops.AttemptsAbsentRequest) (agentops.OK, error) {
+				return recorded(s.Store.ReportAttemptsAbsent(ctx, b.ExecutorID, b.Absent))
+			}),
 		handle(s, agentops.ScratchToSettle, byExecutor,
 			func(ctx context.Context, b agentops.ExecutorRequest) (agentops.ScratchAnswer, error) {
 				scratch, err := s.Store.ScratchToSettle(ctx, b.ExecutorID)

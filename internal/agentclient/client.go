@@ -352,6 +352,10 @@ func (c *Client) RecordTrim(ctx context.Context, nodeID string, trimmed store.Tr
 	return done(ctx, c, agentops.RecordTrim, agentops.RecordTrimRequest{NodeID: nodeID, Done: trimmed})
 }
 
+func (c *Client) ReportAttemptsAbsent(ctx context.Context, executorID string, absent []store.AbsentAttempt) error {
+	return done(ctx, c, agentops.AttemptsAbsent, agentops.AttemptsAbsentRequest{ExecutorID: executorID, Absent: absent})
+}
+
 func (c *Client) ScratchToSettle(ctx context.Context, executorID string) ([]store.ScratchSettlement, error) {
 	out, err := do(ctx, c, agentops.ScratchToSettle, agentops.ExecutorRequest{ExecutorID: executorID})
 	return out.Scratch, err

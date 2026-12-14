@@ -37,6 +37,10 @@ type (
 	ExecutorRequest struct {
 		ExecutorID string `json:"executor_id"`
 	}
+	AttemptsAbsentRequest struct {
+		ExecutorID string                `json:"executor_id"`
+		Absent     []store.AbsentAttempt `json:"absent"`
+	}
 	NodeRequest struct {
 		NodeID string `json:"node_id"`
 	}
@@ -432,6 +436,7 @@ var (
 	Observations         = Op[ObservationRequest, OK]{Name: "observations", Observe: Allowed}
 	ReserveNext          = Op[ExecutorRequest, ReservationAnswer]{Name: "reserve-next", Observe: Empty, Empty: ReservationAnswer{}}
 	EnsurePreemption     = Op[ExecutorRequest, CommandsAnswer]{Name: "ensure-preemption", Observe: Empty, Empty: CommandsAnswer{Commands: []string{}}}
+	AttemptsAbsent       = Op[AttemptsAbsentRequest, OK]{Name: "attempts-absent", Observe: Refused}
 	Stores               = Op[NodeRequest, StoresAnswer]{Name: "stores", Observe: Empty, Empty: StoresAnswer{Stores: []machine.Store{}}}
 	StoreObservation     = Op[StoreObservationRequest, OK]{Name: "store-observation", Observe: Allowed}
 	AttemptScratch       = Op[AttemptScratchRequest, OK]{Name: "attempt-scratch", Observe: Refused}
@@ -517,7 +522,7 @@ var (
 const ServicePathPrefix = "/services/"
 
 var All = []Named{
-	Register, Observations, ReserveNext, EnsurePreemption, Stores, StoreObservation, AttemptScratch, ScratchToSettle,
+	Register, Observations, ReserveNext, EnsurePreemption, AttemptsAbsent, Stores, StoreObservation, AttemptScratch, ScratchToSettle,
 	SettleScratch, RunOutput, PacksToMake, RecordPack, CopiesToMake, RecordDescribed, AbandonPack, PackProblem, EngineHealth, InPlaceSources,
 	InputGone, InputIsFile, ClaimShed, KeepIdentity, RecordSupersession, RemovalsToMake, SettleRemoval, RawPlaced, RawIdentity, RawSources, RawRead, ObjectSources, ObjectRead, DatabaseChecked, RawRecords, InventoryDurable, AdoptCopies, RecordCopy, FetchesToMake, RecordFetch, RefuseFetch,
 	DeletionsToMake, SettleDeletion, SourcesInUse, EvictionsToMake, SettleEviction, ScrubsToMake, RecordScrub,

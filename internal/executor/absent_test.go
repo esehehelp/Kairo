@@ -77,12 +77,17 @@ func TestOnlyALostAttemptWhoseShimAndContainerAreGoneIsReportedAbsent(t *testing
 	}
 	t.Cleanup(func() { runtimeFor = old })
 	kinds := map[string]string{"lx": "incus", "win": "wslc", "proc": "process"}
+	self, err := processidentity.ForPID(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
 	gone := []AttemptRecord{
 		{AttemptID: "att_a", ExecutorID: "lx"},
 		{AttemptID: "att_b", ExecutorID: "lx"},
 		{AttemptID: "att_c", ExecutorID: "lx"},
 		{AttemptID: "att_w", ExecutorID: "win"},
 		{AttemptID: "att_p", ExecutorID: "proc"},
+		{AttemptID: "att_q", ExecutorID: "proc", PID: os.Getpid(), Identity: self},
 	}
 	absent := ConfirmAbsent(context.Background(), kinds, gone, slog.Default())
 	var got []string
@@ -90,8 +95,8 @@ func TestOnlyALostAttemptWhoseShimAndContainerAreGoneIsReportedAbsent(t *testing
 		got = append(got, a.ExecutorID+"/"+a.AttemptID)
 	}
 	sort.Strings(got)
-	if len(got) != 2 || got[0] != "lx/att_a" || got[1] != "lx/att_b" {
-		t.Fatalf("reported absent %v, want lx/att_a (its container removed) and lx/att_b (none there)", got)
+	if len(got) != 3 || got[0] != "lx/att_a" || got[1] != "lx/att_b" || got[2] != "proc/att_p" {
+		t.Fatalf("reported absent %v, want lx/att_a (its container removed), lx/att_b (none there) and proc/att_p (a host process gone), not proc/att_q (still running)", got)
 	}
 	if incus.present["att_a"] || !incus.present["att_other"] {
 		t.Fatalf("containers left %v", incus.present)

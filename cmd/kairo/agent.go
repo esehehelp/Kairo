@@ -195,6 +195,7 @@ func agentCommand(args []string) error {
 		}
 		adopted = kept
 		if regErr == nil {
+			executor.ForgetAbsent(cfg.LogDirectory, absent)
 			for id, n := range stale {
 				if n > 0 {
 					logger.Warn("executor has stale leases pending reconciliation", "executor_id", id, "count", n)
