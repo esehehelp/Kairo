@@ -58,6 +58,12 @@ func TestATokensScopesBoundWhatItMayChangeAndWhichServicesItReaches(t *testing.T
 	if status, body := d.callWith(t, http.MethodPost, "/api/executions", neo, nil, map[string]any{"project": "neo", "argv": []string{"true"}}); status == http.StatusForbidden {
 		t.Fatalf("projects:neo submitting to neo: %d %s", status, body)
 	}
+	if status, body := d.callWith(t, http.MethodPost, "/api/projects/neo/merge", neo, nil, map[string]any{"into": "other", "dry_run": true}); status != http.StatusForbidden || !bytes.Contains(body, []byte(`may not change project \"other\"`)) {
+		t.Fatalf("projects:neo merging neo into another project: %d %s", status, body)
+	}
+	if status, body := d.callWith(t, http.MethodPost, "/api/scopes/scp_none/pause", d.admin, nil, map[string]any{"request_id": "r1"}); status == http.StatusForbidden {
+		t.Fatalf("an admin token with no scope pausing: %d %s", status, body)
+	}
 	if status, body := d.callWith(t, http.MethodPost, "/api/nodes/n1/quarantine", neo, nil, nil); status != http.StatusForbidden || !bytes.Contains(body, []byte("may not make cluster-wide changes")) {
 		t.Fatalf("projects:neo quarantining a node: %d %s", status, body)
 	}
@@ -72,6 +78,9 @@ func TestATokensScopesBoundWhatItMayChangeAndWhichServicesItReaches(t *testing.T
 	}
 	if status, _ := d.callWith(t, http.MethodGet, "/api/sources", neo, nil, nil); status != http.StatusOK {
 		t.Fatalf("a scoped token reading: %d", status)
+	}
+	if status, body := d.callWith(t, http.MethodGet, "/api/control/snapshot", neo, nil, nil); status != http.StatusForbidden {
+		t.Fatalf("projects:neo taking the control snapshot, the whole database: %d %.200s", status, body)
 	}
 	entries, err := d.store.ListAudit(ctx, store.AuditFilter{Principal: "neo-only"})
 	if err != nil {

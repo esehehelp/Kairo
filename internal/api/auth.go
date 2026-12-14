@@ -97,6 +97,14 @@ func (s *Server) scoped(pattern, role string, next http.HandlerFunc) http.Handle
 	method, route, _ := strings.Cut(pattern, " ")
 	check := func(capability string, project func(*http.Request) (string, error)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
+			if p := principalOf(r); p.Scopes == nil {
+				if !p.may(capability, "") {
+					writeError(w, p.scopeError(capability, r.PathValue("project")))
+					return
+				}
+				next(w, r)
+				return
+			}
 			name, err := project(r)
 			if err != nil {
 				writeError(w, err)
@@ -113,6 +121,8 @@ func (s *Server) scoped(pattern, role string, next http.HandlerFunc) http.Handle
 	switch {
 	case strings.HasPrefix(route, servicesRoute):
 		return check(store.ScopeServices, fromPath)
+	case role == roleAdmin && (method == http.MethodGet || method == http.MethodHead):
+		return check(store.ScopeCluster, func(*http.Request) (string, error) { return "", nil })
 	case role != roleAdmin || method == http.MethodGet || method == http.MethodHead || projectsInBody[route]:
 		return next
 	case strings.Contains(route, "{project}"):

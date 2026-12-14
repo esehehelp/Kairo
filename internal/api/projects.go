@@ -266,6 +266,10 @@ func (s *Server) mergeProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body.From, body.Actor = r.PathValue("project"), actorOr(r, body.Actor)
+	if err := mayChange(r, body.Into); err != nil {
+		writeError(w, err)
+		return
+	}
 	result, err := s.Store.MergeProject(r.Context(), body)
 	if err != nil {
 		writeError(w, err)

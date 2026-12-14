@@ -262,6 +262,9 @@ func Normalize(manifest Manifest) (Validated, error) {
 	if manifest.Project.Name == "" {
 		return Validated{}, errors.New("project.name is required")
 	}
+	if len(manifest.Project.Name) > 128 || !sourceName.MatchString(manifest.Project.Name) {
+		return Validated{}, fmt.Errorf("project.name %q is not up to 128 letters, digits, '.', '_' and '-'", manifest.Project.Name)
+	}
 
 	for name, src := range manifest.Sources {
 		if !sourceName.MatchString(name) {

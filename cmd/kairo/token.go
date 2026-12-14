@@ -22,7 +22,7 @@ func tokenAction(action string, args []string) error {
 	var name, role, node, out, onBehalfOf *string
 	var save, force, roleDefault *bool
 	var scopes stringList
-	scopeHelp := "what the token may do (repeatable): cluster, projects:<project>|projects:*, services:<project>|services:* (a project covers its <project>-* family); without any, an admin token may do everything and a read token reaches no service"
+	scopeHelp := "what the token may change and reach (repeatable): cluster, projects:<project>|projects:*, services:<project>|services:* (a project covers its <project>-* family); without any, an admin token may do everything and a read token reaches no service; scopes bound changes and services, not what the token may read"
 	if action == "create" || action == "scope" {
 		fs.Var(&scopes, "scope", scopeHelp)
 	}
