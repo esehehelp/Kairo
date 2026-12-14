@@ -75,7 +75,8 @@ func agentCommand(args []string) error {
 	registered := make([]agentclient.Provider, 0, len(cfg.Providers))
 	o := cfg.OwnerUse
 	owner := &provider.OwnerUse{Disabled: o.Disabled, KairoFirst: o.KairoFirst, GPUSMPercent: o.GPUSMPercent, GPUSMPercentPresent: o.GPUSMPercentPresent, CPUPercent: o.CPUPercent,
-		CPUPercentPresent: o.CPUPercentPresent, RAMFreeBytes: o.RAMFreeMiB << 20, RAMFreeBytesPresent: o.RAMFreeMiBPresent << 20, InputFile: o.InputFile}
+		CPUPercentPresent: o.CPUPercentPresent, RAMFreeBytes: o.RAMFreeMiB << 20, RAMFreeBytesPresent: o.RAMFreeMiBPresent << 20, InputFile: o.InputFile,
+		IgnoreGames: o.IgnoreGames, GamePaths: o.GamePaths}
 	for _, p := range cfg.Providers {
 		ttl := provider.ObservationTTL(p.Kind, time.Duration(p.ObservationTTLSeconds)*time.Second, time.Duration(cfg.ObservationIntervalSeconds)*time.Second)
 		switch p.Kind {

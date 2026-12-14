@@ -537,15 +537,17 @@ func checkSecrets(secrets map[string]string) error {
 }
 
 type OwnerUse struct {
-	Disabled            bool    `toml:"disabled"`
-	KairoFirst          bool    `toml:"kairo_first"`
-	GPUSMPercent        float64 `toml:"gpu_sm_percent"`
-	GPUSMPercentPresent float64 `toml:"gpu_sm_percent_present"`
-	CPUPercent          float64 `toml:"cpu_percent"`
-	CPUPercentPresent   float64 `toml:"cpu_percent_present"`
-	RAMFreeMiB          int64   `toml:"ram_free_mib"`
-	RAMFreeMiBPresent   int64   `toml:"ram_free_mib_present"`
-	InputFile           string  `toml:"input_file"`
+	Disabled            bool     `toml:"disabled"`
+	KairoFirst          bool     `toml:"kairo_first"`
+	GPUSMPercent        float64  `toml:"gpu_sm_percent"`
+	GPUSMPercentPresent float64  `toml:"gpu_sm_percent_present"`
+	CPUPercent          float64  `toml:"cpu_percent"`
+	CPUPercentPresent   float64  `toml:"cpu_percent_present"`
+	RAMFreeMiB          int64    `toml:"ram_free_mib"`
+	RAMFreeMiBPresent   int64    `toml:"ram_free_mib_present"`
+	InputFile           string   `toml:"input_file"`
+	IgnoreGames         bool     `toml:"ignore_games"`
+	GamePaths           []string `toml:"game_paths"`
 }
 
 type Packs struct {

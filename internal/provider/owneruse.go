@@ -8,9 +8,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
+	"kairo/internal/processidentity"
 	"kairo/internal/store"
 )
 
@@ -21,7 +23,38 @@ type OwnerUse struct {
 	CPUPercent, CPUPercentPresent     float64
 	RAMFreeBytes, RAMFreeBytesPresent int64
 	InputFile                         string
+	IgnoreGames                       bool
+	GamePaths                         []string
+	GamePath                          func(pid int) (string, error)
 	Now                               func() time.Time
+}
+
+var DefaultGamePaths = []string{"/steamapps/common/", "/epic games/", "/xboxgames/", "/gog galaxy/games/", "/gog games/", "/riot games/", "/ubisoft game launcher/games/", "/ea games/"}
+
+func (o *OwnerUse) watchesGames() bool { return o.enabled() && !o.IgnoreGames }
+
+func gamePathKey(path string) string {
+	return strings.ToLower(strings.ReplaceAll(strings.TrimSpace(path), `\`, "/"))
+}
+
+func (o *OwnerUse) game(pid int) (string, bool) {
+	read := o.GamePath
+	if read == nil {
+		read = processidentity.ExecutablePath
+	}
+	path, err := read(pid)
+	if err != nil || path == "" {
+		return "", false
+	}
+	key := gamePathKey(path)
+	for _, list := range [][]string{DefaultGamePaths, o.GamePaths} {
+		for _, fragment := range list {
+			if f := gamePathKey(fragment); f != "" && strings.Contains(key, f) {
+				return path, true
+			}
+		}
+	}
+	return "", false
 }
 
 const ownerPresence = 10 * time.Minute

@@ -3,7 +3,9 @@ package processidentity
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -46,5 +48,13 @@ func TestLineageOfAChildNamesThisProcess(t *testing.T) {
 	}
 	if stale := LineageOf(cmd.Process.Pid, child+"-stale"); !reflect.DeepEqual(stale, Lineage{}) {
 		t.Fatalf("lineage under a stale identity: %+v", stale)
+	}
+}
+
+func TestTheExecutablePathOfAProcessIsRead(t *testing.T) {
+	path, err := ExecutablePath(os.Getpid())
+	self, _ := os.Executable()
+	if err != nil || !strings.EqualFold(filepath.Clean(path), filepath.Clean(self)) {
+		t.Fatalf("executable of this process: %q %v, want %q", path, err, self)
 	}
 }

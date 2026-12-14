@@ -7,6 +7,10 @@ import (
 	"os"
 )
 
+func ExecutablePath(pid int) (string, error) {
+	return os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
+}
+
 func ForPID(pid int) (string, error) {
 	body, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
 	if err != nil {

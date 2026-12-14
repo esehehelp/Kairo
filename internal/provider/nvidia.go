@@ -281,6 +281,7 @@ func (p *NVIDIA) Observe(ctx context.Context) (Snapshot, error) {
 	seenProcess := map[string]bool{}
 	graphics := map[string]bool{}
 	owner := map[string][]ownerProcess{}
+	drawing := map[string][]ownerProcess{}
 	{
 		cols := pmonColumns{gpu: 0, pid: 1, kind: 2, sm: -1, fb: 3, command: 4}
 		header := false
@@ -305,6 +306,7 @@ func (p *NVIDIA) Observe(ctx context.Context) (Snapshot, error) {
 			fb, _ := strconv.Atoi(fields[cols.fb])
 			if ok && parseErr == nil && pid > 0 && strings.Contains(processType, "G") {
 				graphics[entry.uuid] = true
+				drawing[entry.uuid] = append(drawing[entry.uuid], ownerProcess{PID: pid, Name: name})
 				if sm, err := strconv.ParseFloat(fieldAt(fields, cols.sm), 64); err == nil && sm > 0 && !strings.HasPrefix(strings.ToLower(name), "vmmem") {
 					owner[entry.uuid] = append(owner[entry.uuid], ownerProcess{PID: pid, Name: name, SM: sm})
 				}
@@ -363,13 +365,28 @@ func (p *NVIDIA) Observe(ctx context.Context) (Snapshot, error) {
 			snap.Claims = append(snap.Claims, store.ExternalClaim{ID: "claim-" + resourceID + "-unattributed", ResourceID: resourceID, ClaimKind: "unattributed_activity", Evidence: evidence})
 		}
 	}
+	gaming := map[string]bool{}
+	if p.Owner.watchesGames() {
+		for _, entry := range byIndex {
+			var games []map[string]any
+			for _, d := range drawing[entry.uuid] {
+				if path, ok := p.Owner.game(d.PID); ok {
+					games = append(games, map[string]any{"pid": d.PID, "name": d.Name, "path": path})
+				}
+			}
+			if len(games) > 0 && entry.resource != "" {
+				gaming[entry.uuid] = true
+				snap.Claims = append(snap.Claims, ownerClaim(entry.resource, map[string]any{"source": "game", "gpu_uuid": entry.uuid, "games": games}))
+			}
+		}
+	}
 	if p.Owner.observed() {
 		present, _ := p.Owner.present()
 		threshold := p.Owner.gpuThreshold(present)
 		now := p.Owner.now()
 		for _, entry := range byIndex {
 			sum, top, ok := p.owned.add(entry.uuid, now, owner[entry.uuid])
-			if ok && sum >= threshold {
+			if ok && sum >= threshold && !gaming[entry.uuid] {
 				snap.Claims = append(snap.Claims, ownerClaim(entry.resource, map[string]any{"source": "observed", "gpu_uuid": entry.uuid, "sm_percent": sum,
 					"threshold_percent": threshold, "owner_present": present, "window_seconds": ownerWindow.Seconds(), "processes": top}))
 			}
