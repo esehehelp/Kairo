@@ -63,9 +63,9 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	for _, rt := range s.routes() {
 		pattern := rt.method + " " + rt.pattern
-		handler := s.authorize(rt.role, rt.handler)
+		handler := s.authorize(rt.role, s.scoped(pattern, rt.role, rt.handler))
 		if !strings.HasPrefix(rt.pattern, servicesRoute) {
-			handler = s.timed(pattern, s.authorize(rt.role, s.audited(pattern, rt.handler)))
+			handler = s.timed(pattern, s.authorize(rt.role, s.audited(pattern, s.scoped(pattern, rt.role, rt.handler))))
 		}
 		mux.HandleFunc(pattern, handler)
 	}

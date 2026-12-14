@@ -3,8 +3,11 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,16 +31,77 @@ const (
 	TokenAgent = "agent"
 )
 
+const (
+	ScopeCluster  = "cluster"
+	ScopeProjects = "projects"
+	ScopeServices = "services"
+)
+
+var scopeTarget = regexp.MustCompile(`^(\*|[A-Za-z0-9._-]{1,128})$`)
+
+func ValidTokenScope(scope string) error {
+	if scope == ScopeCluster {
+		return nil
+	}
+	kind, target, ok := strings.Cut(scope, ":")
+	if ok && (kind == ScopeProjects || kind == ScopeServices) && scopeTarget.MatchString(target) {
+		return nil
+	}
+	return fmt.Errorf("token scope %q is none of cluster, projects:<project>|projects:*, services:<project>|services:*", scope)
+}
+
+func normalScopes(scopes *[]string) (*[]string, error) {
+	if scopes == nil {
+		return nil, nil
+	}
+	out := []string{}
+	for _, scope := range *scopes {
+		scope = strings.TrimSpace(scope)
+		if err := ValidTokenScope(scope); err != nil {
+			return nil, err
+		}
+		if !slices.Contains(out, scope) {
+			out = append(out, scope)
+		}
+	}
+	slices.Sort(out)
+	return &out, nil
+}
+
+func encodeScopes(scopes *[]string) (*string, error) {
+	if scopes == nil {
+		return nil, nil
+	}
+	raw, err := json.Marshal(*scopes)
+	if err != nil {
+		return nil, err
+	}
+	text := string(raw)
+	return &text, nil
+}
+
+func decodeScopes(raw *string) (*[]string, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	scopes := []string{}
+	if err := json.Unmarshal([]byte(*raw), &scopes); err != nil {
+		return nil, fmt.Errorf("token scopes %q: %w", *raw, err)
+	}
+	return &scopes, nil
+}
+
 type APIToken struct {
-	ID         string  `json:"id"`
-	Name       string  `json:"name"`
-	Role       string  `json:"role"`
-	Kind       string  `json:"kind"`
-	OnBehalfOf *string `json:"on_behalf_of,omitempty"`
-	NodeID     *string `json:"node_id,omitempty"`
-	CreatedAt  string  `json:"created_at"`
-	LastUsedAt *string `json:"last_used_at,omitempty"`
-	RevokedAt  *string `json:"revoked_at,omitempty"`
+	ID         string    `json:"id"`
+	Name       string    `json:"name"`
+	Role       string    `json:"role"`
+	Kind       string    `json:"kind"`
+	OnBehalfOf *string   `json:"on_behalf_of,omitempty"`
+	NodeID     *string   `json:"node_id,omitempty"`
+	Scopes     *[]string `json:"scopes,omitempty"`
+	CreatedAt  string    `json:"created_at"`
+	LastUsedAt *string   `json:"last_used_at,omitempty"`
+	RevokedAt  *string   `json:"revoked_at,omitempty"`
 }
 
 type WorkerIdentity struct {
@@ -51,7 +115,22 @@ func (s *Store) CreateAPIToken(ctx context.Context, name, role, nodeID string) (
 }
 
 func (s *Store) CreateAPITokenFor(ctx context.Context, name, role, nodeID, onBehalfOf string) (APIToken, string, error) {
+	return s.CreateAPITokenScoped(ctx, name, role, nodeID, onBehalfOf, nil)
+}
+
+func (s *Store) CreateAPITokenScoped(ctx context.Context, name, role, nodeID, onBehalfOf string, scopes *[]string) (APIToken, string, error) {
 	name, onBehalfOf = strings.TrimSpace(name), strings.TrimSpace(onBehalfOf)
+	scopes, err := normalScopes(scopes)
+	if err != nil {
+		return APIToken{}, "", err
+	}
+	if scopes != nil && role == RoleNode {
+		return APIToken{}, "", errors.New("a node token has no scopes")
+	}
+	encoded, err := encodeScopes(scopes)
+	if err != nil {
+		return APIToken{}, "", err
+	}
 	if onBehalfOf != "" && role == RoleNode {
 		return APIToken{}, "", errors.New("a node token acts for no one")
 	}
@@ -74,14 +153,14 @@ func (s *Store) CreateAPITokenFor(ctx context.Context, name, role, nodeID, onBeh
 	if err != nil {
 		return APIToken{}, "", err
 	}
-	value := APIToken{ID: id.New("tok"), Name: name, Role: role, Kind: TokenHuman, CreatedAt: now()}
+	value := APIToken{ID: id.New("tok"), Name: name, Role: role, Kind: TokenHuman, Scopes: scopes, CreatedAt: now()}
 	if nodeID != "" {
 		value.NodeID = &nodeID
 	}
 	if onBehalfOf != "" {
 		value.Kind, value.OnBehalfOf = TokenAgent, &onBehalfOf
 	}
-	_, err = s.exec(ctx, `INSERT INTO api_tokens(id,name,role,node_id,token_hash,created_at,kind,on_behalf_of) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, value.ID, value.Name, value.Role, value.NodeID, hash, value.CreatedAt, value.Kind, value.OnBehalfOf)
+	_, err = s.exec(ctx, `INSERT INTO api_tokens(id,name,role,node_id,token_hash,created_at,kind,on_behalf_of,scopes) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, value.ID, value.Name, value.Role, value.NodeID, hash, value.CreatedAt, value.Kind, value.OnBehalfOf, encoded)
 	if uniqueViolation(err) {
 		return APIToken{}, "", fmt.Errorf("an active token named %q already exists", name)
 	}
@@ -92,7 +171,7 @@ func (s *Store) CreateAPITokenFor(ctx context.Context, name, role, nodeID, onBeh
 }
 
 func (s *Store) ListAPITokens(ctx context.Context) ([]APIToken, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,name,role,kind,on_behalf_of,node_id,created_at,last_used_at,revoked_at FROM api_tokens ORDER BY created_at,id`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,name,role,kind,on_behalf_of,node_id,scopes,created_at,last_used_at,revoked_at FROM api_tokens ORDER BY created_at,id`)
 	if err != nil {
 		return nil, err
 	}
@@ -100,12 +179,46 @@ func (s *Store) ListAPITokens(ctx context.Context) ([]APIToken, error) {
 	values := []APIToken{}
 	for rows.Next() {
 		var value APIToken
-		if err := rows.Scan(&value.ID, &value.Name, &value.Role, &value.Kind, &value.OnBehalfOf, &value.NodeID, &value.CreatedAt, &value.LastUsedAt, &value.RevokedAt); err != nil {
+		var scopes *string
+		if err := rows.Scan(&value.ID, &value.Name, &value.Role, &value.Kind, &value.OnBehalfOf, &value.NodeID, &scopes, &value.CreatedAt, &value.LastUsedAt, &value.RevokedAt); err != nil {
+			return nil, err
+		}
+		if value.Scopes, err = decodeScopes(scopes); err != nil {
 			return nil, err
 		}
 		values = append(values, value)
 	}
 	return values, rows.Err()
+}
+
+func (s *Store) SetAPITokenScopes(ctx context.Context, idOrName string, scopes *[]string) (APIToken, error) {
+	scopes, err := normalScopes(scopes)
+	if err != nil {
+		return APIToken{}, err
+	}
+	encoded, err := encodeScopes(scopes)
+	if err != nil {
+		return APIToken{}, err
+	}
+	tx, err := s.beginUnlockedWrite(ctx)
+	if err != nil {
+		return APIToken{}, err
+	}
+	defer tx.Rollback()
+	var value APIToken
+	var raw *string
+	err = tx.QueryRowContext(ctx, `UPDATE api_tokens SET scopes=$1 WHERE (id=$2 OR name=$2) AND revoked_at IS NULL AND role<>'node' RETURNING id,name,role,kind,on_behalf_of,node_id,scopes,created_at,last_used_at`, encoded, idOrName).
+		Scan(&value.ID, &value.Name, &value.Role, &value.Kind, &value.OnBehalfOf, &value.NodeID, &raw, &value.CreatedAt, &value.LastUsedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return APIToken{}, fmt.Errorf("%w: no active admin or read token %q", ErrNotFound, idOrName)
+	}
+	if err != nil {
+		return APIToken{}, err
+	}
+	if value.Scopes, err = decodeScopes(raw); err != nil {
+		return APIToken{}, err
+	}
+	return value, tx.Commit()
 }
 
 func (s *Store) RevokeAPIToken(ctx context.Context, idOrName string) error {
@@ -124,11 +237,15 @@ func (s *Store) AuthenticateAPIToken(ctx context.Context, token string) (APIToke
 		return APIToken{}, ErrUnauthorized
 	}
 	var value APIToken
-	err := s.db.QueryRowContext(ctx, `SELECT id,name,role,kind,on_behalf_of,node_id,created_at,last_used_at FROM api_tokens WHERE token_hash=$1 AND revoked_at IS NULL`, hashToken(token)).Scan(&value.ID, &value.Name, &value.Role, &value.Kind, &value.OnBehalfOf, &value.NodeID, &value.CreatedAt, &value.LastUsedAt)
+	var scopes *string
+	err := s.db.QueryRowContext(ctx, `SELECT id,name,role,kind,on_behalf_of,node_id,scopes,created_at,last_used_at FROM api_tokens WHERE token_hash=$1 AND revoked_at IS NULL`, hashToken(token)).Scan(&value.ID, &value.Name, &value.Role, &value.Kind, &value.OnBehalfOf, &value.NodeID, &scopes, &value.CreatedAt, &value.LastUsedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return APIToken{}, ErrUnauthorized
 	}
 	if err != nil {
+		return APIToken{}, err
+	}
+	if value.Scopes, err = decodeScopes(scopes); err != nil {
 		return APIToken{}, err
 	}
 	t := time.Now().UTC()

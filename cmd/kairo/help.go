@@ -295,7 +295,8 @@ func init() {
 			args: "[--since D|TIME] [--principal NAME] [--limit N] [--json]", help: "list the changes (every call but a read) made with admin or read tokens, newest first: when, by which token (an AI agent's with the person it acts for and its reason), what and with what outcome"},
 		{name: "token", summary: "create, list or revoke API tokens (direct database access)", group: &commandGroup{
 			subs: []command{
-				{"create", "(--config DAEMON.toml | --database-url URL) --name NAME --role admin|read|node [--node NODE_ID] [--for PERSON] [--save | --out FILE] [--force]", "create a token (--for: an AI agent's, acting for PERSON; each change it makes needs a reason)", bind(tokenAction, "create")},
+				{"create", "(--config DAEMON.toml | --database-url URL) --name NAME --role admin|read|node [--node NODE_ID] [--for PERSON] [--scope SCOPE]... [--save | --out FILE] [--force]", "create a token (--for: an AI agent's, acting for PERSON; each change it makes needs a reason. --scope: what it may do)", bind(tokenAction, "create")},
+				{"scope", "(--config DAEMON.toml | --database-url URL) ID_OR_NAME (--scope SCOPE... | --default)", "set what an admin or read token may do: cluster, projects:<project>, services:<project> (or *)", bind(tokenAction, "scope")},
 				{"list", "(--config DAEMON.toml | --database-url URL)", "list active tokens", bind(tokenAction, "list")},
 				{"revoke", "(--config DAEMON.toml | --database-url URL) ID_OR_NAME", "revoke a token", bind(tokenAction, "revoke")},
 			},

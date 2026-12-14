@@ -46,6 +46,10 @@ func (s *Server) submitExecution(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	if err := mayChange(r, body.Project); err != nil {
+		writeError(w, err)
+		return
+	}
 	if strings.TrimSpace(body.Image) == "" {
 		writeError(w, errors.New("every execution runs in a container: image (an image reference pinned to its digest, registry/repository@sha256:...) is required"))
 		return

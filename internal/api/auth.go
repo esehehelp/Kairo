@@ -31,7 +31,98 @@ type Principal struct {
 	OnBehalfOf string                `json:"on_behalf_of,omitempty"`
 	TokenID    string                `json:"-"`
 	NodeID     string                `json:"node_id,omitempty"`
+	Scopes     *[]string             `json:"scopes,omitempty"`
 	Worker     *store.WorkerIdentity `json:"-"`
+}
+
+func inFamily(project, root string) bool {
+	return project == root || strings.HasPrefix(project, root+"-")
+}
+
+func (p Principal) may(capability, project string) bool {
+	if p.Scopes == nil {
+		return p.Role == roleAdmin
+	}
+	for _, scope := range *p.Scopes {
+		if scope == store.ScopeCluster && capability == store.ScopeCluster {
+			return true
+		}
+		kind, target, _ := strings.Cut(scope, ":")
+		if kind == capability && (target == "*" || project != "" && inFamily(project, target)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p Principal) scopeError(capability, project string) error {
+	what := "make cluster-wide changes (nodes, resources, machines, fabric, data, hardware)"
+	switch capability {
+	case store.ScopeProjects:
+		what = fmt.Sprintf("change project %q", project)
+	case store.ScopeServices:
+		what = fmt.Sprintf("reach the services of project %q", project)
+	}
+	has := "the default of its role"
+	if p.Scopes != nil {
+		has = "scopes [" + strings.Join(*p.Scopes, " ") + "]"
+	}
+	return fmt.Errorf("%w: token %s may not %s (it has %s)", ErrForbidden, p.Name, what, has)
+}
+
+func mayChange(r *http.Request, project string) error {
+	p := principalOf(r)
+	if p.may(store.ScopeProjects, project) {
+		return nil
+	}
+	return p.scopeError(store.ScopeProjects, project)
+}
+
+var (
+	projectsInBody = map[string]bool{"/api/projects": true, "/api/sources": true, "/api/executions": true, "/api/data/imports": true}
+	projectsByID   = map[string]func(*Server, *http.Request) (string, error){
+		"/api/executions/{id}/withdraw": func(s *Server, r *http.Request) (string, error) {
+			return s.Store.ProjectOfExecution(r.Context(), r.PathValue("id"))
+		},
+		"/api/scopes/{id}/pause": func(s *Server, r *http.Request) (string, error) {
+			return s.Store.ProjectOfScope(r.Context(), r.PathValue("id"))
+		},
+		"/api/scopes/{id}/resume": func(s *Server, r *http.Request) (string, error) {
+			return s.Store.ProjectOfScope(r.Context(), r.PathValue("id"))
+		},
+	}
+)
+
+func (s *Server) scoped(pattern, role string, next http.HandlerFunc) http.HandlerFunc {
+	method, route, _ := strings.Cut(pattern, " ")
+	check := func(capability string, project func(*http.Request) (string, error)) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			name, err := project(r)
+			if err != nil {
+				writeError(w, err)
+				return
+			}
+			if p := principalOf(r); !p.may(capability, name) {
+				writeError(w, p.scopeError(capability, name))
+				return
+			}
+			next(w, r)
+		}
+	}
+	fromPath := func(r *http.Request) (string, error) { return r.PathValue("project"), nil }
+	switch {
+	case strings.HasPrefix(route, servicesRoute):
+		return check(store.ScopeServices, fromPath)
+	case role != roleAdmin || method == http.MethodGet || method == http.MethodHead || projectsInBody[route]:
+		return next
+	case strings.Contains(route, "{project}"):
+		return check(store.ScopeProjects, fromPath)
+	case projectsByID[route] != nil:
+		resolve := projectsByID[route]
+		return check(store.ScopeProjects, func(r *http.Request) (string, error) { return resolve(s, r) })
+	default:
+		return check(store.ScopeCluster, func(*http.Request) (string, error) { return "", nil })
+	}
 }
 
 const (
@@ -86,6 +177,7 @@ func (s *Server) authenticate(r *http.Request) (Principal, error) {
 	if value.OnBehalfOf != nil {
 		p.OnBehalfOf = *value.OnBehalfOf
 	}
+	p.Scopes = value.Scopes
 	return p, nil
 }
 
@@ -242,6 +334,9 @@ func (s *Server) whoami(w http.ResponseWriter, r *http.Request) {
 	}
 	if p.NodeID != "" {
 		body["node_id"] = p.NodeID
+	}
+	if p.Scopes != nil {
+		body["scopes"] = *p.Scopes
 	}
 	if p.Worker != nil {
 		body["attempt_id"] = p.Worker.AttemptID

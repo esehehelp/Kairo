@@ -20,7 +20,15 @@ func tokenAction(action string, args []string) error {
 	configPath := fs.String("config", "", "daemon TOML configuration (its database is used)")
 	databaseURL := fs.String("database-url", "", "the daemon's PostgreSQL database")
 	var name, role, node, out, onBehalfOf *string
-	var save, force *bool
+	var save, force, roleDefault *bool
+	var scopes stringList
+	scopeHelp := "what the token may do (repeatable): cluster, projects:<project>|projects:*, services:<project>|services:* (a project covers its <project>-* family); without any, an admin token may do everything and a read token reaches no service"
+	if action == "create" || action == "scope" {
+		fs.Var(&scopes, "scope", scopeHelp)
+	}
+	if action == "scope" {
+		roleDefault = fs.Bool("default", false, "drop the token's scopes: it may again do what its role allows")
+	}
 	if action == "create" {
 		name = fs.String("name", "", "token name (unique among active tokens)")
 		role = fs.String("role", "", "admin, read or node")
@@ -38,6 +46,13 @@ func tokenAction(action string, args []string) error {
 	case "revoke":
 		if len(positional) != 1 {
 			return errors.New("token revoke requires ID_OR_NAME")
+		}
+	case "scope":
+		if len(positional) != 1 {
+			return errors.New("token scope requires ID_OR_NAME")
+		}
+		if *roleDefault == (len(scopes) != 0) {
+			return errors.New("token scope needs either --scope (repeatable) or --default")
 		}
 	default:
 		if len(positional) != 0 {
@@ -77,9 +92,26 @@ func tokenAction(action string, args []string) error {
 	ctx := context.Background()
 	switch action {
 	case "create":
-		return tokenCreate(ctx, st, *name, *role, *node, *onBehalfOf, target, *force)
+		var scoped *[]string
+		if len(scopes) != 0 {
+			list := []string(scopes)
+			scoped = &list
+		}
+		return tokenCreate(ctx, st, *name, *role, *node, *onBehalfOf, scoped, target, *force)
 	case "list":
 		return tokenList(ctx, st)
+	case "scope":
+		var scoped *[]string
+		if !*roleDefault {
+			list := []string(scopes)
+			scoped = &list
+		}
+		token, err := st.SetAPITokenScopes(ctx, positional[0], scoped)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("%s %s: %s\n", token.ID, token.Name, scopesText(token.Scopes))
+		return nil
 	default:
 		if err := st.RevokeAPIToken(ctx, positional[0]); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
@@ -130,8 +162,18 @@ func openTokenStore(configPath, databaseURL string) (*store.Store, error) {
 	return st, err
 }
 
-func tokenCreate(ctx context.Context, st *store.Store, name, role, node, onBehalfOf, target string, force bool) error {
-	token, plaintext, err := st.CreateAPITokenFor(ctx, name, role, node, onBehalfOf)
+func scopesText(scopes *[]string) string {
+	if scopes == nil {
+		return "what its role allows"
+	}
+	if len(*scopes) == 0 {
+		return "nothing but reading"
+	}
+	return strings.Join(*scopes, " ")
+}
+
+func tokenCreate(ctx context.Context, st *store.Store, name, role, node, onBehalfOf string, scopes *[]string, target string, force bool) error {
+	token, plaintext, err := st.CreateAPITokenScoped(ctx, name, role, node, onBehalfOf, scopes)
 	if err != nil {
 		return err
 	}
@@ -191,7 +233,7 @@ func tokenList(ctx context.Context, st *store.Store) error {
 		return err
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "ID\tNAME\tROLE\tKIND\tFOR\tNODE\tCREATED\tLAST USED\tREVOKED")
+	fmt.Fprintln(w, "ID\tNAME\tROLE\tKIND\tFOR\tSCOPES\tNODE\tCREATED\tLAST USED\tREVOKED")
 	orDash := func(value *string) string {
 		if value == nil || *value == "" {
 			return "-"
@@ -199,7 +241,14 @@ func tokenList(ctx context.Context, st *store.Store) error {
 		return *value
 	}
 	for _, t := range tokens {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", t.ID, t.Name, t.Role, t.Kind, orDash(t.OnBehalfOf), orDash(t.NodeID), t.CreatedAt, orDash(t.LastUsedAt), orDash(t.RevokedAt))
+		scoped := "-"
+		if t.Scopes != nil {
+			scoped = strings.Join(*t.Scopes, ",")
+			if scoped == "" {
+				scoped = "(none)"
+			}
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", t.ID, t.Name, t.Role, t.Kind, orDash(t.OnBehalfOf), scoped, orDash(t.NodeID), t.CreatedAt, orDash(t.LastUsedAt), orDash(t.RevokedAt))
 	}
 	return w.Flush()
 }

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 )
@@ -45,5 +46,40 @@ func TestAnAgentTokenKnowsWhomItActsForAndTheAuditIsFiltered(t *testing.T) {
 	mine, err := store.ListAudit(ctx, AuditFilter{Since: time.Now().Add(-72 * time.Hour), Principal: "owner"})
 	if err != nil || len(mine) != 2 {
 		t.Fatalf("the agents acting for owner over three days: %+v %v", mine, err)
+	}
+}
+
+func TestATokensScopesAreCheckedSetAndDropped(t *testing.T) {
+	store := openCoordinationStore(t)
+	ctx := context.Background()
+	bad := []string{"projects:"}
+	if _, _, err := store.CreateAPITokenScoped(ctx, "x", RoleAdmin, "", "", &bad); err == nil {
+		t.Fatal("a scope with no project")
+	}
+	node := []string{"cluster"}
+	if _, _, err := store.CreateAPITokenScoped(ctx, "n", RoleNode, "n1", "", &node); err == nil {
+		t.Fatal("a node token with scopes")
+	}
+	scopes := []string{"services:neo", "projects:neo", "projects:neo"}
+	_, secret, err := store.CreateAPITokenScoped(ctx, "neo", RoleAdmin, "", "owner", &scopes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := store.AuthenticateAPIToken(ctx, secret)
+	if err != nil || token.Scopes == nil || len(*token.Scopes) != 2 || (*token.Scopes)[0] != "projects:neo" {
+		t.Fatalf("scopes kept %+v %v", token.Scopes, err)
+	}
+	if token, err = store.SetAPITokenScopes(ctx, "neo", nil); err != nil || token.Scopes != nil {
+		t.Fatalf("scopes dropped %+v %v", token.Scopes, err)
+	}
+	none := []string{}
+	if token, err = store.SetAPITokenScopes(ctx, token.ID, &none); err != nil || token.Scopes == nil || len(*token.Scopes) != 0 {
+		t.Fatalf("no scope at all %+v %v", token.Scopes, err)
+	}
+	if token, err = store.AuthenticateAPIToken(ctx, secret); err != nil || token.Scopes == nil || len(*token.Scopes) != 0 {
+		t.Fatalf("no scope at all, authenticated %+v %v", token.Scopes, err)
+	}
+	if _, err := store.SetAPITokenScopes(ctx, "nobody", nil); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("scopes of no token: %v", err)
 	}
 }

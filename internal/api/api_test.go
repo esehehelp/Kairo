@@ -144,6 +144,9 @@ func TestEveryRouteEnforcesItsRole(t *testing.T) {
 		for role, token := range tokens {
 			status, payload = d.call(t, rt.method, path, token, nil)
 			allowed := rt.role == roleAny || rt.role == role || (rt.role == roleRead && role == roleAdmin)
+			if role == roleRead && strings.HasPrefix(rt.pattern, servicesRoute) {
+				allowed = false
+			}
 			denied := status == http.StatusUnauthorized || status == http.StatusForbidden
 			if allowed == denied {
 				t.Fatalf("%s %s with a %s token: %d %s", rt.method, rt.pattern, role, status, payload)

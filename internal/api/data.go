@@ -14,6 +14,10 @@ func (s *Server) importData(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	if err := mayChange(r, body.Project); err != nil {
+		writeError(w, err)
+		return
+	}
 	objects, err := s.Store.ImportData(r.Context(), body)
 	if err != nil {
 		writeError(w, err)

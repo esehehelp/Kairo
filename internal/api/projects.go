@@ -22,6 +22,10 @@ func (s *Server) applyProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	if err := mayChange(r, validated.Manifest.Project.Name); err != nil {
+		writeError(w, err)
+		return
+	}
 	if err := validated.Manifest.EveryTaskInAnImage(); err != nil {
 		writeError(w, err)
 		return

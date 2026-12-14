@@ -77,6 +77,10 @@ func (s *Server) uploadSource(w http.ResponseWriter, r *http.Request) {
 		writeError(w, fmt.Errorf("meta: %w", err))
 		return
 	}
+	if err := mayChange(r, meta.Project); err != nil {
+		writeError(w, err)
+		return
+	}
 	if !sourcesnap.ValidID(meta.ID) {
 		writeError(w, fmt.Errorf("%q is not a snapshot id", meta.ID))
 		return

@@ -41,3 +41,19 @@ func TestAServiceGrantIsRefusedOnceItsAttemptHasEnded(t *testing.T) {
 		t.Fatalf("a grant used after its attempt ended reaches %q (%v): whatever binds that port next would get the request", target, err)
 	}
 }
+
+func TestTheProjectOfAScopeOrAnExecutionIsFound(t *testing.T) {
+	c := newPlanCluster(t)
+	c.node("a", 0, 16000, 64, 500)
+	execution := c.submit(planSpec("work", "p1", 0))
+	project, err := c.store.ProjectOfExecution(c.ctx, execution.ID)
+	if err != nil || project != "p1" {
+		t.Fatalf("the project of an execution: %q %v", project, err)
+	}
+	if project, err = c.store.ProjectOfScope(c.ctx, *execution.QueueScopeID); err != nil || project != "p1" {
+		t.Fatalf("the project of a queue scope: %q %v", project, err)
+	}
+	if _, err = c.store.ProjectOfScope(c.ctx, "scp_none"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("the project of no scope: %v", err)
+	}
+}
