@@ -5,6 +5,8 @@ import (
 	"log/slog"
 	"net/http"
 	"time"
+
+	"kairo/internal/store/dbtx"
 )
 
 const defaultSlowRequest = 2 * time.Second
@@ -26,7 +28,7 @@ func (s *Server) timed(pattern string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
-		next(sw, r.WithContext(context.WithValue(r.Context(), receivedKey{}, started)))
+		next(sw, r.WithContext(dbtx.WithHolder(context.WithValue(r.Context(), receivedKey{}, started), pattern)))
 		if took := time.Since(started); took >= slow {
 			logger := s.Logger
 			if logger == nil {

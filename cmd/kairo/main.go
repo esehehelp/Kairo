@@ -25,6 +25,7 @@ import (
 	"kairo/internal/hwpolicy"
 	"kairo/internal/secfile"
 	"kairo/internal/store"
+	"kairo/internal/store/dbtx"
 	"kairo/internal/tlsutil"
 )
 
@@ -236,7 +237,7 @@ func serve(args []string) error {
 		ticker := time.NewTicker(250 * time.Millisecond)
 		defer ticker.Stop()
 		for {
-			if err := st.ReconcilePauseOperations(ctx, !daemonConfig.ObserveOnly); err != nil && ctx.Err() == nil {
+			if err := st.ReconcilePauseOperations(dbtx.WithHolder(ctx, "pause operations"), !daemonConfig.ObserveOnly); err != nil && ctx.Err() == nil {
 				logger.Error("pause reconciliation failed", "error", err)
 			}
 			select {
@@ -250,19 +251,19 @@ func serve(args []string) error {
 		ticker := time.NewTicker(10 * time.Minute)
 		defer ticker.Stop()
 		for {
-			removed, err := st.PruneObservations(ctx, store.ObservationRetention)
+			removed, err := st.PruneObservations(dbtx.WithHolder(ctx, "prune history"), store.ObservationRetention)
 			if err != nil && ctx.Err() == nil {
 				logger.Error("observation pruning failed", "error", err)
 			} else if removed > 0 {
 				logger.Info("pruned resource observations", "rows", removed)
 			}
-			removed, err = st.PruneDeviceSamples(ctx, store.DeviceSampleRetention)
+			removed, err = st.PruneDeviceSamples(dbtx.WithHolder(ctx, "prune history"), store.DeviceSampleRetention)
 			if err != nil && ctx.Err() == nil {
 				logger.Error("device sample pruning failed", "error", err)
 			} else if removed > 0 {
 				logger.Info("pruned device samples", "rows", removed)
 			}
-			removed, err = st.PruneHistory(ctx, store.HistoryRetention)
+			removed, err = st.PruneHistory(dbtx.WithHolder(ctx, "prune history"), store.HistoryRetention)
 			if err != nil && ctx.Err() == nil {
 				logger.Error("resource history pruning failed", "error", err)
 			} else if removed > 0 {
@@ -284,7 +285,7 @@ func serve(args []string) error {
 			ticker := time.NewTicker(time.Minute)
 			defer ticker.Stop()
 			for {
-				commands, err := st.RequestDueCheckpoints(ctx, checkpointEvery)
+				commands, err := st.RequestDueCheckpoints(dbtx.WithHolder(ctx, "due checkpoints"), checkpointEvery)
 				if err != nil && ctx.Err() == nil {
 					logger.Error("checkpoints not requested", "error", err)
 				} else if len(commands) > 0 {
@@ -303,7 +304,7 @@ func serve(args []string) error {
 			ticker := time.NewTicker(10 * time.Minute)
 			defer ticker.Stop()
 			for {
-				cancelled, err := st.CancelPausedTasks(ctx, time.Now())
+				cancelled, err := st.CancelPausedTasks(dbtx.WithHolder(ctx, "paused tasks"), time.Now())
 				if err != nil && ctx.Err() == nil {
 					logger.Error("tasks paused for a day not cancelled", "error", err)
 				}
@@ -321,7 +322,7 @@ func serve(args []string) error {
 			ticker := time.NewTicker(time.Minute)
 			defer ticker.Stop()
 			for {
-				removed, err := st.FinishProjectRemovals(ctx)
+				removed, err := st.FinishProjectRemovals(dbtx.WithHolder(ctx, "project removals"))
 				if err != nil && ctx.Err() == nil {
 					logger.Error("projects being removed not removed", "error", err)
 				}
@@ -342,13 +343,13 @@ func serve(args []string) error {
 			defer ticker.Stop()
 			var thinned time.Time
 			for {
-				name, err := st.ControlSnapshotTask(ctx, time.Now(), every)
+				name, err := st.ControlSnapshotTask(dbtx.WithHolder(ctx, "control snapshots"), time.Now(), every)
 				if err != nil && ctx.Err() == nil {
 					logger.Error("control snapshot not declared", "error", err)
 				} else if name != "" {
 					logger.Info("control snapshot declared", "project", store.ControlProject, "task", name)
 				}
-				name, err = st.ControlSourcesTask(ctx, time.Now(), every)
+				name, err = st.ControlSourcesTask(dbtx.WithHolder(ctx, "control snapshots"), time.Now(), every)
 				if err != nil && ctx.Err() == nil {
 					logger.Error("control snapshot of the code not declared", "error", err)
 				} else if name != "" {
@@ -356,7 +357,7 @@ func serve(args []string) error {
 				}
 				if time.Since(thinned) >= time.Hour {
 					thinned = time.Now()
-					dropped, err := st.ThinControlSnapshots(ctx, time.Now())
+					dropped, err := st.ThinControlSnapshots(dbtx.WithHolder(ctx, "control snapshots"), time.Now())
 					if err != nil && ctx.Err() == nil {
 						logger.Error("control snapshots not thinned", "error", err)
 					}
@@ -383,20 +384,20 @@ func serve(args []string) error {
 			ticker := time.NewTicker(time.Second)
 			defer ticker.Stop()
 			for {
-				if err := st.ReconcileNodeQuarantines(ctx); err != nil && ctx.Err() == nil {
+				if err := st.ReconcileNodeQuarantines(dbtx.WithHolder(ctx, "node quarantines")); err != nil && ctx.Err() == nil {
 					logger.Error("node quarantine reconciliation failed", "error", err)
 				}
-				if n, err := st.ReconcileOwnerUse(ctx); err != nil && ctx.Err() == nil {
+				if n, err := st.ReconcileOwnerUse(dbtx.WithHolder(ctx, "owner use")); err != nil && ctx.Err() == nil {
 					logger.Error("owner use reconciliation failed", "error", err)
 				} else if n > 0 {
 					logger.Info("work suspended for its owner's use of a resource", "suspends", n)
 				}
-				if n, err := st.ReconcileMemoryPressure(ctx); err != nil && ctx.Err() == nil {
+				if n, err := st.ReconcileMemoryPressure(dbtx.WithHolder(ctx, "memory pressure")); err != nil && ctx.Err() == nil {
 					logger.Error("memory pressure reconciliation failed", "error", err)
 				} else if n > 0 {
 					logger.Info("work suspended for its node's memory pressure", "suspends", n)
 				}
-				if err := st.ReconcileGangs(ctx); err != nil && ctx.Err() == nil {
+				if err := st.ReconcileGangs(dbtx.WithHolder(ctx, "gangs")); err != nil && ctx.Err() == nil {
 					logger.Error("gang reconciliation failed", "error", err)
 				}
 				select {
@@ -412,7 +413,7 @@ func serve(args []string) error {
 			ticker := time.NewTicker(10 * time.Second)
 			defer ticker.Stop()
 			for {
-				if n, err := st.ReconcileSafeStaleLeases(ctx); err != nil && ctx.Err() == nil {
+				if n, err := st.ReconcileSafeStaleLeases(dbtx.WithHolder(ctx, "stale leases")); err != nil && ctx.Err() == nil {
 					logger.Error("stale lease reconciliation failed", "error", err)
 				} else if n > 0 {
 					logger.Info("stale leases released without confirmation", "count", n)
@@ -428,15 +429,41 @@ func serve(args []string) error {
 	if !daemonConfig.ObserveOnly {
 		go (&hwpolicy.Policy{Store: st, Logger: logger}).Run(ctx)
 	}
+	go func() {
+		ticker := time.NewTicker(10 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+			holds, window := st.WriterLockHolds()
+			var total time.Duration
+			for _, h := range holds {
+				total += h.Total
+			}
+			if window <= 0 || total <= 0 {
+				continue
+			}
+			logger.Info("writer lock held", "share", total.Seconds()/window.Seconds(), "window_seconds", window.Seconds())
+			for i, h := range holds {
+				if i == 5 {
+					break
+				}
+				logger.Info("writer lock held by", "holder", h.Holder, "count", h.Count, "seconds", h.Total.Seconds(), "max_seconds", h.Max.Seconds(), "share", h.Total.Seconds()/window.Seconds())
+			}
+		}
+	}()
 	if !daemonConfig.ObserveOnly {
-		go runRoomLoop(ctx, st, logger)
+		go runRoomLoop(dbtx.WithHolder(ctx, "room loop"), st, logger)
 	}
 	if !daemonConfig.ObserveOnly {
 		go func() {
 			ticker := time.NewTicker(time.Hour)
 			defer ticker.Stop()
 			for {
-				pruned, freed, err := apiServer.PruneSources(ctx, time.Now().Add(-store.SourceRetention))
+				pruned, freed, err := apiServer.PruneSources(dbtx.WithHolder(ctx, "source prune"), time.Now().Add(-store.SourceRetention))
 				if len(pruned) > 0 {
 					logger.Info("code snapshots used by no live task removed", "snapshots", len(pruned), "pack_bytes", freed, "older_than", store.SourceRetention.String())
 				}
@@ -456,7 +483,7 @@ func serve(args []string) error {
 			ticker := time.NewTicker(250 * time.Millisecond)
 			defer ticker.Stop()
 			for {
-				if err := st.ReconcileProjectTasks(ctx); err != nil && ctx.Err() == nil {
+				if err := st.ReconcileProjectTasks(dbtx.WithHolder(ctx, "project tasks")); err != nil && ctx.Err() == nil {
 					logger.Error("project orchestration reconciliation failed", "error", err)
 				}
 				select {

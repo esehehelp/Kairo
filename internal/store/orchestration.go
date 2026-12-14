@@ -17,6 +17,7 @@ import (
 	"kairo/internal/loader"
 	"kairo/internal/orchestration"
 	"kairo/internal/store/data"
+	"kairo/internal/store/dbtx"
 	"kairo/internal/store/selectors"
 )
 
@@ -457,7 +458,7 @@ func (s *Store) ReconcileProjectTasks(ctx context.Context) error {
 		name string
 		run  func(context.Context) error
 	}{{"ordering input fetches", s.OrderInputFetches}, {"reconciling output landings", s.ReconcileOutputLandings}, {"ordering regenerations", s.OrderRegenerations}, {"dropping checkpoints", s.DropCheckpoints}} {
-		if err := step.run(ctx); err != nil {
+		if err := step.run(dbtx.WithHolder(ctx, "project tasks: "+step.name)); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", step.name, err))
 		}
 	}

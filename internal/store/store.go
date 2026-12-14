@@ -61,6 +61,7 @@ type Store struct {
 	runs     runHistoryCache
 	perf     perfCache
 	rooms    roomsCache
+	holds    *dbtx.LockHolds
 	thermal  ThermalPolicy
 
 	passThrottle time.Duration
@@ -97,12 +98,18 @@ func open(dsn string, create bool, tracer pgx.QueryTracer) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	lockDB := stdlib.OpenDB(*config)
+	holds := dbtx.NewLockHolds()
+	lockConfig := config.Copy()
+	lockConfig.Tracer = holds
+	if tracer != nil {
+		lockConfig.Tracer = dbtx.Tracers{tracer, holds}
+	}
+	lockDB := stdlib.OpenDB(*lockConfig)
 	lockDB.SetMaxOpenConns(lockConns)
 	lockDB.SetMaxIdleConns(lockConns)
 	lockDB.SetConnMaxIdleTime(5 * time.Minute)
 	dbtx.SetLockPool(db, lockDB)
-	s := &Store{db: db, lockDB: lockDB, policy: SchedulingPolicy{DiskMinFreeBytes: DefaultDiskMinFreeBytes}}
+	s := &Store{db: db, lockDB: lockDB, holds: holds, policy: SchedulingPolicy{DiskMinFreeBytes: DefaultDiskMinFreeBytes}}
 	s.dataStore = data.New(db, dataCallbacks{})
 	s.hardwareStore = hardware.New(db)
 	return s, nil
@@ -274,3 +281,10 @@ func (s *Store) Close() error {
 func now() string                    { return dbtx.Now() }
 func bind(args *[]any, v any) string { return dbtx.Bind(args, v) }
 func uniqueViolation(err error) bool { return dbtx.UniqueViolation(err) }
+
+func (s *Store) WriterLockHolds() ([]dbtx.LockHold, time.Duration) {
+	if s.holds == nil {
+		return nil, 0
+	}
+	return s.holds.Take()
+}
