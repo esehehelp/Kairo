@@ -31,6 +31,16 @@ pruned=$(pve "$dumpfns
 set -e
 dumps_prune $dumps $keep $days")
 say "$KAIRO_PVE_HOST: $pruned"
+snapshots_running() {
+  pve "pct exec $KAIRO_DB_VMID -- su postgres -c \"psql -d kairo -XAt -c \\\"SELECT count(*) FROM execution_requests e JOIN orchestration_task_executions o ON o.execution_id=e.id JOIN orchestration_tasks t ON t.task_scope_id=o.task_scope_id WHERE t.queue_name='control-snapshot' AND e.state='started'\\\"\""
+}
+for i in $(seq 1 36); do
+  running=$(snapshots_running) || break
+  [ "$running" = 0 ] && break
+  [ "$i" = 1 ] && say "a control snapshot is being sent by the daemon; waiting up to 3 minutes for it before the restart"
+  [ "$i" = 36 ] && say "the control snapshot still runs after 3 minutes; restarting anyway (it is taken again next hour)"
+  sleep 5
+done
 scp -q -o BatchMode=yes "$linux" "$KAIRO_PVE_HOST:/tmp/kairo-$name"
 pve "set -e
 pct push $KAIRO_DAEMON_VMID /tmp/kairo-$name /srv/kairo/bin/kairo.new
