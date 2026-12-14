@@ -49,6 +49,16 @@ def test_whoami_and_project():
     assert {r.headers["Authorization"] for r in daemon.requests} == {"Bearer kairo_read_x"}
 
 
+def test_an_agents_reason_and_session_go_with_every_request(monkeypatch):
+    monkeypatch.setenv("KAIRO_REASON", "check the queue before the run")
+    monkeypatch.setenv("KAIRO_SESSION", "win-neo-ime")
+    routes = {("GET", "/api/whoami"): (200, {"role": "admin", "name": "claude", "kind": "agent"})}
+    with serve(FakeDaemon(routes)) as daemon:
+        KairoClient(daemon.url, token="kairo_admin_x").whoami()
+    assert {r.headers["X-Kairo-Reason"] for r in daemon.requests} == {"check the queue before the run"}
+    assert {r.headers["X-Kairo-Session"] for r in daemon.requests} == {"win-neo-ime"}
+
+
 def test_executions_and_attempts_pass_filters_and_limit():
     routes = {
         ("GET", "/api/executions?limit=100"): (200, {"executions": [{"id": "exe_1"}]}),

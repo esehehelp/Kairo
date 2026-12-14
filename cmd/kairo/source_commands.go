@@ -131,7 +131,7 @@ func uploadSource(client *apiClient, meta api.SourceUpload, packPath string) (bo
 		return false, err
 	}
 	req.Header.Set("Content-Type", form.FormDataContentType())
-	req.Header.Set("Authorization", "Bearer "+client.token)
+	setKairoHeaders(req.Header, client.token)
 	resp, err := client.http.Do(req)
 	if err != nil {
 		return false, err

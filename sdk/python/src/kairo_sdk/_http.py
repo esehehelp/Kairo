@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import os
 import ssl
 import urllib.error
 import urllib.parse
@@ -139,6 +140,10 @@ def _send(
 ) -> tuple[bytes, Message]:
     require_token_transport(url)
     headers = {**headers, "Authorization": f"Bearer {token}"}
+    for header, env in (("X-Kairo-Reason", "KAIRO_REASON"), ("X-Kairo-Session", "KAIRO_SESSION")):
+        value = os.environ.get(env, "").strip()
+        if value and header not in headers:
+            headers[header] = value
     request = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
         with opener.open(request, timeout=timeout) as response:

@@ -79,7 +79,7 @@ func controlSnapshot(args []string) error {
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
+	setKairoHeaders(req.Header, token)
 	resp, err := client.Do(req)
 	if err != nil {
 		return err

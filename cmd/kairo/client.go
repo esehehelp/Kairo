@@ -102,6 +102,17 @@ func newAPIClient(apiFlag string) (*apiClient, error) {
 	}, nil
 }
 
+func setKairoHeaders(h http.Header, token string) {
+	if token != "" {
+		h.Set("Authorization", "Bearer "+token)
+	}
+	for header, env := range map[string]string{"X-Kairo-Reason": "KAIRO_REASON", "X-Kairo-Session": "KAIRO_SESSION"} {
+		if v := strings.TrimSpace(os.Getenv(env)); v != "" {
+			h.Set(header, v)
+		}
+	}
+}
+
 func resolveToken() (string, error) {
 	if token := strings.TrimSpace(os.Getenv("KAIRO_TOKEN")); token != "" {
 		return token, nil
@@ -207,14 +218,7 @@ func (c *apiClient) send(method, path string, body any) (int, http.Header, []byt
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
-	}
-	for header, env := range map[string]string{"X-Kairo-Reason": "KAIRO_REASON", "X-Kairo-Session": "KAIRO_SESSION"} {
-		if v := strings.TrimSpace(os.Getenv(env)); v != "" {
-			req.Header.Set(header, v)
-		}
-	}
+	setKairoHeaders(req.Header, c.token)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return 0, nil, nil, err
