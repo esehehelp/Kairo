@@ -163,7 +163,7 @@ func (s *Store) reserveNext(ctx context.Context, executorID string) (*Reservatio
 		return reservation, err
 	}
 	if since := time.Since(time.Unix(0, s.lastPass.Load())); since < idlePassInterval {
-		if work, err := s.planWork(ctx, executorID, since >= s.passThrottle, s.passEvent.Load()); err != nil || !work {
+		if work, err := s.planWork(ctx, executorID, s.passThrottle <= 0, s.passEvent.Load()); err != nil || !work {
 			return nil, err
 		}
 	}
@@ -298,6 +298,10 @@ func (s *Store) reserveNext(ctx context.Context, executorID string) (*Reservatio
 
 const idlePassInterval = 10 * time.Second
 
+var placementQuietEvents = []string{"copy_checked", "copy_ordered", "copy_verified", "copy_shed", "pack_ordered", "packed", "identified", "identity_kept",
+	"source_kept", "source_snapshot_recorded", "source_snapshot_pruned", "source_snapshot_restored", "device_setting_applied", "device_setting_requested",
+	"device_setting_cleared", "device_policy_decision", "database_checked", "stream_epoch", "scope_created", "output_created", "scratch_created", "scratch_deleted", "scratch_kept"}
+
 func (s *Store) SetPassThrottle(d time.Duration) { s.passThrottle = d }
 
 func (s *Store) lastEvent(ctx context.Context) (int64, error) {
@@ -317,7 +321,7 @@ func (s *Store) planWork(ctx context.Context, executorID string, settled bool, s
 		SELECT EXISTS(SELECT 1 FROM waiting) OR EXISTS(SELECT 1 FROM admission_waits),
 			EXISTS(SELECT 1 FROM waiting w WHERE NOT EXISTS(SELECT 1 FROM admission_waits a WHERE a.execution_id=w.id))
 			OR EXISTS(SELECT 1 FROM admission_waits a JOIN executors x ON x.node_id=a.node_id WHERE x.id=$1 AND a.reason_code='awaiting_executor')
-			OR COALESCE((SELECT MAX(sequence) FROM coordination_events),0)>$2`, executorID, since).Scan(&work, &fresh)
+			OR EXISTS(SELECT 1 FROM coordination_events WHERE sequence>$2 AND event_type<>ALL($3::text[]))`, executorID, since, placementQuietEvents).Scan(&work, &fresh)
 	return work && (settled || fresh), err
 }
 

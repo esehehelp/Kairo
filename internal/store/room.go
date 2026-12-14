@@ -16,7 +16,7 @@ func (s *Store) EnsureRoomAll(ctx context.Context) ([]string, error) {
 }
 
 func (s *Store) EnsureRoom(ctx context.Context, executorID string) ([]string, error) {
-	settled := time.Since(time.Unix(0, s.lastRoom.Load())) >= s.passThrottle
+	settled := s.passThrottle <= 0 || time.Since(time.Unix(0, s.lastRoom.Load())) >= idlePassInterval
 	if work, err := s.planWork(ctx, executorID, settled, s.roomEvent.Load()); err != nil || !work {
 		return nil, err
 	}
