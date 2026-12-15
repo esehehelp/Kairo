@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"path/filepath"
 	"testing"
 
 	"kairo/internal/processidentity"
@@ -47,11 +48,12 @@ func TestTheCallersRootIsTheFirstAgentAboveIt(t *testing.T) {
 }
 
 func TestACallersPathsKeepNoHomeAndItsRootPrintsNoControls(t *testing.T) {
-	home := `C:\Users\me`
-	if got := homeRelative(`C:\Users\me\.local\bin\kairo.exe`, home); got != "~/.local/bin/kairo.exe" {
+	home := filepath.FromSlash("/home/me")
+	if got := homeRelative(filepath.Join(home, ".local", "bin", "kairo"), home); got != "~/.local/bin/kairo" {
 		t.Fatalf("a path under home: %q", got)
 	}
-	if got := homeRelative(`C:\Program Files\x.exe`, home); got != `C:\Program Files\x.exe` {
+	outside := filepath.FromSlash("/opt/tools/x")
+	if got := homeRelative(outside, home); got != outside {
 		t.Fatalf("a path outside home: %q", got)
 	}
 	raw := []byte(`{"pid":1,"root":{"pid":2,"name":"agy\u001b[2J.exe","identity":"x"},"root_kind":"agent","chain":[]}`)
