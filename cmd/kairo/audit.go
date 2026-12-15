@@ -25,6 +25,9 @@ func callerRoot(raw []byte) string {
 		return fmt.Sprintf("pid %d", info.PID)
 	}
 	name := info.Root.Name
+	if stem := processStem(name); stem != "" && strings.Contains(strings.ToLower(name), ".exe.") {
+		name = stem + ".exe"
+	}
 	if info.Root.Agent != "" {
 		name = info.Root.Agent + " (" + name + ")"
 	}

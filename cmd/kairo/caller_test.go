@@ -68,6 +68,10 @@ func TestACallersPathsKeepNoHomeAndItsRootPrintsNoControls(t *testing.T) {
 	if got := callerRoot(raw); got != "agy[2J.exe 2" {
 		t.Fatalf("root printed %q", got)
 	}
+	renamed := []byte(`{"pid":1,"root":{"pid":38304,"name":"agy.exe.1796951943112468100.old","identity":"x"},"root_kind":"agent","chain":[]}`)
+	if got := callerRoot(renamed); got != "agy.exe 38304" {
+		t.Fatalf("root renamed by its own update printed %q", got)
+	}
 }
 
 func TestEveryRequestCarriesItsCaller(t *testing.T) {
