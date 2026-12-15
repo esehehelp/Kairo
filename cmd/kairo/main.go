@@ -172,9 +172,14 @@ func serve(args []string) error {
 		if host, port, err := net.SplitHostPort(daemonConfig.Listen); err == nil {
 			fab.ProbePort, _ = strconv.Atoi(port)
 			wildcard := host == "" || host == "0.0.0.0" || host == "::"
-			if daemonRouting(daemonConfig) != "" && fab.ProbePort > 0 && wildcard {
-				fab.HostPorts = []int{fab.ProbePort}
-				st.SetDaemonAPI(daemonConfig.Node.ID, fab.ProbePort, func(address string) bool {
+			if daemonRouting(daemonConfig) != "" {
+				fab.Daemon = true
+				apiPort := 0
+				if fab.ProbePort > 0 && wildcard {
+					apiPort = fab.ProbePort
+					fab.HostPorts = []int{apiPort}
+				}
+				st.SetDaemonAPI(daemonConfig.Node.ID, apiPort, func(address string) bool {
 					return served.covers(address) && fab.APIReady(address)
 				})
 			}

@@ -46,7 +46,7 @@ func TestNoWorkloadHostAddressGoesUpWithoutTheGuard(t *testing.T) {
 			{VNI: 10000, Subnet: "10.67.0.0/24", MTU: 1370, Purpose: "service", HostAddress: "10.67.0.5/24"},
 			{VNI: 10001, Subnet: "10.67.1.0/24", MTU: 1370, Purpose: "network", Name: store.ManagementNetwork, HostsOnly: true, HostAddress: "10.67.1.1/24"},
 		}}
-	m := &Manager{Interface: "kairo0", ListenPort: 51820, KeyFile: filepath.Join(t.TempDir(), "fabric.key"), link: link, Routing: true, NodeID: "d", RouterName: "kairo-frr", HostPorts: []int{7474},
+	m := &Manager{Interface: "kairo0", ListenPort: 51820, KeyFile: filepath.Join(t.TempDir(), "fabric.key"), link: link, Routing: true, NodeID: "d", RouterName: "kairo-frr", Daemon: true, HostPorts: []int{7474},
 		Sync: func(context.Context, store.FabricSelf) (store.FabricView, error) { return view, nil }}
 	_ = m.Once(context.Background())
 	if len(link.hosted) != 1 || link.hosted[0] != 10001 {
@@ -60,6 +60,12 @@ func TestNoWorkloadHostAddressGoesUpWithoutTheGuard(t *testing.T) {
 	}
 	if len(link.downed) != 1 || link.downed[0] != 10000 {
 		t.Fatalf("the daemon's workload bridge stayed up while unguarded: %v", link.downed)
+	}
+	if _, up := link.segs[10000]; up {
+		t.Fatal("the daemon's workload segment was brought up again while unguarded")
+	}
+	if _, err := m.EnsureSegment(context.Background(), store.FabricSegment{VNI: 100001, Subnet: "10.67.9.0/24", MTU: 1370, Purpose: "gang"}); err == nil {
+		t.Fatal("a launch-time segment was made on the daemon's node")
 	}
 	if len(link.guarded) == 0 {
 		t.Fatal("no guard attempted before the host addresses")

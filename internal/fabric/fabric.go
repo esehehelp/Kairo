@@ -39,6 +39,7 @@ const (
 )
 
 type Manager struct {
+	Daemon             bool
 	HostPorts          []int
 	apiReady           string
 	problems           []string

@@ -31,6 +31,9 @@ func (m *Manager) EnsureSegment(ctx context.Context, seg store.FabricSegment) (s
 	if !m.Routing || view.Routing == nil || address == "" || link == nil {
 		return "", errors.New("this node carries no segments yet (not on the fabric, or not told to route)")
 	}
+	if m.Daemon {
+		return "", errors.New("the daemon's node carries no attempts' segments")
+	}
 	m.segMu.Lock()
 	defer m.segMu.Unlock()
 	if err := link.ensureSegment(ctx, m.names(), seg, address, view.Routing.VXLANPort); err != nil {
@@ -92,6 +95,16 @@ func (m *Manager) applyRouting(ctx context.Context, view store.FabricView) error
 		want[seg.VNI] = true
 	}
 	if err := m.removeSegments(ctx, names, want, true); err != nil {
+		m.setAPIReady("")
+		if m.Daemon {
+			if off, ok := link.(segmentUnhost); ok {
+				for _, seg := range view.Segments {
+					if seg.HostAddress != "" && !seg.HostsOnly {
+						err = errors.Join(err, off.hostOffSegment(ctx, names, seg.VNI, true))
+					}
+				}
+			}
+		}
 		return err
 	}
 	var failed []error
@@ -133,7 +146,7 @@ func (m *Manager) applyRouting(ctx context.Context, view store.FabricView) error
 		if !ok {
 			return
 		}
-		down := len(m.HostPorts) > 0
+		down := m.Daemon
 		for _, seg := range view.Segments {
 			if seg.HostAddress != "" && !seg.HostsOnly {
 				if err := off.hostOffSegment(ctx, names, seg.VNI, down); err != nil {
@@ -157,7 +170,7 @@ func (m *Manager) applyRouting(ctx context.Context, view store.FabricView) error
 			}
 			bridge, _ := segmentDevices(names, seg.VNI)
 			hb := hostBridge{name: bridge, open: seg.HostsOnly, allow: allows(seg), addr: hostAt(seg)}
-			if at := hostAt(seg); seg.Purpose == "service" && len(m.HostPorts) == 0 && m.nameServers[at] != nil {
+			if at := hostAt(seg); seg.Purpose == "service" && !m.Daemon && m.nameServers[at] != nil {
 				hb.names = at
 			}
 			planned = append(planned, hb)
@@ -174,7 +187,7 @@ func (m *Manager) applyRouting(ctx context.Context, view store.FabricView) error
 	for _, seg := range view.Segments {
 		bridge, _ := segmentDevices(names, seg.VNI)
 		var namesAt netip.Addr
-		if host, err := netip.ParsePrefix(seg.HostAddress); err == nil && host.Addr().Is4() && seg.Purpose == "service" && len(m.HostPorts) == 0 {
+		if host, err := netip.ParsePrefix(seg.HostAddress); err == nil && host.Addr().Is4() && seg.Purpose == "service" && !m.Daemon {
 			namesAt = host.Addr()
 		}
 		keep := func() {
@@ -186,6 +199,10 @@ func (m *Manager) applyRouting(ctx context.Context, view store.FabricView) error
 			if seg.HostAddress != "" {
 				hostBridges = append(hostBridges, hostBridge{name: bridge, open: seg.HostsOnly, allow: allows(seg), addr: hostAt(seg)})
 			}
+		}
+		if !guarded && m.Daemon && !seg.HostsOnly {
+			failed = append(failed, fmt.Errorf("segment %d: kept down on the daemon while the ingress guard is not in place", seg.VNI))
+			continue
 		}
 		if err := link.ensureSegment(ctx, names, seg, view.Address, r.VXLANPort); err != nil {
 			failed = append(failed, fmt.Errorf("segment %d: %w", seg.VNI, err))

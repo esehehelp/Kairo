@@ -100,14 +100,12 @@ func (nlLink) hostOffSegment(ctx context.Context, names string, vni int, down bo
 	if _, err := run(ctx, "ip", "link", "show", "dev", bridge); err != nil {
 		return nil
 	}
-	if _, err := run(ctx, "ip", "addr", "flush", "dev", bridge); err != nil {
-		return err
-	}
+	var downErr error
 	if down {
-		_, err := run(ctx, "ip", "link", "set", "dev", bridge, "down")
-		return err
+		_, downErr = run(ctx, "ip", "link", "set", "dev", bridge, "down")
 	}
-	return nil
+	_, flushErr := run(ctx, "ip", "addr", "flush", "dev", bridge)
+	return errors.Join(downErr, flushErr)
 }
 
 func (nlLink) removeSegment(ctx context.Context, names string, vni int) error {
