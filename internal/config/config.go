@@ -16,6 +16,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"kairo/internal/orchestration"
 	"kairo/internal/store/selectors"
 )
 
@@ -172,7 +173,8 @@ func RedactDatabase(dsn string) string {
 func (c Config) TLS() bool { return c.TLSCertFile != "" || c.TLSKeyFile != "" || c.TLSCAFile != "" }
 
 type Scheduler struct {
-	DiskMinFreeBytes *int64 `toml:"disk_min_free_bytes"`
+	DiskMinFreeBytes        *int64 `toml:"disk_min_free_bytes"`
+	GPUMinComputeCapability string `toml:"gpu_min_compute_capability"`
 }
 
 type Data struct {
@@ -362,6 +364,9 @@ func Load(path string) (Config, error) {
 		if n, perr := strconv.Atoi(port); err != nil || host == "" || perr != nil || n < 1 || n > 65535 {
 			return c, fmt.Errorf("fabric.stun %q: a STUN server as host:port", server)
 		}
+	}
+	if v := c.Scheduler.GPUMinComputeCapability; v != "" && !orchestration.ValidComputeCapability(v) {
+		return c, fmt.Errorf("scheduler.gpu_min_compute_capability %q: a compute capability as MAJOR.MINOR, e.g. 7.5", v)
 	}
 	if c.LogMinFreeMiB < 0 {
 		return c, errors.New("log_min_free_mib must not be negative")

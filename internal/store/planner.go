@@ -19,9 +19,21 @@ import (
 const notBeforeHold = 2 * time.Hour
 
 type SchedulingPolicy struct {
-	DiskMinFreeBytes  int64
-	GangSegmentPrefix string
-	RAMSettle         time.Duration
+	DiskMinFreeBytes        int64
+	GangSegmentPrefix       string
+	RAMSettle               time.Duration
+	GPUMinComputeCapability string
+}
+
+func (p SchedulingPolicy) gpuNeeds(minCC string) string {
+	if minCC != "" {
+		return minCC
+	}
+	return p.GPUMinComputeCapability
+}
+
+func (p SchedulingPolicy) gpuTooOld(have, minCC string) bool {
+	return orchestration.ComputeCapabilityBelow(have, p.gpuNeeds(minCC))
 }
 
 const (

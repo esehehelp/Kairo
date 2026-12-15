@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"kairo/internal/orchestration"
 	"slices"
 	"sort"
 	"strconv"
@@ -870,7 +869,7 @@ func (m *planModel) fit(node string, demand planDemand, ov planOverlay, freed fu
 			if !g.total.Valid || g.total.Int64 < d.constraints.MinTotal {
 				continue
 			}
-			if orchestration.ComputeCapabilityBelow(g.cc, d.constraints.MinCC) {
+			if m.policy.gpuTooOld(g.cc, d.constraints.MinCC) {
 				oldGPU = true
 				continue
 			}
@@ -893,8 +892,10 @@ func (m *planModel) fit(node string, demand planDemand, ov planOverlay, freed fu
 		if d.constraints.Device != "" {
 			need = fmt.Sprintf("%s: GPU %s needed, not usable", node, d.constraints.Device)
 		}
-		if oldGPU {
+		if oldGPU && d.constraints.MinCC != "" {
 			need += fmt.Sprintf("; compute capability %s or newer needed", d.constraints.MinCC)
+		} else if oldGPU {
+			need += fmt.Sprintf("; compute capability %s or newer needed (the daemon's scheduler.gpu_min_compute_capability for a task that names none; a task that runs on older GPUs says min_compute_capability)", m.policy.GPUMinComputeCapability)
 		}
 		switch {
 		case owned:
@@ -1158,7 +1159,7 @@ func (m *planModel) neverHolds(node string, demand planDemand, kept func(string)
 			if usable == d.count {
 				break
 			}
-			if taken[g.device] || d.constraints.Device != "" && g.device != d.constraints.Device || g.total.Valid && (g.total.Int64 < d.constraints.MinTotal || g.total.Int64 < d.constraints.MinFree) || orchestration.ComputeCapabilityBelow(g.cc, d.constraints.MinCC) {
+			if taken[g.device] || d.constraints.Device != "" && g.device != d.constraints.Device || g.total.Valid && (g.total.Int64 < d.constraints.MinTotal || g.total.Int64 < d.constraints.MinFree) || m.policy.gpuTooOld(g.cc, d.constraints.MinCC) {
 				continue
 			}
 			if device := m.devices[g.device]; device != nil && device.lease != "" && kept(device.lease) {

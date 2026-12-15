@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"kairo/internal/orchestration"
 	"log/slog"
 	"sort"
 	"sync"
@@ -594,7 +593,7 @@ func (s *Store) ValidateReservation(ctx context.Context, leaseID string, epoch i
 	}
 	meets := func(g leasedGPU, r gpuRequest) bool {
 		return g.total.Valid && g.total.Int64 >= r.constraints.MinTotal && g.free.Valid && g.free.Int64 >= r.constraints.MinFree &&
-			(r.constraints.Device == "" || r.constraints.Device == g.identity) && !orchestration.ComputeCapabilityBelow(g.cc, r.constraints.MinCC) &&
+			(r.constraints.Device == "" || r.constraints.Device == g.identity) && !s.policy.gpuTooOld(g.cc, r.constraints.MinCC) &&
 			(!g.unattributed || r.policy.Unattributed == "allow")
 	}
 	for _, g := range gpus {
