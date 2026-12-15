@@ -5,6 +5,7 @@ import json
 import socket
 import ssl
 import threading
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Iterator
@@ -354,3 +355,29 @@ def test_attempt_session_refuses_plain_http_from_the_environment(monkeypatch):
 )
 def test_is_loopback(host, expected):
     assert _http.is_loopback(host) is expected
+
+
+def test_connections_are_kept_and_a_dropped_one_is_not_reused(monkeypatch):
+    monkeypatch.setattr(_Handler, "protocol_version", "HTTP/1.1")
+    ports: list[int] = []
+    handle = _Handler._handle
+
+    def counted(self) -> None:
+        ports.append(self.client_address[1])
+        handle(self)
+        if self.path == "/api/drop":
+            self.close_connection = True
+
+    monkeypatch.setattr(_Handler, "_handle", counted)
+    opener = _http.build_opener(ca_der=ca_der())
+    with serve(tls=True) as url:
+        for _ in range(3):
+            assert _http.request_json(opener, "GET", url + "/api/x", "tok", None, 5)["ok"]
+        assert _http.request_json(opener, "POST", url + "/api/y", "tok", {"a": 1}, 5)["ok"]
+        with pytest.raises(RuntimeError, match="Kairo API returned HTTP 302"):
+            _http.request_json(opener, "GET", url + "/redirect", "tok", None, 5)
+        assert _http.request_json(opener, "GET", url + "/api/drop", "tok", None, 5)["ok"]
+        time.sleep(0.3)
+        assert _http.request_json(opener, "POST", url + "/api/y", "tok", {"a": 2}, 5)["ok"]
+    assert len(set(ports[:6])) == 1, ports
+    assert ports[6] != ports[0], ports

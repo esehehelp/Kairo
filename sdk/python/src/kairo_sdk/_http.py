@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+import http.client
+import io
 import ipaddress
 import json
 import os
+import select
 import ssl
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -13,11 +18,121 @@ from typing import Any
 
 from . import errors
 
+_IDLE_SECONDS = 30.0
+_IDLE_PER_HOST = 4
+_IDEMPOTENT = frozenset({"GET", "HEAD", "OPTIONS", "PUT", "DELETE"})
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
+class _Response:
+
+    def __init__(self, opener: "KeepAliveOpener", key: tuple, conn: http.client.HTTPConnection, response: http.client.HTTPResponse) -> None:
+        self._opener, self._key, self._conn, self._response = opener, key, conn, response
+        self.status = response.status
+        self.reason = response.reason
+        self.headers = response.msg
+
+    def getcode(self) -> int:
+        return self.status
+
+    def read(self, amount: int | None = None) -> bytes:
+        return self._response.read(amount)
+
+    def close(self) -> None:
+        conn, self._conn = self._conn, None
+        if conn is None:
+            return
+        if self._response.isclosed() and not self._response.will_close:
+            self._opener._release(self._key, conn)
+            return
+        self._response.close()
+        conn.close()
+
+    def __enter__(self) -> "_Response":
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self.close()
+
+
+class KeepAliveOpener:
+
+    def __init__(self, context: ssl.SSLContext) -> None:
+        self._context = context
+        self._lock = threading.Lock()
+        self._idle: dict[tuple, list[tuple[http.client.HTTPConnection, float]]] = {}
+        self._pid = os.getpid()
+
+    def _connection(self, key: tuple, timeout: float | None) -> tuple[http.client.HTTPConnection, bool]:
+        if os.getpid() != self._pid:
+            self._pid, self._lock, self._idle = os.getpid(), threading.Lock(), {}
+        now = time.monotonic()
+        while True:
+            with self._lock:
+                idle = self._idle.get(key)
+                conn, since = idle.pop() if idle else (None, 0.0)
+            if conn is None:
+                break
+            sock = conn.sock
+            if sock is None or now - since > _IDLE_SECONDS or select.select([sock], [], [], 0)[0]:
+                conn.close()
+                continue
+            conn.timeout = timeout
+            sock.settimeout(timeout)
+            return conn, True
+        scheme, host, port = key
+        if scheme == "https":
+            return http.client.HTTPSConnection(host, port, timeout=timeout, context=self._context), False
+        return http.client.HTTPConnection(host, port, timeout=timeout), False
+
+    def _release(self, key: tuple, conn: http.client.HTTPConnection) -> None:
+        if os.getpid() != self._pid:
+            return
+        with self._lock:
+            idle = self._idle.setdefault(key, [])
+            if len(idle) < _IDLE_PER_HOST:
+                idle.append((conn, time.monotonic()))
+                return
+        conn.close()
+
+    def open(self, request: urllib.request.Request | str, data: bytes | None = None, timeout: float | None = None) -> _Response:
+        if isinstance(request, str):
+            request = urllib.request.Request(request, data=data)
+        parts = urllib.parse.urlsplit(request.full_url)
+        scheme = parts.scheme.lower()
+        if scheme not in ("http", "https"):
+            raise urllib.error.URLError(f"unknown url type: {scheme}")
+        key = (scheme, parts.hostname, parts.port)
+        target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+        headers = {name.title(): value for name, value in request.header_items()}
+        if request.data is not None and not any(k.lower() == "content-type" for k in headers):
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        method = request.get_method()
+        conn, reused = self._connection(key, timeout)
+        while True:
+            try:
+                try:
+                    conn.request(method, target, body=request.data, headers=headers)
+                except OSError as error:
+                    raise urllib.error.URLError(error) from error
+                response = conn.getresponse()
+                break
+            except (urllib.error.URLError, http.client.RemoteDisconnected, ConnectionResetError, BrokenPipeError) as error:
+                conn.close()
+                stale = error.reason if isinstance(error, urllib.error.URLError) else error
+                if not reused or method not in _IDEMPOTENT or not isinstance(stale, (ConnectionResetError, BrokenPipeError, http.client.RemoteDisconnected)):
+                    raise
+                conn, reused = self._connection(key, timeout)
+            except BaseException:
+                conn.close()
+                raise
+        result = _Response(self, key, conn, response)
+        if 200 <= response.status < 300:
+            return result
+        try:
+            body = response.read()
+        finally:
+            result.close()
+        raise urllib.error.HTTPError(request.full_url, response.status, response.reason, response.msg, io.BytesIO(body))
 
 
 def is_loopback(host: str | None) -> bool:
@@ -82,18 +197,12 @@ def ssl_context(
 
 def build_opener(
     *, ca_der: bytes | None = None, ca_file: str | Path | None = None
-) -> urllib.request.OpenerDirector:
-    return urllib.request.build_opener(
-        urllib.request.ProxyHandler({}),
-        _NoRedirect(),
-        urllib.request.HTTPSHandler(
-            context=ssl_context(ca_der=ca_der, ca_file=ca_file)
-        ),
-    )
+) -> KeepAliveOpener:
+    return KeepAliveOpener(ssl_context(ca_der=ca_der, ca_file=ca_file))
 
 
 def request_json(
-    opener: urllib.request.OpenerDirector,
+    opener: KeepAliveOpener,
     method: str,
     url: str,
     token: str,
@@ -117,7 +226,7 @@ def request_json(
 
 
 def request_bytes(
-    opener: urllib.request.OpenerDirector,
+    opener: KeepAliveOpener,
     method: str,
     url: str,
     token: str,
@@ -129,7 +238,7 @@ def request_bytes(
 
 
 def _send(
-    opener: urllib.request.OpenerDirector,
+    opener: KeepAliveOpener,
     method: str,
     url: str,
     token: str,
