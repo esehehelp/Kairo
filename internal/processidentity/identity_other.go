@@ -38,6 +38,14 @@ func ExecutablePath(pid int) (string, error) {
 	return os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
 }
 
+func CommandLine(pid int) (string, error) {
+	body, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+	if err != nil {
+		return "", err
+	}
+	return strings.ReplaceAll(strings.TrimRight(string(body), "\x00"), "\x00", " "), nil
+}
+
 func ForPID(pid int) (string, error) {
 	body, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
 	if err != nil {

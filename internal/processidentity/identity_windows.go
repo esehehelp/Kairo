@@ -67,6 +67,33 @@ func readProcess(pid int) (process, error) {
 	return process{identity: WindowsIdentityFromFiletime(pid, start), parent: int(info.InheritedFromUniqueProcessId), start: start, exited: code != 259}, nil
 }
 
+func CommandLine(pid int) (string, error) {
+	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	if err != nil {
+		return "", err
+	}
+	defer windows.CloseHandle(handle)
+	const processCommandLineInformation = 60
+	size := uint32(1024)
+	for range 3 {
+		buf := make([]byte, size)
+		var need uint32
+		err = windows.NtQueryInformationProcess(handle, processCommandLineInformation, unsafe.Pointer(&buf[0]), size, &need)
+		if err == nil {
+			s := (*windows.NTUnicodeString)(unsafe.Pointer(&buf[0]))
+			if s.Buffer == nil || s.Length == 0 {
+				return "", nil
+			}
+			return windows.UTF16ToString(unsafe.Slice(s.Buffer, s.Length/2)), nil
+		}
+		if need <= size {
+			return "", err
+		}
+		size = need
+	}
+	return "", err
+}
+
 func startedAt(p process) time.Time {
 	if p.start <= filetimeUnixEpoch {
 		return time.Time{}

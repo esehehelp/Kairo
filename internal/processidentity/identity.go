@@ -37,7 +37,11 @@ func linuxProcessFromStat(pid int, stat string) (process, error) {
 	}
 	parent, _ := strconv.Atoi(fields[1])
 	exited := fields[0] == "Z" || fields[0] == "X"
-	return process{identity: fmt.Sprintf("proc:%d:starttime:%s", pid, start), parent: parent, start: ticks, exited: exited}, nil
+	name := ""
+	if open := strings.IndexByte(stat, '('); open >= 0 && open < end {
+		name = stat[open+1 : end]
+	}
+	return process{identity: fmt.Sprintf("proc:%d:starttime:%s", pid, start), parent: parent, start: ticks, exited: exited, name: name}, nil
 }
 
 const filetimeUnixEpoch = 116444736000000000
@@ -58,6 +62,7 @@ type process struct {
 	parent   int
 	start    uint64
 	exited   bool
+	name     string
 }
 
 func lineage(pid int, identity string, read func(int) (process, error), environ func(int) ([]byte, error)) Lineage {
@@ -95,20 +100,60 @@ type Process struct {
 	Path     string `json:"path,omitempty"`
 	Started  string `json:"started,omitempty"`
 	Identity string `json:"identity"`
+	Agent    string `json:"agent,omitempty"`
 }
 
 const maxChain = 16
 
-func Chain(pid int) []Process {
-	return chain(pid, readProcess, ExecutablePath, startedAt)
+var interpreters = []string{"node", "bun", "deno", "python", "python3", "pythonw"}
+
+var agentPackages = []struct{ marker, agent string }{
+	{"@anthropic-ai/claude-code", "claude"},
+	{"@google/gemini-cli", "gemini"},
+	{"@openai/codex", "codex"},
+	{"opencode-ai", "opencode"},
+	{"pi-coding-agent", "pi"},
+	{"aider", "aider"},
+	{"goose", "goose"},
 }
 
-func chain(pid int, read func(int) (process, error), exe func(int) (string, error), started func(process) time.Time) []Process {
+func agentFromCommandLine(name, cmdline string) string {
+	stem := strings.TrimSuffix(strings.ToLower(name), ".exe")
+	known := false
+	for _, i := range interpreters {
+		known = known || stem == i
+	}
+	if !known {
+		return ""
+	}
+	line := strings.ToLower(strings.ReplaceAll(cmdline, `\`, "/"))
+	for _, p := range agentPackages {
+		if strings.Contains(line, p.marker) {
+			return p.agent
+		}
+	}
+	return ""
+}
+
+func Chain(pid int) []Process {
+	return chain(pid, readProcess, ExecutablePath, startedAt, CommandLine)
+}
+
+func chain(pid int, read func(int) (process, error), exe func(int) (string, error), started func(process) time.Time, cmdline func(int) (string, error)) []Process {
 	var out []Process
 	p, err := read(pid)
 	for err == nil && !p.exited && len(out) < maxChain {
 		path, _ := exe(pid)
-		entry := Process{PID: pid, Name: baseName(path), Path: path, Identity: p.identity}
+		name := baseName(path)
+		if p.name != "" {
+			name = p.name
+		}
+		entry := Process{PID: pid, Name: name, Path: path, Identity: p.identity}
+		if cmdline != nil {
+			if line, cerr := cmdline(pid); cerr == nil {
+				entry.Agent = agentFromCommandLine(name, line)
+			}
+		}
 		if at := started(p); !at.IsZero() {
 			entry.Started = at.UTC().Format(time.RFC3339Nano)
 		}

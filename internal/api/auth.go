@@ -153,11 +153,15 @@ func callerOf(r *http.Request) json.RawMessage {
 	if err != nil || len(body) > callerLimit || !json.Valid(body) {
 		return nil
 	}
-	var probe map[string]json.RawMessage
+	var probe map[string]any
 	if json.Unmarshal(body, &probe) != nil {
 		return nil
 	}
-	return body
+	clean, err := json.Marshal(probe)
+	if err != nil || len(clean) > callerLimit {
+		return nil
+	}
+	return clean
 }
 
 var (

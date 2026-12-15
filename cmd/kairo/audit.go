@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"text/tabwriter"
 
 	"kairo/internal/store"
@@ -23,7 +24,27 @@ func callerRoot(raw []byte) string {
 	if info.Root == nil {
 		return fmt.Sprintf("pid %d", info.PID)
 	}
-	return fmt.Sprintf("%s %d", info.Root.Name, info.Root.PID)
+	name := info.Root.Name
+	if info.Root.Agent != "" {
+		name = info.Root.Agent + " (" + name + ")"
+	}
+	out := fmt.Sprintf("%s %d", name, info.Root.PID)
+	if info.RootKind != "" && info.RootKind != "agent" {
+		out += " " + info.RootKind
+		if info.Host != "" {
+			out += " in " + info.Host
+		}
+	}
+	return printable(out)
+}
+
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) {
+			return -1
+		}
+		return r
+	}, s)
 }
 
 func auditCommand(args []string) error {
@@ -66,14 +87,14 @@ func auditCommand(args []string) error {
 			by += " (agent for " + *e.OnBehalfOf + ")"
 		}
 		if e.Session != nil {
-			by += " [" + *e.Session + "]"
+			by += " [" + printable(*e.Session) + "]"
 		}
 		if root := callerRoot(e.Caller); root != "" {
 			by += " <- " + root
 		}
 		reason := "-"
 		if e.Reason != nil {
-			reason = *e.Reason
+			reason = printable(*e.Reason)
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s %s\t%d\t%s\n", e.At, by, e.Method, e.Path, e.Status, reason)
 	}

@@ -155,6 +155,11 @@ func (s *Server) serviceProxy(w http.ResponseWriter, r *http.Request) {
 			pr.Out.URL.RawPath = ""
 			pr.Out.Header.Del(KairoAuthorizationHeader)
 			pr.Out.Header.Del(executor.ServiceAuthorizationHeader)
+			for name := range pr.Out.Header {
+				if strings.HasPrefix(name, "X-Kairo-") {
+					pr.Out.Header.Del(name)
+				}
+			}
 			if serviceAuth != "" {
 				pr.Out.Header.Set(executor.ServiceAuthorizationHeader, serviceAuth)
 			}

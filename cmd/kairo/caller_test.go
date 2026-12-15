@@ -25,8 +25,34 @@ func TestTheCallersRootIsTheFirstAgentAboveIt(t *testing.T) {
 		t.Fatalf("only the CLI's own path is kept in the chain: %+v", info.Chain)
 	}
 	person := describeCaller([]processidentity.Process{{PID: 1, Name: "kairo.exe"}, {PID: 2, Name: "pwsh.exe"}, {PID: 4, Name: "WindowsTerminal.exe"}, {PID: 5, Name: "explorer.exe"}})
-	if person.Root == nil || person.Root.Name != "WindowsTerminal.exe" || person.RootKind != "outermost" {
+	if person.Root == nil || person.Root.Name != "pwsh.exe" || person.RootKind != "terminal" || person.Host != "WindowsTerminal.exe" {
 		t.Fatalf("root of a CLI run in a terminal: %+v", person)
+	}
+	editor := describeCaller([]processidentity.Process{{PID: 1, Name: "kairo.exe"}, {PID: 2, Name: "powershell.exe"}, {PID: 3, Name: "Antigravity.exe"}, {PID: 5, Name: "explorer.exe"}})
+	if editor.Root == nil || editor.Root.Name != "powershell.exe" || editor.RootKind != "editor" || editor.Host != "Antigravity.exe" {
+		t.Fatalf("root of a CLI run in an editor's terminal: %+v", editor)
+	}
+	node := describeCaller([]processidentity.Process{{PID: 1, Name: "kairo"}, {PID: 2, Name: "bash"}, {PID: 3, Name: "node", Agent: "claude"}, {PID: 4, Name: "tmux"}})
+	if node.Root == nil || node.Root.PID != 3 || node.RootKind != "agent" {
+		t.Fatalf("root of a CLI run by an agent on node: %+v", node)
+	}
+	cut := describeCaller([]processidentity.Process{{PID: 1, Name: "kairo.exe"}, {PID: 2, Name: "cmd.exe"}})
+	if cut.Root == nil || cut.Root.PID != 2 || cut.RootKind != "cut" {
+		t.Fatalf("root of a chain cut short: %+v", cut)
+	}
+}
+
+func TestACallersPathsKeepNoHomeAndItsRootPrintsNoControls(t *testing.T) {
+	home := `C:\Users\me`
+	if got := homeRelative(`C:\Users\me\.local\bin\kairo.exe`, home); got != "~/.local/bin/kairo.exe" {
+		t.Fatalf("a path under home: %q", got)
+	}
+	if got := homeRelative(`C:\Program Files\x.exe`, home); got != `C:\Program Files\x.exe` {
+		t.Fatalf("a path outside home: %q", got)
+	}
+	raw := []byte(`{"pid":1,"root":{"pid":2,"name":"agy\u001b[2J.exe","identity":"x"},"root_kind":"agent","chain":[]}`)
+	if got := callerRoot(raw); got != "agy[2J.exe 2" {
+		t.Fatalf("root printed %q", got)
 	}
 }
 

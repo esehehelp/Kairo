@@ -236,3 +236,19 @@ func TestTheCallersProcessChainIsWrittenWithTheChange(t *testing.T) {
 		t.Fatalf("the caller written: %s %v", entries[1].Caller, err)
 	}
 }
+
+func TestACallerThatIsNotUTF8TextIsStillWrittenWithItsChange(t *testing.T) {
+	d := newTestDaemon(t, false)
+	ctx := context.Background()
+	if err := d.store.UpsertNode(ctx, store.Node{ID: "n1", Name: "n1", OS: "linux", Architecture: "amd64", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	stamp := base64.RawURLEncoding.EncodeToString([]byte("{\"pid\":1,\"x\":\"\xff\"}"))
+	if status, body := d.callWith(t, http.MethodPost, "/api/nodes/n1/quarantine", d.admin, map[string]string{"X-Kairo-Caller": stamp}, nil); status != http.StatusAccepted {
+		t.Fatalf("a change with a caller that is not UTF-8: %d %s", status, body)
+	}
+	entries, err := d.store.ListAudit(ctx, store.AuditFilter{Since: time.Now().Add(-time.Hour)})
+	if err != nil || len(entries) != 1 || entries[0].Caller == nil {
+		t.Fatalf("the change and its caller written: %+v %v", entries, err)
+	}
+}

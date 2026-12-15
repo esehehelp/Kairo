@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -14,14 +15,17 @@ import (
 const callerHeader = "X-Kairo-Caller"
 
 var (
-	agentRoots   = []string{"claude", "agy", "antigravity", "codex", "pi", "gemini", "aider", "opencode", "goose", "cursor-agent", "desktop-commander", "supergateway"}
-	sessionRoots = []string{"explorer", "svchost", "services", "wininit", "winlogon", "sihost", "userinit", "smss", "init", "systemd", "sshd", "login", "launchd"}
+	agentRoots   = []string{"claude", "agy", "codex", "pi", "gemini", "aider", "opencode", "goose", "cursor-agent", "desktop-commander", "supergateway"}
+	editorHosts  = []string{"code", "cursor", "antigravity", "windsurf", "zed", "idea64", "pycharm64", "goland64"}
+	terminalHost = []string{"windowsterminal", "openconsole", "conhost", "wezterm-gui", "alacritty", "kitty", "tmux", "screen", "gnome-terminal-server", "konsole", "xterm", "mintty"}
+	sessionRoots = []string{"explorer", "svchost", "services", "wininit", "winlogon", "sihost", "userinit", "smss", "init", "systemd", "sshd", "sshd-session", "sshd-auth", "login", "launchd"}
 )
 
 type callerInfo struct {
 	PID      int                       `json:"pid"`
 	Root     *processidentity.Process  `json:"root,omitempty"`
 	RootKind string                    `json:"root_kind,omitempty"`
+	Host     string                    `json:"host,omitempty"`
 	Chain    []processidentity.Process `json:"chain"`
 }
 
@@ -35,28 +39,51 @@ func describeCaller(chain []processidentity.Process) callerInfo {
 		return info
 	}
 	info.PID = chain[0].PID
-	for i := 1; i < len(chain); i++ {
-		if slices.Contains(agentRoots, processStem(chain[i].Name)) {
-			root := chain[i]
-			info.Root, info.RootKind = &root, "agent"
-			break
-		}
+	pick := func(i int, kind string) {
+		root := chain[i]
+		info.Root, info.RootKind = &root, kind
 	}
-	if info.Root == nil {
-		for i := len(chain) - 1; i >= 1; i-- {
-			if chain[i].Name != "" && !slices.Contains(sessionRoots, processStem(chain[i].Name)) {
-				root := chain[i]
-				info.Root, info.RootKind = &root, "outermost"
-				break
+	for i := 1; i < len(chain) && info.Root == nil; i++ {
+		stem := processStem(chain[i].Name)
+		switch {
+		case chain[i].Agent != "" || slices.Contains(agentRoots, stem):
+			pick(i, "agent")
+		case slices.Contains(editorHosts, stem), slices.Contains(terminalHost, stem):
+			kind := "terminal"
+			if slices.Contains(editorHosts, stem) {
+				kind = "editor"
 			}
+			info.Host = chain[i].Name
+			pick(max(1, i-1), kind)
+		case slices.Contains(sessionRoots, stem):
+			pick(max(1, i-1), "session")
 		}
 	}
+	if info.Root == nil && len(chain) > 1 {
+		pick(len(chain)-1, "cut")
+	}
+	home, _ := os.UserHomeDir()
 	for i := range info.Chain {
 		if i != 0 {
 			info.Chain[i].Path = ""
+		} else {
+			info.Chain[i].Path = homeRelative(info.Chain[i].Path, home)
 		}
 	}
+	if info.Root != nil {
+		info.Root.Path = homeRelative(info.Root.Path, home)
+	}
 	return info
+}
+
+func homeRelative(path, home string) string {
+	if home == "" || path == "" {
+		return path
+	}
+	if rel, err := filepath.Rel(home, path); err == nil && !strings.HasPrefix(rel, "..") && !filepath.IsAbs(rel) {
+		return filepath.ToSlash(filepath.Join("~", rel))
+	}
+	return path
 }
 
 var callerValue = sync.OnceValue(func() string {
