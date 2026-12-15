@@ -2,6 +2,7 @@ package processidentity
 
 import (
 	"errors"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -64,6 +65,13 @@ func readProcess(pid int) (process, error) {
 	}
 	start := uint64(created.HighDateTime)<<32 | uint64(created.LowDateTime)
 	return process{identity: WindowsIdentityFromFiletime(pid, start), parent: int(info.InheritedFromUniqueProcessId), start: start, exited: code != 259}, nil
+}
+
+func startedAt(p process) time.Time {
+	if p.start <= filetimeUnixEpoch {
+		return time.Time{}
+	}
+	return time.Unix(0, int64(p.start-filetimeUnixEpoch)*100)
 }
 
 func HostProcessLiveness(pid int, expected string) (Liveness, error) {

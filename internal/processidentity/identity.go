@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type Liveness int
@@ -86,6 +87,49 @@ func ancestors(p process, read func(int) (process, error)) []string {
 		p = parent
 	}
 	return out
+}
+
+type Process struct {
+	PID      int    `json:"pid"`
+	Name     string `json:"name,omitempty"`
+	Path     string `json:"path,omitempty"`
+	Started  string `json:"started,omitempty"`
+	Identity string `json:"identity"`
+}
+
+const maxChain = 16
+
+func Chain(pid int) []Process {
+	return chain(pid, readProcess, ExecutablePath, startedAt)
+}
+
+func chain(pid int, read func(int) (process, error), exe func(int) (string, error), started func(process) time.Time) []Process {
+	var out []Process
+	p, err := read(pid)
+	for err == nil && !p.exited && len(out) < maxChain {
+		path, _ := exe(pid)
+		entry := Process{PID: pid, Name: baseName(path), Path: path, Identity: p.identity}
+		if at := started(p); !at.IsZero() {
+			entry.Started = at.UTC().Format(time.RFC3339Nano)
+		}
+		out = append(out, entry)
+		if p.parent <= 0 || p.parent == pid {
+			break
+		}
+		parent, perr := read(p.parent)
+		if perr != nil || parent.exited || parent.start > p.start {
+			break
+		}
+		pid, p = p.parent, parent
+	}
+	return out
+}
+
+func baseName(path string) string {
+	if i := strings.LastIndexAny(path, `/\`); i >= 0 {
+		return path[i+1:]
+	}
+	return path
 }
 
 func attemptIDFromEnviron(environ []byte) string {

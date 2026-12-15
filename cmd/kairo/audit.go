@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -10,6 +11,20 @@ import (
 
 	"kairo/internal/store"
 )
+
+func callerRoot(raw []byte) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var info callerInfo
+	if json.Unmarshal(raw, &info) != nil {
+		return ""
+	}
+	if info.Root == nil {
+		return fmt.Sprintf("pid %d", info.PID)
+	}
+	return fmt.Sprintf("%s %d", info.Root.Name, info.Root.PID)
+}
 
 func auditCommand(args []string) error {
 	fs := newFlags("audit")
@@ -52,6 +67,9 @@ func auditCommand(args []string) error {
 		}
 		if e.Session != nil {
 			by += " [" + *e.Session + "]"
+		}
+		if root := callerRoot(e.Caller); root != "" {
+			by += " <- " + root
 		}
 		reason := "-"
 		if e.Reason != nil {

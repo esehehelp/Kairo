@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -201,5 +202,37 @@ func TestTheOutcomeOfAChangeLongerThanTheAuditWriteTimeIsRecorded(t *testing.T) 
 	entries, err := d.store.ListAudit(ctx, store.AuditFilter{Since: time.Now().Add(-time.Hour)})
 	if err != nil || len(entries) != 1 || entries[0].Status != http.StatusAccepted || entries[0].Path != "/api/slow/\uFFFD" {
 		t.Fatalf("a change longer than the audit write time: %+v %v", entries, err)
+	}
+}
+
+func TestTheCallersProcessChainIsWrittenWithTheChange(t *testing.T) {
+	d := newTestDaemon(t, false)
+	ctx := context.Background()
+	if err := d.store.UpsertNode(ctx, store.Node{ID: "n1", Name: "n1", OS: "linux", Architecture: "amd64", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	caller := `{"pid":11,"root":{"pid":7,"name":"agy.exe","identity":"pid:7:start:1"},"root_kind":"agent","chain":[{"pid":11,"name":"kairo.exe","identity":"pid:11:start:2"}]}`
+	stamp := base64.RawURLEncoding.EncodeToString([]byte(caller))
+	if status, body := d.callWith(t, http.MethodPost, "/api/nodes/n1/quarantine", d.admin, map[string]string{"X-Kairo-Caller": stamp}, nil); status != http.StatusAccepted {
+		t.Fatalf("a change with its caller: %d %s", status, body)
+	}
+	if status, body := d.callWith(t, http.MethodDelete, "/api/nodes/n1/quarantine", d.admin, map[string]string{"X-Kairo-Caller": "not base64 %%%"}, nil); status >= 400 {
+		t.Fatalf("a change with an unreadable caller is still taken: %d %s", status, body)
+	}
+	entries, err := d.store.ListAudit(ctx, store.AuditFilter{Since: time.Now().Add(-time.Hour)})
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("audit %+v %v", entries, err)
+	}
+	if entries[0].Caller != nil {
+		t.Fatalf("an unreadable caller was written: %s", entries[0].Caller)
+	}
+	var got struct {
+		Root struct {
+			Name string `json:"name"`
+			PID  int    `json:"pid"`
+		} `json:"root"`
+	}
+	if err := json.Unmarshal(entries[1].Caller, &got); err != nil || got.Root.Name != "agy.exe" || got.Root.PID != 7 {
+		t.Fatalf("the caller written: %s %v", entries[1].Caller, err)
 	}
 }

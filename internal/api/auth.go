@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -138,7 +140,25 @@ func (s *Server) scoped(pattern, role string, next http.HandlerFunc) http.Handle
 const (
 	reasonHeader  = "X-Kairo-Reason"
 	sessionHeader = "X-Kairo-Session"
+	callerHeader  = "X-Kairo-Caller"
+	callerLimit   = 16 << 10
 )
+
+func callerOf(r *http.Request) json.RawMessage {
+	value := strings.TrimSpace(r.Header.Get(callerHeader))
+	if value == "" || len(value) > callerLimit*4/3+4 {
+		return nil
+	}
+	body, err := base64.RawURLEncoding.DecodeString(value)
+	if err != nil || len(body) > callerLimit || !json.Valid(body) {
+		return nil
+	}
+	var probe map[string]json.RawMessage
+	if json.Unmarshal(body, &probe) != nil {
+		return nil
+	}
+	return body
+}
 
 var (
 	ErrReasonNeeded  = errors.New("a change made with an agent token needs a reason")
@@ -255,7 +275,7 @@ func (s *Server) audited(pattern string, next http.HandlerFunc) http.HandlerFunc
 			writeError(w, err)
 			return
 		}
-		entry := store.AuditEntry{TokenID: p.TokenID, Principal: p.Name, Kind: p.Kind, Method: method, Route: route, Path: strings.ToValidUTF8(r.URL.Path, "\uFFFD")}
+		entry := store.AuditEntry{TokenID: p.TokenID, Principal: p.Name, Kind: p.Kind, Method: method, Route: route, Path: strings.ToValidUTF8(r.URL.Path, "\uFFFD"), Caller: callerOf(r)}
 		if entry.Kind == "" {
 			entry.Kind = store.TokenHuman
 		}

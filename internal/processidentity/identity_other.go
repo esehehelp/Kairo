@@ -5,7 +5,34 @@ package processidentity
 import (
 	"fmt"
 	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
 )
+
+var bootTime = sync.OnceValue(func() time.Time {
+	body, err := os.ReadFile("/proc/stat")
+	if err != nil {
+		return time.Time{}
+	}
+	for _, line := range strings.Split(string(body), "\n") {
+		if v, ok := strings.CutPrefix(line, "btime "); ok {
+			if secs, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil {
+				return time.Unix(secs, 0)
+			}
+		}
+	}
+	return time.Time{}
+})
+
+func startedAt(p process) time.Time {
+	boot := bootTime()
+	if boot.IsZero() || p.start == 0 {
+		return time.Time{}
+	}
+	return boot.Add(time.Duration(p.start) * time.Second / 100)
+}
 
 func ExecutablePath(pid int) (string, error) {
 	return os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
