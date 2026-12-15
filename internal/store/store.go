@@ -70,6 +70,7 @@ type Store struct {
 	passThrottle time.Duration
 	passEvent    atomic.Int64
 	lastRoom     atomic.Int64
+	flowsPruned  atomic.Int64
 	roomEvent    atomic.Int64
 	lastTasks    atomic.Int64
 	tasksEvent   atomic.Int64

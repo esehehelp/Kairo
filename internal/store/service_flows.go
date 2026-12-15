@@ -30,27 +30,42 @@ const (
 	serviceFlowsRecent = 24 * time.Hour
 )
 
-func checkServiceFlows(flows []ServiceFlow) error {
-	if len(flows) > serviceFlowsMax {
-		return fmt.Errorf("%w: %d service flows in one report, at most %d", ErrFabric, len(flows), serviceFlowsMax)
-	}
+func usableServiceFlows(flows []ServiceFlow) []ServiceFlow {
+	var out []ServiceFlow
 	for _, f := range flows {
 		src, errS := netip.ParseAddr(f.Src)
 		dst, errD := netip.ParseAddr(f.Dst)
 		if errS != nil || errD != nil || !src.Is4() || !dst.Is4() || f.Port < 0 || f.Port > 65535 || f.Packets < 0 || f.Bytes < 0 || f.VNI <= 0 {
-			return fmt.Errorf("%w: service flow %+v", ErrFabric, f)
+			continue
+		}
+		out = append(out, f)
+		if len(out) == serviceFlowsMax {
+			break
 		}
 	}
-	return nil
+	return out
 }
 
-func recordServiceFlowsTx(ctx context.Context, tx *sql.Tx, nodeID string, flows []ServiceFlow, t string) error {
+func (s *Store) recordServiceFlowsTx(ctx context.Context, tx *sql.Tx, nodeID string, flows []ServiceFlow, t string) error {
+	flows = usableServiceFlows(flows)
 	if len(flows) == 0 {
 		return nil
 	}
+	service := map[int]bool{}
+	err := eachRow(ctx, tx, `SELECT vni FROM fabric_segments WHERE purpose='service'`, nil, func(rows *sql.Rows) error {
+		var vni int
+		if err := rows.Scan(&vni); err != nil {
+			return err
+		}
+		service[vni] = true
+		return nil
+	})
+	if err != nil {
+		return err
+	}
 	labels := map[string]string{}
-	err := eachRow(ctx, tx, `SELECT sa.vni,split_part(sa.address,'/',1),p.external_key,COALESCE(s.external_key,'') FROM fabric_service_addresses sa
-		JOIN attempts a ON a.id=sa.owner AND a.state='running'
+	err = eachRow(ctx, tx, `SELECT sa.vni,split_part(sa.address,'/',1),p.external_key,COALESCE(s.external_key,'') FROM fabric_service_addresses sa
+		JOIN attempts a ON a.id=sa.owner AND a.state IN('authorized','running','quiescing')
 		JOIN execution_requests e ON e.id=a.execution_id
 		JOIN coordination_scopes p ON p.id=e.project_scope_id
 		LEFT JOIN coordination_scopes s ON s.id=e.task_scope_id
@@ -79,17 +94,29 @@ func recordServiceFlowsTx(ctx context.Context, tx *sql.Tx, nodeID string, flows 
 		return err
 	}
 	for _, f := range flows {
+		if !service[f.VNI] {
+			continue
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO service_flows(vni,src,dst,port,node_id,src_label,dst_label,packets,bytes,first_seen,last_seen) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10)
-			ON CONFLICT(vni,src,dst,port) DO UPDATE SET node_id=excluded.node_id,packets=service_flows.packets+excluded.packets,bytes=service_flows.bytes+excluded.bytes,last_seen=excluded.last_seen,
+			ON CONFLICT(vni,src,dst,port) DO UPDATE SET node_id=excluded.node_id,last_seen=excluded.last_seen,
+				packets=CASE WHEN `+sameEnds+` THEN service_flows.packets+excluded.packets ELSE excluded.packets END,
+				bytes=CASE WHEN `+sameEnds+` THEN service_flows.bytes+excluded.bytes ELSE excluded.bytes END,
+				first_seen=CASE WHEN `+sameEnds+` THEN service_flows.first_seen ELSE excluded.first_seen END,
 				src_label=CASE WHEN excluded.src_label<>'' THEN excluded.src_label ELSE service_flows.src_label END,
 				dst_label=CASE WHEN excluded.dst_label<>'' THEN excluded.dst_label ELSE service_flows.dst_label END`,
 			f.VNI, f.Src, f.Dst, f.Port, nodeID, labels[fmt.Sprint(f.VNI, " ", f.Src)], labels[fmt.Sprint(f.VNI, " ", f.Dst)], f.Packets, f.Bytes, t); err != nil {
 			return err
 		}
 	}
+	if last := s.flowsPruned.Load(); time.Since(time.Unix(0, last)) < time.Hour {
+		return nil
+	}
+	s.flowsPruned.Store(time.Now().UnixNano())
 	_, err = tx.ExecContext(ctx, `DELETE FROM service_flows WHERE last_seen::timestamptz<$1::timestamptz`, time.Now().Add(-serviceFlowsKept).UTC().Format(time.RFC3339Nano))
 	return err
 }
+
+const sameEnds = `(excluded.src_label='' OR service_flows.src_label='' OR excluded.src_label=service_flows.src_label) AND (excluded.dst_label='' OR service_flows.dst_label='' OR excluded.dst_label=service_flows.dst_label)`
 
 func (s *Store) ListServiceFlows(ctx context.Context, since time.Time) ([]ServiceFlow, error) {
 	out := []ServiceFlow{}
@@ -113,8 +140,13 @@ func flowEnd(address, label string) string {
 }
 
 func (s *Store) servicePolicyAlert(ctx context.Context) (*ControlAlert, error) {
-	flows, err := s.ListServiceFlows(ctx, time.Now().Add(-serviceFlowsRecent))
+	recent := time.Now().Add(-serviceFlowsRecent)
+	flows, err := s.ListServiceFlows(ctx, recent)
 	if err != nil || len(flows) == 0 {
+		return nil, err
+	}
+	total := len(flows)
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM service_flows WHERE last_seen::timestamptz>=$1::timestamptz`, recent.UTC().Format(time.RFC3339Nano)).Scan(&total); err != nil {
 		return nil, err
 	}
 	since := flows[0].First
@@ -128,9 +160,9 @@ func (s *Store) servicePolicyAlert(ctx context.Context) (*ControlAlert, error) {
 		}
 	}
 	more := ""
-	if len(flows) > len(shown) {
-		more = fmt.Sprintf("; %d more (kairo fabric flows)", len(flows)-len(shown))
+	if total > len(shown) {
+		more = fmt.Sprintf("; %d more (kairo fabric flows)", total-len(shown))
 	}
 	return &ControlAlert{Kind: AlertServicePolicy, Subject: "service segment", Since: since,
-		Message: fmt.Sprintf("%d flows on the service segment in the last day the policy would drop (same project, or a port's allow): %s%s", len(flows), strings.Join(shown, ", "), more)}, nil
+		Message: fmt.Sprintf("%d flows on the service segment in the last day the policy would drop (same project, or a port's allow): %s%s", total, strings.Join(shown, ", "), more)}, nil
 }

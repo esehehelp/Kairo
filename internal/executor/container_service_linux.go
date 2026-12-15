@@ -52,6 +52,9 @@ func serviceJoin(s *containerService, logs io.Writer) error {
 			return nil
 		}
 		if ifi, err := net.InterfaceByName(serviceNIC); err == nil {
+			if err := os.WriteFile("/proc/sys/net/ipv6/conf/"+serviceNIC+"/disable_ipv6", []byte("1\n"), 0o644); err != nil {
+				fmt.Fprintf(logs, "kairo container: IPv6 left on %s: %v\n", serviceNIC, err)
+			}
 			if err := addAddress(ifi.Index, want); err != nil && !errors.Is(err, unix.EEXIST) {
 				return fmt.Errorf("give %s the address %s: %w", serviceNIC, want, err)
 			}

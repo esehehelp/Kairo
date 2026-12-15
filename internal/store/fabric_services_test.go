@@ -192,8 +192,11 @@ func TestTheNamesTheRunningAttemptsDeclareAreOnTheServiceSegmentOfEachNode(t *te
 	}) {
 		t.Fatalf("alerts: %+v", alerts)
 	}
-	if err := c.store.RecordFabricLinks(c.ctx, "a", FabricLinksReport{Peers: []FabricPeerSeen{}, ServiceFlows: []ServiceFlow{{VNI: flow.VNI, Src: "not an address", Dst: flow.Dst}}}); err == nil {
-		t.Fatal("a flow from no address was taken")
+	if err := c.store.RecordFabricLinks(c.ctx, "a", FabricLinksReport{Peers: []FabricPeerSeen{}, ServiceFlows: []ServiceFlow{{VNI: flow.VNI, Src: "not an address", Dst: flow.Dst}, {VNI: 99, Src: flow.Src, Dst: flow.Dst, Port: 1}}}); err != nil {
+		t.Fatalf("a report whose flows are unusable is refused whole: %v", err)
+	}
+	if flows, err = c.store.ListServiceFlows(c.ctx, time.Now().Add(-time.Hour)); err != nil || len(flows) != 1 {
+		t.Fatalf("a flow from no address, or on no service segment, was kept: %+v %v", flows, err)
 	}
 	off, err := c.store.SyncFabric(c.ctx, "a", FabricPlan{Prefix: plan.Prefix, SegmentPrefix: plan.SegmentPrefix, ServicePolicy: ServicePolicyOff}, FabricSelf{PublicKey: fabricKey('a'), ListenPort: 51820, Routing: true})
 	if err != nil {

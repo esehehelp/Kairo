@@ -306,11 +306,6 @@ func (nlLink) removeServicePolicy(ctx context.Context, table string) error {
 	return nil
 }
 
-func (nlLink) readServiceFlows(ctx context.Context, table string) ([]byte, error) {
-	return run(ctx, "nft", "-j", "list", "set", "bridge", table, "seen")
-}
-
-func (nlLink) flushServiceFlows(ctx context.Context, table string) error {
-	_, err := run(ctx, "nft", "flush", "set", "bridge", table, "seen")
-	return err
+func (nlLink) takeServiceFlows(ctx context.Context, table string) ([]byte, error) {
+	return run(ctx, "nft", "-j", "reset", "set", "bridge", table, "seen")
 }

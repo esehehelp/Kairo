@@ -406,7 +406,7 @@ func (r FabricLinksReport) check(now time.Time) error {
 			return fmt.Errorf("%w: a transfer of %d bytes in %v s with %s", ErrFabric, x.Bytes, x.Seconds, x.From)
 		}
 	}
-	return checkServiceFlows(r.ServiceFlows)
+	return nil
 }
 
 type FabricLink struct {
@@ -435,7 +435,7 @@ func (s *Store) RecordFabricLinks(ctx context.Context, nodeID string, report Fab
 	if err := unrelayTx(ctx, tx, `created_at::timestamptz<$1::timestamptz`, time.Now().Add(-relayTried).UTC().Format(time.RFC3339Nano)); err != nil {
 		return err
 	}
-	if err := recordServiceFlowsTx(ctx, tx, nodeID, report.ServiceFlows, t); err != nil {
+	if err := s.recordServiceFlowsTx(ctx, tx, nodeID, report.ServiceFlows, t); err != nil {
 		return err
 	}
 	known := func(node string) (bool, error) {

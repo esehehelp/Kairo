@@ -43,4 +43,11 @@ func TestTheServicePolicyLetsAProjectReachItselfAndOthersOnlyThroughAllowedPorts
 	if len(routed.Ports) != 1 || routed.Ports[0].Src != "10.210.0.6" {
 		t.Fatalf("a task glob lets only the tasks it names reach the port: %+v", routed.Ports)
 	}
+	client := computeServicePolicy(ServicePolicyCount, "b", []policyMember{
+		{address: "10.210.0.5", project: "kairo-inference", task: "serve-12b", node: "a", ports: []Port{{Container: 8080, Allow: []string{"task:other/router-*"}}}},
+		{address: "10.210.0.6", project: "other", task: "router-1", node: "b"},
+	}, nil)
+	if len(client.Ports) != 1 || client.Ports[0] != (PolicyPort{Src: "10.210.0.6", Dst: "10.210.0.5", Port: 8080}) || len(client.Local) != 1 {
+		t.Fatalf("the client's node knows the port it may reach elsewhere, for the replies: %+v", client)
+	}
 }

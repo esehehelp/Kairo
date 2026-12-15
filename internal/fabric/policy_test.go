@@ -15,7 +15,7 @@ type policyLink struct {
 	applied []string
 	removed []string
 	flows   string
-	flushed []string
+	taken   int
 }
 
 func (p *policyLink) applyServicePolicy(_ context.Context, _, rules string) error {
@@ -28,14 +28,11 @@ func (p *policyLink) removeServicePolicy(_ context.Context, table string) error 
 	return nil
 }
 
-func (p *policyLink) readServiceFlows(context.Context, string) ([]byte, error) {
-	return []byte(p.flows), nil
-}
-
-func (p *policyLink) flushServiceFlows(_ context.Context, table string) error {
-	p.flushed = append(p.flushed, table)
+func (p *policyLink) takeServiceFlows(context.Context, string) ([]byte, error) {
+	body := p.flows
 	p.flows = `{"nftables":[]}`
-	return nil
+	p.taken++
+	return []byte(body), nil
 }
 
 const seenFlows = `{"nftables":[{"metainfo":{"version":"1.0.6"}},{"set":{"family":"bridge","name":"seen","table":"x","type":["ipv4_addr","ipv4_addr","inet_service"],
@@ -52,12 +49,12 @@ func TestTheServicePolicyIsWrittenAsBridgeRulesThatCountOrDrop(t *testing.T) {
 			t.Fatalf("rules lack %q:\n%s", want, rules)
 		}
 	}
-	if strings.Contains(rules, "\t\tdrop\n") {
-		t.Fatalf("a policy that counts drops:\n%s", rules)
+	if strings.Contains(rules, "\t\tdrop\n") || !strings.Contains(rules, "ether type arp accept") || !strings.Contains(rules, "ether type ip6 accept") || !strings.Contains(rules, "ip frag-off & 0x1fff != 0 accept") {
+		t.Fatalf("a policy that counts:\n%s", rules)
 	}
 	p.Mode, p.Pairs, p.Ports = store.ServicePolicyDrop, nil, nil
 	rules = servicePolicyRules("kfsvc10000", "kfb10000", p)
-	if !strings.Contains(rules, "\t\tdrop\n") || !strings.Contains(rules, "set pairs { type ipv4_addr . ipv4_addr; }") {
+	if !strings.Contains(rules, "\t\tdrop\n") || !strings.Contains(rules, "ether type ip6 drop") || !strings.Contains(rules, "set pairs { type ipv4_addr . ipv4_addr; }") {
 		t.Fatalf("a policy that drops, with no pairs:\n%s", rules)
 	}
 	flows, err := parseServiceFlows(10000, []byte(seenFlows))
@@ -73,9 +70,16 @@ func TestANodeKeepsItsServicePolicyAndReportsWhatItWouldDrop(t *testing.T) {
 		Segments: []store.FabricSegment{{VNI: 10000, Subnet: "10.210.0.0/24", MTU: 1370, Purpose: "service", Policy: policy}}}
 	link := &policyLink{fakeLink: &fakeLink{handshakes: map[string]time.Time{}, endpoints: map[string]string{}}, flows: `{"nftables":[]}`}
 	var reports []store.FabricLinksReport
+	failing := false
 	m := &Manager{Interface: "kairo0", ListenPort: 51820, KeyFile: filepath.Join(t.TempDir(), "fabric.key"), link: link, Routing: true, NodeID: "w", RouterName: "kairo-frr",
-		Sync:   func(context.Context, store.FabricSelf) (store.FabricView, error) { return view, nil },
-		Report: func(_ context.Context, r store.FabricLinksReport) error { reports = append(reports, r); return nil }}
+		Sync: func(context.Context, store.FabricSelf) (store.FabricView, error) { return view, nil },
+		Report: func(_ context.Context, r store.FabricLinksReport) error {
+			if failing {
+				return context.DeadlineExceeded
+			}
+			reports = append(reports, r)
+			return nil
+		}}
 	ctx := context.Background()
 	for range 2 {
 		if err := m.Once(ctx); err != nil {
@@ -86,12 +90,20 @@ func TestANodeKeepsItsServicePolicyAndReportsWhatItWouldDrop(t *testing.T) {
 		t.Fatalf("the policy applied %d times for one unchanged policy", len(link.applied))
 	}
 	link.flows = seenFlows
+	failing = true
+	if err := m.report(ctx); err == nil {
+		t.Fatal("a failed report was taken for sent")
+	}
+	failing = false
 	if err := m.report(ctx); err != nil {
 		t.Fatal(err)
 	}
 	table := servicePolicyTable(m.names(), 10000)
-	if len(reports) != 1 || len(reports[0].ServiceFlows) != 1 || reports[0].ServiceFlows[0].Packets != 5 || len(link.flushed) != 1 || link.flushed[0] != table {
-		t.Fatalf("report %+v, flushed %v", reports, link.flushed)
+	if len(reports) != 1 || len(reports[0].ServiceFlows) != 1 || reports[0].ServiceFlows[0].Packets != 5 {
+		t.Fatalf("the flows of a failed report, sent with the next: %+v", reports)
+	}
+	if err := m.report(ctx); err != nil || len(reports) != 2 || len(reports[1].ServiceFlows) != 0 {
+		t.Fatalf("flows sent twice: %+v %v", reports, err)
 	}
 	link.flows = seenFlows
 	policy.Pairs = []store.PolicyPair{{Src: "10.210.0.4", Dst: "10.210.0.3"}}
@@ -105,8 +117,8 @@ func TestANodeKeepsItsServicePolicyAndReportsWhatItWouldDrop(t *testing.T) {
 	if err := m.report(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if len(reports) != 2 || len(reports[1].ServiceFlows) != 1 {
-		t.Fatalf("the flows counted before the policy changed were lost: %+v", reports[1])
+	if len(reports) != 3 || len(reports[2].ServiceFlows) != 1 {
+		t.Fatalf("the flows counted before the policy changed were lost: %+v", reports)
 	}
 	view.Segments[0].Policy = nil
 	if err := m.Once(ctx); err != nil {
@@ -114,5 +126,25 @@ func TestANodeKeepsItsServicePolicyAndReportsWhatItWouldDrop(t *testing.T) {
 	}
 	if len(link.removed) != 1 || link.removed[0] != table {
 		t.Fatalf("a policy turned off was not taken down: %v", link.removed)
+	}
+	restarted := &Manager{Interface: "kairo0", ListenPort: 51820, KeyFile: m.KeyFile, link: link, Routing: true, NodeID: "w", RouterName: "kairo-frr",
+		Sync: func(context.Context, store.FabricSelf) (store.FabricView, error) { return view, nil }}
+	if err := restarted.Once(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(link.removed) != 2 {
+		t.Fatalf("a table a former agent left is taken down only by the agent that put it up: %v", link.removed)
+	}
+}
+
+func TestFlowsAreMergedAndCappedByPackets(t *testing.T) {
+	var flows []store.ServiceFlow
+	for i := range serviceFlowsSent + 10 {
+		flows = append(flows, store.ServiceFlow{VNI: 1, Src: "10.0.0.1", Dst: "10.0.0.2", Port: i + 1, Packets: int64(i + 1)})
+	}
+	flows = append(flows, store.ServiceFlow{VNI: 1, Src: "10.0.0.1", Dst: "10.0.0.2", Port: 1, Packets: 100000})
+	got := mergeFlows(flows)
+	if len(got) != serviceFlowsSent || got[0].Port != 1 || got[0].Packets != 100001 {
+		t.Fatalf("merged %d flows, the first %+v", len(got), got[0])
 	}
 }

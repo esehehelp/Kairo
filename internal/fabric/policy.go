@@ -1,10 +1,12 @@
 package fabric
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -14,9 +16,10 @@ import (
 type servicePolicer interface {
 	applyServicePolicy(ctx context.Context, table, rules string) error
 	removeServicePolicy(ctx context.Context, table string) error
-	readServiceFlows(ctx context.Context, table string) ([]byte, error)
-	flushServiceFlows(ctx context.Context, table string) error
+	takeServiceFlows(ctx context.Context, table string) ([]byte, error)
 }
+
+const serviceFlowsSent = 4096
 
 func servicePolicyTable(names string, vni int) string {
 	return names + "svc" + strconv.Itoa(vni)
@@ -51,9 +54,9 @@ func servicePolicyRules(table, bridge string, p store.ServicePolicy) string {
 			ports = append(ports, fmt.Sprintf("%s . %s . %d", s[0], d[0], port.Port))
 		}
 	}
-	verdict := ""
+	verdict, v6 := "", "\t\tether type ip6 accept\n"
 	if p.Mode == store.ServicePolicyDrop {
-		verdict = "\t\tdrop\n"
+		verdict, v6 = "\t\tdrop\n", "\t\tether type ip6 drop\n"
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "table bridge %[1]s {}\ndelete table bridge %[1]s\ntable bridge %[1]s {\n", table)
@@ -65,17 +68,19 @@ func servicePolicyRules(table, bridge string, p store.ServicePolicy) string {
 	fmt.Fprintf(&b, `	chain forward {
 		type filter hook forward priority -5; policy accept;
 		meta ibrname != %q accept
-		ether type != ip accept
+		ether type arp accept
+%s		ether type != ip accept
 		ip daddr != @local accept
 		ip saddr @hosts accept
 		ip saddr . ip daddr @pairs accept
+		ip frag-off & 0x1fff != 0 accept
 		meta l4proto { tcp, udp } ip saddr . ip daddr . th dport @ports accept
 		meta l4proto { tcp, udp } ip daddr . ip saddr . th sport @ports accept
 		meta l4proto { tcp, udp } update @seen { ip saddr . ip daddr . th dport counter }
 		meta l4proto != { tcp, udp } update @seen { ip saddr . ip daddr . 0 counter }
 %s	}
 }
-`, bridge, verdict)
+`, bridge, v6, verdict)
 	return b.String()
 }
 
@@ -134,10 +139,9 @@ func (m *Manager) servicePolicy(ctx context.Context, l link, names string, seg s
 	applied, had := m.policies[seg.VNI]
 	m.mu.Unlock()
 	if seg.Policy == nil {
-		if !had {
-			return nil
+		if had {
+			m.keepFlows(ctx, p, table, seg.VNI)
 		}
-		m.keepFlows(ctx, p, table, seg.VNI)
 		if err := p.removeServicePolicy(ctx, table); err != nil {
 			return err
 		}
@@ -151,9 +155,7 @@ func (m *Manager) servicePolicy(ctx context.Context, l link, names string, seg s
 	if had && applied == rules {
 		return nil
 	}
-	if had {
-		m.keepFlows(ctx, p, table, seg.VNI)
-	}
+	m.keepFlows(ctx, p, table, seg.VNI)
 	if err := p.applyServicePolicy(ctx, table, rules); err != nil {
 		return err
 	}
@@ -167,59 +169,65 @@ func (m *Manager) servicePolicy(ctx context.Context, l link, names string, seg s
 }
 
 func (m *Manager) keepFlows(ctx context.Context, p servicePolicer, table string, vni int) {
-	body, err := p.readServiceFlows(ctx, table)
+	body, err := p.takeServiceFlows(ctx, table)
 	if err != nil {
 		return
 	}
 	flows, err := parseServiceFlows(vni, body)
-	if err != nil {
+	if err != nil || len(flows) == 0 {
 		return
 	}
 	m.mu.Lock()
-	m.pending = append(m.pending, flows...)
+	m.pending = mergeFlows(append(m.pending, flows...))
 	m.mu.Unlock()
+}
+
+func mergeFlows(flows []store.ServiceFlow) []store.ServiceFlow {
+	type key struct {
+		vni      int
+		src, dst string
+		port     int
+	}
+	at := map[key]int{}
+	var out []store.ServiceFlow
+	for _, f := range flows {
+		k := key{f.VNI, f.Src, f.Dst, f.Port}
+		if i, ok := at[k]; ok {
+			out[i].Packets += f.Packets
+			out[i].Bytes += f.Bytes
+			continue
+		}
+		at[k] = len(out)
+		out = append(out, f)
+	}
+	if len(out) > serviceFlowsSent {
+		slices.SortStableFunc(out, func(a, b store.ServiceFlow) int { return cmp.Compare(b.Packets, a.Packets) })
+		out = out[:serviceFlowsSent]
+	}
+	return out
 }
 
 func (m *Manager) serviceFlows(ctx context.Context, l link) ([]store.ServiceFlow, []string) {
-	p, ok := l.(servicePolicer)
+	if p, ok := l.(servicePolicer); ok {
+		m.mu.Lock()
+		vnis := make([]int, 0, len(m.policies))
+		for vni := range m.policies {
+			vnis = append(vnis, vni)
+		}
+		m.mu.Unlock()
+		for _, vni := range vnis {
+			m.keepFlows(ctx, p, servicePolicyTable(m.names(), vni), vni)
+		}
+	}
 	m.mu.Lock()
-	flows := append([]store.ServiceFlow(nil), m.pending...)
-	vnis := make([]int, 0, len(m.policies))
-	for vni := range m.policies {
-		vnis = append(vnis, vni)
-	}
-	m.mu.Unlock()
-	if !ok {
-		return flows, nil
-	}
-	var read []string
-	for _, vni := range vnis {
-		table := servicePolicyTable(m.names(), vni)
-		body, err := p.readServiceFlows(ctx, table)
-		if err != nil {
-			continue
-		}
-		got, err := parseServiceFlows(vni, body)
-		if err != nil {
-			continue
-		}
-		flows = append(flows, got...)
-		read = append(read, table)
-	}
-	return flows, read
+	defer m.mu.Unlock()
+	return append([]store.ServiceFlow(nil), m.pending...), nil
 }
 
-func (m *Manager) flowsReported(ctx context.Context, l link, read []string) {
+func (m *Manager) flowsReported(context.Context, link, []string) {
 	m.mu.Lock()
 	m.pending = nil
 	m.mu.Unlock()
-	p, ok := l.(servicePolicer)
-	if !ok {
-		return
-	}
-	for _, table := range read {
-		_ = p.flushServiceFlows(ctx, table)
-	}
 }
 
 func (m *Manager) dropServicePolicy(ctx context.Context, names string, vni int) {

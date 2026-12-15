@@ -64,16 +64,17 @@ func computeServicePolicy(mode, nodeID string, members []policyMember, hosts []s
 	p := &ServicePolicy{Mode: mode, Hosts: slices.Clone(hosts)}
 	slices.Sort(p.Hosts)
 	for _, dst := range members {
-		if dst.node != nodeID {
-			continue
+		if dst.node == nodeID {
+			p.Local = append(p.Local, dst.address)
 		}
-		p.Local = append(p.Local, dst.address)
 		for _, src := range members {
-			if src.address == dst.address {
+			if src.address == dst.address || dst.node != nodeID && src.node != nodeID {
 				continue
 			}
 			if src.project == dst.project {
-				p.Pairs = append(p.Pairs, PolicyPair{Src: src.address, Dst: dst.address})
+				if dst.node == nodeID {
+					p.Pairs = append(p.Pairs, PolicyPair{Src: src.address, Dst: dst.address})
+				}
 				continue
 			}
 			for _, port := range dst.ports {
@@ -100,8 +101,8 @@ func computeServicePolicy(mode, nodeID string, members []policyMember, hosts []s
 func servicePolicyTx(ctx context.Context, tx *sql.Tx, vni int, nodeID, mode string) (*ServicePolicy, error) {
 	var members []policyMember
 	err := eachRow(ctx, tx, `SELECT DISTINCT split_part(sa.address,'/',1),p.external_key,COALESCE(t.external_key,''),x.node_id,e.ports_json FROM fabric_service_addresses sa
-		JOIN attempts a ON a.id=sa.owner AND a.state='running'
-		JOIN execution_requests e ON e.id=a.execution_id AND e.state='started'
+		JOIN attempts a ON a.id=sa.owner AND a.state IN('authorized','running','quiescing')
+		JOIN execution_requests e ON e.id=a.execution_id
 		JOIN coordination_scopes p ON p.id=e.project_scope_id
 		LEFT JOIN coordination_scopes t ON t.id=e.task_scope_id
 		JOIN executors x ON x.id=a.executor_id
