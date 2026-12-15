@@ -27,7 +27,10 @@ import (
 	"kairo/internal/store"
 )
 
-const hostOnFabric = false
+const (
+	hostOnFabric = false
+	hostReached  = true
+)
 
 const (
 	vmDir    = "/var/lib/kairo/fabric"
@@ -199,6 +202,21 @@ func (v *vmLink) setPeer(ctx context.Context, name, publicKey, address, endpoint
 func (v *vmLink) removePeer(ctx context.Context, name, publicKey string) error {
 	_, err := v.do(ctx, nil, "remove-peer", name, publicKey)
 	return err
+}
+
+func (v *vmLink) reflexive(ctx context.Context, names string, listenPort int, servers []string) ([]string, error) {
+	out, err := v.do(ctx, nil, append([]string{"stun", names, strconv.Itoa(listenPort)}, servers...)...)
+	if err != nil {
+		return nil, err
+	}
+	var s vmStun
+	if err := json.Unmarshal(out, &s); err != nil {
+		return nil, fmt.Errorf("stun: %w", err)
+	}
+	if s.PerDestination {
+		return nil, errMappedPerDestination
+	}
+	return s.Addresses, nil
 }
 
 func (v *vmLink) probeFrom(ctx context.Context, addr string) *float64 {

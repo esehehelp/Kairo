@@ -101,6 +101,7 @@ func agentCommand(args []string) error {
 	var fab *fabric.Manager
 	packAddr := cfg.Packs.Addr
 	var bootstrap *agentclient.Client
+	var fabricDial func(ctx context.Context, network, addr string) (net.Conn, error)
 	if cfg.Fabric.Enabled {
 		if cfg.Fabric.BootstrapURL != "" {
 			bootstrap = agentclient.New(cfg.Fabric.BootstrapURL, cfg.Token, tlsConfig)
@@ -118,7 +119,10 @@ func agentCommand(args []string) error {
 			Report: func(ctx context.Context, report store.FabricLinksReport) error {
 				return client.ReportFabricLinks(ctx, cfg.Node.ID, report)
 			}}
-		if _, port, err := net.SplitHostPort(cfg.Packs.Listen); err == nil && fabric.HostOnFabric() {
+		if fabricDial = fab.Dialer(); fabricDial != nil {
+			client.DialWith(fabricDial)
+		}
+		if _, port, err := net.SplitHostPort(cfg.Packs.Listen); err == nil && fabric.HostReached() {
 			fab.ProbePort, _ = strconv.Atoi(port)
 		}
 		if fab.RelayFrom, fab.RelayTo, err = config.ParseRelayPorts(cfg.Fabric.RelayPorts); err != nil {
@@ -142,7 +146,7 @@ func agentCommand(args []string) error {
 		} else {
 			address = fab.Address()
 		}
-		if packAddr == "" && address != "" && cfg.Packs.Listen != "" && fabric.HostOnFabric() {
+		if packAddr == "" && address != "" && cfg.Packs.Listen != "" && fabric.HostReached() {
 			if _, port, err := net.SplitHostPort(cfg.Packs.Listen); err == nil {
 				packAddr = net.JoinHostPort(address, port)
 			}
@@ -233,7 +237,7 @@ func agentCommand(args []string) error {
 			errCh <- err
 		}
 	}()
-	packClient := executor.PackHTTPClient(tlsConfig)
+	packClient := executor.PackHTTPClient(tlsConfig, fabricDial)
 	var running []*executor.Local
 	for _, configured := range cfg.Executors {
 		if configured.Enabled != nil && !*configured.Enabled {
@@ -314,6 +318,9 @@ func agentCommand(args []string) error {
 				errCh <- fmt.Errorf("pack server: %w", err)
 			}
 		}()
+		if fabricDial != nil {
+			go servePacksOnFabric(ctx, fab, server, cfg.Packs.Listen, logger)
+		}
 		go func() {
 			<-ctx.Done()
 			shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -406,4 +413,36 @@ func apiReach(ctx context.Context, u string) []netip.AddrPort {
 		out = append(out, netip.AddrPortFrom(a.Unmap(), uint16(n)))
 	}
 	return out
+}
+
+func servePacksOnFabric(ctx context.Context, fab *fabric.Manager, server *http.Server, listen string, logger *slog.Logger) {
+	_, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return
+	}
+	said := ""
+	for {
+		if address := fab.Address(); address != "" {
+			addr := net.JoinHostPort(address, port)
+			ln, err := fab.Listen(ctx, addr)
+			if err == nil {
+				logger.Info("pack server listening on the fabric", "addr", addr)
+				said = ""
+				err = server.ServeTLS(ln, "", "")
+				ln.Close()
+				if errors.Is(err, http.ErrServerClosed) {
+					return
+				}
+			}
+			if msg := err.Error(); msg != said {
+				logger.Warn("pack server not listening on the fabric (tried again)", "addr", addr, "error", err)
+				said = msg
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(5 * time.Second):
+		}
+	}
 }

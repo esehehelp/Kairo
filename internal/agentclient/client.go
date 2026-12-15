@@ -39,6 +39,12 @@ func New(baseURL, token string, tlsConfig *tls.Config) *Client {
 	}}
 }
 
+func (c *Client) DialWith(dial func(ctx context.Context, network, addr string) (net.Conn, error)) {
+	if t, ok := c.HTTP.Transport.(*http.Transport); ok {
+		t.DialContext = dial
+	}
+}
+
 type Error struct {
 	Status  int
 	Message string
