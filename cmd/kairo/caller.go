@@ -44,18 +44,21 @@ func describeCaller(chain []processidentity.Process) callerInfo {
 		info.Root, info.RootKind = &root, kind
 	}
 	for i := 1; i < len(chain) && info.Root == nil; i++ {
-		stem := processStem(chain[i].Name)
+		stems := []string{processStem(chain[i].Name), processStem(filepath.Base(filepath.FromSlash(chain[i].Path)))}
+		in := func(list []string) bool {
+			return slices.ContainsFunc(stems, func(s string) bool { return s != "" && s != "." && slices.Contains(list, s) })
+		}
 		switch {
-		case chain[i].Agent != "" || slices.Contains(agentRoots, stem):
+		case chain[i].Agent != "" || in(agentRoots):
 			pick(i, "agent")
-		case slices.Contains(editorHosts, stem), slices.Contains(terminalHost, stem):
+		case in(editorHosts), in(terminalHost):
 			kind := "terminal"
-			if slices.Contains(editorHosts, stem) {
+			if in(editorHosts) {
 				kind = "editor"
 			}
 			info.Host = chain[i].Name
 			pick(max(1, i-1), kind)
-		case slices.Contains(sessionRoots, stem):
+		case in(sessionRoots):
 			pick(max(1, i-1), "session")
 		}
 	}

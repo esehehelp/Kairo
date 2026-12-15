@@ -44,6 +44,8 @@ func TestAnAgentRunByAnInterpreterIsNamedFromItsCommandLine(t *testing.T) {
 		{"node.exe", `"C:\Program Files\nodejs\node.exe" C:\Users\me\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\cli.js`, "claude"},
 		{"node", "node /usr/lib/node_modules/@google/gemini-cli/dist/index.js", "gemini"},
 		{"node", "node server.js", ""},
+		{"node", "node /srv/app/node_modules/mongoose/index.js", ""},
+		{"python3", "python3 -m aider --model x", "aider"},
 		{"bash", "bash -c @anthropic-ai/claude-code", ""},
 	}
 	for _, c := range cases {

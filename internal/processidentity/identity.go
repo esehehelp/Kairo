@@ -113,8 +113,8 @@ var agentPackages = []struct{ marker, agent string }{
 	{"@openai/codex", "codex"},
 	{"opencode-ai", "opencode"},
 	{"pi-coding-agent", "pi"},
-	{"aider", "aider"},
-	{"goose", "goose"},
+	{"/site-packages/aider/", "aider"},
+	{" -m aider", "aider"},
 }
 
 func agentFromCommandLine(name, cmdline string) string {

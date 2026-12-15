@@ -96,7 +96,7 @@ func auditCommand(args []string) error {
 		if e.Reason != nil {
 			reason = printable(*e.Reason)
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s %s\t%d\t%s\n", e.At, by, e.Method, e.Path, e.Status, reason)
+		fmt.Fprintf(w, "%s\t%s\t%s %s\t%d\t%s\n", e.At, printable(by), e.Method, printable(e.Path), e.Status, reason)
 	}
 	return w.Flush()
 }

@@ -36,6 +36,10 @@ func TestTheCallersRootIsTheFirstAgentAboveIt(t *testing.T) {
 	if node.Root == nil || node.Root.PID != 3 || node.RootKind != "agent" {
 		t.Fatalf("root of a CLI run by an agent on node: %+v", node)
 	}
+	clipped := describeCaller([]processidentity.Process{{PID: 1, Name: "kairo"}, {PID: 2, Name: "desktop-command", Path: "/usr/local/bin/desktop-commander"}, {PID: 3, Name: "systemd"}})
+	if clipped.Root == nil || clipped.Root.PID != 2 || clipped.RootKind != "agent" {
+		t.Fatalf("root whose comm is cut to 15 bytes: %+v", clipped)
+	}
 	cut := describeCaller([]processidentity.Process{{PID: 1, Name: "kairo.exe"}, {PID: 2, Name: "cmd.exe"}})
 	if cut.Root == nil || cut.Root.PID != 2 || cut.RootKind != "cut" {
 		t.Fatalf("root of a chain cut short: %+v", cut)
