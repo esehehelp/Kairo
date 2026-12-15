@@ -73,8 +73,9 @@ type Manager struct {
 	nameServers map[netip.Addr]*nameServer
 	namesFailed map[netip.Addr]string
 
-	policies map[int]string
-	pending  []store.ServiceFlow
+	policies   map[int]string
+	pending    []store.ServiceFlow
+	takeFailed map[string]bool
 }
 
 type peerState struct {

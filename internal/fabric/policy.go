@@ -64,7 +64,7 @@ func servicePolicyRules(table, bridge string, p store.ServicePolicy) string {
 	b.WriteString(nftSet("local", "ipv4_addr", ipv4s(p.Local)))
 	b.WriteString(nftSet("pairs", "ipv4_addr . ipv4_addr", pairs))
 	b.WriteString(nftSet("ports", "ipv4_addr . ipv4_addr . inet_service", ports))
-	b.WriteString("\tset seen { type ipv4_addr . ipv4_addr . inet_service; size 65536; flags dynamic,timeout; timeout 7d; }\n")
+	b.WriteString("\tset seen { type ipv4_addr . ipv4_addr . inet_service; size 65536; flags dynamic,timeout; timeout 10m; }\n")
 	fmt.Fprintf(&b, `	chain forward {
 		type filter hook forward priority -5; policy accept;
 		meta ibrname != %q accept
@@ -171,8 +171,21 @@ func (m *Manager) servicePolicy(ctx context.Context, l link, names string, seg s
 func (m *Manager) keepFlows(ctx context.Context, p servicePolicer, table string, vni int) {
 	body, err := p.takeServiceFlows(ctx, table)
 	if err != nil {
+		m.mu.Lock()
+		said := m.takeFailed[table]
+		if m.takeFailed == nil {
+			m.takeFailed = map[string]bool{}
+		}
+		m.takeFailed[table] = true
+		m.mu.Unlock()
+		if !said && !strings.Contains(err.Error(), "No such file") {
+			m.logger().Warn("service policy's counts not read (resetting set elements needs Linux 6.5 or later)", "table", table, "error", err)
+		}
 		return
 	}
+	m.mu.Lock()
+	delete(m.takeFailed, table)
+	m.mu.Unlock()
 	flows, err := parseServiceFlows(vni, body)
 	if err != nil || len(flows) == 0 {
 		return
