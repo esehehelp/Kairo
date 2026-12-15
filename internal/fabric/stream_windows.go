@@ -98,6 +98,7 @@ func (v *vmLink) streamOnce(ctx context.Context, args ...string) (*vmStream, err
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
+	bindToAgent(cmd)
 	ready, err := s.line(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("fabric-link %s in the wslc VM: %w", strings.Join(args, " "), err)

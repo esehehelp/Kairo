@@ -75,8 +75,9 @@ func (v *vmLink) keep() {
 		cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
 		stdin, err := cmd.StdinPipe()
 		started := time.Now()
-		if err == nil {
-			_ = cmd.Run()
+		if err == nil && cmd.Start() == nil {
+			bindToAgent(cmd)
+			_ = cmd.Wait()
 			stdin.Close()
 		}
 		if time.Since(started) < time.Minute {
