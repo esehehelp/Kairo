@@ -590,6 +590,7 @@ func TestARerunFromACheckpointIsNotPlannedBeforeItsLanding(t *testing.T) {
 func TestALandingIsNotPutOnAFilesystemThatCannotKeepOwners(t *testing.T) {
 	store, rerun, _ := checkpointRerun(t, true)
 	ctx := context.Background()
+	addTestDisk(t, store, "node", "E:")
 	spec := storesSpec(
 		machine.Store{ID: "0-exfat", Class: machine.StoreVolatile, Node: "node", Root: "E:/kairo", Filesystem: "E:"},
 		machine.Store{ID: "a-scratch", Class: machine.StoreVolatile, Node: "node", Root: "D:/kairo", Filesystem: "D:"},
