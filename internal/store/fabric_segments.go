@@ -44,6 +44,7 @@ type FabricRouting struct {
 	VXLANPort  int      `json:"vxlan_port"`
 	Reflectors []string `json:"reflectors"`
 	Reflector  bool     `json:"reflector,omitempty"`
+	missing    []string
 }
 
 type FabricSegment struct {
@@ -93,10 +94,14 @@ func routingTx(ctx context.Context, tx *sql.Tx, nodeID string, plan FabricPlan) 
 		for _, id := range plan.Reflectors {
 			if a := addresses[id]; a != "" {
 				r.Reflectors = append(r.Reflectors, a)
+			} else {
+				r.missing = append(r.missing, id)
 			}
 		}
-		r.Reflector = slices.Contains(plan.Reflectors, nodeID)
-		return r, nil
+		if len(r.Reflectors) > 0 {
+			r.Reflector = addresses[nodeID] != ""
+			return r, nil
+		}
 	}
 	since := time.Now().Add(-reflectorLiveness).UTC().Format(time.RFC3339Nano)
 	var ids []string

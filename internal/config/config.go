@@ -361,6 +361,9 @@ func Load(path string) (Config, error) {
 	if err := c.Fabric.checkNetworks(); err != nil {
 		return c, err
 	}
+	if c.Fabric.Routing && (!c.Fabric.Join || c.Fabric.Prefix == "") {
+		return c, errors.New("fabric.routing: the daemon routes only on the fabric it joins (fabric.prefix and fabric.join = true)")
+	}
 	for i, r := range c.Fabric.Reflectors {
 		if strings.TrimSpace(r) == "" || slices.Contains(c.Fabric.Reflectors[:i], r) {
 			return c, fmt.Errorf("fabric.reflectors: %q: the node ids of the route reflectors, each once", r)
@@ -827,6 +830,12 @@ func (f DaemonFabric) checkNetworks() error {
 			if q.Overlaps(p) {
 				return fmt.Errorf("fabric.networks.%s: prefix %s overlaps %s", n.Name, p, q)
 			}
+		}
+		if under, err := netip.ParsePrefix(f.Prefix); err == nil && under.Overlaps(p) {
+			return fmt.Errorf("fabric.networks.%s: prefix %s overlaps the WireGuard underlay fabric.prefix %s", n.Name, p, under)
+		}
+		if n.Name == "management" && !n.HostsOnly {
+			return errors.New("fabric.networks.management: the management network carries the daemon, agents and packs to their hosts, so it is hosts_only = true")
 		}
 		prefixes = append(prefixes, p)
 		if n.MTU != 0 && (n.MTU < 1280 || n.MTU > 9000) {

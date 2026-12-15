@@ -106,3 +106,115 @@ func TestDeclaredReflectorsAreTheOnlyReflectors(t *testing.T) {
 		}
 	}
 }
+
+func TestARenameAtADeclaredVNIIsRefusedAndAStoppedDaemonHasNoManagementAddress(t *testing.T) {
+	c := newPlanCluster(t)
+	plan := FabricPlan{Prefix: "10.209.0.0/16", SegmentPrefix: "10.210.0.0/16", DaemonNode: "d", Reflectors: []string{"d", "nobody"},
+		Networks: []FabricNetwork{{Name: ManagementNetwork, VNI: 10001, Prefix: "10.210.1.0/24", HostsOnly: true}}}
+	for i, node := range []string{"d", "a"} {
+		c.node(node, 0, 16000, 64, 500)
+		if _, err := c.store.SyncFabric(c.ctx, node, plan, FabricSelf{PublicKey: fabricKey(byte('a' + i)), ListenPort: 51820, Routing: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	renamed := plan
+	renamed.Networks = []FabricNetwork{{Name: "mgmt", VNI: 10001, Prefix: "10.210.1.0/24", HostsOnly: true}}
+	view, err := c.store.SyncFabric(c.ctx, "a", renamed, FabricSelf{PublicKey: fabricKey('b'), ListenPort: 51820, Routing: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(view.Problems, "\n"), "stay as first made") {
+		t.Fatalf("a rename at the same VNI was not refused: %q", view.Problems)
+	}
+	if !strings.Contains(strings.Join(view.Problems, "\n"), "fabric.reflectors: nobody") {
+		t.Fatalf("an unknown reflector was not reported: %q", view.Problems)
+	}
+	kept := false
+	for _, seg := range view.Segments {
+		if seg.VNI == 10001 && seg.Name == ManagementNetwork && seg.HostAddress == "10.210.1.2/24" {
+			kept = true
+		}
+	}
+	if !kept {
+		t.Fatalf("the network or a's address did not survive the refused rename: %+v", view.Segments)
+	}
+	if view.Routing == nil || view.Routing.Reflector {
+		t.Fatalf("a is a reflector though only d is declared: %+v", view.Routing)
+	}
+	if view.Management != "10.210.1.1" {
+		t.Fatalf("management %q", view.Management)
+	}
+	if _, err := c.store.SyncFabric(c.ctx, "d", plan, FabricSelf{PublicKey: fabricKey('a'), ListenPort: 51820, Routing: false}); err != nil {
+		t.Fatal(err)
+	}
+	view, err = c.store.SyncFabric(c.ctx, "a", plan, FabricSelf{PublicKey: fabricKey('b'), ListenPort: 51820, Routing: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.Management != "" {
+		t.Fatalf("a daemon that stopped routing still names a management address: %q", view.Management)
+	}
+}
+
+func TestTheDaemonStaysOffTheWorkloadNetworkAndOnlyMembersAreToldManagement(t *testing.T) {
+	c := newPlanCluster(t)
+	plan := FabricPlan{Prefix: "10.209.0.0/16", SegmentPrefix: "10.210.0.0/16", DaemonNode: "d", Reflectors: []string{"typo-1", "typo-2"},
+		Networks: []FabricNetwork{{Name: ManagementNetwork, VNI: 10001, Prefix: "10.210.1.0/24", HostsOnly: true}}}
+	views := map[string]FabricView{}
+	for i, node := range []string{"d", "a", "plain"} {
+		c.node(node, 0, 16000, 64, 500)
+		view, err := c.store.SyncFabric(c.ctx, node, plan, FabricSelf{PublicKey: fabricKey(byte('a' + i)), ListenPort: 51820, Endpoints: []string{"192.0.2.1:51820"}, Routing: node != "plain"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		views[node] = view
+	}
+	stamp := now()
+	for _, pair := range [][2]string{{"d", "a"}, {"a", "d"}} {
+		if err := c.store.RecordFabricLinks(c.ctx, pair[0], FabricLinksReport{Peers: []FabricPeerSeen{{Node: pair[1], Path: FabricPathDirect, HandshakeAt: stamp}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	again, err := c.store.SyncFabric(c.ctx, "a", plan, FabricSelf{PublicKey: fabricKey('b'), ListenPort: 51820, Endpoints: []string{"192.0.2.1:51820"}, Routing: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, seg := range views["d"].Segments {
+		if seg.Purpose == "service" {
+			t.Fatalf("the daemon is on the workload network: %+v", seg)
+		}
+	}
+	if again.Management != "10.210.1.1" {
+		t.Fatalf("a member is not told the daemon's management address: %q", again.Management)
+	}
+	plainAgain, err := c.store.SyncFabric(c.ctx, "plain", plan, FabricSelf{PublicKey: fabricKey('c'), ListenPort: 51820, Routing: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plainAgain.Management != "" {
+		t.Fatalf("a node off the management network is told its address: %q", plainAgain.Management)
+	}
+	if again.Routing == nil || len(again.Routing.Reflectors) == 0 {
+		t.Fatalf("declared reflectors that are all unknown left no reflectors: %+v", again.Routing)
+	}
+	if !strings.Contains(strings.Join(again.Problems, "\n"), "typo-1, typo-2") {
+		t.Fatalf("the unknown reflectors were not reported: %q", again.Problems)
+	}
+
+	moved := plan
+	moved.Networks = []FabricNetwork{{Name: ManagementNetwork, VNI: 10001, Prefix: "10.210.7.0/24", HostsOnly: true}}
+	c.node("late", 0, 16000, 64, 500)
+	late, err := c.store.SyncFabric(c.ctx, "late", moved, FabricSelf{PublicKey: fabricKey('l'), ListenPort: 51820, Routing: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := false
+	for _, seg := range late.Segments {
+		if seg.VNI == 10001 && seg.Subnet == "10.210.1.0/24" && seg.HostAddress != "" {
+			joined = true
+		}
+	}
+	if !joined || len(late.Problems) == 0 {
+		t.Fatalf("a node joining while the change is refused is not on the kept network: %+v %q", late.Segments, late.Problems)
+	}
+}

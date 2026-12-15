@@ -2,93 +2,94 @@ package fabric
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
-	"encoding/pem"
-	"math/big"
 	"net"
-	"os"
-	"path/filepath"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"kairo/internal/store"
 )
 
-func TestTheDaemonIsDialledOverManagementFirst(t *testing.T) {
+func TestTheAgentMovesToManagementOnlyWhileTheDaemonAnswersThere(t *testing.T) {
 	lan, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer lan.Close()
+	go func() {
+		for {
+			c, err := lan.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
 	_, port, _ := net.SplitHostPort(lan.Addr().String())
-	mgmt, err := net.Listen("tcp", "127.0.0.2:"+port)
+	ml, err := net.Listen("tcp", "127.0.0.2:"+port)
 	if err != nil {
 		t.Skipf("no second loopback address here: %v", err)
 	}
-	accepted := make(chan string, 4)
-	for _, l := range []net.Listener{lan, mgmt} {
-		go func(l net.Listener) {
-			for {
-				c, err := l.Accept()
-				if err != nil {
-					return
-				}
-				accepted <- c.LocalAddr().String()
-				c.Close()
-			}
-		}(l)
-	}
+	daemon := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	daemon.Listener.Close()
+	daemon.Listener = ml
+	daemon.StartTLS()
+	defer daemon.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(daemon.Certificate())
 	m := &Manager{view: store.FabricView{Management: "127.0.0.2"}}
-	dial := m.PreferManagement("127.0.0.1")
-	via := func(addr string) string {
+	md := m.PreferManagement("127.0.0.1", port, &tls.Config{RootCAs: roots})
+	ctx := context.Background()
+	to := func() string {
 		t.Helper()
-		c, err := dial(context.Background(), "tcp", addr)
+		c, err := md.Dial(ctx, "tcp", "127.0.0.1:"+port)
 		if err != nil {
 			t.Fatal(err)
 		}
-		c.Close()
-		return <-accepted
+		defer c.Close()
+		return c.RemoteAddr().String()
 	}
-	if got := via("127.0.0.1:" + port); !strings.HasPrefix(got, "127.0.0.2:") {
-		t.Fatalf("the daemon was dialled at %s, not over management", got)
+	if got := to(); !strings.HasPrefix(got, "127.0.0.1:") {
+		t.Fatalf("management used before it was seen to answer: %s", got)
 	}
-	mgmt.Close()
-	if got := via("127.0.0.1:" + port); !strings.HasPrefix(got, "127.0.0.1:") {
-		t.Fatalf("no fallback to the configured address: %s", got)
+	if !md.Check(ctx) {
+		t.Fatal("no move when the daemon answers over management")
 	}
-	m.view.Management = ""
-	if got := via("127.0.0.1:" + port); !strings.HasPrefix(got, "127.0.0.1:") {
-		t.Fatalf("without a management address: %s", got)
+	if got := to(); !strings.HasPrefix(got, "127.0.0.2:") {
+		t.Fatalf("not dialled over management once it answers: %s", got)
 	}
-}
-
-func TestACertificateCoversAnAddressOnlyIfItNamesIt(t *testing.T) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
+	if md.Check(ctx) {
+		t.Fatal("a second check reported a move")
 	}
-	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: time.Now(), NotAfter: time.Now().Add(time.Hour),
-		IPAddresses: []net.IP{net.ParseIP("10.200.0.2"), net.ParseIP("10.201.1.2")}, DNSNames: []string{"pve0"}}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
+	if got := to(); !strings.HasPrefix(got, "127.0.0.1:") && !strings.HasPrefix(got, "127.0.0.2:") {
+		t.Fatal(got)
 	}
-	p := filepath.Join(t.TempDir(), "pack.pem")
-	if err := os.WriteFile(p, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
-		t.Fatal(err)
+	if other, err := md.Dial(ctx, "tcp", "127.0.0.1:1"); err == nil {
+		other.Close()
+		t.Fatal("a dial to another port was redirected")
 	}
-	if !CertCovers(p, "10.201.1.2") || !CertCovers(p, "pve0") {
-		t.Fatal("a named address is not covered")
+	wrong := m.PreferManagement("127.0.0.1", port, &tls.Config{})
+	if wrong.Check(ctx) {
+		t.Fatal("management trusted without verifying the daemon's identity")
 	}
-	if CertCovers(p, "10.201.1.3") || CertCovers(p, "pve1") || CertCovers(filepath.Join(t.TempDir(), "none.pem"), "10.201.1.2") {
-		t.Fatal("an address not named is covered")
+	daemon.Close()
+	if !md.Check(ctx) {
+		t.Fatal("no move back when the daemon stops answering over management")
 	}
-	m := &Manager{view: store.FabricView{Segments: []store.FabricSegment{{Purpose: "service", HostAddress: "10.201.0.2/24"}, {Purpose: "network", Name: store.ManagementNetwork, HostAddress: "10.201.1.2/24"}}}}
-	if got := m.OwnManagement(); got != "10.201.1.2" {
-		t.Fatalf("own management address %q", got)
+	if got := to(); !strings.HasPrefix(got, "127.0.0.1:") {
+		t.Fatalf("not back on the configured address: %s", got)
+	}
+	m.view.Management = "127.0.0.1"
+	if md.Check(ctx) || md.healthy.Load() {
+		t.Fatal("management equal to the configured address is a move")
 	}
 }

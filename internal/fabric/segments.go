@@ -106,7 +106,11 @@ func (m *Manager) applyRouting(ctx context.Context, view store.FabricView) error
 		keep := func() {
 			if s := m.nameServers[namesAt]; namesAt.IsValid() && s != nil {
 				served[namesAt] = namesWanted{iface: s.iface, table: tableOf(seg.Names)}
-				hostBridges = append(hostBridges, hostBridge{name: s.iface, names: namesAt})
+				hostBridges = append(hostBridges, hostBridge{name: s.iface, names: namesAt, open: seg.HostsOnly})
+				return
+			}
+			if seg.HostAddress != "" {
+				hostBridges = append(hostBridges, hostBridge{name: bridge, open: seg.HostsOnly})
 			}
 		}
 		if err := link.ensureSegment(ctx, names, seg, view.Address, r.VXLANPort); err != nil {
@@ -223,8 +227,10 @@ func frrFiles(node string, view store.FabricView) map[string]string {
 	fmt.Fprintf(&c, "router bgp %d\n", r.ASN)
 	fmt.Fprintf(&c, " bgp router-id %s\n", address)
 	c.WriteString(" no bgp default ipv4-unicast\n")
-	if r.Reflector && len(r.Reflectors) > 0 {
-		fmt.Fprintf(&c, " bgp cluster-id %s\n", r.Reflectors[0])
+	reflectors := slices.Clone(r.Reflectors)
+	slices.Sort(reflectors)
+	if r.Reflector && len(reflectors) > 0 {
+		fmt.Fprintf(&c, " bgp cluster-id %s\n", reflectors[0])
 	}
 	c.WriteString(" neighbor fabric peer-group\n neighbor fabric remote-as internal\n")
 	fmt.Fprintf(&c, " neighbor fabric update-source %s\n", address)
@@ -232,8 +238,6 @@ func frrFiles(node string, view store.FabricView) map[string]string {
 	if r.Reflector {
 		fmt.Fprintf(&c, " bgp listen range %s peer-group fabric\n", view.Prefix)
 	}
-	reflectors := slices.Clone(r.Reflectors)
-	slices.Sort(reflectors)
 	for _, rr := range reflectors {
 		if rr != address {
 			fmt.Fprintf(&c, " neighbor %s peer-group fabric\n", rr)
@@ -243,7 +247,7 @@ func frrFiles(node string, view store.FabricView) map[string]string {
 	if r.Reflector {
 		c.WriteString("  neighbor fabric route-reflector-client\n")
 	}
-	c.WriteString("  advertise-all-vni\n exit-address-family\nexit\n!\n")
+	c.WriteString("  advertise-all-vni\n  advertise-svi-ip\n exit-address-family\nexit\n!\n")
 	daemons := "zebra=yes\nbgpd=yes\nbfdd=yes\nvtysh_enable=yes\n" +
 		"zebra_options=\"  -A 127.0.0.1 -s 90000000\"\n" +
 		"bgpd_options=\"   -A 127.0.0.1 -l " + address + "\"\n" +

@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -239,7 +240,10 @@ func (s *Store) SyncFabric(ctx context.Context, nodeID string, plan FabricPlan, 
 	if view.Routing, err = routingTx(ctx, tx, nodeID, plan); err != nil {
 		return FabricView{}, err
 	}
-	if view.Routing != nil {
+	if view.Routing != nil && len(view.Routing.missing) > 0 {
+		view.Problems = append(view.Problems, fmt.Sprintf("fabric.reflectors: %s are not routing nodes on the fabric", strings.Join(view.Routing.missing, ", ")))
+	}
+	if view.Routing != nil && nodeID != plan.DaemonNode {
 		seg, err := serviceSegmentTx(ctx, tx, plan.SegmentPrefix, nodeID)
 		if err != nil {
 			return FabricView{}, err
@@ -249,6 +253,8 @@ func (s *Store) SyncFabric(ctx context.Context, nodeID string, plan FabricPlan, 
 				return FabricView{}, err
 			}
 		}
+	}
+	if view.Routing != nil {
 		if err = dropUndeclaredNetworksTx(ctx, tx, plan.Networks); err != nil {
 			return FabricView{}, err
 		}
@@ -281,8 +287,10 @@ func (s *Store) SyncFabric(ctx context.Context, nodeID string, plan FabricPlan, 
 	if view.Measure, err = measureRequestsTx(ctx, tx, nodeID); err != nil {
 		return FabricView{}, err
 	}
-	if view.Management, err = networkAddressTx(ctx, tx, ManagementNetwork, plan.DaemonNode); err != nil {
-		return FabricView{}, err
+	if member, _ := networkAddressTx(ctx, tx, ManagementNetwork, nodeID); member != "" {
+		if view.Management, err = networkAddressTx(ctx, tx, ManagementNetwork, plan.DaemonNode); err != nil {
+			return FabricView{}, err
+		}
 	}
 	return view, tx.Commit()
 }

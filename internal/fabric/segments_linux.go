@@ -148,12 +148,13 @@ type incusRouter struct {
 }
 
 func (nlLink) router(name, hostname, keyFile string) router {
-	if _, err := exec.LookPath("incus"); err != nil {
-		if _, err := os.Stat(systemFRRInit); err == nil {
-			return systemRouter{dir: systemFRRDir}
-		}
+	if _, err := exec.LookPath("incus"); err == nil {
+		return incusRouter{name: name, hostname: hostname, dir: filepath.Join(filepath.Dir(keyFile), "frr")}
 	}
-	return incusRouter{name: name, hostname: hostname, dir: filepath.Join(filepath.Dir(keyFile), "frr")}
+	if _, err := os.Stat(systemFRRInit); err == nil {
+		return &systemRouter{dir: systemFRRDir}
+	}
+	return nil
 }
 
 const (
@@ -161,32 +162,82 @@ const (
 	systemFRRInit = "/usr/lib/frr/frrinit.sh"
 )
 
-type systemRouter struct{ dir string }
+type systemRouter struct {
+	dir     string
+	checked bool
+	dirty   bool
+}
 
-func (r systemRouter) apply(ctx context.Context, files map[string]string) error {
-	changed, err := writeFiles(r.dir, files)
+const systemFRROwned = ".kairo-owns-frr"
+
+func (r *systemRouter) owned() bool {
+	_, err := os.Stat(filepath.Join(r.dir, systemFRROwned))
+	return err == nil
+}
+
+func systemFiles(files map[string]string) map[string]string {
+	out := make(map[string]string, len(files))
+	for name, content := range files {
+		if name == "frr.conf" {
+			content = strings.Replace(content, "log stdout informational", "log syslog informational", 1)
+		}
+		out[name] = content
+	}
+	return out
+}
+
+func (r *systemRouter) apply(ctx context.Context, files map[string]string) error {
+	active := hostFRR(ctx)
+	if active && !r.owned() {
+		return fmt.Errorf("the host's own frr service is active and was not started by Kairo: Kairo does not take it over (stop it, or remove it, to let Kairo run FRR here)")
+	}
+	if err := os.MkdirAll(r.dir, 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(r.dir, systemFRROwned), []byte("kairo\n"), 0o644); err != nil {
+		return err
+	}
+	changed, err := writeFiles(r.dir, systemFiles(files))
 	if err != nil {
 		return err
 	}
-	if !hostFRR(ctx) {
-		_, err := run(ctx, "systemctl", "enable", "--now", "frr")
-		return err
-	}
 	if changed {
-		_, err = run(ctx, "systemctl", "restart", "frr")
+		r.dirty = true
 	}
-	return err
-}
-
-func (r systemRouter) remove(ctx context.Context) error {
-	if !hostFRR(ctx) {
+	if !active {
+		if _, err := run(ctx, "systemctl", "start", "frr"); err != nil {
+			return err
+		}
+		r.checked, r.dirty = true, false
 		return nil
 	}
-	_, err := run(ctx, "systemctl", "disable", "--now", "frr")
-	return err
+	if !r.dirty && !r.checked {
+		_, err := run(ctx, "vtysh", "-c", "show bgp summary")
+		r.dirty = err != nil
+	}
+	if r.dirty {
+		if _, err := run(ctx, "systemctl", "restart", "frr"); err != nil {
+			return err
+		}
+	}
+	r.checked, r.dirty = true, false
+	return nil
 }
 
-func (r systemRouter) show(ctx context.Context, command string) ([]byte, error) {
+func (r *systemRouter) remove(ctx context.Context) error {
+	r.checked = false
+	if !r.owned() {
+		return nil
+	}
+	if hostFRR(ctx) {
+		if _, err := run(ctx, "systemctl", "stop", "frr"); err != nil {
+			return err
+		}
+	}
+	return os.Remove(filepath.Join(r.dir, systemFRROwned))
+}
+
+func (r *systemRouter) show(ctx context.Context, command string) ([]byte, error) {
 	return run(ctx, "vtysh", "-c", command)
 }
 

@@ -54,7 +54,13 @@ func declaredNetworkTx(ctx context.Context, tx *sql.Tx, n FabricNetwork, nodeID 
 	case purpose != "network":
 		return fmt.Errorf("%w: network %s (VNI %d, %s): VNI %d is already a %s segment on %s", ErrFabric, n.Name, n.VNI, subnet, n.VNI, purpose, have)
 	case name != n.Name || have != subnet:
-		return fmt.Errorf("%w: network %s (VNI %d, %s): VNI %d is already network %s on %s; a declared network's VNI and prefix stay as first made", ErrFabric, n.Name, n.VNI, subnet, n.VNI, name, have)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO fabric_segment_members(vni,node_id) VALUES($1,$2) ON CONFLICT DO NOTHING`, n.VNI, nodeID); err != nil {
+			return err
+		}
+		if _, err := serviceAddressTx(ctx, tx, FabricSegment{VNI: n.VNI, Subnet: have}, "host", nodeID, nodeID); err != nil {
+			return err
+		}
+		return fmt.Errorf("%w: network %s (VNI %d, %s): VNI %d is already network %s on %s, which it stays; a declared network's VNI and prefix stay as first made", ErrFabric, n.Name, n.VNI, subnet, n.VNI, name, have)
 	case haveMTU != mtu || hostsOnly != n.HostsOnly:
 		if _, err := tx.ExecContext(ctx, `UPDATE fabric_segments SET mtu=$1,hosts_only=$2 WHERE vni=$3`, mtu, n.HostsOnly, n.VNI); err != nil {
 			return err
@@ -69,11 +75,13 @@ func declaredNetworkTx(ctx context.Context, tx *sql.Tx, n FabricNetwork, nodeID 
 
 func dropUndeclaredNetworksTx(ctx context.Context, tx *sql.Tx, networks []FabricNetwork) error {
 	names := make([]string, 0, len(networks))
+	vnis := make([]int, 0, len(networks))
 	for _, n := range networks {
 		names = append(names, n.Name)
+		vnis = append(vnis, n.VNI)
 	}
 	var gone []int
-	err := eachRow(ctx, tx, `SELECT vni FROM fabric_segments WHERE purpose='network' AND NOT (name = ANY($1::text[]))`, []any{names}, func(rows *sql.Rows) error {
+	err := eachRow(ctx, tx, `SELECT vni FROM fabric_segments WHERE purpose='network' AND NOT (name = ANY($1::text[])) AND NOT (vni = ANY($2::int[]))`, []any{names, vnis}, func(rows *sql.Rows) error {
 		var vni int
 		if err := rows.Scan(&vni); err != nil {
 			return err
@@ -98,6 +106,7 @@ func networkAddressTx(ctx context.Context, tx *sql.Tx, network, nodeID string) (
 	}
 	var address string
 	err := tx.QueryRowContext(ctx, `SELECT a.address FROM fabric_service_addresses a JOIN fabric_segments s ON s.vni=a.vni
+		JOIN fabric_segment_members m ON m.vni=s.vni AND m.node_id=a.owner JOIN fabric_nodes f ON f.node_id=a.owner AND f.routing
 		WHERE s.purpose='network' AND s.name=$1 AND a.kind='host' AND a.owner=$2`, network, nodeID).Scan(&address)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil

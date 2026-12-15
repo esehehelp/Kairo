@@ -160,7 +160,7 @@ func serve(args []string) error {
 		}
 		fab := &fabric.Manager{Interface: iface, ListenPort: port, KeyFile: keyFile, Endpoints: f.Endpoints, Logger: logger, Routing: f.Routing, NodeID: daemonConfig.Node.ID, RouterName: "kairo-frr",
 			Sync: func(ctx context.Context, self store.FabricSelf) (store.FabricView, error) {
-				return st.SyncFabric(ctx, daemonConfig.Node.ID, store.FabricPlan{Prefix: f.Prefix, ASN: f.ASN, VXLANPort: f.VXLANPort, SegmentPrefix: f.SegmentPrefix, ServicePolicy: f.ServicePolicy, Stun: f.Stun, Networks: fabricNetworks(f.Networks), DaemonNode: daemonConfig.Node.ID, Reflectors: f.Reflectors}, self)
+				return st.SyncFabric(ctx, daemonConfig.Node.ID, store.FabricPlan{Prefix: f.Prefix, ASN: f.ASN, VXLANPort: f.VXLANPort, SegmentPrefix: f.SegmentPrefix, ServicePolicy: f.ServicePolicy, Stun: f.Stun, Networks: fabricNetworks(f.Networks), DaemonNode: daemonRouting(daemonConfig), Reflectors: f.Reflectors}, self)
 			},
 			Report: func(ctx context.Context, report store.FabricLinksReport) error {
 				return st.RecordFabricLinks(ctx, daemonConfig.Node.ID, report)
@@ -204,7 +204,7 @@ func serve(args []string) error {
 	}
 	apiServer := &api.Server{Store: st, ObserveOnly: daemonConfig.ObserveOnly, CentralRoom: !daemonConfig.ObserveOnly, LogDirectory: daemonConfig.LogDirectory, SourceDirectory: daemonConfig.SourceDirectory, TempDirectory: controlTemp, Logger: logger, ServiceCA: serviceCA,
 		FabricPrefix: daemonConfig.Fabric.Prefix, FabricASN: daemonConfig.Fabric.ASN, FabricVXLANPort: daemonConfig.Fabric.VXLANPort,
-		FabricSegmentPrefix: daemonConfig.Fabric.SegmentPrefix, FabricServicePolicy: daemonConfig.Fabric.ServicePolicy, FabricStun: daemonConfig.Fabric.Stun, FabricNetworks: fabricNetworks(daemonConfig.Fabric.Networks), FabricDaemonNode: daemonConfig.Node.ID, FabricReflectors: daemonConfig.Fabric.Reflectors,
+		FabricSegmentPrefix: daemonConfig.Fabric.SegmentPrefix, FabricServicePolicy: daemonConfig.Fabric.ServicePolicy, FabricStun: daemonConfig.Fabric.Stun, FabricNetworks: fabricNetworks(daemonConfig.Fabric.Networks), FabricDaemonNode: daemonRouting(daemonConfig), FabricReflectors: daemonConfig.Fabric.Reflectors,
 		DumpDatabase: func(ctx context.Context, w io.Writer) error { return pgDumpTo(ctx, pgDump, dsn, w) }, ControlFiles: controlFiles}
 	handler := apiServer.Handler()
 	server := &http.Server{
@@ -537,4 +537,11 @@ func fabricNetworks(declared []config.FabricNetwork) []store.FabricNetwork {
 		out = append(out, store.FabricNetwork{Name: n.Name, VNI: n.VNI, Prefix: n.Prefix, MTU: n.MTU, HostsOnly: n.HostsOnly})
 	}
 	return out
+}
+
+func daemonRouting(c config.Config) string {
+	if c.Fabric.Join && c.Fabric.Routing && c.Fabric.Prefix != "" {
+		return c.Node.ID
+	}
+	return ""
 }

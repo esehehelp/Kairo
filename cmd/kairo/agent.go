@@ -123,7 +123,26 @@ func agentCommand(args []string) error {
 		if fabricDial = fab.Dialer(); fabricDial != nil {
 			client.DialWith(fabricDial)
 		} else if u, err := url.Parse(cfg.ServerURL); err == nil && u.Hostname() != "" {
-			client.DialWith(fab.PreferManagement(u.Hostname()))
+			port := u.Port()
+			if port == "" {
+				port = "443"
+			}
+			md := fab.PreferManagement(u.Hostname(), port, tlsConfig)
+			client.DialWith(md.Dial)
+			go func() {
+				tick := time.NewTicker(30 * time.Second)
+				defer tick.Stop()
+				for {
+					select {
+					case <-ctx.Done():
+						return
+					case <-tick.C:
+						if md.Check(ctx) {
+							client.HTTP.CloseIdleConnections()
+						}
+					}
+				}
+			}()
 		}
 		if _, port, err := net.SplitHostPort(cfg.Packs.Listen); err == nil && fabric.HostReached() {
 			fab.ProbePort, _ = strconv.Atoi(port)
@@ -148,13 +167,6 @@ func agentCommand(args []string) error {
 			logger.Warn("fabric not set up before registration (set up after it)", "error", err)
 		} else {
 			address = fab.Address()
-			if mgmt := fab.OwnManagement(); mgmt != "" && fabric.HostReached() {
-				if fabric.CertCovers(cfg.Packs.CertFile, mgmt) {
-					address = mgmt
-				} else if cfg.Packs.CertFile != "" {
-					logger.Warn("packs are advertised at the fabric address: their certificate does not name this node's management address", "management", mgmt, "cert", cfg.Packs.CertFile)
-				}
-			}
 		}
 		if packAddr == "" && address != "" && cfg.Packs.Listen != "" && fabric.HostReached() {
 			if _, port, err := net.SplitHostPort(cfg.Packs.Listen); err == nil {
