@@ -192,6 +192,9 @@ func (s *Store) reserveNext(ctx context.Context, executorID string) (*Reservatio
 	}
 	m.perf = perf
 	m.secretKeyID = s.secretKeyIDOrEmpty()
+	if _, err := resplitWaitingSecretsTx(ctx, tx); err != nil {
+		return nil, err
+	}
 	candidates, err := loadPlanCandidates(ctx, tx, m)
 	if err != nil {
 		return nil, err
@@ -798,6 +801,9 @@ func (s *Store) AuthorizeLaunch(ctx context.Context, reservation *Reservation) (
 			return nil, err
 		}
 		if err = tx.QueryRowContext(ctx, `SELECT ram_unknown FROM leases WHERE id=$1`, launch.Lease.ID).Scan(&launch.RAMUnknown); err != nil {
+			return nil, err
+		}
+		if launch.Secrets, err = s.launchSecretsTx(ctx, tx, executionID, projectID); err != nil {
 			return nil, err
 		}
 		return launch, tx.Commit()

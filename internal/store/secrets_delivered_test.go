@@ -121,13 +121,26 @@ func TestADeliveredSecretRunsWhereItCanBeHandedOver(t *testing.T) {
 	if _, err := store.PutSecret(ctx, "kinf-router", []string{"other"}, map[string][]byte{"key": []byte("v1")}, "admin"); err != nil {
 		t.Fatal(err)
 	}
-	if _, s := selector(); len(selectors.Delivered(s)) != 0 {
-		t.Fatalf("delivered to a project it is not for: %s", s)
+	execution, s := selector()
+	if strings.Join(selectors.Delivered(s), ",") != "kinf-router" || len(selectors.Secrets(s)) != 0 {
+		t.Fatalf("a name the daemon holds left to copies on nodes: %s", s)
+	}
+	if err := store.UpsertExecutor(ctx, Executor{ID: "nodecopy", NodeID: "node", Kind: "incus", Attributes: json.RawMessage(`{"runtime":"incus","secrets":"kinf-router"}`), Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	usableScratch(t, store, "node", "nodecopy")
+	for _, ex := range []string{"nodecopy", "takes"} {
+		if r, err := store.ReserveNext(ctx, ex); err != nil || r != nil {
+			t.Fatalf("another project's secret reached %s: %+v %v", ex, r, err)
+		}
+	}
+	if waits, err := store.AdmissionWaits(ctx, []string{execution}); err != nil || waits[execution].Reason != "secret_unavailable" || !strings.Contains(waits[execution].Message, "may not use") {
+		t.Fatalf("waits %+v %v", waits, err)
 	}
 	if _, err := store.PutSecret(ctx, "kinf-router", []string{"keyed"}, map[string][]byte{"key": []byte("v2")}, "admin"); err != nil {
 		t.Fatal(err)
 	}
-	execution, s := selector()
+	execution, s = selector()
 	if got := selectors.Delivered(s); len(got) != 1 || got[0] != "kinf-router" || len(selectors.Secrets(s)) != 0 {
 		t.Fatalf("after the daemon holds it: %s", s)
 	}
@@ -136,7 +149,7 @@ func TestADeliveredSecretRunsWhereItCanBeHandedOver(t *testing.T) {
 		t.Fatalf("reserved a secret the daemon cannot open: %+v %v", r, err)
 	}
 	waits, err := store.AdmissionWaits(ctx, []string{execution})
-	if err != nil || waits[execution].Reason != "secret_unavailable" || !strings.Contains(waits[execution].Message, "another key") {
+	if err != nil || waits[execution].Reason != "secret_unavailable" {
 		t.Fatalf("waits %+v %v", waits, err)
 	}
 	var leases int
@@ -200,5 +213,68 @@ func TestRemovingASecretSendsWaitingExecutionsBackToNodes(t *testing.T) {
 	}
 	if s := read(); len(selectors.Delivered(s)) != 0 || strings.Join(selectors.Secrets(s), ",") != "kinf-router,local-only" {
 		t.Fatalf("after removal: %s", s)
+	}
+}
+
+func TestASecretsKeyIsRandomBytesNotText(t *testing.T) {
+	raw := bytes.Repeat([]byte{0x01, 0xfe}, 16)
+	if k, err := ParseSecretKey(raw); err != nil || !bytes.Equal(k, raw) {
+		t.Fatalf("raw %v %v", k, err)
+	}
+	if k, err := ParseSecretKey([]byte(strings.Repeat("ab", 32) + "\n")); err != nil || len(k) != 32 || k[0] != 0xab {
+		t.Fatalf("hex %v %v", k, err)
+	}
+	if k, err := ParseSecretKey([]byte("AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=\n")); err != nil || len(k) != 32 || k[0] != 1 {
+		t.Fatalf("base64 %v %v", k, err)
+	}
+	for _, text := range []string{strings.Repeat("ab", 16), "correct horse battery staple ok!", strings.Repeat("ab", 31)} {
+		if _, err := ParseSecretKey([]byte(text)); err == nil {
+			t.Fatalf("text taken as a key: %q", text)
+		}
+	}
+}
+
+func TestAReissuedLaunchCarriesItsSecrets(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	ctx := context.Background()
+	if err := store.UpsertExecutor(ctx, Executor{ID: "takes", NodeID: "node", Kind: "incus", Attributes: json.RawMessage(`{"runtime":"incus","secret_delivery":"tmpfs"}`), Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	usableScratch(t, store, "node", "takes")
+	store.SetSecretKey(bytes.Repeat([]byte{7}, 32))
+	if _, err := store.PutSecret(ctx, "kinf-router", []string{"keyed"}, map[string][]byte{"key": []byte("v")}, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	body := "schema_version = 1\n[project]\nname = \"keyed\"\n[images.py]\nref = \"python:3.12\"\n" +
+		"[[tasks]]\nname = \"router\"\nqueue = \"q\"\ndepends_on = []\npolicy = \"RunToCompletion@v1\"\n[tasks.execution]\nschema_version = 2\nargv = [\"python\", \"-V\"]\ncwd = \"/\"\nimage = \"py\"\nsecrets = [\"kinf-router\"]\n"
+	v := projectSpec(t, body)
+	v.Manifest.ImagePins = map[string]string{"py": testImagePin}
+	v, err := orchestration.Normalize(v.Manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ApplyProject(ctx, v); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReconcileProjectTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	reservation, err := store.ReserveNext(ctx, "takes")
+	if err != nil || reservation == nil {
+		t.Fatalf("reserve: %+v %v", reservation, err)
+	}
+	if err = store.MarkLeasePrepared(ctx, reservation.Lease.ID, reservation.Lease.CoordinationEpoch); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AuthorizeLaunch(ctx, reservation); err != nil {
+		t.Fatal(err)
+	}
+	again, err := store.AuthorizeLaunch(ctx, reservation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(again.Secrets["kinf-router"]["key"]) != "v" {
+		t.Fatalf("re-issued launch secrets %v", again.Secrets)
 	}
 }

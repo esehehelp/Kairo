@@ -375,7 +375,7 @@ func (e *Local) containerCommand(launch *store.Launch, opts containerOptions) (*
 		return nil, err
 	}
 	spec.Mounts = append(spec.Mounts, secrets...)
-	delivered, err := deliverSecrets(id, launch.Execution.ExecutorSelector, launch.Secrets)
+	delivered, err := deliverSecrets(e.ID, id, launch.Execution.ExecutorSelector, launch.Secrets)
 	if err != nil {
 		return nil, err
 	}

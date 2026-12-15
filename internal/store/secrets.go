@@ -21,8 +21,9 @@ import (
 var ErrSecret = errors.New("secret")
 
 const (
-	secretFilesMax = 64
-	secretBytesMax = 1 << 20
+	secretFilesMax   = 64
+	secretBytesMax   = 1 << 20
+	launchSecretsMax = 8 << 20
 )
 
 type Secret struct {
@@ -37,16 +38,25 @@ type Secret struct {
 
 func ParseSecretKey(body []byte) ([]byte, error) {
 	text := strings.TrimSpace(string(body))
-	if len(body) == 32 {
-		return append([]byte(nil), body...), nil
-	}
 	if k, err := hex.DecodeString(text); err == nil && len(k) == 32 {
 		return k, nil
 	}
 	if k, err := base64.StdEncoding.DecodeString(text); err == nil && len(k) == 32 {
 		return k, nil
 	}
-	return nil, errors.New("a secrets key is 32 bytes: raw, 64 hex digits, or base64")
+	if len(body) == 32 && !printable(body) {
+		return append([]byte(nil), body...), nil
+	}
+	return nil, errors.New("a secrets key is 32 random bytes: raw (from /dev/urandom), 64 hex digits, or base64; text of any other form is refused")
+}
+
+func printable(body []byte) bool {
+	for _, b := range body {
+		if b < 0x20 || b > 0x7e {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Store) SetSecretKey(key []byte) { s.secretKey = append([]byte(nil), key...) }
@@ -272,32 +282,24 @@ func projectNameTx(ctx context.Context, q interface {
 	return name, err
 }
 
-func secretsForProjectTx(ctx context.Context, tx *sql.Tx, project string) (map[string]bool, error) {
+func heldSecretsTx(ctx context.Context, tx *sql.Tx) (map[string]bool, error) {
 	out := map[string]bool{}
-	err := eachRow(ctx, tx, `SELECT name,projects_json FROM secrets`, nil, func(rows *sql.Rows) error {
-		var name, projects string
-		if err := rows.Scan(&name, &projects); err != nil {
+	err := eachRow(ctx, tx, `SELECT name FROM secrets`, nil, func(rows *sql.Rows) error {
+		var name string
+		if err := rows.Scan(&name); err != nil {
 			return err
 		}
-		var allowed []string
-		_ = json.Unmarshal([]byte(projects), &allowed)
-		if slices.Contains(allowed, project) {
-			out[name] = true
-		}
+		out[name] = true
 		return nil
 	})
 	return out, err
 }
 
-func splitSelectorSecretsTx(ctx context.Context, tx *sql.Tx, selector json.RawMessage, projectScopeID string) (json.RawMessage, bool, error) {
+func splitSelectorSecretsTx(ctx context.Context, tx *sql.Tx, selector json.RawMessage) (json.RawMessage, bool, error) {
 	if len(selectors.Secrets(selector)) == 0 && len(selectors.Delivered(selector)) == 0 {
 		return selector, false, nil
 	}
-	project, err := projectNameTx(ctx, tx, projectScopeID)
-	if err != nil {
-		return nil, false, err
-	}
-	held, err := secretsForProjectTx(ctx, tx, project)
+	held, err := heldSecretsTx(ctx, tx)
 	if err != nil {
 		return nil, false, err
 	}
@@ -305,13 +307,13 @@ func splitSelectorSecretsTx(ctx context.Context, tx *sql.Tx, selector json.RawMe
 }
 
 func resplitWaitingSecretsTx(ctx context.Context, tx *sql.Tx) (int, error) {
-	type waiting struct{ id, project, selector string }
+	type waiting struct{ id, selector string }
 	var list []waiting
-	err := eachRow(ctx, tx, `SELECT e.id,e.project_scope_id,e.executor_selector_json FROM execution_requests e
+	err := eachRow(ctx, tx, `SELECT e.id,e.executor_selector_json FROM execution_requests e
 		WHERE e.state='waiting' AND e.executor_selector_json LIKE '%secrets%'
 		AND NOT EXISTS (SELECT 1 FROM leases l WHERE l.execution_id=e.id AND l.state!='released')`, nil, func(rows *sql.Rows) error {
 		var w waiting
-		if err := rows.Scan(&w.id, &w.project, &w.selector); err != nil {
+		if err := rows.Scan(&w.id, &w.selector); err != nil {
 			return err
 		}
 		list = append(list, w)
@@ -320,9 +322,16 @@ func resplitWaitingSecretsTx(ctx context.Context, tx *sql.Tx) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if len(list) == 0 {
+		return 0, nil
+	}
+	held, err := heldSecretsTx(ctx, tx)
+	if err != nil {
+		return 0, err
+	}
 	moved := 0
 	for _, w := range list {
-		next, changed, err := splitSelectorSecretsTx(ctx, tx, json.RawMessage(w.selector), w.project)
+		next, changed, err := selectors.SplitSecrets(json.RawMessage(w.selector), func(name string) bool { return held[name] })
 		if err != nil {
 			return moved, err
 		}
@@ -354,6 +363,7 @@ func (s *Store) launchSecretsTx(ctx context.Context, tx *sql.Tx, executionID, pr
 		return nil, err
 	}
 	out := map[string]map[string][]byte{}
+	var total int
 	for _, name := range names {
 		files, found, err := s.openSecretTx(ctx, tx, name, project)
 		if err != nil {
@@ -361,6 +371,12 @@ func (s *Store) launchSecretsTx(ctx context.Context, tx *sql.Tx, executionID, pr
 		}
 		if !found {
 			return nil, fmt.Errorf("%w: secret %s is no longer held by the daemon", ErrSecret, name)
+		}
+		for _, body := range files {
+			total += len(body)
+		}
+		if total > launchSecretsMax {
+			return nil, fmt.Errorf("%w: the secrets named come to more than %d bytes", ErrSecret, launchSecretsMax)
 		}
 		out[name] = files
 	}

@@ -1030,7 +1030,7 @@ func (e *Local) endFailedLaunch(id string) {
 	delete(e.outputRuns, id)
 	if e.running[id] == 0 {
 		delete(e.running, id)
-		removeAttemptSecrets(id)
+		removeAttemptSecrets(e.ID, id)
 	}
 	e.endCacheUseLocked(id)
 }

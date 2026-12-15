@@ -455,7 +455,7 @@ func submitExecutionTx(ctx context.Context, tx *sql.Tx, spec ExecutionSpec, dige
 				return "", errors.New(gone)
 			}
 		}
-		if spec.ExecutorSelector, _, err = splitSelectorSecretsTx(ctx, tx, spec.ExecutorSelector, scopes.Project.ID); err != nil {
+		if spec.ExecutorSelector, _, err = splitSelectorSecretsTx(ctx, tx, spec.ExecutorSelector); err != nil {
 			return "", err
 		}
 		executionID, stamp := id.New("exe"), now()

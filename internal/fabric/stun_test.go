@@ -104,9 +104,13 @@ type reflexLink struct {
 	asked   [][]string
 	mapped  []string
 	failing error
+	gate    chan struct{}
 }
 
 func (r *reflexLink) reflexive(_ context.Context, names string, listenPort int, servers []string) ([]string, error) {
+	if r.gate != nil {
+		<-r.gate
+	}
 	r.asked = append(r.asked, append([]string{names}, servers...))
 	return r.mapped, r.failing
 }
@@ -149,10 +153,12 @@ func TestANodeSaysItsMappedAddressOnceTheDaemonNamesServers(t *testing.T) {
 		}
 		return said[len(said)-1]
 	}
+	link.gate = make(chan struct{})
 	once()
 	if got := once().Reflexive; len(got) != 0 {
 		t.Fatalf("the sync waited for STUN: %v", got)
 	}
+	close(link.gate)
 	settled()
 	if got := once().Reflexive; len(got) != 1 || got[0] != "198.51.100.7:40000" {
 		t.Fatalf("said %v", got)

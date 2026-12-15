@@ -166,7 +166,7 @@ func (b ociBackend) sample(ctx context.Context, targets []usageTarget) map[strin
 
 func (b ociBackend) ended(attemptID string) {
 	_ = os.RemoveAll(b.e.containerDir(attemptID))
-	removeAttemptSecrets(attemptID)
+	removeAttemptSecrets(b.e.ID, attemptID)
 	b.e.storeWork().sweepSoon()
 }
 
