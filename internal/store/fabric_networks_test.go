@@ -218,3 +218,49 @@ func TestTheDaemonStaysOffTheWorkloadNetworkAndOnlyMembersAreToldManagement(t *t
 		t.Fatalf("a node joining while the change is refused is not on the kept network: %+v %q", late.Segments, late.Problems)
 	}
 }
+
+func TestTheDaemonLeavesTheWorkloadNetworkAndAMovedVNIStillAdmitsNodes(t *testing.T) {
+	c := newPlanCluster(t)
+	plan := FabricPlan{Prefix: "10.209.0.0/16", SegmentPrefix: "10.210.0.0/16",
+		Networks: []FabricNetwork{{Name: ManagementNetwork, VNI: 10001, Prefix: "10.210.1.0/24", HostsOnly: true}}}
+	c.node("d", 0, 16000, 64, 500)
+	before, err := c.store.SyncFabric(c.ctx, "d", plan, FabricSelf{PublicKey: fabricKey('a'), ListenPort: 51820, Routing: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	onWorkload := func(v FabricView) bool {
+		for _, seg := range v.Segments {
+			if seg.Purpose == "service" {
+				return true
+			}
+		}
+		return false
+	}
+	if !onWorkload(before) {
+		t.Fatal("setup: d is not on the workload network while it is no daemon")
+	}
+	plan.DaemonNode = "d"
+	after, err := c.store.SyncFabric(c.ctx, "d", plan, FabricSelf{PublicKey: fabricKey('a'), ListenPort: 51820, Routing: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if onWorkload(after) {
+		t.Fatalf("the daemon stays on the workload network: %+v", after.Segments)
+	}
+	moved := plan
+	moved.Networks = []FabricNetwork{{Name: ManagementNetwork, VNI: 10005, Prefix: "10.210.1.0/24", HostsOnly: true}}
+	c.node("late", 0, 16000, 64, 500)
+	late, err := c.store.SyncFabric(c.ctx, "late", moved, FabricSelf{PublicKey: fabricKey('l'), ListenPort: 51820, Routing: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := false
+	for _, seg := range late.Segments {
+		if seg.VNI == 10001 && seg.HostAddress != "" {
+			joined = true
+		}
+	}
+	if !joined || len(late.Problems) == 0 {
+		t.Fatalf("a node joining while a VNI change is refused is not on the kept network: %+v %q", late.Segments, late.Problems)
+	}
+}

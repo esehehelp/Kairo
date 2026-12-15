@@ -26,12 +26,14 @@ type ManagementDialer struct {
 	port       string
 	tls        *tls.Config
 	d          net.Dialer
-	healthy    atomic.Bool
-	at         atomic.Value
+	verified   atomic.Value
+	moved      atomic.Bool
 }
 
 func (m *Manager) PreferManagement(daemonHost, port string, tlsConfig *tls.Config) *ManagementDialer {
-	return &ManagementDialer{m: m, daemonHost: daemonHost, port: port, tls: tlsConfig}
+	md := &ManagementDialer{m: m, daemonHost: daemonHost, port: port, tls: tlsConfig}
+	md.verified.Store("")
+	return md
 }
 
 func (md *ManagementDialer) target() string {
@@ -42,13 +44,17 @@ func (md *ManagementDialer) target() string {
 	return mgmt
 }
 
+func (md *ManagementDialer) current() string {
+	v, _ := md.verified.Load().(string)
+	return v
+}
+
 func (md *ManagementDialer) Dial(ctx context.Context, network, addr string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(addr)
 	mgmt := md.target()
-	if err != nil || host != md.daemonHost || port != md.port || mgmt == "" || !md.healthy.Load() {
+	if err != nil || host != md.daemonHost || port != md.port || mgmt == "" || md.current() != mgmt {
 		return md.d.DialContext(ctx, network, addr)
 	}
-	md.at.Store(mgmt)
 	try, cancel := context.WithTimeout(ctx, managementDialTimeout)
 	conn, err := md.d.DialContext(try, network, net.JoinHostPort(mgmt, port))
 	cancel()
@@ -58,7 +64,8 @@ func (md *ManagementDialer) Dial(ctx context.Context, network, addr string) (net
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	if md.healthy.Swap(false) {
+	if md.verified.CompareAndSwap(mgmt, "") {
+		md.moved.Store(true)
 		md.m.logger().Warn("fabric: the daemon is not reached over the management network; using its configured address", "address", mgmt, "error", err)
 	}
 	return md.d.DialContext(ctx, network, addr)
@@ -88,21 +95,23 @@ func (md *ManagementDialer) answers(ctx context.Context, mgmt string) bool {
 		return false
 	}
 	resp.Body.Close()
-	return resp.StatusCode < 500
+	return resp.StatusCode == http.StatusOK
 }
 
 func (md *ManagementDialer) Check(ctx context.Context) bool {
 	mgmt := md.target()
-	healthy := mgmt != "" && md.answers(ctx, mgmt)
-	if healthy {
-		md.at.Store(mgmt)
+	next := ""
+	if mgmt != "" && md.answers(ctx, mgmt) {
+		next = mgmt
 	}
-	was := md.healthy.Swap(healthy)
+	was := md.current()
+	md.verified.Store(next)
+	moved := md.moved.Swap(false)
 	switch {
-	case healthy && !was:
-		md.m.logger().Info("fabric: the daemon answers over the management network; connections move there", "address", mgmt)
-	case !healthy && was:
-		md.m.logger().Warn("fabric: the daemon no longer answers over the management network; connections move to its configured address", "address", md.at.Load())
+	case next != "" && next != was:
+		md.m.logger().Info("fabric: the daemon answers over the management network; connections move there", "address", next)
+	case next == "" && was != "":
+		md.m.logger().Warn("fabric: the daemon no longer answers over the management network; connections move to its configured address", "address", was)
 	}
-	return healthy != was
+	return next != was || moved
 }

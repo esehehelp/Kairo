@@ -165,14 +165,39 @@ const (
 type systemRouter struct {
 	dir     string
 	checked bool
-	dirty   bool
 }
 
-const systemFRROwned = ".kairo-owns-frr"
+const (
+	systemFRROwned   = ".kairo-owns-frr"
+	systemFRRPending = ".kairo-frr-pending"
+)
 
-func (r *systemRouter) owned() bool {
-	_, err := os.Stat(filepath.Join(r.dir, systemFRROwned))
+func (r *systemRouter) marked(name string) bool {
+	_, err := os.Stat(filepath.Join(r.dir, name))
 	return err == nil
+}
+
+func (r *systemRouter) mark(name string, on bool) error {
+	p := filepath.Join(r.dir, name)
+	if !on {
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	return os.WriteFile(p, []byte("kairo\n"), 0o644)
+}
+
+func systemFRRActive(ctx context.Context) (bool, error) {
+	out, _ := exec.CommandContext(ctx, "systemctl", "is-active", "frr").Output()
+	switch state := strings.TrimSpace(string(out)); state {
+	case "active", "activating", "reloading", "deactivating":
+		return true, nil
+	case "inactive", "failed":
+		return false, nil
+	default:
+		return false, fmt.Errorf("the frr service's state is not known (systemctl is-active frr: %q)", state)
+	}
 }
 
 func systemFiles(files map[string]string) map[string]string {
@@ -187,14 +212,15 @@ func systemFiles(files map[string]string) map[string]string {
 }
 
 func (r *systemRouter) apply(ctx context.Context, files map[string]string) error {
-	active := hostFRR(ctx)
-	if active && !r.owned() {
+	active, err := systemFRRActive(ctx)
+	if err != nil {
+		return err
+	}
+	owned := r.marked(systemFRROwned)
+	if active && !owned {
 		return fmt.Errorf("the host's own frr service is active and was not started by Kairo: Kairo does not take it over (stop it, or remove it, to let Kairo run FRR here)")
 	}
 	if err := os.MkdirAll(r.dir, 0o755); err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(r.dir, systemFRROwned), []byte("kairo\n"), 0o644); err != nil {
 		return err
 	}
 	changed, err := writeFiles(r.dir, systemFiles(files))
@@ -202,39 +228,48 @@ func (r *systemRouter) apply(ctx context.Context, files map[string]string) error
 		return err
 	}
 	if changed {
-		r.dirty = true
+		if err := r.mark(systemFRRPending, true); err != nil {
+			return err
+		}
 	}
 	if !active {
 		if _, err := run(ctx, "systemctl", "start", "frr"); err != nil {
 			return err
 		}
-		r.checked, r.dirty = true, false
-		return nil
-	}
-	if !r.dirty && !r.checked {
-		_, err := run(ctx, "vtysh", "-c", "show bgp summary")
-		r.dirty = err != nil
-	}
-	if r.dirty {
-		if _, err := run(ctx, "systemctl", "restart", "frr"); err != nil {
-			return err
+	} else {
+		pending := r.marked(systemFRRPending)
+		if !pending && !r.checked {
+			_, err := run(ctx, "vtysh", "-c", "show bgp summary")
+			pending = err != nil
+		}
+		if pending {
+			if _, err := run(ctx, "systemctl", "restart", "frr"); err != nil {
+				return err
+			}
 		}
 	}
-	r.checked, r.dirty = true, false
-	return nil
+	if err := r.mark(systemFRROwned, true); err != nil {
+		return err
+	}
+	r.checked = true
+	return r.mark(systemFRRPending, false)
 }
 
 func (r *systemRouter) remove(ctx context.Context) error {
 	r.checked = false
-	if !r.owned() {
+	if !r.marked(systemFRROwned) {
 		return nil
 	}
-	if hostFRR(ctx) {
+	active, err := systemFRRActive(ctx)
+	if err != nil {
+		return err
+	}
+	if active {
 		if _, err := run(ctx, "systemctl", "stop", "frr"); err != nil {
 			return err
 		}
 	}
-	return os.Remove(filepath.Join(r.dir, systemFRROwned))
+	return r.mark(systemFRROwned, false)
 }
 
 func (r *systemRouter) show(ctx context.Context, command string) ([]byte, error) {

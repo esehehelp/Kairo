@@ -70,6 +70,11 @@ func TestTheAgentMovesToManagementOnlyWhileTheDaemonAnswersThere(t *testing.T) {
 	if md.Check(ctx) {
 		t.Fatal("a second check reported a move")
 	}
+	m.view.Management = "127.0.0.3"
+	if got := to(); !strings.HasPrefix(got, "127.0.0.1:") {
+		t.Fatalf("an address never checked was dialled: %s", got)
+	}
+	m.view.Management = "127.0.0.2"
 	if got := to(); !strings.HasPrefix(got, "127.0.0.1:") && !strings.HasPrefix(got, "127.0.0.2:") {
 		t.Fatal(got)
 	}
@@ -89,7 +94,7 @@ func TestTheAgentMovesToManagementOnlyWhileTheDaemonAnswersThere(t *testing.T) {
 		t.Fatalf("not back on the configured address: %s", got)
 	}
 	m.view.Management = "127.0.0.1"
-	if md.Check(ctx) || md.healthy.Load() {
+	if md.Check(ctx) || md.current() != "" {
 		t.Fatal("management equal to the configured address is a move")
 	}
 }
