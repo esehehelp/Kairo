@@ -982,7 +982,7 @@ func (p *planner) holdRoomMade(c *planCandidate) string {
 		if key[0] != c.execution.ID || !p.m.stamp.Before(held.until) || len(held.devices) == 0 {
 			continue
 		}
-		p.holds = append(p.holds, planHold{from: p.m.stamp, fit: planFit{ok: true, node: node, devices: held.devices}, by: c.execution.ID})
+		p.holds = append(p.holds, planHold{from: p.m.stamp, fit: planFit{ok: true, node: node, devices: held.devices}, by: c.execution.ID, roomMade: true})
 		notes = append(notes, fmt.Sprintf("the room made for it on %s is held for it until %s, and only work ahead of it may take it", node, formatInstant(held.until, time.UTC)))
 	}
 	if len(notes) == 0 {

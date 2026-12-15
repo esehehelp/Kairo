@@ -15,6 +15,7 @@ type planHold struct {
 	fit       planFit
 	by        string
 	notBefore bool
+	roomMade  bool
 }
 
 func (p *planner) overlayFor(c *planCandidate) planOverlay {
@@ -30,16 +31,17 @@ func (p *planner) overlayAt(c *planCandidate, start time.Time) planOverlay {
 }
 
 func (p *planner) overlayHoldingFrom(c *planCandidate, start time.Time, keep func(planHold) bool) planOverlay {
-	if len(p.holds) == 0 || c != nil && c.execution.Persistent && !c.execution.PersistentStrong {
+	if len(p.holds) == 0 {
 		return p.ov
 	}
+	weak := c != nil && c.execution.Persistent && !c.execution.PersistentStrong
 	var end time.Time
 	if c != nil && c.endsIn > 0 {
 		end = start.Add(c.endsIn)
 	}
 	ov := p.ov.clone()
 	for _, h := range p.holds {
-		if keep(h) && (end.IsZero() || end.After(h.from)) {
+		if keep(h) && (!weak || h.roomMade) && (end.IsZero() || end.After(h.from)) {
 			ov.take(h.fit, h.by)
 		}
 	}

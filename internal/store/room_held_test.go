@@ -49,6 +49,31 @@ func TestTheRoomMadeForWaitingWorkIsHeldForItAgainstWorkBehindIt(t *testing.T) {
 	c.expectReserved("exec-a", filler)
 }
 
+func TestTheRoomMadeForWaitingWorkIsHeldAgainstPersistentWorkPastTheGrace(t *testing.T) {
+	c, waiter := roomMadeForWaiter(t)
+	after := time.Now().UTC().Add(-roomGrace - time.Minute).Format(time.RFC3339Nano)
+	if _, err := c.store.testExec(`UPDATE yield_terminations SET requested_at=$1`, after); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.store.testExec(`UPDATE attempts SET quiesced_at=$1 WHERE quiesced_at IS NOT NULL`, after); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.store.testExec(`UPDATE leases SET created_at=$1`, time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	other := c.submit(persistent(planSpec("other", "p5", 1)))
+	if r := c.reserve("exec-a"); r != nil {
+		t.Fatalf("reserved %s on the room made for the waiter", r.Execution.ClientRequestID)
+	}
+	if w := c.wait(waiter.ID); !strings.Contains(w.Message, "the room made for it on a is held for it until") {
+		t.Fatalf("waiter waits for %+v", w)
+	}
+	if _, err := c.store.testExec(`UPDATE yield_terminations SET requested_at=$1`, time.Now().UTC().Add(-roomMadeMax-time.Minute).Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	c.expectReserved("exec-a", other)
+}
+
 func TestAKillWhoseRoomWorkAheadTookIsNotCountedForTheWaiter(t *testing.T) {
 	c, waiter := roomMadeForWaiter(t)
 	ahead := c.submit(planSpec("filler", "p3", 1))
