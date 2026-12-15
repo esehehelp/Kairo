@@ -103,6 +103,7 @@ func agentCommand(args []string) error {
 	packAddr := cfg.Packs.Addr
 	var bootstrap *agentclient.Client
 	var fabricDial, daemonDial func(ctx context.Context, network, addr string) (net.Conn, error)
+	var md *fabric.ManagementDialer
 	if cfg.Fabric.Enabled {
 		if cfg.Fabric.BootstrapURL != "" {
 			bootstrap = agentclient.New(cfg.Fabric.BootstrapURL, cfg.Token, tlsConfig)
@@ -127,9 +128,10 @@ func agentCommand(args []string) error {
 			if port == "" {
 				port = "443"
 			}
-			md := fab.PreferManagement(u.Hostname(), port, tlsConfig)
+			md = fab.PreferManagement(u.Hostname(), port, tlsConfig)
 			client.DialWith(md.Dial)
 			daemonDial = md.Dial
+			md.OnMove(client.Reconnect)
 			go func() {
 				tick := time.NewTicker(30 * time.Second)
 				defer tick.Stop()
@@ -138,9 +140,7 @@ func agentCommand(args []string) error {
 					case <-ctx.Done():
 						return
 					case <-tick.C:
-						if md.Check(ctx) {
-							client.HTTP.CloseIdleConnections()
-						}
+						md.Check(ctx)
 					}
 				}
 			}()
@@ -268,6 +268,9 @@ func agentCommand(args []string) error {
 		packDial = daemonDial
 	}
 	packClient := executor.PackHTTPClient(tlsConfig, packDial)
+	if md != nil {
+		md.OnMove(packClient.CloseIdleConnections)
+	}
 	var running []*executor.Local
 	for _, configured := range cfg.Executors {
 		if configured.Enabled != nil && !*configured.Enabled {

@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"kairo/internal/agentops"
@@ -33,16 +34,44 @@ type Client struct {
 
 func New(baseURL, token string, tlsConfig *tls.Config) *Client {
 	transport := &http.Transport{Proxy: nil, TLSClientConfig: tlsConfig, ForceAttemptHTTP2: true, IdleConnTimeout: 90 * time.Second}
+	swap := &swapTransport{}
+	swap.cur.Store(transport)
 	return &Client{BaseURL: strings.TrimRight(baseURL, "/"), Token: token, HTTP: &http.Client{
-		Timeout: 60 * time.Second, Transport: transport,
+		Timeout: 60 * time.Second, Transport: swap,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
 }
 
+type swapTransport struct {
+	cur atomic.Pointer[http.Transport]
+}
+
+func (s *swapTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return s.cur.Load().RoundTrip(r)
+}
+
+func (s *swapTransport) CloseIdleConnections() {
+	s.cur.Load().CloseIdleConnections()
+}
+
 func (c *Client) DialWith(dial func(ctx context.Context, network, addr string) (net.Conn, error)) {
-	if t, ok := c.HTTP.Transport.(*http.Transport); ok {
+	switch t := c.HTTP.Transport.(type) {
+	case *http.Transport:
 		t.DialContext = dial
+	case *swapTransport:
+		t.cur.Load().DialContext = dial
 	}
+}
+
+func (c *Client) Reconnect() {
+	s, ok := c.HTTP.Transport.(*swapTransport)
+	if !ok {
+		c.HTTP.CloseIdleConnections()
+		return
+	}
+	old := s.cur.Load()
+	s.cur.Store(old.Clone())
+	old.CloseIdleConnections()
 }
 
 type Error struct {

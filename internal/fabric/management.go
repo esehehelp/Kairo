@@ -5,6 +5,8 @@ import (
 	"crypto/tls"
 	"net"
 	"net/http"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -28,6 +30,14 @@ type ManagementDialer struct {
 	d          net.Dialer
 	verified   atomic.Value
 	moved      atomic.Bool
+	mu         sync.Mutex
+	onMove     []func()
+}
+
+func (md *ManagementDialer) OnMove(fn func()) {
+	md.mu.Lock()
+	md.onMove = append(md.onMove, fn)
+	md.mu.Unlock()
 }
 
 func (m *Manager) PreferManagement(daemonHost, port string, tlsConfig *tls.Config) *ManagementDialer {
@@ -114,5 +124,14 @@ func (md *ManagementDialer) Check(ctx context.Context) bool {
 	case next == "" && was != "":
 		md.m.logger().Warn("fabric: the daemon no longer answers over the management network; connections move to its configured address", "address", was)
 	}
-	return next != was || moved
+	if next == was && !moved {
+		return false
+	}
+	md.mu.Lock()
+	fns := slices.Clone(md.onMove)
+	md.mu.Unlock()
+	for _, fn := range fns {
+		fn()
+	}
+	return true
 }
