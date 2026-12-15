@@ -455,56 +455,10 @@ func (s *Store) ReconcileOutputLandings(ctx context.Context) error {
 	if err = retryLandingsTx(ctx, tx, dbtx.Now()); err != nil {
 		return err
 	}
-	type rerun struct{ executionID, projectID, selector, commandID string }
-	var reruns []rerun
-	err = dbtx.EachRow(ctx, tx, `SELECT e.id,e.project_scope_id,e.executor_selector_json,e.input_checkpoint_command_id FROM execution_requests e
-		WHERE e.state='waiting' AND e.input_checkpoint_command_id IS NOT NULL
-		AND NOT EXISTS(SELECT 1 FROM output_landings l WHERE l.execution_id=e.id) ORDER BY e.submitted_at,e.id`, nil, func(rows *sql.Rows) error {
-		var r rerun
-		if err := rows.Scan(&r.executionID, &r.projectID, &r.selector, &r.commandID); err != nil {
-			return err
-		}
-		reruns = append(reruns, r)
-		return nil
-	})
-	if err != nil {
+	if err = OrderCheckpointLandingsTx(ctx, tx, declared); err != nil {
 		return err
 	}
 	t := dbtx.Now()
-	for _, r := range reruns {
-		runID, err := RunIDTx(ctx, tx, r.executionID)
-		if err != nil {
-			return err
-		}
-		var published string
-		if err = tx.QueryRowContext(ctx, `SELECT execution_id FROM commands WHERE id=$1`, r.commandID).Scan(&published); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				continue
-			}
-			return err
-		}
-		fromRun, err := RunIDTx(ctx, tx, published)
-		if err != nil {
-			return err
-		}
-		node := selectors.Node(r.selector)
-		if fromRun == runID || node == "" {
-			continue
-		}
-		if _, has, err := RunOutputHomeTx(ctx, tx, declared, runID); err != nil || has {
-			if err != nil {
-				return err
-			}
-			continue
-		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO output_landings(execution_id,run_id,reason,from_run_id,node_id,state,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
-			r.executionID, runID, LandingCheckpoint, fromRun, node, LandingWaiting, t, t); err != nil {
-			return err
-		}
-		if err = dbtx.AppendEvent(ctx, tx, "output_landing_ordered", &r.projectID, "execution", r.executionID, nil, map[string]any{"run_id": runID, "from_run_id": fromRun, "node": node, "reason": LandingCheckpoint}); err != nil {
-			return err
-		}
-	}
 	type waiting struct{ executionID, fromRun, node, named string }
 	var waits []waiting
 	err = dbtx.EachRow(ctx, tx, `SELECT l.execution_id,l.from_run_id,l.node_id,COALESCE(e.store_id,'') FROM output_landings l JOIN execution_requests e ON e.id=l.execution_id WHERE l.state=$1`,
@@ -609,4 +563,58 @@ func (s *Store) ReconcileOutputLandings(ctx context.Context) error {
 		}
 	}
 	return tx.Commit()
+}
+
+func OrderCheckpointLandingsTx(ctx context.Context, tx *sql.Tx, declared []machine.Store) error {
+	type rerun struct{ executionID, projectID, selector, commandID string }
+	var reruns []rerun
+	err := dbtx.EachRow(ctx, tx, `SELECT e.id,e.project_scope_id,e.executor_selector_json,e.input_checkpoint_command_id FROM execution_requests e
+		WHERE e.state='waiting' AND e.input_checkpoint_command_id IS NOT NULL
+		AND NOT EXISTS(SELECT 1 FROM output_landings l WHERE l.execution_id=e.id) ORDER BY e.submitted_at,e.id`, nil, func(rows *sql.Rows) error {
+		var r rerun
+		if err := rows.Scan(&r.executionID, &r.projectID, &r.selector, &r.commandID); err != nil {
+			return err
+		}
+		reruns = append(reruns, r)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	t := dbtx.Now()
+	for _, r := range reruns {
+		runID, err := RunIDTx(ctx, tx, r.executionID)
+		if err != nil {
+			return err
+		}
+		var published string
+		if err = tx.QueryRowContext(ctx, `SELECT execution_id FROM commands WHERE id=$1`, r.commandID).Scan(&published); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			return err
+		}
+		fromRun, err := RunIDTx(ctx, tx, published)
+		if err != nil {
+			return err
+		}
+		node := selectors.Node(r.selector)
+		if fromRun == runID || node == "" {
+			continue
+		}
+		if _, has, err := RunOutputHomeTx(ctx, tx, declared, runID); err != nil || has {
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO output_landings(execution_id,run_id,reason,from_run_id,node_id,state,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
+			r.executionID, runID, LandingCheckpoint, fromRun, node, LandingWaiting, t, t); err != nil {
+			return err
+		}
+		if err = dbtx.AppendEvent(ctx, tx, "output_landing_ordered", &r.projectID, "execution", r.executionID, nil, map[string]any{"run_id": runID, "from_run_id": fromRun, "node": node, "reason": LandingCheckpoint}); err != nil {
+			return err
+		}
+	}
+	return nil
 }

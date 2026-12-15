@@ -15,6 +15,7 @@ import (
 
 	"kairo/internal/datainput"
 	"kairo/internal/loader"
+	"kairo/internal/machine"
 	"kairo/internal/orchestration"
 	"kairo/internal/store/data"
 	"kairo/internal/store/dbtx"
@@ -1222,10 +1223,15 @@ func (s *Store) submitOrchestrationDecision(ctx context.Context, decision planne
 		return err
 	}
 	defer tx.Rollback()
-	_, _, err = submitOrchestrationDecisionTx(ctx, tx, decision)
+	spec, _, err := submitOrchestrationDecisionTx(ctx, tx, decision)
 	var invalid invalidDecision
 	if errors.As(err, &invalid) {
 		err = abandonInvalidDecisionTx(ctx, tx, decision, invalid)
+	} else if err == nil && (spec.InputCheckpointCommand != "" || spec.Gang != nil) {
+		var declared []machine.Store
+		if declared, err = data.DeclaredStores(ctx, tx); err == nil {
+			err = data.OrderCheckpointLandingsTx(ctx, tx, declared)
+		}
 	}
 	if err != nil {
 		return err

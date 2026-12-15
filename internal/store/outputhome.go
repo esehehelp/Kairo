@@ -19,6 +19,8 @@ const moveFromUnknownWithin = time.Hour
 type candidateOutput struct {
 	runID   string
 	reason  string
+	due     string
+	dueNode string
 	home    *data.OutputHome
 	landing *landingView
 	runBusy bool
@@ -63,12 +65,19 @@ func loadCandidateOutputs(ctx context.Context, tx *sql.Tx, m *planModel, candida
 		return nil
 	}
 	outputs := map[string]*candidateOutput{}
+	published := map[string]string{}
 	var runs []string
-	err := eachRow(ctx, tx, `SELECT e.id,`+data.ExecutionRunID+`,COALESCE(o.reason,'') FROM execution_requests e`+data.ExecutionRunJoins+` WHERE e.id=ANY($1::text[])`, []any{ids}, func(rows *sql.Rows) error {
+	recent := m.stamp.Add(-landingOrderWait).UTC().Format(time.RFC3339Nano)
+	err := eachRow(ctx, tx, `SELECT e.id,`+data.ExecutionRunID+`,COALESCE(o.reason,''),
+		CASE WHEN e.submitted_at::timestamptz>=$2::timestamptz THEN COALESCE(ck.execution_id,'') ELSE '' END,e.executor_selector_json
+		FROM execution_requests e`+data.ExecutionRunJoins+` LEFT JOIN commands ck ON ck.id=e.input_checkpoint_command_id WHERE e.id=ANY($1::text[])`, []any{ids, recent}, func(rows *sql.Rows) error {
 		o := &candidateOutput{}
-		var id string
-		if err := rows.Scan(&id, &o.runID, &o.reason); err != nil {
+		var id, from, selector string
+		if err := rows.Scan(&id, &o.runID, &o.reason, &from, &selector); err != nil {
 			return err
+		}
+		if node := selectors.Node(selector); from != "" && node != "" {
+			published[id], o.dueNode = from, node
 		}
 		outputs[id] = o
 		runs = append(runs, o.runID)
@@ -147,12 +156,23 @@ func loadCandidateOutputs(ctx context.Context, tx *sql.Tx, m *planModel, candida
 		if other, ok := busy[o.runID]; ok && other != c.execution.ID {
 			o.runBusy = true
 		}
-		if o.home != nil || o.landing != nil {
+		if from := published[c.execution.ID]; from != "" && o.home == nil && o.landing == nil {
+			fromRun, err := data.RunIDTx(ctx, tx, from)
+			if err != nil {
+				return err
+			}
+			if fromRun != o.runID {
+				o.due = fromRun
+			}
+		}
+		if o.home != nil || o.landing != nil || o.due != "" {
 			c.output = o
 		}
 	}
 	return nil
 }
+
+const landingOrderWait = 10 * time.Minute
 
 func (m *planModel) transferTime(bytes int64, a, b string) time.Duration {
 	seconds := float64(max(bytes, 0))/m.perf.Link(a, b)*1.25 + 30
@@ -188,6 +208,10 @@ func (p *planner) planOutput(c *planCandidate, ranks []planRank, options [][]pla
 	o := c.output
 	if o == nil {
 		return planPlacement{}, false
+	}
+	if o.due != "" && o.landing == nil && o.home == nil {
+		return planPlacement{wait: planWait{reason: "output_moving", node: o.dueNode,
+			message: "the output of run " + o.due + ", which holds its checkpoint, is yet to be ordered brought to " + o.dueNode}}, true
 	}
 	if l := o.landing; l != nil {
 		switch l.state {

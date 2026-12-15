@@ -439,7 +439,7 @@ func TestACheckpointIsNotMovedOffANodeThatCannotStartItsRunForAMoment(t *testing
 	}
 }
 
-func checkpointRerun(t *testing.T) (*Store, string, string) {
+func checkpointRerun(t *testing.T, submitOnly ...bool) (*Store, string, string) {
 	t.Helper()
 	store := landingFixture(t)
 	ctx := context.Background()
@@ -497,7 +497,18 @@ func checkpointRerun(t *testing.T) (*Store, string, string) {
 	if _, err = store.ResumeScope(ctx, scope, "tester"); err != nil {
 		t.Fatal(err)
 	}
-	if err = store.ReconcileProjectTasks(ctx); err != nil {
+	if len(submitOnly) > 0 && submitOnly[0] {
+		if err = store.planProjectTasks(ctx); err != nil {
+			t.Fatal(err)
+		}
+		decisions, err := store.pendingOrchestrationDecisions(ctx)
+		if err != nil || len(decisions) != 1 {
+			t.Fatalf("decisions %+v %v", decisions, err)
+		}
+		if err = store.submitOrchestrationDecision(ctx, decisions[0]); err != nil {
+			t.Fatal(err)
+		}
+	} else if err = store.ReconcileProjectTasks(ctx); err != nil {
 		t.Fatal(err)
 	}
 	var rerun string
@@ -549,6 +560,30 @@ func TestARerunFromACheckpointStartsWithTheOutputHoldingIt(t *testing.T) {
 	next := reserveOn(t, store, "executor")
 	if next == nil || next.Execution.ID != rerun || next.RunID != rerun || next.Store != "a-scratch" {
 		t.Fatalf("rerun launch %+v", next)
+	}
+}
+
+func TestARerunFromACheckpointIsNotPlannedBeforeItsLanding(t *testing.T) {
+	store, rerun, _ := checkpointRerun(t, true)
+	ctx := context.Background()
+	if state, node, _, _ := landingState(t, store, rerun); state != data.LandingWaiting || node != "node" {
+		t.Fatalf("the landing, once the rerun is submitted and before landings are reconciled: %s %s", state, node)
+	}
+	if _, err := store.testExec(`DELETE FROM output_landings WHERE execution_id=$1`, rerun); err != nil {
+		t.Fatal(err)
+	}
+	observeGPU(t, store, "gpu-0")
+	if got := reserveOn(t, store, "executor"); got != nil {
+		t.Fatal("a rerun whose landing is not ordered launched with an empty output")
+	}
+	if reason, detail := waitOf(t, store, rerun); reason != "output_moving" || !strings.Contains(detail, "yet to be ordered") {
+		t.Fatalf("wait %s %s", reason, detail)
+	}
+	if err := store.ReconcileOutputLandings(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if state, _, _, _ := landingState(t, store, rerun); state != data.LandingBringing {
+		t.Fatalf("the landing ordered again: %s", state)
 	}
 }
 
