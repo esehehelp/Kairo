@@ -240,11 +240,27 @@ func listenDNS(addr netip.Addr, port int) (*net.UDPConn, *net.TCPListener, error
 		tries = 20
 	}
 	var err error
-	for range tries {
+	for i := range tries {
+		if i%2 == 1 {
+			var udp *net.UDPConn
+			if udp, err = net.ListenUDP("udp4", net.UDPAddrFromAddrPort(netip.AddrPortFrom(addr, uint16(port)))); err != nil {
+				continue
+			}
+			at := netip.AddrPortFrom(addr, uint16(udp.LocalAddr().(*net.UDPAddr).Port))
+			var tcp *net.TCPListener
+			if tcp, err = net.ListenTCP("tcp4", net.TCPAddrFromAddrPort(at)); err == nil {
+				return udp, tcp, nil
+			}
+			udp.Close()
+			continue
+		}
 		var tcp *net.TCPListener
 		tcp, err = net.ListenTCP("tcp4", net.TCPAddrFromAddrPort(netip.AddrPortFrom(addr, uint16(port))))
 		if err != nil {
-			return nil, nil, err
+			if port != 0 {
+				return nil, nil, err
+			}
+			continue
 		}
 		at := netip.AddrPortFrom(addr, uint16(tcp.Addr().(*net.TCPAddr).Port))
 		var udp *net.UDPConn
