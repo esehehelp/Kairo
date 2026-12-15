@@ -30,7 +30,11 @@ type callerInfo struct {
 }
 
 func processStem(name string) string {
-	return strings.TrimSuffix(strings.ToLower(name), ".exe")
+	stem := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(name)), " (deleted)")
+	if i := strings.Index(stem, ".exe"); i > 0 {
+		stem = stem[:i]
+	}
+	return stem
 }
 
 func describeCaller(chain []processidentity.Process) callerInfo {

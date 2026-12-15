@@ -41,6 +41,14 @@ func TestTheCallersRootIsTheFirstAgentAboveIt(t *testing.T) {
 	if clipped.Root == nil || clipped.Root.PID != 2 || clipped.RootKind != "agent" {
 		t.Fatalf("root whose comm is cut to 15 bytes: %+v", clipped)
 	}
+	updated := describeCaller([]processidentity.Process{{PID: 1, Name: "kairo.exe"}, {PID: 2, Name: "pwsh.exe"}, {PID: 3, Name: "agy.exe.1796951943112468100.old"}, {PID: 4, Name: "pwsh.exe"}, {PID: 5, Name: "WindowsTerminal.exe"}})
+	if updated.Root == nil || updated.Root.PID != 3 || updated.RootKind != "agent" {
+		t.Fatalf("root of a CLI run by an agent that updated itself while running: %+v", updated)
+	}
+	deleted := describeCaller([]processidentity.Process{{PID: 1, Name: "kairo"}, {PID: 2, Name: "bash"}, {PID: 3, Name: "x", Path: "/home/me/.local/bin/claude (deleted)"}, {PID: 4, Name: "systemd"}})
+	if deleted.Root == nil || deleted.Root.PID != 3 || deleted.RootKind != "agent" {
+		t.Fatalf("root whose binary was replaced while it runs: %+v", deleted)
+	}
 	cut := describeCaller([]processidentity.Process{{PID: 1, Name: "kairo.exe"}, {PID: 2, Name: "cmd.exe"}})
 	if cut.Root == nil || cut.Root.PID != 2 || cut.RootKind != "cut" {
 		t.Fatalf("root of a chain cut short: %+v", cut)
