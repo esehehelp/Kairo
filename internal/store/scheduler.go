@@ -922,6 +922,15 @@ func (s *Store) AuthorizeLaunch(ctx context.Context, reservation *Reservation) (
 			if service.API, err = s.daemonAPITx(ctx, tx, service.VNI); err != nil {
 				return nil, err
 			}
+			if s.daemonAPI.node != "" {
+				var node string
+				if err := tx.QueryRowContext(ctx, `SELECT node_id FROM executors WHERE id=$1`, executorID).Scan(&node); err != nil {
+					return nil, err
+				}
+				if node == s.daemonAPI.node {
+					service.Nameserver = ""
+				}
+			}
 		}
 	}
 	secrets, err := s.launchSecretsTx(ctx, tx, executionID, projectID)

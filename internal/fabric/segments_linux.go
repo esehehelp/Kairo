@@ -95,13 +95,19 @@ func (nlLink) hostOnSegment(ctx context.Context, names string, seg store.FabricS
 	return err
 }
 
-func (nlLink) hostOffSegment(ctx context.Context, names string, vni int) error {
+func (nlLink) hostOffSegment(ctx context.Context, names string, vni int, down bool) error {
 	bridge, _ := segmentDevices(names, vni)
 	if _, err := run(ctx, "ip", "link", "show", "dev", bridge); err != nil {
 		return nil
 	}
-	_, err := run(ctx, "ip", "addr", "flush", "dev", bridge)
-	return err
+	if _, err := run(ctx, "ip", "addr", "flush", "dev", bridge); err != nil {
+		return err
+	}
+	if down {
+		_, err := run(ctx, "ip", "link", "set", "dev", bridge, "down")
+		return err
+	}
+	return nil
 }
 
 func (nlLink) removeSegment(ctx context.Context, names string, vni int) error {

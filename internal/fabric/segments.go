@@ -114,17 +114,42 @@ func (m *Manager) applyRouting(ctx context.Context, view store.FabricView) error
 		inView[seg.VNI] = true
 	}
 	var retained []hostBridge
-	if have, err := link.segments(ctx, names); err == nil {
-		for _, vni := range have {
-			if !inView[vni] {
-				bridge, _ := segmentDevices(names, vni)
-				retained = append(retained, hostBridge{name: bridge})
-			}
+	have, listErr := link.segments(ctx, names)
+	for _, vni := range have {
+		if !inView[vni] {
+			bridge, _ := segmentDevices(names, vni)
+			retained = append(retained, hostBridge{name: bridge})
 		}
 	}
 	guard, hasGuard := link.(ingressGuard)
 	guarded := hasGuard
-	if hasGuard {
+	if listErr != nil {
+		failed = append(failed, fmt.Errorf("segments on this node not listed, so not all of them can be guarded: %w", listErr))
+		guarded = false
+	}
+	unguard := func() {
+		m.setAPIReady("")
+		off, ok := link.(segmentUnhost)
+		if !ok {
+			return
+		}
+		down := len(m.HostPorts) > 0
+		for _, seg := range view.Segments {
+			if seg.HostAddress != "" && !seg.HostsOnly {
+				if err := off.hostOffSegment(ctx, names, seg.VNI, down); err != nil {
+					failed = append(failed, fmt.Errorf("segment %d: the host not taken off it while unguarded: %w", seg.VNI, err))
+				}
+			}
+		}
+		for _, vni := range have {
+			if !inView[vni] {
+				if err := off.hostOffSegment(ctx, names, vni, down); err != nil {
+					failed = append(failed, fmt.Errorf("retained segment %d: the host not taken off it while unguarded: %w", vni, err))
+				}
+			}
+		}
+	}
+	if guarded {
 		planned := slices.Clone(retained)
 		for _, seg := range view.Segments {
 			if seg.HostAddress == "" {
@@ -143,22 +168,7 @@ func (m *Manager) applyRouting(ctx context.Context, view store.FabricView) error
 		}
 	}
 	if !guarded {
-		if off, ok := link.(segmentUnhost); ok {
-			for _, seg := range view.Segments {
-				if seg.HostAddress != "" && !seg.HostsOnly {
-					if err := off.hostOffSegment(ctx, names, seg.VNI); err != nil {
-						failed = append(failed, fmt.Errorf("segment %d: the host's address not taken off while unguarded: %w", seg.VNI, err))
-					}
-				}
-			}
-			for _, hb := range retained {
-				vni, _ := strconv.Atoi(strings.TrimPrefix(hb.name, names+"b"))
-				if err := off.hostOffSegment(ctx, names, vni); err != nil {
-					failed = append(failed, fmt.Errorf("retained %s: the host's address not taken off while unguarded: %w", hb.name, err))
-				}
-			}
-		}
-		m.setAPIReady("")
+		unguard()
 	}
 	apiReady := ""
 	for _, seg := range view.Segments {
@@ -213,16 +223,12 @@ func (m *Manager) applyRouting(ctx context.Context, view store.FabricView) error
 			hostBridges[i].names = netip.Addr{}
 		}
 	}
-	if hasGuard {
+	if guarded {
 		if err := guard.guardIngress(ctx, names, m.Interface, view.Address, r.VXLANPort, m.Reach, append(slices.Clone(retained), hostBridges...)); err != nil {
 			failed = append(failed, fmt.Errorf("ingress guard: %w", err))
 			guarded = false
+			unguard()
 		}
-	}
-	if guarded {
-		m.setAPIReady(apiReady)
-	} else {
-		m.setAPIReady("")
 	}
 	if m.router == nil {
 		m.router = link.router(m.RouterName, m.NodeID, m.KeyFile)
@@ -232,6 +238,11 @@ func (m *Manager) applyRouting(ctx context.Context, view store.FabricView) error
 	}
 	if err := m.router.apply(ctx, frrFiles(m.NodeID, view)); err != nil {
 		failed = append(failed, err)
+		m.setAPIReady("")
+		return errors.Join(failed...)
+	}
+	if guarded {
+		m.setAPIReady(apiReady)
 	}
 	return errors.Join(failed...)
 }
@@ -269,6 +280,7 @@ func (m *Manager) stopRouting(ctx context.Context, names string) error {
 	}
 	m.segMu.Lock()
 	defer m.segMu.Unlock()
+	m.setAPIReady("")
 	if m.router == nil && m.RouterName != "" {
 		m.router = link.router(m.RouterName, m.NodeID, m.KeyFile)
 	}
@@ -293,7 +305,7 @@ type hostBridge struct {
 }
 
 type segmentUnhost interface {
-	hostOffSegment(ctx context.Context, names string, vni int) error
+	hostOffSegment(ctx context.Context, names string, vni int, down bool) error
 }
 
 type segmentHost interface {

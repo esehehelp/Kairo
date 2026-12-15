@@ -17,11 +17,15 @@ type guardedLink struct {
 	guardErr error
 	hosted   []int
 	unhosted []int
+	downed   []int
 	guarded  [][]hostBridge
 }
 
-func (g *guardedLink) hostOffSegment(_ context.Context, _ string, vni int) error {
+func (g *guardedLink) hostOffSegment(_ context.Context, _ string, vni int, down bool) error {
 	g.unhosted = append(g.unhosted, vni)
+	if down {
+		g.downed = append(g.downed, vni)
+	}
 	return nil
 }
 
@@ -53,6 +57,9 @@ func TestNoWorkloadHostAddressGoesUpWithoutTheGuard(t *testing.T) {
 	}
 	if m.APIReady("10.67.0.5") {
 		t.Fatal("the API is ready while the guard failed")
+	}
+	if len(link.downed) != 1 || link.downed[0] != 10000 {
+		t.Fatalf("the daemon's workload bridge stayed up while unguarded: %v", link.downed)
 	}
 	if len(link.guarded) == 0 {
 		t.Fatal("no guard attempted before the host addresses")

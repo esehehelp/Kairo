@@ -169,9 +169,10 @@ func serve(args []string) error {
 			Report: func(ctx context.Context, report store.FabricLinksReport) error {
 				return st.RecordFabricLinks(ctx, daemonConfig.Node.ID, report)
 			}}
-		if _, port, err := net.SplitHostPort(daemonConfig.Listen); err == nil {
+		if host, port, err := net.SplitHostPort(daemonConfig.Listen); err == nil {
 			fab.ProbePort, _ = strconv.Atoi(port)
-			if daemonRouting(daemonConfig) != "" && fab.ProbePort > 0 {
+			wildcard := host == "" || host == "0.0.0.0" || host == "::"
+			if daemonRouting(daemonConfig) != "" && fab.ProbePort > 0 && wildcard {
 				fab.HostPorts = []int{fab.ProbePort}
 				st.SetDaemonAPI(daemonConfig.Node.ID, fab.ProbePort, func(address string) bool {
 					return served.covers(address) && fab.APIReady(address)
