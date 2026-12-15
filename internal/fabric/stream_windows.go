@@ -70,6 +70,17 @@ func (s *vmStream) line(ctx context.Context) (string, error) {
 }
 
 func (v *vmLink) stream(ctx context.Context, args ...string) (*vmStream, error) {
+	s, err := v.streamOnce(ctx, args...)
+	if err != nil && strings.Contains(err.Error(), "Errno = 2") {
+		v.mu.Lock()
+		v.installed = false
+		v.mu.Unlock()
+		s, err = v.streamOnce(ctx, args...)
+	}
+	return s, err
+}
+
+func (v *vmLink) streamOnce(ctx context.Context, args ...string) (*vmStream, error) {
 	if err := v.install(ctx); err != nil {
 		return nil, err
 	}

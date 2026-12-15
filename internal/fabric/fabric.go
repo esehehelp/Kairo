@@ -204,6 +204,10 @@ func (m *Manager) Restore(ctx context.Context) error {
 	return m.apply(ctx, view)
 }
 
+type restartable interface {
+	restarted(ctx context.Context) bool
+}
+
 func (m *Manager) Once(ctx context.Context) error {
 	if m.public == "" {
 		public, err := key(m.KeyFile)
@@ -211,6 +215,17 @@ func (m *Manager) Once(ctx context.Context) error {
 			return err
 		}
 		m.public = public
+	}
+	if r, ok := m.linkOf().(restartable); ok && r.restarted(ctx) {
+		m.mu.Lock()
+		last := m.view
+		m.mu.Unlock()
+		if last.Prefix != "" {
+			m.logger().Warn("fabric: the VM that holds this node's fabric started again; setting it up again from the last view")
+			if err := m.apply(ctx, last); err != nil {
+				m.logger().Warn("fabric: not set up again from the last view", "error", err)
+			}
+		}
 	}
 	view, err := m.Sync(ctx, store.FabricSelf{PublicKey: m.public, ListenPort: m.ListenPort, Endpoints: m.Endpoints, Reflexive: m.reflexive(ctx), ProbePort: m.ProbePort,
 		RelayFrom: m.RelayFrom, RelayTo: m.RelayTo, Routing: m.Routing, Metered: m.Metered})

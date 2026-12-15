@@ -40,6 +40,41 @@ const (
 type vmLink struct {
 	mu        sync.Mutex
 	installed bool
+	boot      string
+	keeping   bool
+}
+
+func (v *vmLink) restarted(ctx context.Context) bool {
+	out, err := sessionRun(ctx, nil, "cat", "/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return false
+	}
+	boot := strings.TrimSpace(string(out))
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	was := v.boot
+	v.boot = boot
+	if !v.keeping {
+		v.keeping = true
+		go v.keep()
+	}
+	if was == "" || was == boot {
+		return false
+	}
+	v.installed = false
+	return true
+}
+
+func (v *vmLink) keep() {
+	for {
+		cmd := exec.Command(wslcExe(), "system", "session", "run", "sh", "-c", "exec sleep 2147483647")
+		cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
+		started := time.Now()
+		_ = cmd.Run()
+		if time.Since(started) < time.Minute {
+			time.Sleep(30 * time.Second)
+		}
+	}
 }
 
 func newLink() link { return &vmLink{} }
