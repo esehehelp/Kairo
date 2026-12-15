@@ -5,7 +5,7 @@ import io
 import ipaddress
 import json
 import os
-import select
+import selectors
 import ssl
 import threading
 import time
@@ -18,9 +18,26 @@ from typing import Any
 
 from . import errors
 
-_IDLE_SECONDS = 30.0
+_IDLE_SECONDS = 15.0
 _IDLE_PER_HOST = 4
 _IDEMPOTENT = frozenset({"GET", "HEAD", "OPTIONS", "PUT", "DELETE"})
+_STALE = (
+    ConnectionResetError,
+    ConnectionAbortedError,
+    BrokenPipeError,
+    http.client.RemoteDisconnected,
+    ssl.SSLEOFError,
+    ssl.SSLZeroReturnError,
+)
+
+
+def _closed_by_peer(sock) -> bool:
+    try:
+        with selectors.DefaultSelector() as selector:
+            selector.register(sock, selectors.EVENT_READ)
+            return bool(selector.select(0))
+    except (OSError, ValueError):
+        return True
 
 
 class _Response:
@@ -73,7 +90,7 @@ class KeepAliveOpener:
             if conn is None:
                 break
             sock = conn.sock
-            if sock is None or now - since > _IDLE_SECONDS or select.select([sock], [], [], 0)[0]:
+            if sock is None or now - since > _IDLE_SECONDS or _closed_by_peer(sock):
                 conn.close()
                 continue
             conn.timeout = timeout
@@ -116,10 +133,10 @@ class KeepAliveOpener:
                     raise urllib.error.URLError(error) from error
                 response = conn.getresponse()
                 break
-            except (urllib.error.URLError, http.client.RemoteDisconnected, ConnectionResetError, BrokenPipeError) as error:
+            except (urllib.error.URLError, *_STALE) as error:
                 conn.close()
                 stale = error.reason if isinstance(error, urllib.error.URLError) else error
-                if not reused or method not in _IDEMPOTENT or not isinstance(stale, (ConnectionResetError, BrokenPipeError, http.client.RemoteDisconnected)):
+                if not reused or method not in _IDEMPOTENT or not isinstance(stale, _STALE):
                     raise
                 conn, reused = self._connection(key, timeout)
             except BaseException:

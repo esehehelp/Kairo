@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import socket
 import ssl
 import threading
@@ -381,3 +382,28 @@ def test_connections_are_kept_and_a_dropped_one_is_not_reused(monkeypatch):
         assert _http.request_json(opener, "POST", url + "/api/y", "tok", {"a": 2}, 5)["ok"]
     assert len(set(ports[:6])) == 1, ports
     assert ports[6] != ports[0], ports
+
+
+def test_a_connection_on_a_descriptor_past_1024_is_reused(monkeypatch):
+    resource = pytest.importorskip("resource")
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    want = 1400
+    if hard != resource.RLIM_INFINITY and hard < want:
+        pytest.skip(f"at most {hard} open files")
+    if soft != resource.RLIM_INFINITY and soft < want:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (want, hard))
+    held: list[int] = []
+    try:
+        while not held or held[-1] < 1100:
+            held.append(os.open(os.devnull, os.O_RDONLY))
+        monkeypatch.setattr(_Handler, "protocol_version", "HTTP/1.1")
+        opener = _http.build_opener(ca_der=ca_der())
+        with serve(tls=True) as url:
+            for _ in range(3):
+                assert _http.request_json(opener, "GET", url + "/api/x", "tok", None, 5)["ok"]
+            [(conn, _since)] = next(iter(opener._idle.values()))
+            assert conn.sock.fileno() >= 1024
+    finally:
+        for fd in held:
+            os.close(fd)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
