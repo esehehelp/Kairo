@@ -1,0 +1,2 @@
+CREATE TABLE service_flows(vni INTEGER NOT NULL, src TEXT NOT NULL, dst TEXT NOT NULL, port INTEGER NOT NULL, node_id TEXT NOT NULL, src_label TEXT NOT NULL DEFAULT '', dst_label TEXT NOT NULL DEFAULT '', packets BIGINT NOT NULL DEFAULT 0, bytes BIGINT NOT NULL DEFAULT 0, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, PRIMARY KEY(vni,src,dst,port));
+CREATE INDEX service_flows_last ON service_flows(last_seen);

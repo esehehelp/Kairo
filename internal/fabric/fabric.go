@@ -72,6 +72,9 @@ type Manager struct {
 
 	nameServers map[netip.Addr]*nameServer
 	namesFailed map[netip.Addr]string
+
+	policies map[int]string
+	pending  []store.ServiceFlow
 }
 
 type peerState struct {
@@ -373,7 +376,8 @@ func (m *Manager) report(ctx context.Context) error {
 	received, sent := m.received, m.sent
 	m.received, m.sent = nil, nil
 	m.mu.Unlock()
-	report := store.FabricLinksReport{Peers: []store.FabricPeerSeen{}, Received: received, Sent: sent}
+	flows, read := m.serviceFlows(ctx, link)
+	report := store.FabricLinksReport{Peers: []store.FabricPeerSeen{}, Received: received, Sent: sent, ServiceFlows: flows}
 	for _, p := range peers {
 		seen := current[p.PublicKey]
 		peer := store.FabricPeerSeen{Node: p.NodeID, Path: store.FabricPathDirect, Endpoint: seen.endpoint}
@@ -400,6 +404,7 @@ func (m *Manager) report(ctx context.Context) error {
 		m.mu.Unlock()
 		return err
 	}
+	m.flowsReported(ctx, link, read)
 	return nil
 }
 

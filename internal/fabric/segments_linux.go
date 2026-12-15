@@ -287,3 +287,30 @@ func (nlLink) guardIngress(ctx context.Context, names, iface, address string, vx
 	}
 	return nil
 }
+
+func (nlLink) applyServicePolicy(ctx context.Context, table, rules string) error {
+	cmd := exec.CommandContext(ctx, "nft", "-f", "-")
+	cmd.Stdin = strings.NewReader(rules)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("nft: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func (nlLink) removeServicePolicy(ctx context.Context, table string) error {
+	cmd := exec.CommandContext(ctx, "nft", "-f", "-")
+	cmd.Stdin = strings.NewReader(fmt.Sprintf("table bridge %[1]s {}\ndelete table bridge %[1]s\n", table))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("nft: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func (nlLink) readServiceFlows(ctx context.Context, table string) ([]byte, error) {
+	return run(ctx, "nft", "-j", "list", "set", "bridge", table, "seen")
+}
+
+func (nlLink) flushServiceFlows(ctx context.Context, table string) error {
+	_, err := run(ctx, "nft", "flush", "set", "bridge", table, "seen")
+	return err
+}

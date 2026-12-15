@@ -179,3 +179,43 @@ func formatFabricLinks(links []store.FabricLink) string {
 	w.Flush()
 	return b.String()
 }
+
+func fabricFlows(args []string) error {
+	fs := newFlags("fabric flows")
+	api := apiFlag(fs)
+	since := fs.String("since", "24h", "how far back: a duration (24h) or an RFC 3339 time")
+	asJSON := fs.Bool("json", false, "print the daemon's response")
+	positional, err := parseFlags(fs, leafArgs(args))
+	if err != nil {
+		return err
+	}
+	if len(positional) != 0 {
+		return usageError("fabric flows accepts no arguments")
+	}
+	client, err := newAPIClient(*api)
+	if err != nil {
+		return err
+	}
+	path := "/api/fabric/service-flows?since=" + url.QueryEscape(*since)
+	if *asJSON {
+		return client.print(http.MethodGet, path, nil)
+	}
+	var got struct {
+		Flows []store.ServiceFlow `json:"flows"`
+	}
+	if err := client.callJSON(http.MethodGet, path, nil, &got); err != nil {
+		return err
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "FROM\tTO\tPORT\tPACKETS\tNODE\tFIRST\tLAST")
+	end := func(address, label string) string {
+		if label == "" {
+			return address
+		}
+		return printable(label) + " (" + address + ")"
+	}
+	for _, f := range got.Flows {
+		fmt.Fprintf(w, "%s\t%s\t%d\t%d\t%s\t%s\t%s\n", end(f.Src, f.SrcLabel), end(f.Dst, f.DstLabel), f.Port, f.Packets, f.NodeID, f.First, f.Last)
+	}
+	return w.Flush()
+}

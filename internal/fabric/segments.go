@@ -123,6 +123,11 @@ func (m *Manager) applyRouting(ctx context.Context, view store.FabricView) error
 			}
 			hostBridges = append(hostBridges, hostBridge{name: bridge, names: namesAt})
 		}
+		if seg.Purpose == "service" {
+			if err := m.servicePolicy(ctx, link, names, seg); err != nil {
+				failed = append(failed, fmt.Errorf("segment %d, its policy: %w", seg.VNI, err))
+			}
+		}
 	}
 	m.serveNames(served)
 	for i := range hostBridges {
@@ -166,6 +171,8 @@ func (m *Manager) removeSegments(ctx context.Context, names string, want map[int
 			m.logger().Debug("segment kept while a container is on it", "vni", vni)
 		case err != nil:
 			m.logger().Warn("segment not taken down (taken down at a later sync)", "vni", vni, "error", err)
+		default:
+			m.dropServicePolicy(ctx, names, vni)
 		}
 	}
 	return nil

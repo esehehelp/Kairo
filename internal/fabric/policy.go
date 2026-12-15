@@ -1,0 +1,242 @@
+package fabric
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/netip"
+	"strconv"
+	"strings"
+
+	"kairo/internal/store"
+)
+
+type servicePolicer interface {
+	applyServicePolicy(ctx context.Context, table, rules string) error
+	removeServicePolicy(ctx context.Context, table string) error
+	readServiceFlows(ctx context.Context, table string) ([]byte, error)
+	flushServiceFlows(ctx context.Context, table string) error
+}
+
+func servicePolicyTable(names string, vni int) string {
+	return names + "svc" + strconv.Itoa(vni)
+}
+
+func ipv4s(values []string) []string {
+	var out []string
+	for _, v := range values {
+		if a, err := netip.ParseAddr(v); err == nil && a.Is4() {
+			out = append(out, a.String())
+		}
+	}
+	return out
+}
+
+func nftSet(name, kind string, elements []string) string {
+	if len(elements) == 0 {
+		return fmt.Sprintf("\tset %s { type %s; }\n", name, kind)
+	}
+	return fmt.Sprintf("\tset %s { type %s; elements = { %s } }\n", name, kind, strings.Join(elements, ", "))
+}
+
+func servicePolicyRules(table, bridge string, p store.ServicePolicy) string {
+	var pairs, ports []string
+	for _, pair := range p.Pairs {
+		if s, d := ipv4s([]string{pair.Src}), ipv4s([]string{pair.Dst}); len(s) == 1 && len(d) == 1 {
+			pairs = append(pairs, s[0]+" . "+d[0])
+		}
+	}
+	for _, port := range p.Ports {
+		if s, d := ipv4s([]string{port.Src}), ipv4s([]string{port.Dst}); len(s) == 1 && len(d) == 1 && port.Port > 0 && port.Port <= 65535 {
+			ports = append(ports, fmt.Sprintf("%s . %s . %d", s[0], d[0], port.Port))
+		}
+	}
+	verdict := ""
+	if p.Mode == store.ServicePolicyDrop {
+		verdict = "\t\tdrop\n"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "table bridge %[1]s {}\ndelete table bridge %[1]s\ntable bridge %[1]s {\n", table)
+	b.WriteString(nftSet("hosts", "ipv4_addr", ipv4s(p.Hosts)))
+	b.WriteString(nftSet("local", "ipv4_addr", ipv4s(p.Local)))
+	b.WriteString(nftSet("pairs", "ipv4_addr . ipv4_addr", pairs))
+	b.WriteString(nftSet("ports", "ipv4_addr . ipv4_addr . inet_service", ports))
+	b.WriteString("\tset seen { type ipv4_addr . ipv4_addr . inet_service; size 65536; flags dynamic,timeout; timeout 7d; }\n")
+	fmt.Fprintf(&b, `	chain forward {
+		type filter hook forward priority -5; policy accept;
+		meta ibrname != %q accept
+		ether type != ip accept
+		ip daddr != @local accept
+		ip saddr @hosts accept
+		ip saddr . ip daddr @pairs accept
+		meta l4proto { tcp, udp } ip saddr . ip daddr . th dport @ports accept
+		meta l4proto { tcp, udp } ip daddr . ip saddr . th sport @ports accept
+		meta l4proto { tcp, udp } update @seen { ip saddr . ip daddr . th dport counter }
+		meta l4proto != { tcp, udp } update @seen { ip saddr . ip daddr . 0 counter }
+%s	}
+}
+`, bridge, verdict)
+	return b.String()
+}
+
+func parseServiceFlows(vni int, body []byte) ([]store.ServiceFlow, error) {
+	var listed struct {
+		Nftables []struct {
+			Set *struct {
+				Elem []struct {
+					Elem struct {
+						Val struct {
+							Concat []json.RawMessage `json:"concat"`
+						} `json:"val"`
+						Counter struct {
+							Packets int64 `json:"packets"`
+							Bytes   int64 `json:"bytes"`
+						} `json:"counter"`
+					} `json:"elem"`
+				} `json:"elem"`
+			} `json:"set"`
+		} `json:"nftables"`
+	}
+	if err := json.Unmarshal(body, &listed); err != nil {
+		return nil, err
+	}
+	var out []store.ServiceFlow
+	for _, item := range listed.Nftables {
+		if item.Set == nil {
+			continue
+		}
+		for _, e := range item.Set.Elem {
+			c := e.Elem.Val.Concat
+			if len(c) != 3 {
+				continue
+			}
+			var src, dst string
+			var port int
+			if json.Unmarshal(c[0], &src) != nil || json.Unmarshal(c[1], &dst) != nil || json.Unmarshal(c[2], &port) != nil {
+				continue
+			}
+			if e.Elem.Counter.Packets == 0 {
+				continue
+			}
+			out = append(out, store.ServiceFlow{VNI: vni, Src: src, Dst: dst, Port: port, Packets: e.Elem.Counter.Packets, Bytes: e.Elem.Counter.Bytes})
+		}
+	}
+	return out, nil
+}
+
+func (m *Manager) servicePolicy(ctx context.Context, l link, names string, seg store.FabricSegment) error {
+	p, ok := l.(servicePolicer)
+	if !ok {
+		return nil
+	}
+	table := servicePolicyTable(names, seg.VNI)
+	m.mu.Lock()
+	applied, had := m.policies[seg.VNI]
+	m.mu.Unlock()
+	if seg.Policy == nil {
+		if !had {
+			return nil
+		}
+		m.keepFlows(ctx, p, table, seg.VNI)
+		if err := p.removeServicePolicy(ctx, table); err != nil {
+			return err
+		}
+		m.mu.Lock()
+		delete(m.policies, seg.VNI)
+		m.mu.Unlock()
+		return nil
+	}
+	bridge, _ := segmentDevices(names, seg.VNI)
+	rules := servicePolicyRules(table, bridge, *seg.Policy)
+	if had && applied == rules {
+		return nil
+	}
+	if had {
+		m.keepFlows(ctx, p, table, seg.VNI)
+	}
+	if err := p.applyServicePolicy(ctx, table, rules); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	if m.policies == nil {
+		m.policies = map[int]string{}
+	}
+	m.policies[seg.VNI] = rules
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *Manager) keepFlows(ctx context.Context, p servicePolicer, table string, vni int) {
+	body, err := p.readServiceFlows(ctx, table)
+	if err != nil {
+		return
+	}
+	flows, err := parseServiceFlows(vni, body)
+	if err != nil {
+		return
+	}
+	m.mu.Lock()
+	m.pending = append(m.pending, flows...)
+	m.mu.Unlock()
+}
+
+func (m *Manager) serviceFlows(ctx context.Context, l link) ([]store.ServiceFlow, []string) {
+	p, ok := l.(servicePolicer)
+	m.mu.Lock()
+	flows := append([]store.ServiceFlow(nil), m.pending...)
+	vnis := make([]int, 0, len(m.policies))
+	for vni := range m.policies {
+		vnis = append(vnis, vni)
+	}
+	m.mu.Unlock()
+	if !ok {
+		return flows, nil
+	}
+	var read []string
+	for _, vni := range vnis {
+		table := servicePolicyTable(m.names(), vni)
+		body, err := p.readServiceFlows(ctx, table)
+		if err != nil {
+			continue
+		}
+		got, err := parseServiceFlows(vni, body)
+		if err != nil {
+			continue
+		}
+		flows = append(flows, got...)
+		read = append(read, table)
+	}
+	return flows, read
+}
+
+func (m *Manager) flowsReported(ctx context.Context, l link, read []string) {
+	m.mu.Lock()
+	m.pending = nil
+	m.mu.Unlock()
+	p, ok := l.(servicePolicer)
+	if !ok {
+		return
+	}
+	for _, table := range read {
+		_ = p.flushServiceFlows(ctx, table)
+	}
+}
+
+func (m *Manager) dropServicePolicy(ctx context.Context, names string, vni int) {
+	m.mu.Lock()
+	_, had := m.policies[vni]
+	m.mu.Unlock()
+	p, ok := m.linkOf().(servicePolicer)
+	if !had || !ok {
+		return
+	}
+	table := servicePolicyTable(names, vni)
+	m.keepFlows(ctx, p, table, vni)
+	if err := p.removeServicePolicy(ctx, table); err != nil {
+		m.logger().Warn("service policy not taken down with its segment", "vni", vni, "error", err)
+		return
+	}
+	m.mu.Lock()
+	delete(m.policies, vni)
+	m.mu.Unlock()
+}

@@ -373,9 +373,10 @@ type FabricReceived struct {
 }
 
 type FabricLinksReport struct {
-	Sent     []FabricReceived `json:"sent,omitempty"`
-	Peers    []FabricPeerSeen `json:"peers"`
-	Received []FabricReceived `json:"received,omitempty"`
+	Sent         []FabricReceived `json:"sent,omitempty"`
+	Peers        []FabricPeerSeen `json:"peers"`
+	Received     []FabricReceived `json:"received,omitempty"`
+	ServiceFlows []ServiceFlow    `json:"service_flows,omitempty"`
 }
 
 const fabricClockSkew = 5 * time.Minute
@@ -405,7 +406,7 @@ func (r FabricLinksReport) check(now time.Time) error {
 			return fmt.Errorf("%w: a transfer of %d bytes in %v s with %s", ErrFabric, x.Bytes, x.Seconds, x.From)
 		}
 	}
-	return nil
+	return checkServiceFlows(r.ServiceFlows)
 }
 
 type FabricLink struct {
@@ -432,6 +433,9 @@ func (s *Store) RecordFabricLinks(ctx context.Context, nodeID string, report Fab
 	}
 	t := now()
 	if err := unrelayTx(ctx, tx, `created_at::timestamptz<$1::timestamptz`, time.Now().Add(-relayTried).UTC().Format(time.RFC3339Nano)); err != nil {
+		return err
+	}
+	if err := recordServiceFlowsTx(ctx, tx, nodeID, report.ServiceFlows, t); err != nil {
 		return err
 	}
 	known := func(node string) (bool, error) {

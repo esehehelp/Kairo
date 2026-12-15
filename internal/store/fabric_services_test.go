@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"kairo/internal/orchestration"
 )
@@ -171,6 +172,28 @@ func TestTheNamesTheRunningAttemptsDeclareAreOnTheServiceSegmentOfEachNode(t *te
 	}
 	if pol := sync("a", 0).Policy; pol == nil || pol.Mode != ServicePolicyCount || !slices.Equal(pol.Local, []string{at(first)}) || len(pol.Pairs) != 0 || len(pol.Hosts) != 2 {
 		t.Fatalf("the policy on a, where p1 runs beside p2 on b: %+v", pol)
+	}
+	flow := ServiceFlow{VNI: first.Service.VNI, Src: at(second), Dst: at(first), Port: 8000, Packets: 3, Bytes: 180}
+	for range 2 {
+		if err := c.store.RecordFabricLinks(c.ctx, "a", FabricLinksReport{Peers: []FabricPeerSeen{}, ServiceFlows: []ServiceFlow{flow}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	flows, err := c.store.ListServiceFlows(c.ctx, time.Now().Add(-time.Hour))
+	if err != nil || len(flows) != 1 || flows[0].Packets != 6 || flows[0].SrcLabel != "p2/serve-p2" || flows[0].DstLabel != "p1/serve-p1" || flows[0].NodeID != "a" {
+		t.Fatalf("flows recorded: %+v %v", flows, err)
+	}
+	alerts, err := c.store.ControlAlerts(c.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(alerts, func(a ControlAlert) bool {
+		return a.Kind == AlertServicePolicy && strings.Contains(a.Message, "p2/serve-p2 -> p1/serve-p1:8000 (6 packets)")
+	}) {
+		t.Fatalf("alerts: %+v", alerts)
+	}
+	if err := c.store.RecordFabricLinks(c.ctx, "a", FabricLinksReport{Peers: []FabricPeerSeen{}, ServiceFlows: []ServiceFlow{{VNI: flow.VNI, Src: "not an address", Dst: flow.Dst}}}); err == nil {
+		t.Fatal("a flow from no address was taken")
 	}
 	off, err := c.store.SyncFabric(c.ctx, "a", FabricPlan{Prefix: plan.Prefix, SegmentPrefix: plan.SegmentPrefix, ServicePolicy: ServicePolicyOff}, FabricSelf{PublicKey: fabricKey('a'), ListenPort: 51820, Routing: true})
 	if err != nil {

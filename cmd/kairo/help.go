@@ -214,6 +214,7 @@ func init() {
 				{"list", "[--json]", "the fabric's prefix and its nodes: address, public key, port, endpoints; its links and segments", fabricList},
 				{"segment-add", "[--mtu N] [--json] NODE...", "a segment (an L2 network over VXLAN, EVPN) made by hand on those nodes; gangs get their own", fabricSegmentAdd},
 				{"segment-remove", "VNI...", "remove segments: their nodes take down the bridge and VXLAN device", fabricSegmentRemove},
+				{"flows", "[--since D|TIME] [--json]", "the flows on the service segment that its policy (fabric.service_policy) would drop: same project, or a port's allow; counted, not dropped, while the policy is count", fabricFlows},
 			},
 			aliases: map[string]string{"ls": "list", "show": "list", "status": "list"},
 		}},
