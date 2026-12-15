@@ -148,7 +148,46 @@ type incusRouter struct {
 }
 
 func (nlLink) router(name, hostname, keyFile string) router {
+	if _, err := exec.LookPath("incus"); err != nil {
+		if _, err := os.Stat(systemFRRInit); err == nil {
+			return systemRouter{dir: systemFRRDir}
+		}
+	}
 	return incusRouter{name: name, hostname: hostname, dir: filepath.Join(filepath.Dir(keyFile), "frr")}
+}
+
+const (
+	systemFRRDir  = "/etc/frr"
+	systemFRRInit = "/usr/lib/frr/frrinit.sh"
+)
+
+type systemRouter struct{ dir string }
+
+func (r systemRouter) apply(ctx context.Context, files map[string]string) error {
+	changed, err := writeFiles(r.dir, files)
+	if err != nil {
+		return err
+	}
+	if !hostFRR(ctx) {
+		_, err := run(ctx, "systemctl", "enable", "--now", "frr")
+		return err
+	}
+	if changed {
+		_, err = run(ctx, "systemctl", "restart", "frr")
+	}
+	return err
+}
+
+func (r systemRouter) remove(ctx context.Context) error {
+	if !hostFRR(ctx) {
+		return nil
+	}
+	_, err := run(ctx, "systemctl", "disable", "--now", "frr")
+	return err
+}
+
+func (r systemRouter) show(ctx context.Context, command string) ([]byte, error) {
+	return run(ctx, "vtysh", "-c", command)
 }
 
 func routerSpec(hostname string) string { return FRRDigest + " " + hostname }

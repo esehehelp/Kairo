@@ -19,6 +19,9 @@ type FabricPlan struct {
 	SegmentPrefix string
 	ServicePolicy string
 	Stun          []string
+	Networks      []FabricNetwork
+	DaemonNode    string
+	Reflectors    []string
 }
 
 const (
@@ -53,6 +56,8 @@ type FabricSegment struct {
 	HostAddress string              `json:"host_address,omitempty"`
 	Names       map[string][]string `json:"names,omitempty"`
 	Policy      *ServicePolicy      `json:"policy,omitempty"`
+	Name        string              `json:"name,omitempty"`
+	HostsOnly   bool                `json:"hosts_only,omitempty"`
 }
 
 const (
@@ -71,8 +76,29 @@ func routingTx(ctx context.Context, tx *sql.Tx, nodeID string, plan FabricPlan) 
 	if err := tx.QueryRowContext(ctx, `SELECT routing FROM fabric_nodes WHERE node_id=$1`, nodeID).Scan(&routing); err != nil || !routing {
 		return nil, err
 	}
-	since := time.Now().Add(-reflectorLiveness).UTC().Format(time.RFC3339Nano)
 	r := &FabricRouting{ASN: plan.ASN, VXLANPort: plan.VXLANPort, Reflectors: []string{}}
+	if len(plan.Reflectors) > 0 {
+		addresses := map[string]string{}
+		err := eachRow(ctx, tx, `SELECT f.node_id,f.address FROM fabric_nodes f JOIN nodes n ON n.id=f.node_id WHERE n.enabled AND f.routing AND f.node_id=ANY($1::text[])`, []any{plan.Reflectors}, func(rows *sql.Rows) error {
+			var id, address string
+			if err := rows.Scan(&id, &address); err != nil {
+				return err
+			}
+			addresses[id] = address
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range plan.Reflectors {
+			if a := addresses[id]; a != "" {
+				r.Reflectors = append(r.Reflectors, a)
+			}
+		}
+		r.Reflector = slices.Contains(plan.Reflectors, nodeID)
+		return r, nil
+	}
+	since := time.Now().Add(-reflectorLiveness).UTC().Format(time.RFC3339Nano)
 	var ids []string
 	err := eachRow(ctx, tx, `SELECT f.node_id,f.address FROM fabric_nodes f JOIN nodes n ON n.id=f.node_id
 		WHERE n.enabled AND f.routing AND EXISTS(SELECT 1 FROM fabric_links l WHERE l.src_node=f.node_id AND l.updated_at::timestamptz>$1::timestamptz)
@@ -94,11 +120,11 @@ func routingTx(ctx context.Context, tx *sql.Tx, nodeID string, plan FabricPlan) 
 
 func segmentsOfTx(ctx context.Context, tx *sql.Tx, nodeID string) ([]FabricSegment, error) {
 	var out []FabricSegment
-	err := eachRow(ctx, tx, `SELECT s.vni,s.subnet,s.mtu,s.purpose,COALESCE((SELECT a.address FROM fabric_service_addresses a WHERE a.vni=s.vni AND a.kind='host' AND a.owner=$1),'')
+	err := eachRow(ctx, tx, `SELECT s.vni,s.subnet,s.mtu,s.purpose,s.name,s.hosts_only,COALESCE((SELECT a.address FROM fabric_service_addresses a WHERE a.vni=s.vni AND a.kind='host' AND a.owner=$1),'')
 		FROM fabric_segments s JOIN fabric_segment_members m ON m.vni=s.vni
 		WHERE m.node_id=$1 ORDER BY s.vni`, []any{nodeID}, func(rows *sql.Rows) error {
 		var seg FabricSegment
-		if err := rows.Scan(&seg.VNI, &seg.Subnet, &seg.MTU, &seg.Purpose, &seg.HostAddress); err != nil {
+		if err := rows.Scan(&seg.VNI, &seg.Subnet, &seg.MTU, &seg.Purpose, &seg.Name, &seg.HostsOnly, &seg.HostAddress); err != nil {
 			return err
 		}
 		out = append(out, seg)
@@ -224,8 +250,12 @@ func (s *Store) DeleteFabricSegment(ctx context.Context, vni int) error {
 	if err != nil {
 		return err
 	}
-	if purpose != "manual" {
-		return fmt.Errorf("%w: segment %d is a gang's: it goes when its generation ends", ErrFabric, vni)
+	switch purpose {
+	case "manual":
+	case "network":
+		return fmt.Errorf("%w: segment %d is a network declared in the daemon's [[fabric.networks]]: it goes when its declaration does", ErrFabric, vni)
+	default:
+		return fmt.Errorf("%w: segment %d is a %s segment: it goes with what made it", ErrFabric, vni, purpose)
 	}
 	if err := deleteSegmentTx(ctx, tx, vni); err != nil {
 		return err
@@ -242,11 +272,11 @@ func deleteSegmentTx(ctx context.Context, tx *sql.Tx, vni int) error {
 
 func (s *Store) FabricSegments(ctx context.Context) ([]FabricSegment, error) {
 	out := []FabricSegment{}
-	err := eachRow(ctx, s.db, `SELECT s.vni,s.subnet,s.mtu,s.purpose,s.created_at,COALESCE(string_agg(m.node_id,',' ORDER BY m.node_id),'')
+	err := eachRow(ctx, s.db, `SELECT s.vni,s.subnet,s.mtu,s.purpose,s.name,s.hosts_only,s.created_at,COALESCE(string_agg(m.node_id,',' ORDER BY m.node_id),'')
 		FROM fabric_segments s LEFT JOIN fabric_segment_members m ON m.vni=s.vni GROUP BY s.vni ORDER BY s.vni`, nil, func(rows *sql.Rows) error {
 		var seg FabricSegment
 		var nodes string
-		if err := rows.Scan(&seg.VNI, &seg.Subnet, &seg.MTU, &seg.Purpose, &seg.Created, &nodes); err != nil {
+		if err := rows.Scan(&seg.VNI, &seg.Subnet, &seg.MTU, &seg.Purpose, &seg.Name, &seg.HostsOnly, &seg.Created, &nodes); err != nil {
 			return err
 		}
 		if nodes != "" {

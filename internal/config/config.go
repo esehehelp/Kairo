@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -355,6 +357,14 @@ func Load(path string) (Config, error) {
 	case "", "count", "drop", "off":
 	default:
 		return c, fmt.Errorf("fabric.service_policy %q is none of count (the default: what the policy would drop is counted and reported), drop, off", c.Fabric.ServicePolicy)
+	}
+	if err := c.Fabric.checkNetworks(); err != nil {
+		return c, err
+	}
+	for i, r := range c.Fabric.Reflectors {
+		if strings.TrimSpace(r) == "" || slices.Contains(c.Fabric.Reflectors[:i], r) {
+			return c, fmt.Errorf("fabric.reflectors: %q: the node ids of the route reflectors, each once", r)
+		}
 	}
 	if len(c.Fabric.Stun) == 1 || len(c.Fabric.Stun) > 4 {
 		return c, fmt.Errorf("fabric.stun: %d servers; a node names its reflexive endpoint only when two STUN servers agree on it, so give 2 to 4 (none: nodes do not look for one)", len(c.Fabric.Stun))
@@ -760,18 +770,70 @@ func LoadController(path string) (Controller, error) {
 }
 
 type DaemonFabric struct {
-	Prefix        string   `toml:"prefix"`
-	ASN           uint32   `toml:"asn"`
-	VXLANPort     int      `toml:"vxlan_port"`
-	SegmentPrefix string   `toml:"segment_prefix"`
-	Join          bool     `toml:"join"`
-	RelayPorts    string   `toml:"relay_ports"`
-	Interface     string   `toml:"interface"`
-	ListenPort    int      `toml:"listen_port"`
-	KeyFile       string   `toml:"key_file"`
-	Endpoints     []string `toml:"endpoints"`
-	ServicePolicy string   `toml:"service_policy"`
-	Stun          []string `toml:"stun"`
+	Prefix        string          `toml:"prefix"`
+	ASN           uint32          `toml:"asn"`
+	VXLANPort     int             `toml:"vxlan_port"`
+	SegmentPrefix string          `toml:"segment_prefix"`
+	Join          bool            `toml:"join"`
+	RelayPorts    string          `toml:"relay_ports"`
+	Interface     string          `toml:"interface"`
+	ListenPort    int             `toml:"listen_port"`
+	KeyFile       string          `toml:"key_file"`
+	Endpoints     []string        `toml:"endpoints"`
+	ServicePolicy string          `toml:"service_policy"`
+	Stun          []string        `toml:"stun"`
+	Networks      []FabricNetwork `toml:"networks"`
+	Routing       bool            `toml:"routing"`
+	Reflectors    []string        `toml:"reflectors"`
+}
+
+type FabricNetwork struct {
+	Name      string `toml:"name"`
+	VNI       int    `toml:"vni"`
+	Prefix    string `toml:"prefix"`
+	MTU       int    `toml:"mtu"`
+	HostsOnly bool   `toml:"hosts_only"`
+}
+
+var networkName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,30}$`)
+
+func (f DaemonFabric) checkNetworks() error {
+	if len(f.Networks) == 0 {
+		return nil
+	}
+	within, err := netip.ParsePrefix(f.SegmentPrefix)
+	if err != nil {
+		return errors.New("fabric.networks: networks are carved from fabric.segment_prefix, which is not set")
+	}
+	names, vnis := map[string]bool{}, map[int]bool{}
+	var prefixes []netip.Prefix
+	for _, n := range f.Networks {
+		if !networkName.MatchString(n.Name) {
+			return fmt.Errorf("fabric.networks: name %q: lowercase letters, digits and '-', a letter first, at most 31", n.Name)
+		}
+		if names[n.Name] {
+			return fmt.Errorf("fabric.networks: %s is declared twice", n.Name)
+		}
+		names[n.Name] = true
+		if n.VNI <= 10000 || n.VNI >= 100000 || vnis[n.VNI] {
+			return fmt.Errorf("fabric.networks.%s: VNI %d: one of its own from 10001 to 99999 (10000 is the workload network, 100000 and above are gangs')", n.Name, n.VNI)
+		}
+		vnis[n.VNI] = true
+		p, err := netip.ParsePrefix(n.Prefix)
+		if err != nil || !p.Addr().Is4() || p.Masked() != p || p.Bits() != 24 || !within.Contains(p.Addr()) || p.Bits() < within.Bits() {
+			return fmt.Errorf("fabric.networks.%s: prefix %q: an IPv4 /24 inside fabric.segment_prefix %s", n.Name, n.Prefix, f.SegmentPrefix)
+		}
+		for _, q := range prefixes {
+			if q.Overlaps(p) {
+				return fmt.Errorf("fabric.networks.%s: prefix %s overlaps %s", n.Name, p, q)
+			}
+		}
+		prefixes = append(prefixes, p)
+		if n.MTU != 0 && (n.MTU < 1280 || n.MTU > 9000) {
+			return fmt.Errorf("fabric.networks.%s: MTU %d (from 1280 to 9000)", n.Name, n.MTU)
+		}
+	}
+	return nil
 }
 
 type AgentFabric struct {

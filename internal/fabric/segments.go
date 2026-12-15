@@ -50,7 +50,9 @@ const (
 
 const DefaultNames = "kf"
 
-func suppressesARP(seg store.FabricSegment) bool { return seg.Purpose != "service" }
+func suppressesARP(seg store.FabricSegment) bool {
+	return seg.Purpose != "service" && seg.Purpose != "network"
+}
 
 func segmentDevices(names string, vni int) (bridge, vxlan string) {
 	return names + "b" + strconv.Itoa(vni), names + "v" + strconv.Itoa(vni)
@@ -121,7 +123,7 @@ func (m *Manager) applyRouting(ctx context.Context, view store.FabricView) error
 			if namesAt.IsValid() {
 				served[namesAt] = namesWanted{iface: bridge, table: tableOf(seg.Names)}
 			}
-			hostBridges = append(hostBridges, hostBridge{name: bridge, names: namesAt})
+			hostBridges = append(hostBridges, hostBridge{name: bridge, names: namesAt, open: seg.HostsOnly})
 		}
 		if seg.Purpose == "service" {
 			if err := m.servicePolicy(ctx, link, names, seg); err != nil {
@@ -203,6 +205,7 @@ type ingressGuard interface {
 type hostBridge struct {
 	name  string
 	names netip.Addr
+	open  bool
 }
 
 type segmentHost interface {
@@ -278,7 +281,11 @@ func ingressRules(names, iface, address string, vxlanPort int, reach []netip.Add
 			fmt.Fprintf(&hostIn, "\t\tiifname %[1]q ip daddr %[2]s udp dport %[3]d accept\n\t\tiifname %[1]q ip daddr %[2]s tcp dport %[3]d accept\n\t\tiifname %[1]q ip daddr %[4]s udp dport %[5]d accept\n",
 				b, hb.names, dnsPort, mdnsGroup, mdnsPort)
 		}
-		fmt.Fprintf(&hostIn, "\t\tiifname %q drop\n", b)
+		if hb.open {
+			fmt.Fprintf(&hostIn, "\t\tiifname %q accept\n", b)
+		} else {
+			fmt.Fprintf(&hostIn, "\t\tiifname %q drop\n", b)
+		}
 		fmt.Fprintf(&hostRouted, "\t\tiifname %q oifname != %q drop\n\t\toifname %q iifname != %q drop\n", b, b, b, b)
 	}
 	return fmt.Sprintf(`table inet %[1]s {}

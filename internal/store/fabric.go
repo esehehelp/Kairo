@@ -53,14 +53,16 @@ type FabricRelay struct {
 }
 
 type FabricView struct {
-	Address  string          `json:"address"`
-	Prefix   string          `json:"prefix"`
-	Peers    []FabricNode    `json:"peers"`
-	Relays   []FabricRelay   `json:"relays,omitempty"`
-	Routing  *FabricRouting  `json:"routing,omitempty"`
-	Segments []FabricSegment `json:"segments,omitempty"`
-	Measure  []FabricMeasure `json:"measure,omitempty"`
-	Stun     []string        `json:"stun,omitempty"`
+	Address    string          `json:"address"`
+	Prefix     string          `json:"prefix"`
+	Peers      []FabricNode    `json:"peers"`
+	Relays     []FabricRelay   `json:"relays,omitempty"`
+	Routing    *FabricRouting  `json:"routing,omitempty"`
+	Segments   []FabricSegment `json:"segments,omitempty"`
+	Measure    []FabricMeasure `json:"measure,omitempty"`
+	Stun       []string        `json:"stun,omitempty"`
+	Management string          `json:"management,omitempty"`
+	Problems   []string        `json:"problems,omitempty"`
 }
 
 const maxFabricReflexive = 2
@@ -247,6 +249,19 @@ func (s *Store) SyncFabric(ctx context.Context, nodeID string, plan FabricPlan, 
 				return FabricView{}, err
 			}
 		}
+		if err = dropUndeclaredNetworksTx(ctx, tx, plan.Networks); err != nil {
+			return FabricView{}, err
+		}
+		for _, n := range plan.Networks {
+			err := declaredNetworkTx(ctx, tx, n, nodeID)
+			if errors.Is(err, ErrFabric) {
+				view.Problems = append(view.Problems, err.Error())
+				continue
+			}
+			if err != nil {
+				return FabricView{}, err
+			}
+		}
 		if view.Segments, err = segmentsOfTx(ctx, tx, nodeID); err != nil {
 			return FabricView{}, err
 		}
@@ -264,6 +279,9 @@ func (s *Store) SyncFabric(ctx context.Context, nodeID string, plan FabricPlan, 
 		}
 	}
 	if view.Measure, err = measureRequestsTx(ctx, tx, nodeID); err != nil {
+		return FabricView{}, err
+	}
+	if view.Management, err = networkAddressTx(ctx, tx, ManagementNetwork, plan.DaemonNode); err != nil {
 		return FabricView{}, err
 	}
 	return view, tx.Commit()

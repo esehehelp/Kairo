@@ -33,6 +33,9 @@ type Server struct {
 	FabricSegmentPrefix string
 	FabricServicePolicy string
 	FabricStun          []string
+	FabricNetworks      []store.FabricNetwork
+	FabricDaemonNode    string
+	FabricReflectors    []string
 	LogDirectory        string
 	SourceDirectory     string
 	TempDirectory       string

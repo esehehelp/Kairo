@@ -39,6 +39,7 @@ const (
 )
 
 type Manager struct {
+	problems           []string
 	Interface          string
 	ListenPort         int
 	KeyFile            string
@@ -247,7 +248,12 @@ func (m *Manager) Once(ctx context.Context) error {
 	}
 	m.mu.Lock()
 	m.syncedAt = m.now()
+	fresh := slices.DeleteFunc(slices.Clone(view.Problems), func(p string) bool { return slices.Contains(m.problems, p) })
+	m.problems = view.Problems
 	m.mu.Unlock()
+	for _, p := range fresh {
+		m.logger().Warn("fabric: the daemon's declaration has a problem", "problem", p)
+	}
 	if b, err := json.Marshal(view); err == nil {
 		if err := os.WriteFile(m.KeyFile+".view", b, 0o600); err != nil {
 			return err
