@@ -14,11 +14,19 @@ import (
 
 type guardedLink struct {
 	*fakeLink
+	listErr  error
 	guardErr error
 	hosted   []int
 	unhosted []int
 	downed   []int
 	guarded  [][]hostBridge
+}
+
+func (g *guardedLink) segments(ctx context.Context, names string) ([]int, error) {
+	if g.listErr != nil {
+		return nil, g.listErr
+	}
+	return g.fakeLink.segments(ctx, names)
 }
 
 func (g *guardedLink) hostOffSegment(_ context.Context, _ string, vni int, down bool) error {
@@ -111,5 +119,27 @@ func TestTheAPIPortIsTheOnlyWayFromTheWorkloadBridgeToTheHost(t *testing.T) {
 	}
 	if !strings.Contains(rules, `iifname "kfb10000" ct state established,related ct direction reply accept`) {
 		t.Fatalf("established traffic is not limited to replies:\n%s", rules)
+	}
+}
+
+func TestAWorkloadSegmentOnceHostedIsTakenDownWhenTheNodeCannotListItsSegments(t *testing.T) {
+	link := &guardedLink{fakeLink: &fakeLink{handshakes: map[string]time.Time{}, endpoints: map[string]string{}}}
+	view := store.FabricView{Address: "10.66.0.4", Prefix: "10.66.0.0/16", Peers: []store.FabricNode{}, Routing: &store.FabricRouting{ASN: 4200000000, VXLANPort: 4790},
+		Segments: []store.FabricSegment{{VNI: 10000, Subnet: "10.67.0.0/24", MTU: 1370, Purpose: "service", HostAddress: "10.67.0.5/24"}}}
+	m := &Manager{Interface: "kairo0", ListenPort: 51820, KeyFile: filepath.Join(t.TempDir(), "fabric.key"), link: link, Routing: true, NodeID: "d", RouterName: "kairo-frr", Daemon: true, HostPorts: []int{7474},
+		Sync: func(context.Context, store.FabricSelf) (store.FabricView, error) { return view, nil }}
+	_ = m.Once(context.Background())
+	if len(link.hosted) != 1 || !m.APIReady("10.67.0.5") {
+		t.Fatalf("setup: hosted %v ready %v", link.hosted, m.APIReady("10.67.0.5"))
+	}
+	view.Segments = nil
+	link.listErr = errors.New("ip link failed")
+	link.unhosted, link.downed = nil, nil
+	_ = m.Once(context.Background())
+	if len(link.downed) != 1 || link.downed[0] != 10000 {
+		t.Fatalf("a workload segment hosted before was not taken down when the segments could not be listed: %v", link.downed)
+	}
+	if m.APIReady("10.67.0.5") {
+		t.Fatal("the API is still ready")
 	}
 }

@@ -95,16 +95,10 @@ func (m *Manager) applyRouting(ctx context.Context, view store.FabricView) error
 		want[seg.VNI] = true
 	}
 	if err := m.removeSegments(ctx, names, want, true); err != nil {
-		m.setAPIReady("")
 		if m.Daemon {
-			if off, ok := link.(segmentUnhost); ok {
-				for _, seg := range view.Segments {
-					if seg.HostAddress != "" && !seg.HostsOnly {
-						err = errors.Join(err, off.hostOffSegment(ctx, names, seg.VNI, true))
-					}
-				}
-			}
+			err = errors.Join(append([]error{err}, m.unhost(ctx, link, names, view, nil)...)...)
 		}
+		m.setAPIReady("")
 		return err
 	}
 	var failed []error
@@ -142,25 +136,7 @@ func (m *Manager) applyRouting(ctx context.Context, view store.FabricView) error
 	}
 	unguard := func() {
 		m.setAPIReady("")
-		off, ok := link.(segmentUnhost)
-		if !ok {
-			return
-		}
-		down := m.Daemon
-		for _, seg := range view.Segments {
-			if seg.HostAddress != "" && !seg.HostsOnly {
-				if err := off.hostOffSegment(ctx, names, seg.VNI, down); err != nil {
-					failed = append(failed, fmt.Errorf("segment %d: the host not taken off it while unguarded: %w", seg.VNI, err))
-				}
-			}
-		}
-		for _, vni := range have {
-			if !inView[vni] {
-				if err := off.hostOffSegment(ctx, names, vni, down); err != nil {
-					failed = append(failed, fmt.Errorf("retained segment %d: the host not taken off it while unguarded: %w", vni, err))
-				}
-			}
-		}
+		failed = append(failed, m.unhost(ctx, link, names, view, have)...)
 	}
 	if guarded {
 		planned := slices.Clone(retained)
@@ -215,6 +191,10 @@ func (m *Manager) applyRouting(ctx context.Context, view store.FabricView) error
 				keep()
 				continue
 			}
+			if m.hosted == nil {
+				m.hosted = map[int]bool{}
+			}
+			m.hosted[seg.VNI] = true
 			if err := h.hostOnSegment(ctx, names, seg); err != nil {
 				failed = append(failed, fmt.Errorf("segment %d, the host's address %s: %w", seg.VNI, seg.HostAddress, err))
 				keep()
@@ -319,6 +299,36 @@ type hostBridge struct {
 	open  bool
 	allow []int
 	addr  netip.Addr
+}
+
+func (m *Manager) unhost(ctx context.Context, link link, names string, view store.FabricView, have []int) []error {
+	off, ok := link.(segmentUnhost)
+	if !ok {
+		return nil
+	}
+	var failed []error
+	inView := map[int]bool{}
+	for _, seg := range view.Segments {
+		inView[seg.VNI] = true
+		if seg.HostAddress != "" && !seg.HostsOnly {
+			if err := off.hostOffSegment(ctx, names, seg.VNI, m.Daemon); err != nil {
+				failed = append(failed, fmt.Errorf("segment %d: the host not taken off it while unguarded: %w", seg.VNI, err))
+			}
+		}
+	}
+	others := slices.Clone(have)
+	for vni := range m.hosted {
+		others = append(others, vni)
+	}
+	slices.Sort(others)
+	for _, vni := range slices.Compact(others) {
+		if !inView[vni] {
+			if err := off.hostOffSegment(ctx, names, vni, m.Daemon); err != nil {
+				failed = append(failed, fmt.Errorf("segment %d, no longer wanted: the host not taken off it while unguarded: %w", vni, err))
+			}
+		}
+	}
+	return failed
 }
 
 type segmentUnhost interface {

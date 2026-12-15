@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/netip"
 	"net/url"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"kairo/internal/store"
 )
@@ -97,7 +99,9 @@ func (nlLink) hostOnSegment(ctx context.Context, names string, seg store.FabricS
 
 func (nlLink) hostOffSegment(ctx context.Context, names string, vni int, down bool) error {
 	bridge, _ := segmentDevices(names, vni)
-	if _, err := run(ctx, "ip", "link", "show", "dev", bridge); err != nil {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	if _, err := os.Stat("/sys/class/net/" + bridge); errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	var downErr error

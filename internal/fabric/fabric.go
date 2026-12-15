@@ -39,6 +39,7 @@ const (
 )
 
 type Manager struct {
+	hosted             map[int]bool
 	Daemon             bool
 	HostPorts          []int
 	apiReady           string
