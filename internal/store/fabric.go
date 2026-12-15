@@ -10,6 +10,7 @@ import (
 	"math"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"time"
 )
@@ -27,6 +28,7 @@ type FabricSelf struct {
 	RelayTo    int      `json:"relay_to,omitempty"`
 	Routing    bool     `json:"routing,omitempty"`
 	Metered    bool     `json:"metered,omitempty"`
+	Reflexive  []string `json:"reflexive,omitempty"`
 }
 
 type FabricNode struct {
@@ -37,6 +39,7 @@ type FabricNode struct {
 	Endpoints     []string `json:"endpoints"`
 	ProbePort     int      `json:"probe_port,omitempty"`
 	RelayEndpoint string   `json:"relay_endpoint,omitempty"`
+	Reflexive     []string `json:"reflexive,omitempty"`
 	UpdatedAt     string   `json:"updated_at"`
 }
 
@@ -57,6 +60,40 @@ type FabricView struct {
 	Routing  *FabricRouting  `json:"routing,omitempty"`
 	Segments []FabricSegment `json:"segments,omitempty"`
 	Measure  []FabricMeasure `json:"measure,omitempty"`
+	Stun     []string        `json:"stun,omitempty"`
+}
+
+const maxFabricReflexive = 2
+
+func globalAddrPort(s string) (netip.AddrPort, bool) {
+	ap, err := netip.ParseAddrPort(s)
+	if err != nil || ap.Port() == 0 {
+		return netip.AddrPort{}, false
+	}
+	a := ap.Addr()
+	return ap, a.Is4() && a.IsGlobalUnicast() && !a.IsPrivate() && !netip.MustParsePrefix("100.64.0.0/10").Contains(a)
+}
+
+func fabricSite(reflexive []string) netip.Addr {
+	for _, r := range reflexive {
+		if ap, ok := globalAddrPort(r); ok {
+			return ap.Addr()
+		}
+	}
+	return netip.Addr{}
+}
+
+func reachableFromElsewhere(endpoint string) bool {
+	host, port, err := net.SplitHostPort(endpoint)
+	if err != nil {
+		return false
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return true
+	}
+	_, ok := globalAddrPort(netip.AddrPortFrom(addr, 1).String())
+	return ok && port != ""
 }
 
 func ParseFabricPrefix(s string) (netip.Prefix, error) {
@@ -86,6 +123,14 @@ func checkFabricSelf(self FabricSelf) error {
 	if len(self.Endpoints) > maxFabricEndpoints {
 		return fmt.Errorf("%w: %d endpoints, at most %d", ErrFabric, len(self.Endpoints), maxFabricEndpoints)
 	}
+	if len(self.Reflexive) > maxFabricReflexive {
+		return fmt.Errorf("%w: %d reflexive endpoints, at most %d", ErrFabric, len(self.Reflexive), maxFabricReflexive)
+	}
+	for _, r := range self.Reflexive {
+		if _, ok := globalAddrPort(r); !ok {
+			return fmt.Errorf("%w: reflexive endpoint %q: a global IPv4 address and port, as a STUN server saw it", ErrFabric, r)
+		}
+	}
 	for _, e := range self.Endpoints {
 		host, port, err := net.SplitHostPort(e)
 		n, perr := strconv.Atoi(port)
@@ -110,6 +155,10 @@ func (s *Store) SyncFabric(ctx context.Context, nodeID string, plan FabricPlan, 
 	if err != nil {
 		return FabricView{}, err
 	}
+	reflexive, err := json.Marshal(append([]string{}, self.Reflexive...))
+	if err != nil {
+		return FabricView{}, err
+	}
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
 		return FabricView{}, err
@@ -130,8 +179,8 @@ func (s *Store) SyncFabric(ctx context.Context, nodeID string, plan FabricPlan, 
 		if address, err = freeFabricAddressTx(ctx, tx, p); err != nil {
 			return FabricView{}, err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO fabric_nodes(node_id,address,public_key,listen_port,endpoints_json,probe_port,relay_from,relay_to,routing,metered,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
-			nodeID, address, self.PublicKey, self.ListenPort, string(endpoints), nullablePort(self.ProbePort), nullablePort(self.RelayFrom), nullablePort(self.RelayTo), self.Routing, self.Metered, t, t); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO fabric_nodes(node_id,address,public_key,listen_port,endpoints_json,probe_port,relay_from,relay_to,routing,metered,created_at,updated_at,reflexive_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+			nodeID, address, self.PublicKey, self.ListenPort, string(endpoints), nullablePort(self.ProbePort), nullablePort(self.RelayFrom), nullablePort(self.RelayTo), self.Routing, self.Metered, t, t, string(reflexive)); err != nil {
 			return FabricView{}, err
 		}
 		if err := appendCoordinationEventTx(ctx, tx, "fabric_joined", nil, "node", nodeID, nil, map[string]any{"address": address}); err != nil {
@@ -153,15 +202,15 @@ func (s *Store) SyncFabric(ctx context.Context, nodeID string, plan FabricPlan, 
 				return FabricView{}, err
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE fabric_nodes SET public_key=$1,listen_port=$2,endpoints_json=$3,probe_port=$6,relay_from=$7,relay_to=$8,routing=$9,metered=$10,updated_at=$4 WHERE node_id=$5
+		if _, err := tx.ExecContext(ctx, `UPDATE fabric_nodes SET public_key=$1,listen_port=$2,endpoints_json=$3,probe_port=$6,relay_from=$7,relay_to=$8,routing=$9,metered=$10,reflexive_json=$11,updated_at=$4 WHERE node_id=$5
 			AND (public_key IS DISTINCT FROM $1 OR listen_port IS DISTINCT FROM $2 OR endpoints_json<>$3 OR probe_port IS DISTINCT FROM $6
-			OR relay_from IS DISTINCT FROM $7 OR relay_to IS DISTINCT FROM $8 OR routing<>$9 OR metered<>$10)`,
-			self.PublicKey, self.ListenPort, string(endpoints), t, nodeID, nullablePort(self.ProbePort), nullablePort(self.RelayFrom), nullablePort(self.RelayTo), self.Routing, self.Metered); err != nil {
+			OR relay_from IS DISTINCT FROM $7 OR relay_to IS DISTINCT FROM $8 OR routing<>$9 OR metered<>$10 OR reflexive_json<>$11)`,
+			self.PublicKey, self.ListenPort, string(endpoints), t, nodeID, nullablePort(self.ProbePort), nullablePort(self.RelayFrom), nullablePort(self.RelayTo), self.Routing, self.Metered, string(reflexive)); err != nil {
 			return FabricView{}, err
 		}
 	}
-	view := FabricView{Address: address, Prefix: p.String(), Peers: []FabricNode{}}
-	err = eachRow(ctx, tx, `SELECT f.node_id,f.address,f.public_key,f.listen_port,f.endpoints_json,f.probe_port,f.updated_at FROM fabric_nodes f JOIN nodes n ON n.id=f.node_id
+	view := FabricView{Address: address, Prefix: p.String(), Peers: []FabricNode{}, Stun: plan.Stun}
+	err = eachRow(ctx, tx, `SELECT f.node_id,f.address,f.public_key,f.listen_port,f.endpoints_json,f.probe_port,f.updated_at,f.reflexive_json FROM fabric_nodes f JOIN nodes n ON n.id=f.node_id
 		WHERE f.node_id<>$1 AND n.enabled AND f.public_key IS NOT NULL ORDER BY f.node_id`, []any{nodeID}, func(rows *sql.Rows) error {
 		peer, err := scanFabricNode(rows)
 		if err != nil {
@@ -173,9 +222,13 @@ func (s *Store) SyncFabric(ctx context.Context, nodeID string, plan FabricPlan, 
 	if err != nil {
 		return FabricView{}, err
 	}
+	site := fabricSite(self.Reflexive)
 	for i := range view.Peers {
 		if err := peerPathsTx(ctx, tx, nodeID, &view.Peers[i]); err != nil {
 			return FabricView{}, err
+		}
+		if theirs := fabricSite(view.Peers[i].Reflexive); site.IsValid() && theirs.IsValid() && theirs != site {
+			view.Peers[i].Endpoints = slices.DeleteFunc(view.Peers[i].Endpoints, func(e string) bool { return !reachableFromElsewhere(e) })
 		}
 	}
 	if view.Relays, err = relaysOfTx(ctx, tx, nodeID); err != nil {
@@ -319,21 +372,27 @@ func scanFabricNode(rows *sql.Rows) (FabricNode, error) {
 	var n FabricNode
 	var key sql.NullString
 	var port sql.NullInt64
-	var endpoints string
+	var endpoints, reflexive string
 	var probe sql.NullInt64
-	if err := rows.Scan(&n.NodeID, &n.Address, &key, &port, &endpoints, &probe, &n.UpdatedAt); err != nil {
+	if err := rows.Scan(&n.NodeID, &n.Address, &key, &port, &endpoints, &probe, &n.UpdatedAt, &reflexive); err != nil {
 		return n, err
 	}
 	n.PublicKey, n.ListenPort, n.ProbePort = key.String, int(port.Int64), int(probe.Int64)
 	if err := json.Unmarshal([]byte(endpoints), &n.Endpoints); err != nil {
 		return n, err
 	}
+	if err := json.Unmarshal([]byte(reflexive), &n.Reflexive); err != nil {
+		return n, err
+	}
+	if len(n.Reflexive) == 0 {
+		n.Reflexive = nil
+	}
 	return n, nil
 }
 
 func (s *Store) FabricNodes(ctx context.Context) ([]FabricNode, error) {
 	out := []FabricNode{}
-	err := eachRow(ctx, s.db, `SELECT node_id,address,public_key,listen_port,endpoints_json,probe_port,updated_at FROM fabric_nodes ORDER BY node_id`, nil, func(rows *sql.Rows) error {
+	err := eachRow(ctx, s.db, `SELECT node_id,address,public_key,listen_port,endpoints_json,probe_port,updated_at,reflexive_json FROM fabric_nodes ORDER BY node_id`, nil, func(rows *sql.Rows) error {
 		n, err := scanFabricNode(rows)
 		if err != nil {
 			return err

@@ -310,3 +310,26 @@ func TestObservationTTLSecondsUnsetLeavesKindDefault(t *testing.T) {
 		t.Fatalf("defaults providers: %+v", c.Providers)
 	}
 }
+
+func TestDaemonFabricStunNeedsTwoServers(t *testing.T) {
+	for _, c := range []struct{ stun, wantErr string }{
+		{`[]`, ""},
+		{`["stun.cloudflare.com:3478", "stun.l.google.com:19302"]`, ""},
+		{`["stun.cloudflare.com:3478"]`, "give 2 to 4"},
+		{`["stun.cloudflare.com", "stun.l.google.com:19302"]`, "host:port"},
+	} {
+		c := c
+		t.Run(c.stun, func(t *testing.T) {
+			got, err := Load(writeConfig(t, "listen = \"127.0.0.1:7474\"\n"+daemonBase+"[fabric]\nprefix = \"10.200.0.0/16\"\nstun = "+c.stun+"\n"))
+			if c.wantErr == "" && err != nil {
+				t.Fatal(err)
+			}
+			if c.wantErr != "" && (err == nil || !strings.Contains(err.Error(), c.wantErr)) {
+				t.Fatalf("error %v, want %q", err, c.wantErr)
+			}
+			if c.wantErr == "" && c.stun != "[]" && len(got.Fabric.Stun) != 2 {
+				t.Fatalf("stun %v", got.Fabric.Stun)
+			}
+		})
+	}
+}

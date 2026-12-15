@@ -18,6 +18,7 @@ type FabricPlan struct {
 	VXLANPort     int
 	SegmentPrefix string
 	ServicePolicy string
+	Stun          []string
 }
 
 const (

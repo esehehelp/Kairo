@@ -277,3 +277,72 @@ func TestALinkReportThatIsNoMeasureIsRefused(t *testing.T) {
 		t.Fatalf("a report as an agent makes it: %v", err)
 	}
 }
+
+func TestNodesAtTwoSitesGetEachOthersReflexiveEndpointsButNotTheirLANs(t *testing.T) {
+	store := openCoordinationStore(t)
+	ctx := context.Background()
+	for _, id := range []string{"away", "home1", "home2", "old"} {
+		if err := store.UpsertNode(ctx, Node{ID: id, Name: id, OS: "linux", Architecture: "amd64", Enabled: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan := FabricPlan{Prefix: "10.66.0.0/16", Stun: []string{"stun.example:3478", "stun2.example:3478"}}
+	selves := map[string]FabricSelf{
+		"home1": {PublicKey: fabricKey('1'), ListenPort: 51820, Endpoints: []string{"192.168.1.13:51820"}, Reflexive: []string{"203.0.113.5:51820"}},
+		"home2": {PublicKey: fabricKey('2'), ListenPort: 51820, Endpoints: []string{"192.168.1.252:51820"}, Reflexive: []string{"203.0.113.5:35645"}},
+		"away":  {PublicKey: fabricKey('w'), ListenPort: 51899, Endpoints: []string{}, Reflexive: []string{"198.51.100.7:53031"}},
+		"old":   {PublicKey: fabricKey('o'), ListenPort: 51820, Endpoints: []string{"192.168.1.20:51820"}},
+	}
+	for _, id := range []string{"home1", "home2", "away", "old"} {
+		if _, err := store.SyncFabric(ctx, id, plan, selves[id]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	peer := func(view FabricView, id string) FabricNode {
+		t.Helper()
+		for _, p := range view.Peers {
+			if p.NodeID == id {
+				return p
+			}
+		}
+		t.Fatalf("no peer %s in %+v", id, view.Peers)
+		return FabricNode{}
+	}
+	away, err := store.SyncFabric(ctx, "away", plan, selves["away"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(away.Stun, plan.Stun) {
+		t.Fatalf("stun %v", away.Stun)
+	}
+	if h := peer(away, "home1"); len(h.Endpoints) != 0 || !slices.Equal(h.Reflexive, []string{"203.0.113.5:51820"}) {
+		t.Fatalf("home1 as the away node sees it, at another site: %+v", h)
+	}
+	if o := peer(away, "old"); !slices.Equal(o.Endpoints, []string{"192.168.1.20:51820"}) {
+		t.Fatalf("a node naming no reflexive endpoint, its site unknown, keeps its endpoints: %+v", o)
+	}
+	home1, err := store.SyncFabric(ctx, "home1", plan, selves["home1"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h := peer(home1, "home2"); !slices.Equal(h.Endpoints, []string{"192.168.1.252:51820"}) {
+		t.Fatalf("home2 as home1 sees it, at the same site: %+v", h)
+	}
+	if w := peer(home1, "away"); !slices.Equal(w.Reflexive, []string{"198.51.100.7:53031"}) {
+		t.Fatalf("away as home1 sees it: %+v", w)
+	}
+	if old, err := store.SyncFabric(ctx, "old", plan, selves["old"]); err != nil || !slices.Equal(peer(old, "home1").Endpoints, []string{"192.168.1.13:51820"}) {
+		t.Fatalf("home1 as a node without a reflexive endpoint sees it: %+v %v", old, err)
+	}
+	for _, bad := range [][]string{{"192.168.1.5:51820"}, {"100.64.0.1:51820"}, {"203.0.113.5"}, {"203.0.113.5:1", "203.0.113.5:2", "203.0.113.5:3"}} {
+		self := selves["home1"]
+		self.Reflexive = bad
+		if _, err := store.SyncFabric(ctx, "home1", plan, self); !errors.Is(err, ErrFabric) {
+			t.Fatalf("reflexive %v: %v", bad, err)
+		}
+	}
+	nodes, err := store.FabricNodes(ctx)
+	if err != nil || len(nodes) != 4 || !slices.Equal(nodes[0].Reflexive, []string{"198.51.100.7:53031"}) || nodes[3].Reflexive != nil {
+		t.Fatalf("nodes %+v %v", nodes, err)
+	}
+}

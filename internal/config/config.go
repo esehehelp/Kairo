@@ -350,6 +350,15 @@ func Load(path string) (Config, error) {
 	default:
 		return c, fmt.Errorf("fabric.service_policy %q is none of count (the default: what the policy would drop is counted and reported), drop, off", c.Fabric.ServicePolicy)
 	}
+	if len(c.Fabric.Stun) == 1 || len(c.Fabric.Stun) > 4 {
+		return c, fmt.Errorf("fabric.stun: %d servers; a node names its reflexive endpoint only when two STUN servers agree on it, so give 2 to 4 (none: nodes do not look for one)", len(c.Fabric.Stun))
+	}
+	for _, server := range c.Fabric.Stun {
+		host, port, err := net.SplitHostPort(server)
+		if n, perr := strconv.Atoi(port); err != nil || host == "" || perr != nil || n < 1 || n > 65535 {
+			return c, fmt.Errorf("fabric.stun %q: a STUN server as host:port", server)
+		}
+	}
 	if c.LogMinFreeMiB < 0 {
 		return c, errors.New("log_min_free_mib must not be negative")
 	}
@@ -753,6 +762,7 @@ type DaemonFabric struct {
 	KeyFile       string   `toml:"key_file"`
 	Endpoints     []string `toml:"endpoints"`
 	ServicePolicy string   `toml:"service_policy"`
+	Stun          []string `toml:"stun"`
 }
 
 type AgentFabric struct {

@@ -145,7 +145,7 @@ func serve(args []string) error {
 		}
 		fab := &fabric.Manager{Interface: iface, ListenPort: port, KeyFile: keyFile, Endpoints: f.Endpoints, Logger: logger,
 			Sync: func(ctx context.Context, self store.FabricSelf) (store.FabricView, error) {
-				return st.SyncFabric(ctx, daemonConfig.Node.ID, store.FabricPlan{Prefix: f.Prefix, ASN: f.ASN, VXLANPort: f.VXLANPort, SegmentPrefix: f.SegmentPrefix, ServicePolicy: f.ServicePolicy}, self)
+				return st.SyncFabric(ctx, daemonConfig.Node.ID, store.FabricPlan{Prefix: f.Prefix, ASN: f.ASN, VXLANPort: f.VXLANPort, SegmentPrefix: f.SegmentPrefix, ServicePolicy: f.ServicePolicy, Stun: f.Stun}, self)
 			},
 			Report: func(ctx context.Context, report store.FabricLinksReport) error {
 				return st.RecordFabricLinks(ctx, daemonConfig.Node.ID, report)
@@ -189,7 +189,7 @@ func serve(args []string) error {
 	}
 	apiServer := &api.Server{Store: st, ObserveOnly: daemonConfig.ObserveOnly, CentralRoom: !daemonConfig.ObserveOnly, LogDirectory: daemonConfig.LogDirectory, SourceDirectory: daemonConfig.SourceDirectory, TempDirectory: controlTemp, Logger: logger, ServiceCA: serviceCA,
 		FabricPrefix: daemonConfig.Fabric.Prefix, FabricASN: daemonConfig.Fabric.ASN, FabricVXLANPort: daemonConfig.Fabric.VXLANPort,
-		FabricSegmentPrefix: daemonConfig.Fabric.SegmentPrefix, FabricServicePolicy: daemonConfig.Fabric.ServicePolicy,
+		FabricSegmentPrefix: daemonConfig.Fabric.SegmentPrefix, FabricServicePolicy: daemonConfig.Fabric.ServicePolicy, FabricStun: daemonConfig.Fabric.Stun,
 		DumpDatabase: func(ctx context.Context, w io.Writer) error { return pgDumpTo(ctx, pgDump, dsn, w) }, ControlFiles: controlFiles}
 	handler := apiServer.Handler()
 	server := &http.Server{
