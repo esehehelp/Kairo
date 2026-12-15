@@ -45,7 +45,11 @@ func TestAFabricWhoseVMStartedAgainIsSetUpFromTheLastViewBeforeItCanSync(t *test
 		t.Fatalf("after the VM started again: address %q, endpoints %v", link.address, link.endpoints)
 	}
 	link.address = ""
-	if err := m.Once(ctx); err == nil || link.address != "" {
-		t.Fatalf("set up again with no new start of the VM: %q %v", link.address, err)
+	if err := m.Once(ctx); err == nil || link.address != "10.200.0.5" {
+		t.Fatalf("a set-up that failed once is not tried again at the next failed sync: %q %v", link.address, err)
+	}
+	reachable, link.address = true, ""
+	if err := m.Once(ctx); err != nil || link.address != "10.200.0.5" {
+		t.Fatalf("the sync once the daemon is reached: %q %v", link.address, err)
 	}
 }

@@ -28,7 +28,10 @@ const (
 	MTU               = 1420
 )
 
-const syncEvery = 30 * time.Second
+const (
+	syncEvery = 30 * time.Second
+	onceLimit = 2 * time.Minute
+)
 
 const (
 	handshakeFresh = 3 * time.Minute
@@ -230,6 +233,16 @@ func (m *Manager) Once(ctx context.Context) error {
 	view, err := m.Sync(ctx, store.FabricSelf{PublicKey: m.public, ListenPort: m.ListenPort, Endpoints: m.Endpoints, Reflexive: m.reflexive(ctx), ProbePort: m.ProbePort,
 		RelayFrom: m.RelayFrom, RelayTo: m.RelayTo, Routing: m.Routing, Metered: m.Metered})
 	if err != nil {
+		if _, ok := m.linkOf().(restartable); ok {
+			m.mu.Lock()
+			last := m.view
+			m.mu.Unlock()
+			if last.Prefix != "" {
+				if aerr := m.apply(ctx, last); aerr != nil {
+					m.logger().Warn("fabric: not set up again from the last view", "error", aerr)
+				}
+			}
+		}
 		return fmt.Errorf("fabric: %w", err)
 	}
 	m.mu.Lock()
@@ -452,9 +465,11 @@ func (m *Manager) Run(ctx context.Context) {
 	m.relays.mu.Unlock()
 	defer m.relays.set(nil, m.logger().Info)
 	for {
-		if err := m.Once(ctx); err != nil && ctx.Err() == nil {
+		once, cancel := context.WithTimeout(ctx, onceLimit)
+		if err := m.Once(once); err != nil && ctx.Err() == nil {
 			m.logger().Warn("fabric sync failed", "error", err)
 		}
+		cancel()
 		if t := m.now(); t.Sub(m.reported) >= reportEvery {
 			if err := m.report(ctx); err != nil && ctx.Err() == nil {
 				m.logger().Warn("fabric links not said", "error", err)

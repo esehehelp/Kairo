@@ -45,6 +45,8 @@ type vmLink struct {
 }
 
 func (v *vmLink) restarted(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
 	out, err := sessionRun(ctx, nil, "cat", "/proc/sys/kernel/random/boot_id")
 	if err != nil {
 		return false
@@ -65,12 +67,18 @@ func (v *vmLink) restarted(ctx context.Context) bool {
 	return true
 }
 
+const vmKeeper = `f=/run/kairo-keep.pid; [ -f $f ] && kill "$(cat $f)" 2>/dev/null; echo $$ > $f; exec sleep 2147483647`
+
 func (v *vmLink) keep() {
 	for {
-		cmd := exec.Command(wslcExe(), "system", "session", "run", "sh", "-c", "exec sleep 2147483647")
+		cmd := exec.Command(wslcExe(), "system", "session", "run", "sh", "-c", vmKeeper)
 		cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
+		stdin, err := cmd.StdinPipe()
 		started := time.Now()
-		_ = cmd.Run()
+		if err == nil {
+			_ = cmd.Run()
+			stdin.Close()
+		}
 		if time.Since(started) < time.Minute {
 			time.Sleep(30 * time.Second)
 		}
