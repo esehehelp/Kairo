@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -314,13 +315,22 @@ func (nlLink) takeSet(ctx context.Context, table, set string) ([]byte, error) {
 	return run(ctx, "nft", "-j", "reset", "set", "bridge", table, set)
 }
 
-func (nlLink) attemptLANPorts(ctx context.Context, prefix, names string) (map[string]string, error) {
+func (nlLink) attemptLANPorts(ctx context.Context, prefix, names string) (map[string]string, []string, error) {
 	if _, err := exec.LookPath("incus"); err != nil {
-		return map[string]string{}, nil
+		return map[string]string{}, nil, nil
 	}
-	body, err := incus(ctx, "query", "/1.0/instances?recursion=1")
+	body, err := incus(ctx, "query", "/1.0/instances?recursion=1&filter="+url.QueryEscape("name eq ^"+regexp.QuoteMeta(prefix)))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return lanPortsOf(body, prefix, names)
+	ports, bridges, err := lanPortsOf(body, prefix, names)
+	if err != nil || len(bridges) != 0 {
+		return ports, bridges, err
+	}
+	body, err = incus(ctx, "query", "/1.0/profiles/default")
+	if err != nil {
+		return nil, nil, err
+	}
+	bridges, err = profileBridges(body, names)
+	return ports, bridges, err
 }

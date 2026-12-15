@@ -108,15 +108,19 @@ func (s *Store) recordServiceFlowsTx(ctx context.Context, tx *sql.Tx, nodeID str
 			return err
 		}
 	}
+	return nil
+}
+
+func (s *Store) pruneFlowsTx(ctx context.Context, tx *sql.Tx) error {
 	if last := s.flowsPruned.Load(); time.Since(time.Unix(0, last)) < time.Hour {
 		return nil
 	}
 	s.flowsPruned.Store(time.Now().UnixNano())
 	before := time.Now().Add(-serviceFlowsKept).UTC().Format(time.RFC3339Nano)
-	if _, err = tx.ExecContext(ctx, `DELETE FROM service_flows WHERE last_seen::timestamptz<$1::timestamptz`, before); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM service_flows WHERE last_seen::timestamptz<$1::timestamptz`, before); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `DELETE FROM lan_flows WHERE last_seen::timestamptz<$1::timestamptz`, before)
+	_, err := tx.ExecContext(ctx, `DELETE FROM lan_flows WHERE last_seen::timestamptz<$1::timestamptz`, before)
 	return err
 }
 

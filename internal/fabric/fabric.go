@@ -82,6 +82,7 @@ type Manager struct {
 	lanApplied    string
 	lanPending    []store.LANFlow
 	lanFailed     bool
+	lanChecked    bool
 }
 
 type peerState struct {

@@ -442,6 +442,9 @@ func (s *Store) RecordFabricLinks(ctx context.Context, nodeID string, report Fab
 	if err := recordLANFlowsTx(ctx, tx, nodeID, report.LANFlows, t); err != nil {
 		return err
 	}
+	if err := s.pruneFlowsTx(ctx, tx); err != nil {
+		return err
+	}
 	known := func(node string) (bool, error) {
 		var ok bool
 		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM fabric_nodes WHERE node_id=$1)`, node).Scan(&ok)

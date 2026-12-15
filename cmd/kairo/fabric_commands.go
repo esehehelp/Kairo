@@ -219,7 +219,7 @@ func fabricFlows(args []string) error {
 		fmt.Fprintf(w, "%s\t%s\t%d\t%d\t%s\t%s\t%s\n", end(f.Src, f.SrcLabel), end(f.Dst, f.DstLabel), f.Port, f.Packets, f.NodeID, f.First, f.Last)
 	}
 	for _, f := range got.LAN {
-		from, to := printable(f.Label)+" ("+f.Attempt+")", "LAN "+f.Peer
+		from, to := printable(f.Label)+" ("+f.Attempt+")", "LAN "+printable(f.Peer)
 		if f.Direction == store.LANIn {
 			from, to = to, from
 		}

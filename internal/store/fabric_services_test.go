@@ -209,7 +209,7 @@ func TestTheNamesTheRunningAttemptsDeclareAreOnTheServiceSegmentOfEachNode(t *te
 		t.Fatalf("LAN flows recorded (only what a reports of its own Attempts): %+v %v", lan, err)
 	}
 	if alerts, err = c.store.ControlAlerts(c.ctx); err != nil || !slices.ContainsFunc(alerts, func(a ControlAlert) bool {
-		return a.Kind == AlertLANTraffic && strings.Contains(a.Message, "p1/serve-p1 -> 192.168.1.1:53")
+		return a.Kind == AlertLANTraffic && strings.Contains(a.Message, "1 LAN peers") && strings.Contains(a.Message, "p1 -> 192.168.1.1:53")
 	}) {
 		t.Fatalf("alerts: %+v %v", alerts, err)
 	}
