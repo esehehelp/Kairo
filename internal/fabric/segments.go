@@ -130,9 +130,14 @@ func (m *Manager) applyRouting(ctx context.Context, view store.FabricView) error
 	}
 	var withdrawn []int
 	for _, seg := range view.Segments {
-		if seg.HostAddress == "" && m.hosted[seg.VNI] {
+		if seg.HostAddress != "" || seg.HostsOnly {
+			continue
+		}
+		if m.Daemon || m.hosted[seg.VNI] {
 			bridge, _ := segmentDevices(names, seg.VNI)
 			retained = append(retained, hostBridge{name: bridge})
+		}
+		if m.hosted[seg.VNI] {
 			withdrawn = append(withdrawn, seg.VNI)
 		}
 	}
@@ -327,7 +332,7 @@ func (m *Manager) unhost(ctx context.Context, link link, names string, view stor
 	inView := map[int]bool{}
 	for _, seg := range view.Segments {
 		inView[seg.VNI] = true
-		if seg.HostAddress != "" && !seg.HostsOnly {
+		if !seg.HostsOnly && (seg.HostAddress != "" || m.Daemon || m.hosted[seg.VNI]) {
 			if err := off.hostOffSegment(ctx, names, seg.VNI, m.Daemon); err != nil {
 				failed = append(failed, fmt.Errorf("segment %d: the host not taken off it while unguarded: %w", seg.VNI, err))
 			}

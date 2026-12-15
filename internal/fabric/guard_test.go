@@ -173,3 +173,32 @@ func TestAWithdrawnHostAddressStaysGuardedUntilItIsTakenOff(t *testing.T) {
 		t.Fatal("the API is ready on a withdrawn address")
 	}
 }
+
+func TestTheDaemonKeepsEveryWorkloadBridgeGuardedWhateverItsHistory(t *testing.T) {
+	link := &guardedLink{fakeLink: &fakeLink{handshakes: map[string]time.Time{}, endpoints: map[string]string{}}}
+	seg := store.FabricSegment{VNI: 10000, Subnet: "10.67.0.0/24", MTU: 1370, Purpose: "service"}
+	view := store.FabricView{Address: "10.66.0.4", Prefix: "10.66.0.0/16", Peers: []store.FabricNode{}, Routing: &store.FabricRouting{ASN: 4200000000, VXLANPort: 4790}, Segments: []store.FabricSegment{seg}}
+	m := &Manager{Interface: "kairo0", ListenPort: 51820, KeyFile: filepath.Join(t.TempDir(), "fabric.key"), link: link, Routing: true, NodeID: "d", RouterName: "kairo-frr", Daemon: true, HostPorts: []int{7474},
+		Sync: func(context.Context, store.FabricSelf) (store.FabricView, error) { return view, nil }}
+	for round := 0; round < 2; round++ {
+		link.guarded = nil
+		_ = m.Once(context.Background())
+		for i, rules := range link.guarded {
+			closed := false
+			for _, hb := range rules {
+				if hb.name == "kfb10000" && !hb.open && len(hb.allow) == 0 {
+					closed = true
+				}
+			}
+			if !closed {
+				t.Fatalf("round %d, guard install %d: an addressless workload bridge on a daemon that never hosted it is not guarded: %+v", round, i, rules)
+			}
+		}
+	}
+	link.guardErr = errors.New("nft gone")
+	link.downed = nil
+	_ = m.Once(context.Background())
+	if len(link.downed) == 0 || link.downed[0] != 10000 {
+		t.Fatalf("an addressless workload bridge stayed up on an unguarded daemon: %v", link.downed)
+	}
+}
