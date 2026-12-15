@@ -16,7 +16,7 @@ func TestDeliveredSecretsAreWrittenOnlyToATmpfsAndRemoved(t *testing.T) {
 	secretsRoot = filepath.Join(t.TempDir(), "secrets")
 	secretsOnTmpfs = func(string) error { return errors.New("a disk") }
 	selector := json.RawMessage(`{"container":true,"delivered_secrets":["kinf-router"]}`)
-	delivered := map[string]map[string][]byte{"kinf-router": {"key": []byte("v")}}
+	delivered := map[string]map[string][]byte{"kinf-router": {"key": []byte("v"), "nodes/pve0.key": []byte("n")}}
 	if _, err := deliverSecrets("ex1", "att_1", selector, delivered); err == nil || !strings.Contains(err.Error(), "never written to a disk") {
 		t.Fatalf("written to a disk: %v", err)
 	}
@@ -40,6 +40,12 @@ func TestDeliveredSecretsAreWrittenOnlyToATmpfsAndRemoved(t *testing.T) {
 	body, err := os.ReadFile(filepath.Join(mounts[0].Source, "key"))
 	if err != nil || string(body) != "v" {
 		t.Fatalf("written %q %v", body, err)
+	}
+	if body, err := os.ReadFile(filepath.Join(mounts[0].Source, "nodes", "pve0.key")); err != nil || string(body) != "n" {
+		t.Fatalf("nested %q %v", body, err)
+	}
+	if _, err := deliverSecrets("ex1", "att_3", selector, map[string]map[string][]byte{"kinf-router": {"a/../../x": []byte("v")}}); err == nil {
+		t.Fatal("a path out of the secret accepted")
 	}
 	if runtime.GOOS == "linux" {
 		if info, err := os.Stat(filepath.Join(mounts[0].Source, "key")); err != nil || info.Mode().Perm() != 0o400 {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"kairo/internal/store/selectors"
 )
@@ -81,11 +82,21 @@ func deliverSecrets(executorID, attemptID string, selector json.RawMessage, deli
 			return nil, err
 		}
 		for file, body := range files {
-			if !pathElement(file) {
+			parts := strings.Split(file, "/")
+			valid := len(parts) <= 4
+			for _, part := range parts {
+				valid = valid && pathElement(part)
+			}
+			if !valid {
 				removeAttemptSecrets(executorID, attemptID)
 				return nil, fmt.Errorf("secret %s: file name %q", name, file)
 			}
-			if err := os.WriteFile(filepath.Join(dir, file), body, 0o400); err != nil {
+			p := filepath.Join(append([]string{dir}, parts...)...)
+			if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+				removeAttemptSecrets(executorID, attemptID)
+				return nil, err
+			}
+			if err := os.WriteFile(p, body, 0o400); err != nil {
 				removeAttemptSecrets(executorID, attemptID)
 				return nil, err
 			}

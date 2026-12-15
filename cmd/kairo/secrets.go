@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"text/tabwriter"
 
@@ -18,7 +19,7 @@ import (
 
 func secretFiles(paths []string) (map[string][]byte, error) {
 	files := map[string][]byte{}
-	add := func(p string) error {
+	add := func(p, name string) error {
 		info, err := os.Lstat(p)
 		if err != nil {
 			return err
@@ -26,7 +27,6 @@ func secretFiles(paths []string) (map[string][]byte, error) {
 		if !info.Mode().IsRegular() {
 			return fmt.Errorf("%s is no regular file", p)
 		}
-		name := filepath.Base(p)
 		if _, dup := files[name]; dup {
 			return fmt.Errorf("two files are named %s", name)
 		}
@@ -43,21 +43,27 @@ func secretFiles(paths []string) (map[string][]byte, error) {
 			return nil, err
 		}
 		if !info.IsDir() {
-			if err := add(p); err != nil {
+			if err := add(p, filepath.Base(p)); err != nil {
 				return nil, err
 			}
 			continue
 		}
-		entries, err := os.ReadDir(p)
+		root := p
+		err = filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if !entry.Type().IsRegular() {
+				return nil
+			}
+			rel, err := filepath.Rel(root, path)
+			if err != nil {
+				return err
+			}
+			return add(path, filepath.ToSlash(rel))
+		})
 		if err != nil {
 			return nil, err
-		}
-		for _, entry := range entries {
-			if entry.Type().IsRegular() {
-				if err := add(filepath.Join(p, entry.Name())); err != nil {
-					return nil, err
-				}
-			}
 		}
 	}
 	if len(files) == 0 {
@@ -80,16 +86,13 @@ func secretTarFiles(r io.Reader) (map[string][]byte, error) {
 		name := strings.TrimPrefix(h.Name, "./")
 		switch h.Typeflag {
 		case tar.TypeDir:
-			if name == "" || name == "." {
-				continue
-			}
-			return nil, fmt.Errorf("the tar stream holds a directory %s: a secret is one directory of files", h.Name)
+			continue
 		case tar.TypeReg:
 		default:
 			return nil, fmt.Errorf("%s in the tar stream is no regular file", h.Name)
 		}
-		if name == "" || strings.Contains(name, "/") || name == ".." {
-			return nil, fmt.Errorf("%s in the tar stream is not a file at its top", h.Name)
+		if name == "" || strings.HasPrefix(name, "/") || slices.Contains(strings.Split(name, "/"), "..") {
+			return nil, fmt.Errorf("%s in the tar stream is outside the secret", h.Name)
 		}
 		if _, dup := files[name]; dup {
 			return nil, fmt.Errorf("two files are named %s", name)

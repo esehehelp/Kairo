@@ -29,6 +29,9 @@ func TestDaemonSecretsAreSealedAndScoped(t *testing.T) {
 		{"kinf-router", nil, files},
 		{"kinf-router", []string{"keyed"}, nil},
 		{"kinf-router", []string{"keyed"}, map[string][]byte{"../key": []byte("x")}},
+		{"kinf-router", []string{"keyed"}, map[string][]byte{"a//key": []byte("x")}},
+		{"kinf-router", []string{"keyed"}, map[string][]byte{"/key": []byte("x")}},
+		{"kinf-router", []string{"keyed"}, map[string][]byte{"a/b/c/d/key": []byte("x")}},
 		{"kinf-router", []string{"keyed"}, map[string][]byte{"key": make([]byte, secretBytesMax+1)}},
 	} {
 		if _, err := store.PutSecret(ctx, bad.name, bad.projects, bad.files, "admin"); err == nil {
@@ -59,6 +62,9 @@ func TestDaemonSecretsAreSealedAndScoped(t *testing.T) {
 	got, found, err := store.openSecretTx(ctx, store.db, "kinf-router", "keyed")
 	if err != nil || !found || string(got["key"]) != "plain-secret-value" {
 		t.Fatalf("opened %q %v %v", got, found, err)
+	}
+	if _, err := store.PutSecret(ctx, "nested", []string{"keyed"}, map[string][]byte{"key": []byte("a"), "nodes/pve0.key": []byte("b")}, "admin"); err != nil {
+		t.Fatalf("nested files refused: %v", err)
 	}
 	if _, _, err := store.openSecretTx(ctx, store.db, "kinf-router", "elsewhere"); !errors.Is(err, ErrSecret) {
 		t.Fatalf("another project opened it: %v", err)

@@ -66,8 +66,22 @@ func secretKeyID(key []byte) string {
 	return hex.EncodeToString(sum[:8])
 }
 
+const secretDepthMax = 4
+
 func validSecretFile(name string) bool {
-	return name != "" && name != "." && name != ".." && len(name) <= 128 && !strings.ContainsAny(name, "/\\\x00") && strings.TrimSpace(name) == name
+	if name == "" || len(name) > 255 || strings.ContainsAny(name, "\\\x00") {
+		return false
+	}
+	parts := strings.Split(name, "/")
+	if len(parts) > secretDepthMax {
+		return false
+	}
+	for _, part := range parts {
+		if part == "" || part == "." || part == ".." || len(part) > 128 || strings.TrimSpace(part) != part {
+			return false
+		}
+	}
+	return true
 }
 
 func checkSecretFiles(files map[string][]byte) (int64, error) {
