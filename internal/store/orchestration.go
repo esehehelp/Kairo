@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -112,6 +113,7 @@ type ApplyResult struct {
 	KeptDeclared []string
 	Rebuilt      []string
 	Warnings     []string
+	OnFailure    []string
 }
 
 func (s *Store) ApplyProject(ctx context.Context, spec orchestration.Validated) (ApplyResult, error) {
@@ -249,6 +251,24 @@ func applyProjectTx(ctx context.Context, tx *sql.Tx, spec orchestration.Validate
 					return ApplyResult{}, err
 				}
 				applied.Unchanged++
+				continue
+			}
+			if body, ok, err := failurePolicyChange(existingSpec, task.Execution, spec.TaskDigests[task.Name]); err != nil {
+				return ApplyResult{}, err
+			} else if ok {
+				scopes, err := ensureScopePathTx(ctx, tx, ScopePath{Project: spec.Manifest.Project.Name, Queue: task.Queue, Task: task.Name})
+				if err != nil {
+					return ApplyResult{}, err
+				}
+				if existingScopeID != scopes.Task.ID {
+					conflicts = append(conflicts, spec.Manifest.Project.Name+"/"+task.Name)
+					continue
+				}
+				if err := setTaskFailurePolicyTx(ctx, tx, existingScopeID, task.Execution, spec.TaskDigests[task.Name], body, declared); err != nil {
+					return ApplyResult{}, err
+				}
+				applied.Unchanged++
+				applied.OnFailure = append(applied.OnFailure, task.Name)
 				continue
 			}
 			conflicts = append(conflicts, spec.Manifest.Project.Name+"/"+task.Name)
@@ -436,6 +456,61 @@ func persistentPolicyChange(stored, targetPolicy, targetDigest string) ([]byte, 
 		}
 	}
 	return nil, false, nil
+}
+
+func failurePolicyChange(stored string, target orchestration.Execution, targetDigest string) ([]byte, bool, error) {
+	var task orchestration.Task
+	if err := json.Unmarshal([]byte(stored), &task); err != nil {
+		return nil, false, nil
+	}
+	if task.Execution.ContinueAfterFailure == target.ContinueAfterFailure && reflect.DeepEqual(task.Execution.OnFailure, target.OnFailure) {
+		return nil, false, nil
+	}
+	task.Execution.Priority = nil
+	for _, read := range []orchestration.Execution{task.Execution, orchestration.Unplaced(task.Execution)} {
+		read.ContinueAfterFailure, read.OnFailure = target.ContinueAfterFailure, target.OnFailure
+		task.Execution = read
+		body, err := json.Marshal(task)
+		if err != nil {
+			return nil, false, err
+		}
+		if sum := sha256.Sum256(body); hex.EncodeToString(sum[:]) == targetDigest {
+			return body, true, nil
+		}
+	}
+	return nil, false, nil
+}
+
+func setTaskFailurePolicyTx(ctx context.Context, tx *sql.Tx, taskScopeID string, target orchestration.Execution, digest string, body []byte, declared string) error {
+	var stored string
+	if err := tx.QueryRowContext(ctx, `SELECT execution_template_json FROM orchestration_tasks WHERE task_scope_id=$1`, taskScopeID).Scan(&stored); err != nil {
+		return err
+	}
+	template := map[string]json.RawMessage{}
+	if err := json.Unmarshal([]byte(stored), &template); err != nil {
+		return err
+	}
+	delete(template, "continue_after_failure")
+	delete(template, "on_failure")
+	if target.ContinueAfterFailure != 0 {
+		template["continue_after_failure"], _ = json.Marshal(target.ContinueAfterFailure)
+	}
+	if target.OnFailure != nil {
+		raw, err := json.Marshal(target.OnFailure)
+		if err != nil {
+			return err
+		}
+		template["on_failure"] = raw
+	}
+	updated, err := json.Marshal(template)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE orchestration_tasks SET spec_digest=$1,spec_json=$2,declared_digest=COALESCE($3,declared_digest),execution_template_json=$4,updated_at=$5 WHERE task_scope_id=$6`,
+		digest, string(body), nullable(declared), string(updated), now(), taskScopeID); err != nil {
+		return err
+	}
+	return appendCoordinationEventTx(ctx, tx, "task_failure_policy_changed", nil, "task", taskScopeID, nil, map[string]any{"continue_after_failure": target.ContinueAfterFailure, "on_failure": target.OnFailure})
 }
 
 func (s *Store) ReconcileProjectTasks(ctx context.Context) error {
@@ -743,6 +818,7 @@ func planProjectTask(ctx context.Context, tx *sql.Tx, task orchestrationTaskRow)
 		return nil
 	}
 	suspended := err == nil
+	notContinued := ""
 	if !suspended && ramExceeded(current) && !gang.gang {
 		return restartAfterOOMTx(ctx, tx, task, current)
 	}
@@ -751,10 +827,11 @@ func planProjectTask(ctx context.Context, tx *sql.Tx, task orchestrationTaskRow)
 		if err != nil || restarted {
 			return err
 		}
-		continued, err := continueAfterFailureTx(ctx, tx, task, current)
+		continued, why, err := continueAfterFailureTx(ctx, tx, task, current)
 		if err != nil || continued {
 			return err
 		}
+		notContinued = why
 		if !suspended {
 			if restarted, err = restartTryAgainTx(ctx, tx, task, current); err != nil || restarted {
 				return err
@@ -764,27 +841,84 @@ func planProjectTask(ctx context.Context, tx *sql.Tx, task orchestrationTaskRow)
 	if suspended {
 		return updateTaskState(ctx, tx, task.taskScopeID, "failed", map[string]any{"reason": "suspend did not publish a continuation", "execution_id": current.ExecutionID, "attempt_id": *current.AttemptID, "command_id": commandID, "origin": commandOrigin, "command_state": commandState})
 	}
-	if err := updateTaskState(ctx, tx, task.taskScopeID, "failed", map[string]any{"reason": "nonzero or signaled exit", "execution_id": current.ExecutionID, "attempt_id": *current.AttemptID, "exit_code": current.ExitCode, "exit_signal": current.ExitSignal}); err != nil {
+	result := map[string]any{"reason": "nonzero or signaled exit", "execution_id": current.ExecutionID, "attempt_id": *current.AttemptID, "exit_code": current.ExitCode, "exit_signal": current.ExitSignal}
+	if notContinued != "" {
+		result["not_continued"] = notContinued
+	}
+	if err := updateTaskState(ctx, tx, task.taskScopeID, "failed", result); err != nil {
 		return err
 	}
 	return nil
 }
 
-func continueAfterFailureTx(ctx context.Context, tx *sql.Tx, task orchestrationTaskRow, current currentTaskExecution) (bool, error) {
+func taskFailurePolicy(template orchestration.Execution) (orchestration.OnFailure, bool) {
+	if template.OnFailure != nil {
+		p := *template.OnFailure
+		if p.MaxWithoutProgress == 0 {
+			p.MaxWithoutProgress = orchestration.DefaultMaxWithoutProgress
+		}
+		return p, true
+	}
+	if template.ContinueAfterFailure > 0 {
+		return orchestration.OnFailure{MaxWithoutProgress: template.ContinueAfterFailure}, true
+	}
+	return orchestration.OnFailure{}, false
+}
+
+func failureDeclined(p orchestration.OnFailure, current currentTaskExecution) string {
+	if current.ExitCode == nil || *current.ExitCode == 0 {
+		if len(p.ExitCodes) > 0 {
+			return "it ended without an exit code, and on_failure goes on only after the exit codes it names"
+		}
+		return ""
+	}
+	code := *current.ExitCode
+	if slices.Contains(p.IgnoreExitCodes, code) {
+		return fmt.Sprintf("exit code %d is one on_failure ends failed after (ignore_exit_codes)", code)
+	}
+	if len(p.ExitCodes) > 0 && !slices.Contains(p.ExitCodes, code) {
+		return fmt.Sprintf("exit code %d is not one on_failure goes on after (exit_codes)", code)
+	}
+	return ""
+}
+
+func failureBackoff(p orchestration.OnFailure, inARow int) time.Duration {
+	backoff, most := p.Delays()
+	if backoff <= 0 {
+		return 0
+	}
+	delay := backoff
+	for range inARow {
+		if delay >= most {
+			break
+		}
+		delay *= 2
+	}
+	return min(delay, most)
+}
+
+func continueAfterFailureTx(ctx context.Context, tx *sql.Tx, task orchestrationTaskRow, current currentTaskExecution) (bool, string, error) {
 	var template orchestration.Execution
 	if err := json.Unmarshal([]byte(task.template), &template); err != nil {
-		return false, nil
+		return false, "", nil
 	}
-	most := template.ContinueAfterFailure
-	if most <= 0 && exitedTryAgain(current) {
+	policy, declared := taskFailurePolicy(template)
+	most := policy.MaxWithoutProgress
+	if !declared && exitedTryAgain(current) {
 		most = tryAgainsInARow
 	}
 	if most <= 0 {
-		return false, nil
+		return false, "", nil
+	}
+	if why := failureDeclined(policy, current); why != "" {
+		return false, why, nil
 	}
 	checkpoint, found, err := taskCheckpointTx(ctx, tx, task.taskScopeID, "")
 	if err != nil || !found {
-		return false, err
+		if declared && err == nil {
+			return false, "no checkpoint was published to go on from", nil
+		}
+		return false, "", err
 	}
 	stuck, counting := 0, true
 	err = eachRow(ctx, tx, `SELECT o.reason,COALESCE(d.trigger_json::jsonb->>'continuation_ref','') FROM orchestration_task_executions o
@@ -801,14 +935,26 @@ func continueAfterFailureTx(ctx context.Context, tx *sql.Tx, task orchestrationT
 		return nil
 	})
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	if stuck >= most {
-		return false, nil
+		return false, fmt.Sprintf("%d failures in a row without a newer checkpoint", stuck+1), nil
+	}
+	if policy.MaxTotal > 0 {
+		var total int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM orchestration_task_executions WHERE task_scope_id=$1 AND reason='failure_continuation'`, task.taskScopeID).Scan(&total); err != nil {
+			return false, "", err
+		}
+		if total >= policy.MaxTotal {
+			return false, fmt.Sprintf("%d failures in all, on_failure's max_total", total+1), nil
+		}
 	}
 	trigger := map[string]any{"predecessor_execution_id": current.ExecutionID, "attempt_id": *current.AttemptID, "origin": "attempt_failed", "command_id": checkpoint.commandID,
 		"continuation_ref": checkpoint.ref, "node": checkpoint.node, "exit_code": current.ExitCode, "exit_signal": current.ExitSignal, "failures_without_progress": stuck + 1}
-	return true, planOrBlock(ctx, tx, task, current.Ordinal+1, "failure_continuation", trigger, &checkpoint.ref)
+	if delay := failureBackoff(policy, stuck); delay > 0 {
+		trigger["not_before"] = time.Now().UTC().Add(delay).Format(time.RFC3339)
+	}
+	return true, "", planOrBlock(ctx, tx, task, current.Ordinal+1, "failure_continuation", trigger, &checkpoint.ref)
 }
 
 func taskDependenciesReady(ctx context.Context, tx *sql.Tx, taskScopeID string) (bool, bool, error) {
@@ -887,6 +1033,9 @@ func planTaskExecutionDecision(ctx context.Context, tx *sql.Tx, task orchestrati
 		return plannedOrchestrationDecision{}, unrunnableTask{"the task's stored execution cannot be read: " + err.Error()}
 	}
 	spec, err := taskExecutionSpec(ScopePath{Project: task.project, Queue: task.queue, Task: task.name}, template, orchestrationClientRequestID(decisionKey), continuation)
+	if after, _ := trigger["not_before"].(string); after != "" && reason == "failure_continuation" && laterInstant(after, spec.NotBefore) {
+		spec.NotBefore = after
+	}
 	spec.Persistent = isPersistentPolicy(task.policyID)
 	spec.PersistentStrong = task.policyID == policyPersistentStrong
 	if err != nil {
@@ -1368,4 +1517,13 @@ func gangRestartsInARowTx(ctx context.Context, tx *sql.Tx, taskScopeID string) (
 			return nil
 		})
 	return n, err
+}
+
+func laterInstant(a, b string) bool {
+	ta, err := time.Parse(time.RFC3339Nano, a)
+	if err != nil {
+		return false
+	}
+	tb, err := time.Parse(time.RFC3339Nano, b)
+	return err != nil || ta.After(tb)
 }

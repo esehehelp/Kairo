@@ -58,6 +58,9 @@ func (s *Server) applyProject(w http.ResponseWriter, r *http.Request) {
 	if len(applied.Rebuilt) > 0 {
 		body["rebuilt"] = applied.Rebuilt
 	}
+	if len(applied.OnFailure) > 0 {
+		body["on_failure_changed"] = applied.OnFailure
+	}
 	if len(applied.Warnings) > 0 {
 		body["warnings"] = applied.Warnings
 	}

@@ -166,6 +166,7 @@ func projectApply(args []string) error {
 		Kept       []string          `json:"kept_as_declared"`
 		Plans      []data.StreamPlan `json:"stream_plans"`
 		Rebuilt    []string          `json:"rebuilt"`
+		OnFailure  []string          `json:"on_failure_changed"`
 		Warnings   []string          `json:"warnings"`
 	}
 	if err := json.Unmarshal(payload, &applied); err != nil {
@@ -196,6 +197,9 @@ func projectApply(args []string) error {
 	}
 	for _, r := range applied.Rebuilt {
 		fmt.Println("run again for rebuild_when: " + r)
+	}
+	for _, task := range applied.OnFailure {
+		fmt.Println("what to do when it fails changed (continue_after_failure, on_failure): " + task)
 	}
 	for _, w := range applied.Warnings {
 		fmt.Fprintln(os.Stderr, "warning:", w)

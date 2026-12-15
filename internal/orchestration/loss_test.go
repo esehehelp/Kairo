@@ -3,6 +3,7 @@ package orchestration
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseContinueAfterLoss(t *testing.T) {
@@ -120,6 +121,51 @@ cwd = "/work"
 	} {
 		if _, err := Parse([]byte(spec(bad.spec))); err == nil || !strings.Contains(err.Error(), bad.field) {
 			t.Errorf("%q: %v", bad.spec, err)
+		}
+	}
+}
+
+func TestParseOnFailure(t *testing.T) {
+	spec := func(execution string) string {
+		return `schema_version = 1
+[project]
+name = "p"
+[[tasks]]
+name = "train"
+queue = "q"
+depends_on = []
+policy = "RunToCompletion@v1"
+[tasks.execution]
+schema_version = 2
+argv = ["train"]
+cwd = "/work"
+` + execution
+	}
+	parsed, err := Parse([]byte(spec("checkpointable = true\n[tasks.execution.on_failure]\nbackoff = \" 30s \"\nmax_backoff = \"10m\"\nexit_codes = [139, 1, 1]\nignore_exit_codes = [2]\nmax_total = 20\n")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := parsed.Manifest.Tasks[0].Execution.OnFailure
+	if got == nil || got.Backoff != "30s" || got.MaxBackoff != "10m" || len(got.ExitCodes) != 2 || got.ExitCodes[0] != 1 || got.MaxTotal != 20 {
+		t.Fatalf("on_failure %+v", got)
+	}
+	if backoff, most := got.Delays(); backoff != 30*time.Second || most != 10*time.Minute {
+		t.Fatalf("delays %s %s", backoff, most)
+	}
+	for _, bad := range []string{
+		"[tasks.execution.on_failure]\nbackoff = \"30s\"\n",
+		"checkpointable = true\ncontinue_after_failure = 3\n[tasks.execution.on_failure]\nbackoff = \"30s\"\n",
+		"checkpointable = true\n[tasks.execution.on_failure]\nbackoff = \"soon\"\n",
+		"checkpointable = true\n[tasks.execution.on_failure]\nbackoff = \"48h\"\n",
+		"checkpointable = true\n[tasks.execution.on_failure]\nmax_backoff = \"10m\"\n",
+		"checkpointable = true\n[tasks.execution.on_failure]\nbackoff = \"10m\"\nmax_backoff = \"1m\"\n",
+		"checkpointable = true\n[tasks.execution.on_failure]\nexit_codes = [0]\n",
+		"checkpointable = true\n[tasks.execution.on_failure]\nexit_codes = [1]\nignore_exit_codes = [1]\n",
+		"checkpointable = true\n[tasks.execution.on_failure]\nmax_without_progress = 101\n",
+		"checkpointable = true\n[tasks.execution.on_failure]\nmax_total = -1\n",
+	} {
+		if _, err := Parse([]byte(spec(bad))); err == nil || !strings.Contains(err.Error(), "on_failure") && !strings.Contains(err.Error(), "continue_after_failure") {
+			t.Errorf("%q: %v", bad, err)
 		}
 	}
 }

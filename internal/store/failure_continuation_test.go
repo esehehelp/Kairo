@@ -2,9 +2,11 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 func failureProject(t *testing.T, store *Store, continueAfterFailure string) *Launch {
@@ -137,5 +139,128 @@ func TestATaskThatExitsAskingToBeTriedAgainGoesOnFromItsLatestCheckpoint(t *test
 	second := launchNext(t, store)
 	if second.Execution.InputContinuationRef == nil || *second.Execution.InputContinuationRef != "/srv/ckpt/step-200" || second.RunID != run {
 		t.Fatalf("continuation %v in run %s, want the checkpoint in run %s", second.Execution.InputContinuationRef, second.RunID, run)
+	}
+}
+
+func failurePolicyProject(t *testing.T, store *Store, line string) *Launch {
+	t.Helper()
+	ctx := context.Background()
+	manifest := strings.Replace(orchestrationManifest(), "checkpointable = true\npreemptible = true\n", "checkpointable = true\npreemptible = true\n"+line+"\n", 1)
+	if _, err := store.ApplyProject(ctx, projectSpec(t, manifest)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReconcileProjectTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	finishLaunch(t, store, launchNext(t, store), 0)
+	projectTasks(t, store, "orchestrated")
+	return launchNext(t, store)
+}
+
+func newestTrainExecution(t *testing.T, store *Store) (id string, notBefore time.Time) {
+	t.Helper()
+	var after sql.NullString
+	if err := store.db.QueryRow(`SELECT e.id,e.not_before FROM execution_requests e JOIN coordination_scopes s ON s.id=e.task_scope_id WHERE s.external_key='train' ORDER BY e.submitted_at DESC LIMIT 1`).Scan(&id, &after); err != nil {
+		t.Fatal(err)
+	}
+	if after.Valid {
+		notBefore, _ = time.Parse(time.RFC3339Nano, after.String)
+	}
+	return id, notBefore
+}
+
+func taskResult(t *testing.T, store *Store, name string) map[string]any {
+	t.Helper()
+	var body sql.NullString
+	if err := store.db.QueryRow(`SELECT result_json FROM orchestration_tasks WHERE name=$1`, name).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]any{}
+	if body.Valid {
+		_ = json.Unmarshal([]byte(body.String), &out)
+	}
+	return out
+}
+
+func TestOnFailureWaitsItsBackoffAndEndsAtItsTotal(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	train := failurePolicyProject(t, store, `on_failure = { backoff = "1m", max_backoff = "3m", max_total = 2, ignore_exit_codes = [2] }`)
+	publishCheckpoint(t, store, train, "/srv/ckpt/step-200")
+	for i, wait := range []time.Duration{time.Minute, 2 * time.Minute} {
+		finishLaunch(t, store, train, 1)
+		if state := projectTasks(t, store, "orchestrated")["train"].State; state == "failed" {
+			t.Fatalf("failed at failure %d: %v", i+1, taskResult(t, store, "train"))
+		}
+		id, after := newestTrainExecution(t, store)
+		if left := time.Until(after); left < wait-30*time.Second || left > wait+30*time.Second {
+			t.Fatalf("failure %d: the continuation waits until %s (%s), want about %s", i+1, after, left, wait)
+		}
+		if got := reserveOn(t, store, "executor"); got != nil {
+			t.Fatalf("failure %d: launched before its backoff ended", i+1)
+		}
+		if _, err := store.testExec(`UPDATE execution_requests SET not_before=NULL WHERE id=$1`, id); err != nil {
+			t.Fatal(err)
+		}
+		train = launchNext(t, store)
+	}
+	finishLaunch(t, store, train, 1)
+	if state := projectTasks(t, store, "orchestrated")["train"].State; state != "failed" {
+		t.Fatalf("train %s past max_total", state)
+	}
+	if why, _ := taskResult(t, store, "train")["not_continued"].(string); !strings.Contains(why, "max_total") {
+		t.Fatalf("why it ended: %q", why)
+	}
+}
+
+func TestOnFailureEndsAtAnExitCodeItIgnores(t *testing.T) {
+	for _, c := range []struct {
+		line string
+		exit int
+		want string
+	}{
+		{`on_failure = { ignore_exit_codes = [2] }`, 2, "ignore_exit_codes"},
+		{`on_failure = { exit_codes = [1, 134] }`, 3, "exit_codes"},
+	} {
+		store := openCoordinationStore(t)
+		setupSchedulerInventory(t, store)
+		train := failurePolicyProject(t, store, c.line)
+		publishCheckpoint(t, store, train, "/srv/ckpt/step-200")
+		finishLaunch(t, store, train, c.exit)
+		if state := projectTasks(t, store, "orchestrated")["train"].State; state != "failed" {
+			t.Fatalf("%s, exit %d: train %s", c.line, c.exit, state)
+		}
+		if why, _ := taskResult(t, store, "train")["not_continued"].(string); !strings.Contains(why, c.want) {
+			t.Fatalf("%s, exit %d: why it ended: %q", c.line, c.exit, why)
+		}
+	}
+}
+
+func TestATasksFailurePolicyIsChangedByApplyingItAgain(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	ctx := context.Background()
+	train := failureProject(t, store, "")
+	publishCheckpoint(t, store, train, "/srv/ckpt/step-200")
+	changed := strings.Replace(orchestrationManifest(), "checkpointable = true\npreemptible = true\n", "checkpointable = true\npreemptible = true\non_failure = { max_without_progress = 2 }\n", 1)
+	applied, err := store.ApplyProject(ctx, projectSpec(t, changed))
+	if err != nil || len(applied.OnFailure) != 1 || applied.OnFailure[0] != "train" || len(applied.Created) != 0 {
+		t.Fatalf("applied %+v %v", applied, err)
+	}
+	if again, err := store.ApplyProject(ctx, projectSpec(t, changed)); err != nil || len(again.OnFailure) != 0 {
+		t.Fatalf("applied again %+v %v", again, err)
+	}
+	finishLaunch(t, store, train, 1)
+	if state := projectTasks(t, store, "orchestrated")["train"].State; state == "failed" {
+		t.Fatalf("failed with the on_failure applied since: %v", taskResult(t, store, "train"))
+	}
+	if got := trainExecutions(t, store); got[0].reason != "failure_continuation" || got[0].continuation != "/srv/ckpt/step-200" {
+		t.Fatalf("executions %+v", got)
+	}
+	other := strings.Replace(changed, `argv = ["python", "train.py"]`, `argv = ["python", "train2.py"]`, 1)
+	if other != changed {
+		if _, err := store.ApplyProject(ctx, projectSpec(t, other)); err == nil {
+			t.Fatal("a change beyond what to do on failure was taken for one")
+		}
 	}
 }

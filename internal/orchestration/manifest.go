@@ -152,6 +152,7 @@ type Execution struct {
 	StreamDecls          []StreamDecl       `toml:"-" json:"stream_decls,omitempty"`
 	ContinueAfterLoss    bool               `toml:"continue_after_loss" json:"continue_after_loss,omitempty"`
 	ContinueAfterFailure int                `toml:"continue_after_failure" json:"continue_after_failure,omitempty"`
+	OnFailure            *OnFailure         `toml:"on_failure" json:"on_failure,omitempty"`
 	CheckpointKeepLast   int                `toml:"checkpoint_keep_last" json:"checkpoint_keep_last,omitempty"`
 	CheckpointInterval   string             `toml:"checkpoint_interval" json:"checkpoint_interval,omitempty"`
 	Secrets              []string           `toml:"secrets" json:"secrets,omitempty"`
@@ -474,14 +475,81 @@ func Normalize(manifest Manifest) (Validated, error) {
 	return Validated{Manifest: manifest, Normalized: normalized, Digest: digest(normalized), TaskDigests: taskDigests, Warnings: warnings}, nil
 }
 
+type OnFailure struct {
+	MaxWithoutProgress int    `toml:"max_without_progress" json:"max_without_progress,omitempty"`
+	MaxTotal           int    `toml:"max_total" json:"max_total,omitempty"`
+	Backoff            string `toml:"backoff" json:"backoff,omitempty"`
+	MaxBackoff         string `toml:"max_backoff" json:"max_backoff,omitempty"`
+	ExitCodes          []int  `toml:"exit_codes" json:"exit_codes,omitempty"`
+	IgnoreExitCodes    []int  `toml:"ignore_exit_codes" json:"ignore_exit_codes,omitempty"`
+}
+
+const (
+	DefaultMaxWithoutProgress = 3
+	MaxFailureBackoff         = 24 * time.Hour
+)
+
+func (p OnFailure) Delays() (backoff, most time.Duration) {
+	backoff, _ = time.ParseDuration(p.Backoff)
+	most, _ = time.ParseDuration(p.MaxBackoff)
+	return backoff, max(most, backoff)
+}
+
+func normalizeOnFailure(p *OnFailure) error {
+	switch {
+	case p.MaxWithoutProgress < 0 || p.MaxWithoutProgress > 100:
+		return fmt.Errorf("on_failure max_without_progress %d: the failures in a row without a newer checkpoint after which it ends failed, 1 to 100 (0: %d)", p.MaxWithoutProgress, DefaultMaxWithoutProgress)
+	case p.MaxTotal < 0 || p.MaxTotal > 10000:
+		return fmt.Errorf("on_failure max_total %d: the failures in all after which it ends failed, 1 to 10000 (0: no such bound)", p.MaxTotal)
+	}
+	p.Backoff, p.MaxBackoff = strings.TrimSpace(p.Backoff), strings.TrimSpace(p.MaxBackoff)
+	for _, d := range []struct{ name, value string }{{"backoff", p.Backoff}, {"max_backoff", p.MaxBackoff}} {
+		if d.value == "" {
+			continue
+		}
+		parsed, err := time.ParseDuration(d.value)
+		if err != nil || parsed <= 0 || parsed > MaxFailureBackoff {
+			return fmt.Errorf("on_failure %s %q: a duration such as 30s or 10m, at most %s", d.name, d.value, MaxFailureBackoff)
+		}
+	}
+	if p.MaxBackoff != "" && (p.Backoff == "" || mustDuration(p.MaxBackoff) < mustDuration(p.Backoff)) {
+		return fmt.Errorf("on_failure max_backoff %q: how long the wait before going on grows to, doubling from backoff, so give backoff too, no longer than it (backoff %q)", p.MaxBackoff, p.Backoff)
+	}
+	for _, list := range []struct {
+		name  string
+		codes []int
+	}{{"exit_codes", p.ExitCodes}, {"ignore_exit_codes", p.IgnoreExitCodes}} {
+		for _, code := range list.codes {
+			if code < 1 || code > 255 {
+				return fmt.Errorf("on_failure %s: %d is no exit code of a failure (1 to 255)", list.name, code)
+			}
+		}
+	}
+	for _, code := range p.IgnoreExitCodes {
+		if slices.Contains(p.ExitCodes, code) {
+			return fmt.Errorf("on_failure: exit code %d is in both exit_codes and ignore_exit_codes", code)
+		}
+	}
+	slices.Sort(p.ExitCodes)
+	p.ExitCodes = slices.Compact(p.ExitCodes)
+	slices.Sort(p.IgnoreExitCodes)
+	p.IgnoreExitCodes = slices.Compact(p.IgnoreExitCodes)
+	return nil
+}
+
+func mustDuration(value string) time.Duration {
+	d, _ := time.ParseDuration(value)
+	return d
+}
+
 func persistentExecution(value Execution) error {
 	switch {
 	case value.Checkpointable || value.Preemptible:
 		return errors.New("a persistent task is killed and started again, never suspended: not checkpointable or preemptible")
 	case value.ContinueAfterLoss:
 		return errors.New("a persistent task is started again after a loss anyway: not continue_after_loss")
-	case value.ContinueAfterFailure != 0:
-		return errors.New("a persistent task is started again after it ends anyway: not continue_after_failure")
+	case value.ContinueAfterFailure != 0 || value.OnFailure != nil:
+		return errors.New("a persistent task is started again after it ends anyway: not continue_after_failure or on_failure")
 	case value.StartBy != "" || value.FinishBy != "":
 		return errors.New("a persistent task does not end: no start_by or finish_by")
 	case value.Regenerable:
@@ -634,6 +702,11 @@ func normalizeExecution(value *Execution) error {
 	if len(secrets) > 0 && value.Gang != nil {
 		return errors.New("secrets are for a single execution, not a gang")
 	}
+	if value.OnFailure != nil {
+		if err := normalizeOnFailure(value.OnFailure); err != nil {
+			return err
+		}
+	}
 	value.CWD = strings.TrimSpace(value.CWD)
 	if len(value.Argv) == 0 || strings.TrimSpace(value.Argv[0]) == "" || value.CWD == "" {
 		return errors.New("argv and cwd are required")
@@ -664,6 +737,12 @@ func normalizeExecution(value *Execution) error {
 		return errors.New("continue_after_failure is for a checkpointable execution (it goes on from a checkpoint)")
 	case value.ContinueAfterFailure > 0 && value.Gang != nil:
 		return errors.New("continue_after_failure is for a single execution, not a gang")
+	case value.OnFailure != nil && value.ContinueAfterFailure != 0:
+		return errors.New("continue_after_failure is on_failure's max_without_progress: give one of them")
+	case value.OnFailure != nil && !value.Checkpointable:
+		return errors.New("on_failure is for a checkpointable execution (it goes on from a checkpoint)")
+	case value.OnFailure != nil && value.Gang != nil:
+		return errors.New("on_failure is for a single execution, not a gang")
 	case value.CheckpointKeepLast < 0 || value.CheckpointKeepLast > MaxCheckpointKeepLast:
 		return fmt.Errorf("checkpoint_keep_last %d: how many of its latest published checkpoints a task keeps, 1 to %d (0: all of them)", value.CheckpointKeepLast, MaxCheckpointKeepLast)
 	case value.CheckpointKeepLast > 0 && !value.Checkpointable:
