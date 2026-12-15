@@ -90,7 +90,17 @@ func linuxEnsureSegment(ctx context.Context, names string, vni, mtu int, local s
 
 func (nlLink) hostOnSegment(ctx context.Context, names string, seg store.FabricSegment) error {
 	bridge, _ := segmentDevices(names, seg.VNI)
+	noIPv6(bridge)
 	_, err := run(ctx, "ip", "addr", "replace", seg.HostAddress, "dev", bridge)
+	return err
+}
+
+func (nlLink) hostOffSegment(ctx context.Context, names string, vni int) error {
+	bridge, _ := segmentDevices(names, vni)
+	if _, err := run(ctx, "ip", "link", "show", "dev", bridge); err != nil {
+		return nil
+	}
+	_, err := run(ctx, "ip", "addr", "flush", "dev", bridge)
 	return err
 }
 

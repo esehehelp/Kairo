@@ -135,3 +135,15 @@ func (md *ManagementDialer) Check(ctx context.Context) bool {
 	}
 	return true
 }
+
+func (m *Manager) setAPIReady(address string) {
+	m.mu.Lock()
+	m.apiReady = address
+	m.mu.Unlock()
+}
+
+func (m *Manager) APIReady(address string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return address != "" && m.apiReady == address
+}

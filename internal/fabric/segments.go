@@ -97,40 +97,84 @@ func (m *Manager) applyRouting(ctx context.Context, view store.FabricView) error
 	var failed []error
 	var hostBridges []hostBridge
 	served := map[netip.Addr]namesWanted{}
+	hostAt := func(seg store.FabricSegment) netip.Addr {
+		if p, err := netip.ParsePrefix(seg.HostAddress); err == nil && p.Addr().Is4() {
+			return p.Addr()
+		}
+		return netip.Addr{}
+	}
 	allows := func(seg store.FabricSegment) []int {
-		if seg.Purpose == "service" {
+		if seg.Purpose == "service" && hostAt(seg).IsValid() {
 			return m.HostPorts
 		}
 		return nil
 	}
-	guarded := true
-	if g, ok := link.(ingressGuard); ok {
-		var planned []hostBridge
-		for _, seg := range view.Segments {
-			if seg.HostAddress != "" {
-				bridge, _ := segmentDevices(names, seg.VNI)
-				planned = append(planned, hostBridge{name: bridge, open: seg.HostsOnly, allow: allows(seg)})
+	inView := map[int]bool{}
+	for _, seg := range view.Segments {
+		inView[seg.VNI] = true
+	}
+	var retained []hostBridge
+	if have, err := link.segments(ctx, names); err == nil {
+		for _, vni := range have {
+			if !inView[vni] {
+				bridge, _ := segmentDevices(names, vni)
+				retained = append(retained, hostBridge{name: bridge})
 			}
 		}
-		if err := g.guardIngress(ctx, names, m.Interface, view.Address, r.VXLANPort, m.Reach, planned); err != nil {
+	}
+	guard, hasGuard := link.(ingressGuard)
+	guarded := hasGuard
+	if hasGuard {
+		planned := slices.Clone(retained)
+		for _, seg := range view.Segments {
+			if seg.HostAddress == "" {
+				continue
+			}
+			bridge, _ := segmentDevices(names, seg.VNI)
+			hb := hostBridge{name: bridge, open: seg.HostsOnly, allow: allows(seg), addr: hostAt(seg)}
+			if at := hostAt(seg); seg.Purpose == "service" && len(m.HostPorts) == 0 && m.nameServers[at] != nil {
+				hb.names = at
+			}
+			planned = append(planned, hb)
+		}
+		if err := guard.guardIngress(ctx, names, m.Interface, view.Address, r.VXLANPort, m.Reach, planned); err != nil {
 			failed = append(failed, fmt.Errorf("ingress guard before host addresses: %w", err))
 			guarded = false
 		}
 	}
+	if !guarded {
+		if off, ok := link.(segmentUnhost); ok {
+			for _, seg := range view.Segments {
+				if seg.HostAddress != "" && !seg.HostsOnly {
+					if err := off.hostOffSegment(ctx, names, seg.VNI); err != nil {
+						failed = append(failed, fmt.Errorf("segment %d: the host's address not taken off while unguarded: %w", seg.VNI, err))
+					}
+				}
+			}
+			for _, hb := range retained {
+				vni, _ := strconv.Atoi(strings.TrimPrefix(hb.name, names+"b"))
+				if err := off.hostOffSegment(ctx, names, vni); err != nil {
+					failed = append(failed, fmt.Errorf("retained %s: the host's address not taken off while unguarded: %w", hb.name, err))
+				}
+			}
+		}
+		m.setAPIReady("")
+	}
+	apiReady := ""
 	for _, seg := range view.Segments {
 		bridge, _ := segmentDevices(names, seg.VNI)
 		var namesAt netip.Addr
-		if host, err := netip.ParsePrefix(seg.HostAddress); err == nil && host.Addr().Is4() && seg.Purpose == "service" {
+		if host, err := netip.ParsePrefix(seg.HostAddress); err == nil && host.Addr().Is4() && seg.Purpose == "service" && len(m.HostPorts) == 0 {
 			namesAt = host.Addr()
 		}
 		keep := func() {
 			if s := m.nameServers[namesAt]; namesAt.IsValid() && s != nil {
 				served[namesAt] = namesWanted{iface: s.iface, table: tableOf(seg.Names)}
-				hostBridges = append(hostBridges, hostBridge{name: s.iface, names: namesAt, open: seg.HostsOnly, allow: allows(seg)})
+				hostBridges = append(hostBridges, hostBridge{name: s.iface, names: namesAt, open: seg.HostsOnly, allow: allows(seg), addr: hostAt(seg)})
 				return
 			}
 			if seg.HostAddress != "" {
-				hostBridges = append(hostBridges, hostBridge{name: bridge, open: seg.HostsOnly, allow: allows(seg)})
+				hostBridges = append(hostBridges, hostBridge{name: bridge, open: seg.HostsOnly, allow: allows(seg), addr: hostAt(seg)})
 			}
 		}
 		if err := link.ensureSegment(ctx, names, seg, view.Address, r.VXLANPort); err != nil {
@@ -152,7 +196,10 @@ func (m *Manager) applyRouting(ctx context.Context, view store.FabricView) error
 			if namesAt.IsValid() {
 				served[namesAt] = namesWanted{iface: bridge, table: tableOf(seg.Names)}
 			}
-			hostBridges = append(hostBridges, hostBridge{name: bridge, names: namesAt, open: seg.HostsOnly, allow: allows(seg)})
+			hostBridges = append(hostBridges, hostBridge{name: bridge, names: namesAt, open: seg.HostsOnly, allow: allows(seg), addr: hostAt(seg)})
+			if len(allows(seg)) > 0 {
+				apiReady = hostAt(seg).String()
+			}
 		}
 		if seg.Purpose == "service" {
 			if err := m.servicePolicy(ctx, link, names, seg); err != nil {
@@ -166,10 +213,16 @@ func (m *Manager) applyRouting(ctx context.Context, view store.FabricView) error
 			hostBridges[i].names = netip.Addr{}
 		}
 	}
-	if g, ok := link.(ingressGuard); ok {
-		if err := g.guardIngress(ctx, names, m.Interface, view.Address, r.VXLANPort, m.Reach, hostBridges); err != nil {
+	if hasGuard {
+		if err := guard.guardIngress(ctx, names, m.Interface, view.Address, r.VXLANPort, m.Reach, append(slices.Clone(retained), hostBridges...)); err != nil {
 			failed = append(failed, fmt.Errorf("ingress guard: %w", err))
+			guarded = false
 		}
+	}
+	if guarded {
+		m.setAPIReady(apiReady)
+	} else {
+		m.setAPIReady("")
 	}
 	if m.router == nil {
 		m.router = link.router(m.RouterName, m.NodeID, m.KeyFile)
@@ -236,6 +289,11 @@ type hostBridge struct {
 	names netip.Addr
 	open  bool
 	allow []int
+	addr  netip.Addr
+}
+
+type segmentUnhost interface {
+	hostOffSegment(ctx context.Context, names string, vni int) error
 }
 
 type segmentHost interface {
@@ -306,13 +364,15 @@ func ingressRules(names, iface, address string, vxlanPort int, reach []netip.Add
 	var hostIn, hostRouted strings.Builder
 	for _, hb := range hostBridges {
 		b := hb.name
-		fmt.Fprintf(&hostIn, "\t\tiifname %q ct state established,related accept\n", b)
+		fmt.Fprintf(&hostIn, "\t\tiifname %q ct state established,related ct direction reply accept\n", b)
 		if hb.names.Is4() {
 			fmt.Fprintf(&hostIn, "\t\tiifname %[1]q ip daddr %[2]s udp dport %[3]d accept\n\t\tiifname %[1]q ip daddr %[2]s tcp dport %[3]d accept\n\t\tiifname %[1]q ip daddr %[4]s udp dport %[5]d accept\n",
 				b, hb.names, dnsPort, mdnsGroup, mdnsPort)
 		}
-		for _, port := range hb.allow {
-			fmt.Fprintf(&hostIn, "\t\tiifname %q tcp dport %d accept\n", b, port)
+		if hb.addr.Is4() {
+			for _, port := range hb.allow {
+				fmt.Fprintf(&hostIn, "\t\tiifname %q ip daddr %s tcp dport %d accept\n", b, hb.addr, port)
+			}
 		}
 		if hb.open {
 			fmt.Fprintf(&hostIn, "\t\tiifname %q accept\n", b)

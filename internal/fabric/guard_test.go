@@ -16,7 +16,13 @@ type guardedLink struct {
 	*fakeLink
 	guardErr error
 	hosted   []int
+	unhosted []int
 	guarded  [][]hostBridge
+}
+
+func (g *guardedLink) hostOffSegment(_ context.Context, _ string, vni int) error {
+	g.unhosted = append(g.unhosted, vni)
+	return nil
 }
 
 func (g *guardedLink) hostOnSegment(_ context.Context, _ string, seg store.FabricSegment) error {
@@ -42,6 +48,12 @@ func TestNoWorkloadHostAddressGoesUpWithoutTheGuard(t *testing.T) {
 	if len(link.hosted) != 1 || link.hosted[0] != 10001 {
 		t.Fatalf("host addresses set while the guard failed: %v (only the hosts-only network may get one)", link.hosted)
 	}
+	if len(link.unhosted) != 1 || link.unhosted[0] != 10000 {
+		t.Fatalf("the workload host address was not taken off while unguarded: %v", link.unhosted)
+	}
+	if m.APIReady("10.67.0.5") {
+		t.Fatal("the API is ready while the guard failed")
+	}
 	if len(link.guarded) == 0 {
 		t.Fatal("no guard attempted before the host addresses")
 	}
@@ -52,7 +64,7 @@ func TestNoWorkloadHostAddressGoesUpWithoutTheGuard(t *testing.T) {
 			workload = &first[i]
 		}
 	}
-	if workload == nil || len(workload.allow) != 1 || workload.allow[0] != 7474 || workload.open {
+	if workload == nil || len(workload.allow) != 1 || workload.allow[0] != 7474 || workload.open || workload.addr.String() != "10.67.0.5" || workload.names.IsValid() {
 		t.Fatalf("the guard before host addresses did not close the workload bridge to all but the API port: %+v", first)
 	}
 	link.guardErr = nil
@@ -63,16 +75,28 @@ func TestNoWorkloadHostAddressGoesUpWithoutTheGuard(t *testing.T) {
 	if len(link.hosted) != 2 {
 		t.Fatalf("host addresses not set once the guard is in place: %v", link.hosted)
 	}
+	if !m.APIReady("10.67.0.5") || m.APIReady("10.67.1.1") {
+		t.Fatal("the API is not ready on the daemon's workload address once guarded, or ready elsewhere")
+	}
+	link.guardErr = errors.New("nft gone")
+	link.unhosted = nil
+	_ = m.Once(context.Background())
+	if m.APIReady("10.67.0.5") || len(link.unhosted) != 1 {
+		t.Fatalf("a guard lost after success left the API ready or the address on: ready=%v off=%v", m.APIReady("10.67.0.5"), link.unhosted)
+	}
 }
 
 func TestTheAPIPortIsTheOnlyWayFromTheWorkloadBridgeToTheHost(t *testing.T) {
-	rules := ingressRules("kf", "kairo0", "10.200.0.4", 4789, nil, []hostBridge{{name: "kfb10000", allow: []int{7474}}, {name: "kfb10001", open: true}})
-	accept := strings.Index(rules, `iifname "kfb10000" tcp dport 7474 accept`)
+	rules := ingressRules("kf", "kairo0", "10.200.0.4", 4789, nil, []hostBridge{{name: "kfb10000", allow: []int{7474}, addr: netip.MustParseAddr("10.201.0.3")}, {name: "kfb10001", open: true}, {name: "kfb10002", allow: []int{7474}}})
+	accept := strings.Index(rules, `iifname "kfb10000" ip daddr 10.201.0.3 tcp dport 7474 accept`)
 	drop := strings.Index(rules, `iifname "kfb10000" drop`)
 	if accept < 0 || drop < 0 || accept > drop {
 		t.Fatalf("the workload bridge does not accept the API port before dropping the rest:\n%s", rules)
 	}
-	if strings.Contains(rules, `iifname "kfb10001" tcp dport`) {
-		t.Fatalf("an API rule on a bridge that allows nothing:\n%s", rules)
+	if strings.Contains(rules, `iifname "kfb10001" ip daddr`) || strings.Contains(rules, `iifname "kfb10002" ip daddr`) {
+		t.Fatalf("an API rule on a bridge that allows nothing, or without an address:\n%s", rules)
+	}
+	if !strings.Contains(rules, `iifname "kfb10000" ct state established,related ct direction reply accept`) {
+		t.Fatalf("established traffic is not limited to replies:\n%s", rules)
 	}
 }

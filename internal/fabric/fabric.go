@@ -40,6 +40,7 @@ const (
 
 type Manager struct {
 	HostPorts          []int
+	apiReady           string
 	problems           []string
 	Interface          string
 	ListenPort         int

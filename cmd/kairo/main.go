@@ -5,7 +5,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -18,7 +17,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -151,6 +150,7 @@ func serve(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	ctx = st.WithRoomsCache(st.WithGrowthCache(ctx))
+	var served servedNames
 	if f := daemonConfig.Fabric; f.Prefix != "" && f.Join {
 		keyFile, iface, port := f.KeyFile, f.Interface, f.ListenPort
 		if keyFile == "" {
@@ -173,7 +173,9 @@ func serve(args []string) error {
 			fab.ProbePort, _ = strconv.Atoi(port)
 			if daemonRouting(daemonConfig) != "" && fab.ProbePort > 0 {
 				fab.HostPorts = []int{fab.ProbePort}
-				st.SetDaemonAPI(daemonConfig.Node.ID, fab.ProbePort, certNames(daemonConfig.TLSCertFile))
+				st.SetDaemonAPI(daemonConfig.Node.ID, fab.ProbePort, func(address string) bool {
+					return served.covers(address) && fab.APIReady(address)
+				})
 			}
 		}
 		if fab.RelayFrom, fab.RelayTo, err = config.ParseRelayPorts(f.RelayPorts); err != nil {
@@ -230,6 +232,7 @@ func serve(args []string) error {
 		}
 		server.TLSConfig = tlsutil.ServerConfig()
 		server.TLSConfig.Certificates = []tls.Certificate{cert}
+		served.set(cert)
 		caPEM, err := os.ReadFile(daemonConfig.TLSCAFile)
 		if err != nil {
 			return fmt.Errorf("read TLS CA: %w", err)
@@ -554,28 +557,25 @@ func daemonRouting(c config.Config) string {
 	return ""
 }
 
-func certNames(certFile string) func(address string) bool {
-	var mu sync.Mutex
-	var ips []net.IP
-	var read time.Time
-	return func(address string) bool {
-		ip := net.ParseIP(address)
-		if certFile == "" || ip == nil {
-			return false
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		if time.Since(read) > time.Minute {
-			read = time.Now()
-			ips = nil
-			if body, err := os.ReadFile(certFile); err == nil {
-				if block, _ := pem.Decode(body); block != nil {
-					if cert, err := x509.ParseCertificate(block.Bytes); err == nil {
-						ips = cert.IPAddresses
-					}
-				}
-			}
-		}
-		return slices.ContainsFunc(ips, ip.Equal)
+
+type servedNames struct {
+	ips atomic.Pointer[[]net.IP]
+}
+
+func (n *servedNames) set(cert tls.Certificate) {
+	if len(cert.Certificate) == 0 {
+		return
 	}
+	leaf, err := x509.ParseCertificate(cert.Certificate[0])
+	if err != nil {
+		return
+	}
+	ips := slices.Clone(leaf.IPAddresses)
+	n.ips.Store(&ips)
+}
+
+func (n *servedNames) covers(address string) bool {
+	ip := net.ParseIP(address)
+	ips := n.ips.Load()
+	return ip != nil && ips != nil && slices.ContainsFunc(*ips, ip.Equal)
 }
