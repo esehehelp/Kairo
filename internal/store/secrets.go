@@ -404,12 +404,15 @@ func secretWaitTx(ctx context.Context, tx *sql.Tx, keyID string, c *planCandidat
 	}
 	held := map[string]bool{}
 	var problems []string
-	err = eachRow(ctx, tx, `SELECT name,key_id,projects_json FROM secrets WHERE name=ANY($1::text[])`, []any{names}, func(rows *sql.Rows) error {
+	var total int64
+	err = eachRow(ctx, tx, `SELECT name,key_id,projects_json,bytes FROM secrets WHERE name=ANY($1::text[])`, []any{names}, func(rows *sql.Rows) error {
 		var name, id, projects string
-		if err := rows.Scan(&name, &id, &projects); err != nil {
+		var size int64
+		if err := rows.Scan(&name, &id, &projects, &size); err != nil {
 			return err
 		}
 		held[name] = true
+		total += size
 		var allowed []string
 		_ = json.Unmarshal([]byte(projects), &allowed)
 		switch {
@@ -427,6 +430,9 @@ func secretWaitTx(ctx context.Context, tx *sql.Tx, keyID string, c *planCandidat
 		if !held[name] {
 			problems = append(problems, fmt.Sprintf("secret %s is no longer held by the daemon", name))
 		}
+	}
+	if total > launchSecretsMax {
+		problems = append(problems, fmt.Sprintf("the secrets named come to %d bytes, more than the %d a launch carries", total, launchSecretsMax))
 	}
 	slices.Sort(problems)
 	return strings.Join(problems, "; "), nil

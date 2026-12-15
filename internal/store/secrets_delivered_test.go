@@ -278,3 +278,46 @@ func TestAReissuedLaunchCarriesItsSecrets(t *testing.T) {
 		t.Fatalf("re-issued launch secrets %v", again.Secrets)
 	}
 }
+
+func TestSecretsTooLargeForALaunchWaitBeforeAnyLease(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	ctx := context.Background()
+	if err := store.UpsertExecutor(ctx, Executor{ID: "takes", NodeID: "node", Kind: "incus", Attributes: json.RawMessage(`{"runtime":"incus","secret_delivery":"tmpfs"}`), Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	usableScratch(t, store, "node", "takes")
+	store.SetSecretKey(bytes.Repeat([]byte{7}, 32))
+	var names []string
+	for i := range 9 {
+		name := "big-" + string(rune('a'+i))
+		names = append(names, `"`+name+`"`)
+		if _, err := store.PutSecret(ctx, name, []string{"keyed"}, map[string][]byte{"key": make([]byte, secretBytesMax)}, "admin"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	body := "schema_version = 1\n[project]\nname = \"keyed\"\n[images.py]\nref = \"python:3.12\"\n" +
+		"[[tasks]]\nname = \"router\"\nqueue = \"q\"\ndepends_on = []\npolicy = \"RunToCompletion@v1\"\n[tasks.execution]\nschema_version = 2\nargv = [\"python\", \"-V\"]\ncwd = \"/\"\nimage = \"py\"\nsecrets = [" + strings.Join(names, ", ") + "]\n"
+	v := projectSpec(t, body)
+	v.Manifest.ImagePins = map[string]string{"py": testImagePin}
+	v, err := orchestration.Normalize(v.Manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ApplyProject(ctx, v); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReconcileProjectTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := store.ReserveNext(ctx, "takes"); err != nil || r != nil {
+		t.Fatalf("reserved secrets a launch cannot carry: %+v %v", r, err)
+	}
+	var execution string
+	if err := store.db.QueryRowContext(ctx, `SELECT id FROM execution_requests WHERE state='waiting'`).Scan(&execution); err != nil {
+		t.Fatal(err)
+	}
+	if waits, err := store.AdmissionWaits(ctx, []string{execution}); err != nil || waits[execution].Reason != "secret_unavailable" || !strings.Contains(waits[execution].Message, "a launch carries") {
+		t.Fatalf("waits %+v %v", waits, err)
+	}
+}
