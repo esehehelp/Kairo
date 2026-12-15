@@ -587,6 +587,29 @@ func TestARerunFromACheckpointIsNotPlannedBeforeItsLanding(t *testing.T) {
 	}
 }
 
+func TestALandingIsNotPutOnAFilesystemThatCannotKeepOwners(t *testing.T) {
+	store, rerun, _ := checkpointRerun(t, true)
+	ctx := context.Background()
+	spec := storesSpec(
+		machine.Store{ID: "0-exfat", Class: machine.StoreVolatile, Node: "node", Root: "E:/kairo", Filesystem: "E:"},
+		machine.Store{ID: "a-scratch", Class: machine.StoreVolatile, Node: "node", Root: "D:/kairo", Filesystem: "D:"},
+		machine.Store{ID: "b-scratch", Class: machine.StoreVolatile, Node: "node2", Root: "/srv/kairo-store", Filesystem: "/"},
+	)
+	spec.Nodes = append(spec.Nodes, machine.Node{ID: "node2"})
+	if _, err := store.ApplyMachines(ctx, spec, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`UPDATE nodes SET attributes_json=jsonb_set(COALESCE(NULLIF(attributes_json,''),'{}')::jsonb,'{unowned_filesystems}','"e:"')::text WHERE id='node'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReconcileOutputLandings(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if state, _, storeID, _ := landingState(t, store, rerun); state != data.LandingBringing || storeID != "a-scratch" {
+		t.Fatalf("landing %s on %s, not on the store whose filesystem keeps owners", state, storeID)
+	}
+}
+
 func TestBestMoveNeedsAGain(t *testing.T) {
 	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 	node := func(name string, after time.Duration, known bool) nodeEstimate {

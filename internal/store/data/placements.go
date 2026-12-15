@@ -3,6 +3,7 @@ package data
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -271,9 +272,16 @@ func placementStoresTx(ctx context.Context, q dbtx.Queryer, declared []machine.S
 	if err != nil {
 		return nil, err
 	}
+	var attrs string
+	if err := q.QueryRowContext(ctx, `SELECT attributes_json FROM nodes WHERE id=$1`, nodeID).Scan(&attrs); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	nodeAttrs := map[string]string{}
+	_ = json.Unmarshal([]byte(attrs), &nodeAttrs)
+	unowned := machine.UnownedFilesystems(nodeAttrs)
 	stores := make([]machine.Store, 0, len(declared))
 	for _, d := range declared {
-		if d.Node == nodeID && d.Class == machine.StoreVolatile && d.MovedFrom == "" {
+		if d.Node == nodeID && d.Class == machine.StoreVolatile && d.MovedFrom == "" && !unowned[strings.ToUpper(strings.TrimRight(d.Filesystem, `\/`))] {
 			stores = append(stores, d)
 		}
 	}

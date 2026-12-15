@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -167,6 +168,14 @@ func agentCommand(args []string) error {
 	attributes := config.NodeAttributes(cfg.Node.Labels)
 	if v := systemVolume(); v != "" {
 		attributes[machine.SystemVolumeAttribute] = v
+	}
+	var filesystems []string
+	for _, p := range cfg.Providers {
+		filesystems = append(filesystems, p.Filesystems...)
+	}
+	if unowned := unownedFilesystems(filesystems); len(unowned) > 0 {
+		attributes[machine.UnownedFilesystemsAttribute] = strings.Join(unowned, ",")
+		logger.Info("filesystems that cannot keep a file's owner hold no attempt's output", "filesystems", unowned)
 	}
 	nodeAttrs, _ := json.Marshal(attributes)
 	node := store.Node{ID: cfg.Node.ID, Name: cfg.Node.Name, OS: cfg.Node.OS, Architecture: cfg.Node.Architecture, Attributes: nodeAttrs, Enabled: true}

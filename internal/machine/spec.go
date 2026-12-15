@@ -135,7 +135,20 @@ func checkMove(from, root string) error {
 	return nil
 }
 
-const SystemVolumeAttribute = "system_volume"
+const (
+	SystemVolumeAttribute       = "system_volume"
+	UnownedFilesystemsAttribute = "unowned_filesystems"
+)
+
+func UnownedFilesystems(attributes map[string]string) map[string]bool {
+	out := map[string]bool{}
+	for _, fs := range strings.Split(attributes[UnownedFilesystemsAttribute], ",") {
+		if fs = strings.ToUpper(strings.TrimSpace(fs)); fs != "" {
+			out[fs] = true
+		}
+	}
+	return out
+}
 
 func OnVolume(root, volume string) bool {
 	return len(volume) == 2 && volume[1] == ':' && len(root) >= 2 && strings.EqualFold(root[:2], volume)
