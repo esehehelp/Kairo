@@ -42,12 +42,14 @@ func TestTheAgentMovesToManagementOnlyWhileTheDaemonAnswersThere(t *testing.T) {
 	}))
 	daemon.Listener.Close()
 	daemon.Listener = ml
+	daemon.EnableHTTP2 = true
 	daemon.StartTLS()
 	defer daemon.Close()
 	roots := x509.NewCertPool()
 	roots.AddCert(daemon.Certificate())
 	m := &Manager{view: store.FabricView{Management: "127.0.0.2"}}
-	md := m.PreferManagement("127.0.0.1", port, &tls.Config{RootCAs: roots})
+	shared := &tls.Config{RootCAs: roots, NextProtos: []string{"h2", "http/1.1"}}
+	md := m.PreferManagement("127.0.0.1", port, shared)
 	ctx := context.Background()
 	to := func() string {
 		t.Helper()

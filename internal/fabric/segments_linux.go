@@ -206,6 +206,7 @@ func systemFiles(files map[string]string) map[string]string {
 	for name, content := range files {
 		if name == "frr.conf" {
 			content = strings.Replace(content, "log stdout informational", "log syslog informational", 1)
+			content = strings.Replace(content, " neighbor fabric bfd\n", "", 1)
 		}
 		out[name] = content
 	}

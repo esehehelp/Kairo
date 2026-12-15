@@ -79,6 +79,7 @@ func (md *ManagementDialer) answers(ctx context.Context, mgmt string) bool {
 	if cfg.ServerName == "" {
 		cfg.ServerName = md.daemonHost
 	}
+	cfg.NextProtos = []string{"http/1.1"}
 	transport := &http.Transport{Proxy: nil, TLSClientConfig: cfg, DisableKeepAlives: true,
 		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
 			return md.d.DialContext(ctx, network, net.JoinHostPort(mgmt, md.port))
