@@ -1,9 +1,11 @@
 package main
 
 import (
+	"archive/tar"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -64,11 +66,52 @@ func secretFiles(paths []string) (map[string][]byte, error) {
 	return files, nil
 }
 
+func secretTarFiles(r io.Reader) (map[string][]byte, error) {
+	files := map[string][]byte{}
+	tr := tar.NewReader(r)
+	for {
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read the tar stream: %w", err)
+		}
+		name := strings.TrimPrefix(h.Name, "./")
+		switch h.Typeflag {
+		case tar.TypeDir:
+			if name == "" || name == "." {
+				continue
+			}
+			return nil, fmt.Errorf("the tar stream holds a directory %s: a secret is one directory of files", h.Name)
+		case tar.TypeReg:
+		default:
+			return nil, fmt.Errorf("%s in the tar stream is no regular file", h.Name)
+		}
+		if name == "" || strings.Contains(name, "/") || name == ".." {
+			return nil, fmt.Errorf("%s in the tar stream is not a file at its top", h.Name)
+		}
+		if _, dup := files[name]; dup {
+			return nil, fmt.Errorf("two files are named %s", name)
+		}
+		body, err := io.ReadAll(io.LimitReader(tr, 2<<20))
+		if err != nil {
+			return nil, err
+		}
+		files[name] = body
+	}
+	if len(files) == 0 {
+		return nil, errors.New("the tar stream holds no files")
+	}
+	return files, nil
+}
+
 func secretPut(args []string) error {
 	fs := newFlags("secret put")
 	api := apiFlag(fs)
 	var paths stringList
 	fs.Var(&paths, "file", "a file of the secret, or a directory whose files it is (repeatable); each is /kairo/secrets/NAME/<its name> in the container")
+	tarFrom := fs.String("tar", "", "read the secret's files from a tar stream (- for stdin), e.g. ssh host tar -C DIR -cf - . | kairo secret put --tar - ...; nothing is written to this machine's disk")
 	projects := fs.String("projects", "", "the projects that may use it, comma-separated")
 	asJSON := fs.Bool("json", false, "print the daemon's response")
 	positional, err := parseFlags(fs, args)
@@ -81,7 +124,21 @@ func secretPut(args []string) error {
 	if strings.TrimSpace(*projects) == "" {
 		return usageError("secret put needs --projects")
 	}
-	files, err := secretFiles(paths)
+	var files map[string][]byte
+	switch {
+	case *tarFrom != "" && len(paths) > 0:
+		return usageError("secret put takes --file or --tar, not both")
+	case *tarFrom == "-":
+		files, err = secretTarFiles(os.Stdin)
+	case *tarFrom != "":
+		var f *os.File
+		if f, err = os.Open(*tarFrom); err == nil {
+			files, err = secretTarFiles(f)
+			f.Close()
+		}
+	default:
+		files, err = secretFiles(paths)
+	}
 	if err != nil {
 		return err
 	}

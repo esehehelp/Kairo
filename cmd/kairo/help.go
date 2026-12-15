@@ -211,7 +211,7 @@ func init() {
 		}},
 		{name: "secret", summary: "secrets the daemon holds sealed and hands to an attempt's container at /kairo/secrets/NAME, in memory (issue #135)", group: &commandGroup{
 			subs: []command{
-				{"put", "--projects P,.. --file F... [--json] NAME", "seal files as secret NAME for those projects (replacing it if held); waiting executions that name it take it from the daemon", secretPut},
+				{"put", "--projects P,.. (--file F... | --tar FILE|-) [--json] NAME", "seal files as secret NAME for those projects (replacing it if held); waiting executions that name it take it from the daemon", secretPut},
 				{"list", "[--json]", "the secrets held: projects, files, bytes, last change and by whom (never their content)", secretList},
 				{"remove", "NAME...", "remove secrets: waiting executions that name one need it on a node again", secretRemove},
 			},
