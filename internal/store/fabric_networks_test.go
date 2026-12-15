@@ -264,3 +264,41 @@ func TestTheDaemonLeavesTheWorkloadNetworkAndAMovedVNIStillAdmitsNodes(t *testin
 		t.Fatalf("a node joining while a VNI change is refused is not on the kept network: %+v %q", late.Segments, late.Problems)
 	}
 }
+
+func TestAVNIMovedOntoAnotherNetworkAdmitsNodesOnlyToItsOwn(t *testing.T) {
+	c := newPlanCluster(t)
+	plan := FabricPlan{Prefix: "10.209.0.0/16", SegmentPrefix: "10.210.0.0/16", Networks: []FabricNetwork{
+		{Name: ManagementNetwork, VNI: 10001, Prefix: "10.210.1.0/24", HostsOnly: true},
+		{Name: "lab", VNI: 10005, Prefix: "10.210.5.0/24"},
+	}}
+	c.node("a", 0, 16000, 64, 500)
+	if _, err := c.store.SyncFabric(c.ctx, "a", plan, FabricSelf{PublicKey: fabricKey('a'), ListenPort: 51820, Routing: true}); err != nil {
+		t.Fatal(err)
+	}
+	clash := plan
+	clash.Networks = []FabricNetwork{
+		{Name: ManagementNetwork, VNI: 10005, Prefix: "10.210.1.0/24", HostsOnly: true},
+		{Name: "lab", VNI: 10005, Prefix: "10.210.5.0/24"},
+	}
+	c.node("late", 0, 16000, 64, 500)
+	view, err := c.store.SyncFabric(c.ctx, "late", clash, FabricSelf{PublicKey: fabricKey('l'), ListenPort: 51820, Routing: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var onManagement bool
+	for _, seg := range view.Segments {
+		if seg.VNI == 10001 && seg.Name == ManagementNetwork && seg.HostAddress != "" {
+			onManagement = true
+		}
+	}
+	var member int
+	if err := c.store.db.QueryRowContext(c.ctx, `SELECT count(*) FROM fabric_segment_members WHERE vni=10005 AND node_id='late'`).Scan(&member); err != nil {
+		t.Fatal(err)
+	}
+	if !onManagement || len(view.Problems) == 0 {
+		t.Fatalf("the late node is not on the kept management network: %+v %q", view.Segments, view.Problems)
+	}
+	if member != 1 {
+		t.Fatalf("lab's own declaration should still admit the late node to lab (members %d)", member)
+	}
+}

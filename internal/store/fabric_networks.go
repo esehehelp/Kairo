@@ -38,16 +38,7 @@ func declaredNetworkTx(ctx context.Context, tx *sql.Tx, n FabricNetwork, nodeID 
 		var other int
 		err := tx.QueryRowContext(ctx, `SELECT vni FROM fabric_segments WHERE subnet=$1 OR (purpose='network' AND name=$2)`, subnet, n.Name).Scan(&other)
 		if err == nil {
-			var keptVNI int
-			var keptSubnet string
-			if err := tx.QueryRowContext(ctx, `SELECT vni,subnet FROM fabric_segments WHERE purpose='network' AND name=$1`, n.Name).Scan(&keptVNI, &keptSubnet); err == nil {
-				if _, err := tx.ExecContext(ctx, `INSERT INTO fabric_segment_members(vni,node_id) VALUES($1,$2) ON CONFLICT DO NOTHING`, keptVNI, nodeID); err != nil {
-					return err
-				}
-				if _, err := serviceAddressTx(ctx, tx, FabricSegment{VNI: keptVNI, Subnet: keptSubnet}, "host", nodeID, nodeID); err != nil {
-					return err
-				}
-			} else if !errors.Is(err, sql.ErrNoRows) {
+			if err := admitKeptNetworkTx(ctx, tx, n.Name, nodeID); err != nil {
 				return err
 			}
 			return fmt.Errorf("%w: network %s (VNI %d, %s): VNI %d already has its name or its subnet, and the network stays as first made", ErrFabric, n.Name, n.VNI, subnet, other)
@@ -63,14 +54,12 @@ func declaredNetworkTx(ctx context.Context, tx *sql.Tx, n FabricNetwork, nodeID 
 		}
 	case err != nil:
 		return err
-	case purpose != "network":
-		return fmt.Errorf("%w: network %s (VNI %d, %s): VNI %d is already a %s segment on %s", ErrFabric, n.Name, n.VNI, subnet, n.VNI, purpose, have)
-	case name != n.Name || have != subnet:
-		if _, err := tx.ExecContext(ctx, `INSERT INTO fabric_segment_members(vni,node_id) VALUES($1,$2) ON CONFLICT DO NOTHING`, n.VNI, nodeID); err != nil {
+	case purpose != "network" || name != n.Name || have != subnet:
+		if err := admitKeptNetworkTx(ctx, tx, n.Name, nodeID); err != nil {
 			return err
 		}
-		if _, err := serviceAddressTx(ctx, tx, FabricSegment{VNI: n.VNI, Subnet: have}, "host", nodeID, nodeID); err != nil {
-			return err
+		if purpose != "network" {
+			return fmt.Errorf("%w: network %s (VNI %d, %s): VNI %d is already a %s segment on %s", ErrFabric, n.Name, n.VNI, subnet, n.VNI, purpose, have)
 		}
 		return fmt.Errorf("%w: network %s (VNI %d, %s): VNI %d is already network %s on %s, which it stays; a declared network's VNI and prefix stay as first made", ErrFabric, n.Name, n.VNI, subnet, n.VNI, name, have)
 	case haveMTU != mtu || hostsOnly != n.HostsOnly:
@@ -128,4 +117,21 @@ func networkAddressTx(ctx context.Context, tx *sql.Tx, network, nodeID string) (
 	}
 	host, _, _ := strings.Cut(address, "/")
 	return host, nil
+}
+
+func admitKeptNetworkTx(ctx context.Context, tx *sql.Tx, name, nodeID string) error {
+	var vni int
+	var subnet string
+	err := tx.QueryRowContext(ctx, `SELECT vni,subnet FROM fabric_segments WHERE purpose='network' AND name=$1`, name).Scan(&vni, &subnet)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO fabric_segment_members(vni,node_id) VALUES($1,$2) ON CONFLICT DO NOTHING`, vni, nodeID); err != nil {
+		return err
+	}
+	_, err = serviceAddressTx(ctx, tx, FabricSegment{VNI: vni, Subnet: subnet}, "host", nodeID, nodeID)
+	return err
 }

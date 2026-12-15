@@ -168,8 +168,9 @@ type systemRouter struct {
 }
 
 const (
-	systemFRROwned   = ".kairo-owns-frr"
-	systemFRRPending = ".kairo-frr-pending"
+	systemFRROwned    = ".kairo-owns-frr"
+	systemFRRPending  = ".kairo-frr-pending"
+	systemFRRStarting = ".kairo-starts-frr"
 )
 
 func (r *systemRouter) marked(name string) bool {
@@ -216,24 +217,32 @@ func (r *systemRouter) apply(ctx context.Context, files map[string]string) error
 	if err != nil {
 		return err
 	}
-	owned := r.marked(systemFRROwned)
+	owned := r.marked(systemFRROwned) || r.marked(systemFRRStarting)
 	if active && !owned {
 		return fmt.Errorf("the host's own frr service is active and was not started by Kairo: Kairo does not take it over (stop it, or remove it, to let Kairo run FRR here)")
 	}
 	if err := os.MkdirAll(r.dir, 0o755); err != nil {
 		return err
 	}
+	pendingBefore := r.marked(systemFRRPending)
+	if err := r.mark(systemFRRPending, true); err != nil {
+		return err
+	}
 	changed, err := writeFiles(r.dir, systemFiles(files))
 	if err != nil {
 		return err
 	}
-	if changed {
-		if err := r.mark(systemFRRPending, true); err != nil {
+	if !changed && !pendingBefore {
+		if err := r.mark(systemFRRPending, false); err != nil {
 			return err
 		}
 	}
 	if !active {
+		if err := r.mark(systemFRRStarting, true); err != nil {
+			return err
+		}
 		if _, err := run(ctx, "systemctl", "start", "frr"); err != nil {
+			_ = r.mark(systemFRRStarting, false)
 			return err
 		}
 	} else {
@@ -252,12 +261,15 @@ func (r *systemRouter) apply(ctx context.Context, files map[string]string) error
 		return err
 	}
 	r.checked = true
+	if err := r.mark(systemFRRStarting, false); err != nil {
+		return err
+	}
 	return r.mark(systemFRRPending, false)
 }
 
 func (r *systemRouter) remove(ctx context.Context) error {
 	r.checked = false
-	if !r.marked(systemFRROwned) {
+	if !r.marked(systemFRROwned) && !r.marked(systemFRRStarting) {
 		return nil
 	}
 	active, err := systemFRRActive(ctx)
@@ -268,6 +280,9 @@ func (r *systemRouter) remove(ctx context.Context) error {
 		if _, err := run(ctx, "systemctl", "stop", "frr"); err != nil {
 			return err
 		}
+	}
+	if err := r.mark(systemFRRStarting, false); err != nil {
+		return err
 	}
 	return r.mark(systemFRROwned, false)
 }
@@ -282,11 +297,6 @@ const frrRemote = "kairo-quay-io"
 
 func incus(ctx context.Context, args ...string) ([]byte, error) { return run(ctx, "incus", args...) }
 
-func hostFRR(ctx context.Context) bool {
-	out, _ := exec.CommandContext(ctx, "systemctl", "is-active", "frr").Output()
-	return strings.TrimSpace(string(out)) == "active"
-}
-
 func (r incusRouter) state(ctx context.Context) (string, error) {
 	out, err := incus(ctx, "list", "^"+regexp.QuoteMeta(r.name)+"$", "-f", "csv", "-c", "s")
 	if err != nil {
@@ -296,7 +306,11 @@ func (r incusRouter) state(ctx context.Context) (string, error) {
 }
 
 func (r incusRouter) apply(ctx context.Context, files map[string]string) error {
-	if hostFRR(ctx) {
+	active, err := systemFRRActive(ctx)
+	if err != nil {
+		return err
+	}
+	if active {
 		return errors.New("the host's own frr service is active: Kairo's FRR is not started beside it (systemctl disable --now frr)")
 	}
 	changed, err := writeFiles(r.dir, files)
