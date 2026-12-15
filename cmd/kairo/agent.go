@@ -128,6 +128,7 @@ func agentCommand(args []string) error {
 			prefix = executor.DefaultContainerPrefix
 		}
 		fab.Routing, fab.NodeID, fab.Names, fab.RouterName = cfg.Fabric.FabricRouting(), cfg.Node.ID, cfg.Fabric.Names, prefix+"frr"
+		fab.AttemptPrefix = prefix + "att-"
 		fab.Metered = cfg.Fabric.Metered
 		fab.Reach = apiReach(ctx, cfg.AttemptAPIURL)
 		executor.TransferObserved = fab.Received

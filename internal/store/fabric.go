@@ -377,6 +377,7 @@ type FabricLinksReport struct {
 	Peers        []FabricPeerSeen `json:"peers"`
 	Received     []FabricReceived `json:"received,omitempty"`
 	ServiceFlows []ServiceFlow    `json:"service_flows,omitempty"`
+	LANFlows     []LANFlow        `json:"lan_flows,omitempty"`
 }
 
 const fabricClockSkew = 5 * time.Minute
@@ -436,6 +437,9 @@ func (s *Store) RecordFabricLinks(ctx context.Context, nodeID string, report Fab
 		return err
 	}
 	if err := s.recordServiceFlowsTx(ctx, tx, nodeID, report.ServiceFlows, t); err != nil {
+		return err
+	}
+	if err := recordLANFlowsTx(ctx, tx, nodeID, report.LANFlows, t); err != nil {
 		return err
 	}
 	known := func(node string) (bool, error) {

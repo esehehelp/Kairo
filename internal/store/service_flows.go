@@ -112,7 +112,11 @@ func (s *Store) recordServiceFlowsTx(ctx context.Context, tx *sql.Tx, nodeID str
 		return nil
 	}
 	s.flowsPruned.Store(time.Now().UnixNano())
-	_, err = tx.ExecContext(ctx, `DELETE FROM service_flows WHERE last_seen::timestamptz<$1::timestamptz`, time.Now().Add(-serviceFlowsKept).UTC().Format(time.RFC3339Nano))
+	before := time.Now().Add(-serviceFlowsKept).UTC().Format(time.RFC3339Nano)
+	if _, err = tx.ExecContext(ctx, `DELETE FROM service_flows WHERE last_seen::timestamptz<$1::timestamptz`, before); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `DELETE FROM lan_flows WHERE last_seen::timestamptz<$1::timestamptz`, before)
 	return err
 }
 

@@ -198,6 +198,21 @@ func TestTheNamesTheRunningAttemptsDeclareAreOnTheServiceSegmentOfEachNode(t *te
 	if flows, err = c.store.ListServiceFlows(c.ctx, time.Now().Add(-time.Hour)); err != nil || len(flows) != 1 {
 		t.Fatalf("a flow from no address, or on no service segment, was kept: %+v %v", flows, err)
 	}
+	dns := LANFlow{Attempt: first.Attempt.ID, Direction: LANOut, Peer: "192.168.1.1", Port: 53, Packets: 4, Bytes: 300}
+	for _, node := range []string{"a", "a", "b"} {
+		if err := c.store.RecordFabricLinks(c.ctx, node, FabricLinksReport{Peers: []FabricPeerSeen{}, LANFlows: []LANFlow{dns, {Attempt: "att_none", Direction: LANIn, Peer: "192.168.1.9", Port: 22, Packets: 1}, {Attempt: first.Attempt.ID, Direction: "sideways", Peer: "192.168.1.1", Port: 1, Packets: 1}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lan, err := c.store.ListLANFlows(c.ctx, time.Now().Add(-time.Hour))
+	if err != nil || len(lan) != 1 || lan[0].Packets != 8 || lan[0].Label != "p1/serve-p1" || lan[0].NodeID != "a" {
+		t.Fatalf("LAN flows recorded (only what a reports of its own Attempts): %+v %v", lan, err)
+	}
+	if alerts, err = c.store.ControlAlerts(c.ctx); err != nil || !slices.ContainsFunc(alerts, func(a ControlAlert) bool {
+		return a.Kind == AlertLANTraffic && strings.Contains(a.Message, "p1/serve-p1 -> 192.168.1.1:53")
+	}) {
+		t.Fatalf("alerts: %+v %v", alerts, err)
+	}
 	off, err := c.store.SyncFabric(c.ctx, "a", FabricPlan{Prefix: plan.Prefix, SegmentPrefix: plan.SegmentPrefix, ServicePolicy: ServicePolicyOff}, FabricSelf{PublicKey: fabricKey('a'), ListenPort: 51820, Routing: true})
 	if err != nil {
 		t.Fatal(err)

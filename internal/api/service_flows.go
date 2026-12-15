@@ -23,5 +23,10 @@ func (s *Server) listServiceFlows(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"flows": flows})
+	lan, err := s.Store.ListLANFlows(r.Context(), since)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"flows": flows, "lan": lan})
 }

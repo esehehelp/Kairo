@@ -76,6 +76,12 @@ type Manager struct {
 	policies   map[int]string
 	pending    []store.ServiceFlow
 	takeFailed map[string]bool
+
+	AttemptPrefix string
+	lanPorts      map[string]string
+	lanApplied    string
+	lanPending    []store.LANFlow
+	lanFailed     bool
 }
 
 type peerState struct {
@@ -378,7 +384,7 @@ func (m *Manager) report(ctx context.Context) error {
 	m.received, m.sent = nil, nil
 	m.mu.Unlock()
 	flows, read := m.serviceFlows(ctx, link)
-	report := store.FabricLinksReport{Peers: []store.FabricPeerSeen{}, Received: received, Sent: sent, ServiceFlows: flows}
+	report := store.FabricLinksReport{Peers: []store.FabricPeerSeen{}, Received: received, Sent: sent, ServiceFlows: flows, LANFlows: m.lanFlows(ctx, link)}
 	for _, p := range peers {
 		seen := current[p.PublicKey]
 		peer := store.FabricPeerSeen{Node: p.NodeID, Path: store.FabricPathDirect, Endpoint: seen.endpoint}

@@ -202,6 +202,7 @@ func fabricFlows(args []string) error {
 	}
 	var got struct {
 		Flows []store.ServiceFlow `json:"flows"`
+		LAN   []store.LANFlow     `json:"lan"`
 	}
 	if err := client.callJSON(http.MethodGet, path, nil, &got); err != nil {
 		return err
@@ -216,6 +217,13 @@ func fabricFlows(args []string) error {
 	}
 	for _, f := range got.Flows {
 		fmt.Fprintf(w, "%s\t%s\t%d\t%d\t%s\t%s\t%s\n", end(f.Src, f.SrcLabel), end(f.Dst, f.DstLabel), f.Port, f.Packets, f.NodeID, f.First, f.Last)
+	}
+	for _, f := range got.LAN {
+		from, to := printable(f.Label)+" ("+f.Attempt+")", "LAN "+f.Peer
+		if f.Direction == store.LANIn {
+			from, to = to, from
+		}
+		fmt.Fprintf(w, "%s\t%s\t%d\t%d\t%s\t%s\t%s\n", from, to, f.Port, f.Packets, f.NodeID, f.First, f.Last)
 	}
 	return w.Flush()
 }

@@ -288,5 +288,10 @@ func (s *Store) ControlAlerts(ctx context.Context) ([]ControlAlert, error) {
 	} else if flows != nil {
 		out = append(out, *flows)
 	}
+	if lan, err := s.lanTrafficAlert(ctx); err != nil {
+		slog.Warn("LAN traffic alert not read", "error", err)
+	} else if lan != nil {
+		out = append(out, *lan)
+	}
 	return append(out, s.writerLockAlerts(time.Now())...), nil
 }

@@ -84,7 +84,14 @@ func servicePolicyRules(table, bridge string, p store.ServicePolicy) string {
 	return b.String()
 }
 
-func parseServiceFlows(vni int, body []byte) ([]store.ServiceFlow, error) {
+type setCount struct {
+	concat         []json.RawMessage
+	packets, bytes int64
+}
+
+func jsonInto(raw json.RawMessage, v any) error { return json.Unmarshal(raw, v) }
+
+func setCounts(body []byte) ([]setCount, error) {
 	var listed struct {
 		Nftables []struct {
 			Set *struct {
@@ -105,26 +112,34 @@ func parseServiceFlows(vni int, body []byte) ([]store.ServiceFlow, error) {
 	if err := json.Unmarshal(body, &listed); err != nil {
 		return nil, err
 	}
-	var out []store.ServiceFlow
+	var out []setCount
 	for _, item := range listed.Nftables {
 		if item.Set == nil {
 			continue
 		}
 		for _, e := range item.Set.Elem {
-			c := e.Elem.Val.Concat
-			if len(c) != 3 {
-				continue
-			}
-			var src, dst string
-			var port int
-			if json.Unmarshal(c[0], &src) != nil || json.Unmarshal(c[1], &dst) != nil || json.Unmarshal(c[2], &port) != nil {
-				continue
-			}
 			if e.Elem.Counter.Packets == 0 {
 				continue
 			}
-			out = append(out, store.ServiceFlow{VNI: vni, Src: src, Dst: dst, Port: port, Packets: e.Elem.Counter.Packets, Bytes: e.Elem.Counter.Bytes})
+			out = append(out, setCount{concat: e.Elem.Val.Concat, packets: e.Elem.Counter.Packets, bytes: e.Elem.Counter.Bytes})
 		}
+	}
+	return out, nil
+}
+
+func parseServiceFlows(vni int, body []byte) ([]store.ServiceFlow, error) {
+	counts, err := setCounts(body)
+	if err != nil {
+		return nil, err
+	}
+	var out []store.ServiceFlow
+	for _, c := range counts {
+		var src, dst string
+		var port int
+		if len(c.concat) != 3 || jsonInto(c.concat[0], &src) != nil || jsonInto(c.concat[1], &dst) != nil || jsonInto(c.concat[2], &port) != nil {
+			continue
+		}
+		out = append(out, store.ServiceFlow{VNI: vni, Src: src, Dst: dst, Port: port, Packets: c.packets, Bytes: c.bytes})
 	}
 	return out, nil
 }
@@ -240,6 +255,7 @@ func (m *Manager) serviceFlows(ctx context.Context, l link) ([]store.ServiceFlow
 func (m *Manager) flowsReported(context.Context, link, []string) {
 	m.mu.Lock()
 	m.pending = nil
+	m.lanPending = nil
 	m.mu.Unlock()
 }
 

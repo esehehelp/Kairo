@@ -309,3 +309,18 @@ func (nlLink) removeServicePolicy(ctx context.Context, table string) error {
 func (nlLink) takeServiceFlows(ctx context.Context, table string) ([]byte, error) {
 	return run(ctx, "nft", "-j", "reset", "set", "bridge", table, "seen")
 }
+
+func (nlLink) takeSet(ctx context.Context, table, set string) ([]byte, error) {
+	return run(ctx, "nft", "-j", "reset", "set", "bridge", table, set)
+}
+
+func (nlLink) attemptLANPorts(ctx context.Context, prefix, names string) (map[string]string, error) {
+	if _, err := exec.LookPath("incus"); err != nil {
+		return map[string]string{}, nil
+	}
+	body, err := incus(ctx, "query", "/1.0/instances?recursion=1")
+	if err != nil {
+		return nil, err
+	}
+	return lanPortsOf(body, prefix, names)
+}
