@@ -832,7 +832,7 @@ func planProjectTask(ctx context.Context, tx *sql.Tx, task orchestrationTaskRow)
 			return err
 		}
 		notContinued = why
-		if !suspended {
+		if !suspended && (why == "" || !declaresOnFailure(task)) {
 			if restarted, err = restartTryAgainTx(ctx, tx, task, current); err != nil || restarted {
 				return err
 			}
@@ -863,6 +863,11 @@ func taskFailurePolicy(template orchestration.Execution) (orchestration.OnFailur
 		return orchestration.OnFailure{MaxWithoutProgress: template.ContinueAfterFailure}, true
 	}
 	return orchestration.OnFailure{}, false
+}
+
+func declaresOnFailure(task orchestrationTaskRow) bool {
+	var template orchestration.Execution
+	return json.Unmarshal([]byte(task.template), &template) == nil && template.OnFailure != nil
 }
 
 func failureDeclined(p orchestration.OnFailure, current currentTaskExecution) string {
@@ -942,7 +947,8 @@ func continueAfterFailureTx(ctx context.Context, tx *sql.Tx, task orchestrationT
 	}
 	if policy.MaxTotal > 0 {
 		var total int
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM orchestration_task_executions WHERE task_scope_id=$1 AND reason='failure_continuation'`, task.taskScopeID).Scan(&total); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM orchestration_task_executions WHERE task_scope_id=$1 AND reason='failure_continuation'
+			AND execution_ordinal>COALESCE((SELECT max(execution_ordinal) FROM orchestration_task_executions WHERE task_scope_id=$1 AND reason IN('initial','rerun')),-1)`, task.taskScopeID).Scan(&total); err != nil {
 			return false, "", err
 		}
 		if total >= policy.MaxTotal {
@@ -1034,6 +1040,9 @@ func planTaskExecutionDecision(ctx context.Context, tx *sql.Tx, task orchestrati
 	}
 	spec, err := taskExecutionSpec(ScopePath{Project: task.project, Queue: task.queue, Task: task.name}, template, orchestrationClientRequestID(decisionKey), continuation)
 	if after, _ := trigger["not_before"].(string); after != "" && reason == "failure_continuation" && laterInstant(after, spec.NotBefore) {
+		if spec.StartBy != "" && laterInstant(after, spec.StartBy) {
+			after = spec.StartBy
+		}
 		spec.NotBefore = after
 	}
 	spec.Persistent = isPersistentPolicy(task.policyID)

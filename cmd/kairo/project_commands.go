@@ -199,7 +199,7 @@ func projectApply(args []string) error {
 		fmt.Println("run again for rebuild_when: " + r)
 	}
 	for _, task := range applied.OnFailure {
-		fmt.Println("what to do when it fails changed (continue_after_failure, on_failure): " + task)
+		fmt.Println("what to do when it fails changed (continue_after_failure, on_failure), from its next failure on (a task that already ended failed goes on with kairo task rerun): " + task)
 	}
 	for _, w := range applied.Warnings {
 		fmt.Fprintln(os.Stderr, "warning:", w)

@@ -211,6 +211,19 @@ func TestOnFailureWaitsItsBackoffAndEndsAtItsTotal(t *testing.T) {
 	if why, _ := taskResult(t, store, "train")["not_continued"].(string); !strings.Contains(why, "max_total") {
 		t.Fatalf("why it ended: %q", why)
 	}
+	ctx := context.Background()
+	if _, err := store.RerunTaskWith(ctx, "orchestrated", "train", "tester", "after-max-total", RerunOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReconcileProjectTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rerun := launchNext(t, store)
+	publishCheckpoint(t, store, rerun, "/srv/ckpt/step-50")
+	finishLaunch(t, store, rerun, 1)
+	if state := projectTasks(t, store, "orchestrated")["train"].State; state == "failed" {
+		t.Fatalf("a rerun's first failure ended it for the failures before the rerun: %v", taskResult(t, store, "train"))
+	}
 }
 
 func TestOnFailureEndsAtAnExitCodeItIgnores(t *testing.T) {
@@ -221,6 +234,7 @@ func TestOnFailureEndsAtAnExitCodeItIgnores(t *testing.T) {
 	}{
 		{`on_failure = { ignore_exit_codes = [2] }`, 2, "ignore_exit_codes"},
 		{`on_failure = { exit_codes = [1, 134] }`, 3, "exit_codes"},
+		{`on_failure = { ignore_exit_codes = [75] }`, tryAgainExit, "ignore_exit_codes"},
 	} {
 		store := openCoordinationStore(t)
 		setupSchedulerInventory(t, store)
