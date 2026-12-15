@@ -558,7 +558,6 @@ func daemonRouting(c config.Config) string {
 	return ""
 }
 
-
 type servedNames struct {
 	ips atomic.Pointer[[]net.IP]
 }
