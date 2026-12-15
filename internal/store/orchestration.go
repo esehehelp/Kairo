@@ -1330,7 +1330,7 @@ func convertExclusive(values []orchestration.ExclusiveRequest) []ExclusiveReques
 func convertPorts(ports []orchestration.Port) []Port {
 	var out []Port
 	for _, p := range ports {
-		out = append(out, Port{Container: p.Container, Host: p.Host})
+		out = append(out, Port{Container: p.Container, Host: p.Host, Allow: p.Allow})
 	}
 	return out
 }

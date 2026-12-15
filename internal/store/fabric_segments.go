@@ -17,6 +17,7 @@ type FabricPlan struct {
 	ASN           uint32
 	VXLANPort     int
 	SegmentPrefix string
+	ServicePolicy string
 }
 
 const (
@@ -50,6 +51,7 @@ type FabricSegment struct {
 	Created     string              `json:"created_at,omitempty"`
 	HostAddress string              `json:"host_address,omitempty"`
 	Names       map[string][]string `json:"names,omitempty"`
+	Policy      *ServicePolicy      `json:"policy,omitempty"`
 }
 
 const (

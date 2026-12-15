@@ -31,6 +31,7 @@ type Server struct {
 	FabricASN           uint32
 	FabricVXLANPort     int
 	FabricSegmentPrefix string
+	FabricServicePolicy string
 	LogDirectory        string
 	SourceDirectory     string
 	TempDirectory       string

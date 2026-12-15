@@ -8,11 +8,14 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
+
+	"kairo/internal/orchestration"
 )
 
 type Port struct {
-	Container int `json:"container"`
-	Host      int `json:"host,omitempty"`
+	Container int      `json:"container"`
+	Host      int      `json:"host,omitempty"`
+	Allow     []string `json:"allow,omitempty"`
 }
 
 func normalizePorts(ports []Port) ([]Port, error) {
@@ -32,6 +35,11 @@ func normalizePorts(ports []Port) ([]Port, error) {
 			return nil, fmt.Errorf("ports: host port %d is published twice", p.Host)
 		}
 		seen[p.Host] = true
+		allow, err := orchestration.NormalizePortAllow(p.Allow)
+		if err != nil {
+			return nil, err
+		}
+		p.Allow = allow
 		out = append(out, p)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Host < out[j].Host })

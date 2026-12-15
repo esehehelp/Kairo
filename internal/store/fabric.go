@@ -202,6 +202,11 @@ func (s *Store) SyncFabric(ctx context.Context, nodeID string, plan FabricPlan, 
 				if view.Segments[i].Names, err = serviceNamesTx(ctx, tx, view.Segments[i].VNI); err != nil {
 					return FabricView{}, err
 				}
+				if mode := ServicePolicyMode(plan.ServicePolicy); mode != ServicePolicyOff {
+					if view.Segments[i].Policy, err = servicePolicyTx(ctx, tx, view.Segments[i].VNI, nodeID, mode); err != nil {
+						return FabricView{}, err
+					}
+				}
 			}
 		}
 	}

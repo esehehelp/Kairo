@@ -345,6 +345,11 @@ func Load(path string) (Config, error) {
 		return c, errors.New("unknown config field: " + undecoded[0].String())
 	}
 	defaults(&c)
+	switch c.Fabric.ServicePolicy {
+	case "", "count", "drop", "off":
+	default:
+		return c, fmt.Errorf("fabric.service_policy %q is none of count (the default: what the policy would drop is counted and reported), drop, off", c.Fabric.ServicePolicy)
+	}
 	if c.LogMinFreeMiB < 0 {
 		return c, errors.New("log_min_free_mib must not be negative")
 	}
@@ -747,6 +752,7 @@ type DaemonFabric struct {
 	ListenPort    int      `toml:"listen_port"`
 	KeyFile       string   `toml:"key_file"`
 	Endpoints     []string `toml:"endpoints"`
+	ServicePolicy string   `toml:"service_policy"`
 }
 
 type AgentFabric struct {

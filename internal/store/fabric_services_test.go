@@ -169,6 +169,18 @@ func TestTheNamesTheRunningAttemptsDeclareAreOnTheServiceSegmentOfEachNode(t *te
 			t.Fatalf("names on %s: %v, want %v", node, got, want)
 		}
 	}
+	if pol := sync("a", 0).Policy; pol == nil || pol.Mode != ServicePolicyCount || !slices.Equal(pol.Local, []string{at(first)}) || len(pol.Pairs) != 0 || len(pol.Hosts) != 2 {
+		t.Fatalf("the policy on a, where p1 runs beside p2 on b: %+v", pol)
+	}
+	off, err := c.store.SyncFabric(c.ctx, "a", FabricPlan{Prefix: plan.Prefix, SegmentPrefix: plan.SegmentPrefix, ServicePolicy: ServicePolicyOff}, FabricSelf{PublicKey: fabricKey('a'), ListenPort: 51820, Routing: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, seg := range off.Segments {
+		if seg.Policy != nil {
+			t.Fatalf("a policy with service_policy off: %+v", seg.Policy)
+		}
+	}
 	if err := c.store.RecordTerminal(c.ctx, first.Attempt.ID, first.Lease.ID, first.Lease.CoordinationEpoch, 0, ""); err != nil {
 		t.Fatal(err)
 	}

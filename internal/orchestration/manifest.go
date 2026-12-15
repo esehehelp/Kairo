@@ -558,8 +558,38 @@ func mergeTables(base, over map[string]any) map[string]any {
 }
 
 type Port struct {
-	Container int `toml:"container" json:"container"`
-	Host      int `toml:"host" json:"host,omitempty"`
+	Container int      `toml:"container" json:"container"`
+	Host      int      `toml:"host" json:"host,omitempty"`
+	Allow     []string `toml:"allow" json:"allow,omitempty"`
+}
+
+var allowProject = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
+
+func NormalizePortAllow(allow []string) ([]string, error) {
+	var out []string
+	for _, a := range allow {
+		a = strings.TrimSpace(a)
+		kind, target, ok := strings.Cut(a, ":")
+		valid := false
+		switch {
+		case !ok:
+		case kind == "project":
+			valid = allowProject.MatchString(target)
+		case kind == "task":
+			project, task, ok := strings.Cut(target, "/")
+			if _, err := path.Match(task, ""); ok && err == nil && task != "" && allowProject.MatchString(project) {
+				valid = true
+			}
+		}
+		if !valid {
+			return nil, fmt.Errorf("ports: allow %q is neither project:<project> nor task:<project>/<task or glob>", a)
+		}
+		if !slices.Contains(out, a) {
+			out = append(out, a)
+		}
+	}
+	slices.Sort(out)
+	return out, nil
 }
 
 func normalizeExecution(value *Execution) error {
@@ -579,6 +609,11 @@ func normalizeExecution(value *Execution) error {
 			return fmt.Errorf("ports: host port %d is published twice", p.Host)
 		}
 		hosts[p.Host] = true
+		allow, err := NormalizePortAllow(p.Allow)
+		if err != nil {
+			return err
+		}
+		p.Allow = allow
 	}
 	sort.Slice(value.Ports, func(i, j int) bool { return value.Ports[i].Host < value.Ports[j].Host })
 	if value.DNS != "" {

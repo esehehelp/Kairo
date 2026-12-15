@@ -2,6 +2,7 @@ package orchestration
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -83,10 +84,15 @@ func TestPortsOfATask(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.Manifest.Tasks[0].Execution.Ports; len(got) != 2 || got[0] != (Port{Container: 8080, Host: 8080}) || got[1] != (Port{Container: 9000, Host: 8180}) {
+	if got := v.Manifest.Tasks[0].Execution.Ports; len(got) != 2 || !reflect.DeepEqual(got[0], Port{Container: 8080, Host: 8080}) || !reflect.DeepEqual(got[1], Port{Container: 9000, Host: 8180}) {
 		t.Fatalf("ports %+v", got)
 	}
-	for _, bad := range []string{"[[tasks.execution.ports]]\ncontainer = 0\n", "[[tasks.execution.ports]]\ncontainer = 80\nhost = 70000\n", "[[tasks.execution.ports]]\ncontainer = 80\n[[tasks.execution.ports]]\ncontainer = 81\nhost = 80\n"} {
+	allowed, err := Parse([]byte(base + "[[tasks.execution.ports]]\ncontainer = 8080\nallow = [\"task:kairo-inference/router-*\", \"project:ja2en-conv\", \"project:ja2en-conv\"]\n"))
+	if err != nil || !reflect.DeepEqual(allowed.Manifest.Tasks[0].Execution.Ports[0].Allow, []string{"project:ja2en-conv", "task:kairo-inference/router-*"}) {
+		t.Fatalf("a port's allow: %+v %v", allowed, err)
+	}
+	for _, bad := range []string{"[[tasks.execution.ports]]\ncontainer = 0\n", "[[tasks.execution.ports]]\ncontainer = 80\nhost = 70000\n", "[[tasks.execution.ports]]\ncontainer = 80\n[[tasks.execution.ports]]\ncontainer = 81\nhost = 80\n",
+		"[[tasks.execution.ports]]\ncontainer = 80\nallow = [\"everyone\"]\n", "[[tasks.execution.ports]]\ncontainer = 80\nallow = [\"task:p\"]\n", "[[tasks.execution.ports]]\ncontainer = 80\nallow = [\"task:p/[\"]\n"} {
 		if _, err := Parse([]byte(base + bad)); err == nil {
 			t.Errorf("accepted %q", bad)
 		}
