@@ -1,0 +1,1 @@
+CREATE TABLE secrets(name TEXT PRIMARY KEY, projects_json TEXT NOT NULL DEFAULT '[]', sealed TEXT NOT NULL, key_id TEXT NOT NULL, files INTEGER NOT NULL, bytes BIGINT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, updated_by TEXT NOT NULL);

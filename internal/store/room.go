@@ -44,6 +44,7 @@ func (s *Store) EnsureRoom(ctx context.Context, executorID string) ([]string, er
 		return nil, err
 	}
 	m.perf = perf
+	m.secretKeyID = s.secretKeyIDOrEmpty()
 	candidates, err := loadPlanCandidates(ctx, tx, m)
 	if err != nil {
 		return nil, err

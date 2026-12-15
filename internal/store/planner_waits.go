@@ -87,6 +87,11 @@ func loadPlanCandidates(ctx context.Context, tx *sql.Tx, m *planModel) ([]*planC
 	if err = loadStoreMoveWaits(ctx, tx, candidates, ids); err != nil {
 		return nil, err
 	}
+	for _, c := range candidates {
+		if c.secretWait, err = secretWaitTx(ctx, tx, m.secretKeyID, c); err != nil {
+			return nil, err
+		}
+	}
 	if err = loadCandidateOutputs(ctx, tx, m, candidates, ids); err != nil {
 		return nil, err
 	}

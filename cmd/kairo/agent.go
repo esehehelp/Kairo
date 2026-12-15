@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -165,6 +166,9 @@ func agentCommand(args []string) error {
 		}
 		if e.Kind == config.KindIncus && len(cfg.Secrets) > 0 {
 			labels[selectors.SecretsAttribute] = cfg.SecretNames()
+		}
+		if e.Kind == config.KindIncus && runtime.GOOS == "linux" {
+			labels[selectors.SecretDeliveryAttribute] = selectors.SecretDeliveryTmpfs
 		}
 		attrs, _ := json.Marshal(labels)
 		executors = append(executors, store.Executor{ID: e.ID, NodeID: cfg.Node.ID, Kind: e.Kind, Attributes: attrs, Enabled: e.Enabled == nil || *e.Enabled, SnapshotChains: true})

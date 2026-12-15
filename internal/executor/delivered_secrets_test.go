@@ -1,0 +1,56 @@
+package executor
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+func TestDeliveredSecretsAreWrittenOnlyToATmpfsAndRemoved(t *testing.T) {
+	root, onTmpfs := secretsRoot, secretsOnTmpfs
+	t.Cleanup(func() { secretsRoot, secretsOnTmpfs = root, onTmpfs })
+	secretsRoot = filepath.Join(t.TempDir(), "secrets")
+	secretsOnTmpfs = func(string) error { return errors.New("a disk") }
+	selector := json.RawMessage(`{"container":true,"delivered_secrets":["kinf-router"]}`)
+	delivered := map[string]map[string][]byte{"kinf-router": {"key": []byte("v")}}
+	if _, err := deliverSecrets("att_1", selector, delivered); err == nil || !strings.Contains(err.Error(), "never written to a disk") {
+		t.Fatalf("written to a disk: %v", err)
+	}
+	secretsOnTmpfs = func(string) error { return nil }
+	if m, err := deliverSecrets("att_1", json.RawMessage(`{"container":true}`), nil); err != nil || len(m) != 0 {
+		t.Fatalf("nothing to deliver: %v %v", m, err)
+	}
+	if _, err := deliverSecrets("att_1", selector, nil); err == nil || !strings.Contains(err.Error(), "not delivered") {
+		t.Fatalf("a missing secret: %v", err)
+	}
+	if _, err := deliverSecrets("att_1", selector, map[string]map[string][]byte{"kinf-router": {"../key": []byte("v")}}); err == nil {
+		t.Fatal("a file name with a path accepted")
+	}
+	mounts, err := deliverSecrets("att_1", selector, delivered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mounts) != 1 || mounts[0].Path != containerSecrets+"/kinf-router" || !mounts[0].ReadOnly || !mounts[0].Secret {
+		t.Fatalf("mounts %+v", mounts)
+	}
+	body, err := os.ReadFile(filepath.Join(mounts[0].Source, "key"))
+	if err != nil || string(body) != "v" {
+		t.Fatalf("written %q %v", body, err)
+	}
+	if runtime.GOOS == "linux" {
+		if info, err := os.Stat(filepath.Join(mounts[0].Source, "key")); err != nil || info.Mode().Perm() != 0o400 {
+			t.Fatalf("mode %v %v", info.Mode(), err)
+		}
+	}
+	removeAttemptSecrets("att_1")
+	if _, err := os.Stat(filepath.Join(secretsRoot, "att_1")); !os.IsNotExist(err) {
+		t.Fatalf("left after the attempt: %v", err)
+	}
+	if attemptSecretsDir("../x") != "" || attemptSecretsDir("") != "" {
+		t.Fatal("an attempt id outside the root")
+	}
+}

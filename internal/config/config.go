@@ -22,6 +22,7 @@ import (
 type Config struct {
 	DatabaseURL                string       `toml:"database_url"`
 	DatabasePasswordFile       string       `toml:"database_password_file"`
+	SecretsKeyFile             string       `toml:"secrets_key_file"`
 	Listen                     string       `toml:"listen"`
 	AdvertiseURL               string       `toml:"advertise_url"`
 	LogDirectory               string       `toml:"log_directory"`
@@ -275,6 +276,9 @@ func (e Executor) Attributes() (map[string]string, error) {
 	}
 	if _, ok := e.Labels[selectors.SecretsAttribute]; ok {
 		return nil, fmt.Errorf("executor %s: label %s is set from the agent's [secrets], not declared", e.ID, selectors.SecretsAttribute)
+	}
+	if _, ok := e.Labels[selectors.SecretDeliveryAttribute]; ok {
+		return nil, fmt.Errorf("executor %s: label %s is set by the agent, not declared", e.ID, selectors.SecretDeliveryAttribute)
 	}
 	if containerKinds[e.Kind] != "" {
 		out["runtime"] = e.Kind

@@ -62,6 +62,7 @@ func normalizeExecutionSpec(spec ExecutionSpec) (ExecutionSpec, []byte, string, 
 	}
 	delete(selector, "container")
 	delete(selector, selectors.SecretsAttribute)
+	delete(selector, selectors.DeliveredSecretsKey)
 	if spec.Image = strings.TrimSpace(spec.Image); spec.Image != "" {
 		ref, err := imageref.ParsePinned(spec.Image)
 		if err != nil {
@@ -112,6 +113,7 @@ func normalizeExecutionSpec(spec ExecutionSpec) (ExecutionSpec, []byte, string, 
 			}
 			delete(selector, "container")
 			delete(selector, selectors.SecretsAttribute)
+			delete(selector, selectors.DeliveredSecretsKey)
 			if spec.Image != "" {
 				selector["container"] = true
 			}
@@ -452,6 +454,9 @@ func submitExecutionTx(ctx context.Context, tx *sql.Tx, spec ExecutionSpec, dige
 			if gone != "" {
 				return "", errors.New(gone)
 			}
+		}
+		if spec.ExecutorSelector, _, err = splitSelectorSecretsTx(ctx, tx, spec.ExecutorSelector, scopes.Project.ID); err != nil {
+			return "", err
 		}
 		executionID, stamp := id.New("exe"), now()
 		if _, err = tx.ExecContext(ctx, `INSERT INTO execution_requests(id,project_scope_id,queue_scope_id,task_scope_id,client_request_id,spec_digest,state,argv_json,cwd,executor_selector_json,persistent,persistent_strong,checkpointable,preemptible,input_continuation_ref,submitted_at,env_json,scratch_tmpdir,not_before,start_by,finish_by,inputs_json,confine,store_id,regenerable,source_snapshot_id,image_ref,streams_json,input_checkpoint_command_id,stream_snapshot_id,ports_json,node_from_inputs,durable_outputs) VALUES($1,$2,$3,$4,$5,$6,'waiting',$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32)`, executionID, scopes.Project.ID, queueID, taskID, clientRequestID, digest, string(argv), spec.CWD, string(spec.ExecutorSelector), spec.Persistent, spec.PersistentStrong, spec.Checkpointable, spec.Preemptible, spec.InputContinuationRef, stamp, env, spec.ScratchTmpdir, nullable(spec.NotBefore), nullable(spec.StartBy), nullable(spec.FinishBy), inputs, spec.Confine, nullable(spec.Store), spec.Regenerable, nullable(spec.SourceSnapshot), nullable(spec.Image), streamsJSON, nullable(spec.InputCheckpointCommand), nullable(spec.StreamSnapshot), ports, spec.NodeFromInputs && spec.Gang == nil && len(spec.Inputs) > 0, spec.DurableOutputs); err != nil {

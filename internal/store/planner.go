@@ -143,6 +143,7 @@ type planCandidate struct {
 	submitted  time.Time
 	inputsWait string
 	storeWait  string
+	secretWait string
 	endsIn     time.Duration
 	output     *candidateOutput
 
@@ -159,6 +160,7 @@ type planCandidate struct {
 }
 
 type planModel struct {
+	secretKeyID string
 	raws        *data.RawNeeds
 	evictable   map[string]int64
 	stamp       time.Time
@@ -728,6 +730,9 @@ func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 	}
 	if placement, done := p.planInputsNode(c, ranks); done {
 		return placement, time.Time{}
+	}
+	if c.secretWait != "" {
+		return planPlacement{wait: planWait{reason: "secret_unavailable", message: c.secretWait}}, time.Time{}
 	}
 	if c.inputsWait != "" {
 		return planPlacement{wait: planWait{reason: "inputs_not_ready", message: c.inputsWait}}, time.Time{}

@@ -166,6 +166,7 @@ func (b ociBackend) sample(ctx context.Context, targets []usageTarget) map[strin
 
 func (b ociBackend) ended(attemptID string) {
 	_ = os.RemoveAll(b.e.containerDir(attemptID))
+	removeAttemptSecrets(attemptID)
 	b.e.storeWork().sweepSoon()
 }
 
@@ -183,6 +184,7 @@ func (e *storeWorker) sweepContainers(ctx context.Context, rt ociRuntime) {
 		e.roundProblem(&e.containerSweeps, "", "containers not listed", err)
 		return
 	}
+	e.sweepSecrets()
 	e.roundProblem(&e.containerSweeps, "", "", nil)
 	for _, c := range list {
 		if e.attemptRunsHere(c.attempt) {

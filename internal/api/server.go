@@ -82,6 +82,7 @@ var errorCodes = []struct {
 	{"unauthorized", http.StatusUnauthorized, store.ErrUnauthorized},
 	{"forbidden", http.StatusForbidden, ErrForbidden},
 	{"not_found", http.StatusNotFound, store.ErrNotFound},
+	{"secret", http.StatusBadRequest, store.ErrSecret},
 	{"stale_epoch", http.StatusConflict, store.ErrStaleEpoch},
 	{"execution_started", http.StatusConflict, store.ErrExecutionStarted},
 	{"launch_revoked", http.StatusConflict, store.ErrLaunchRevoked},

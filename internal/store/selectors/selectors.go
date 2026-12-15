@@ -16,6 +16,7 @@ func Matches(selectorJSON, nodeID, executorJSON string) bool {
 		Node      string            `json:"node"`
 		Container bool              `json:"container"`
 		Secrets   []string          `json:"secrets"`
+		Delivered []string          `json:"delivered_secrets"`
 	}
 	var attributes map[string]any
 	if json.Unmarshal([]byte(selectorJSON), &selector) != nil || json.Unmarshal([]byte(executorJSON), &attributes) != nil {
@@ -39,10 +40,67 @@ func Matches(selectorJSON, nodeID, executorJSON string) bool {
 			return false
 		}
 	}
+	if len(selector.Delivered) > 0 && attributes[SecretDeliveryAttribute] != SecretDeliveryTmpfs {
+		return false
+	}
 	return true
 }
 
-const SecretsAttribute = "secrets"
+const (
+	SecretsAttribute        = "secrets"
+	DeliveredSecretsKey     = "delivered_secrets"
+	SecretDeliveryAttribute = "secret_delivery"
+	SecretDeliveryTmpfs     = "tmpfs"
+)
+
+func Delivered(selector json.RawMessage) []string {
+	var sel struct {
+		Delivered []string `json:"delivered_secrets"`
+	}
+	_ = json.Unmarshal(selector, &sel)
+	return sel.Delivered
+}
+
+func SplitSecrets(selector json.RawMessage, delivered func(string) bool) (json.RawMessage, bool, error) {
+	var sel map[string]any
+	if err := json.Unmarshal(selector, &sel); err != nil {
+		return nil, false, err
+	}
+	var all []string
+	for _, key := range []string{SecretsAttribute, DeliveredSecretsKey} {
+		list, _ := sel[key].([]any)
+		for _, v := range list {
+			if name, ok := v.(string); ok && !slices.Contains(all, name) {
+				all = append(all, name)
+			}
+		}
+	}
+	if len(all) == 0 {
+		return selector, false, nil
+	}
+	slices.Sort(all)
+	var local, sent []string
+	for _, name := range all {
+		if delivered(name) {
+			sent = append(sent, name)
+		} else {
+			local = append(local, name)
+		}
+	}
+	if slices.Equal(local, Secrets(selector)) && slices.Equal(sent, Delivered(selector)) {
+		return selector, false, nil
+	}
+	delete(sel, SecretsAttribute)
+	delete(sel, DeliveredSecretsKey)
+	if len(local) > 0 {
+		sel[SecretsAttribute] = local
+	}
+	if len(sent) > 0 {
+		sel[DeliveredSecretsKey] = sent
+	}
+	out, err := json.Marshal(sel)
+	return out, err == nil, err
+}
 
 var secretName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
 

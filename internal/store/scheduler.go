@@ -29,31 +29,32 @@ type Reservation struct {
 }
 
 type Launch struct {
-	Execution            ExecutionRequest    `json:"execution"`
-	Attempt              Attempt             `json:"attempt"`
-	Lease                Lease               `json:"lease"`
-	AuthorizationID      string              `json:"authorization_id"`
-	AuthorizationToken   string              `json:"authorization_token"`
-	WorkerToken          string              `json:"worker_token"`
-	Argv                 []string            `json:"argv"`
-	CWD                  string              `json:"cwd"`
-	Resources            []ResourceInstance  `json:"resources"`
-	InputContinuationRef *string             `json:"input_continuation_ref,omitempty"`
-	Gang                 *GangLaunch         `json:"gang,omitempty"`
-	Service              *ServiceLaunch      `json:"service,omitempty"`
-	Env                  map[string]string   `json:"env,omitempty"`
-	ScratchTmpdir        bool                `json:"scratch_tmpdir,omitempty"`
-	Ports                []Port              `json:"ports,omitempty"`
-	RunID                string              `json:"run_id,omitempty"`
-	Inputs               []data.LaunchInput  `json:"inputs,omitempty"`
-	Confine              bool                `json:"confine,omitempty"`
-	Store                string              `json:"store,omitempty"`
-	Source               *LaunchSource       `json:"source,omitempty"`
-	StreamSource         *LaunchSource       `json:"stream_source,omitempty"`
-	Image                string              `json:"image,omitempty"`
-	Streams              []data.LaunchStream `json:"streams,omitempty"`
-	BenchDisk            string              `json:"bench_disk,omitempty"`
-	RAMUnknown           bool                `json:"ram_unknown,omitempty"`
+	Execution            ExecutionRequest             `json:"execution"`
+	Attempt              Attempt                      `json:"attempt"`
+	Lease                Lease                        `json:"lease"`
+	AuthorizationID      string                       `json:"authorization_id"`
+	AuthorizationToken   string                       `json:"authorization_token"`
+	WorkerToken          string                       `json:"worker_token"`
+	Argv                 []string                     `json:"argv"`
+	CWD                  string                       `json:"cwd"`
+	Resources            []ResourceInstance           `json:"resources"`
+	InputContinuationRef *string                      `json:"input_continuation_ref,omitempty"`
+	Gang                 *GangLaunch                  `json:"gang,omitempty"`
+	Service              *ServiceLaunch               `json:"service,omitempty"`
+	Env                  map[string]string            `json:"env,omitempty"`
+	ScratchTmpdir        bool                         `json:"scratch_tmpdir,omitempty"`
+	Ports                []Port                       `json:"ports,omitempty"`
+	RunID                string                       `json:"run_id,omitempty"`
+	Inputs               []data.LaunchInput           `json:"inputs,omitempty"`
+	Confine              bool                         `json:"confine,omitempty"`
+	Store                string                       `json:"store,omitempty"`
+	Source               *LaunchSource                `json:"source,omitempty"`
+	StreamSource         *LaunchSource                `json:"stream_source,omitempty"`
+	Image                string                       `json:"image,omitempty"`
+	Streams              []data.LaunchStream          `json:"streams,omitempty"`
+	BenchDisk            string                       `json:"bench_disk,omitempty"`
+	RAMUnknown           bool                         `json:"ram_unknown,omitempty"`
+	Secrets              map[string]map[string][]byte `json:"secrets,omitempty"`
 }
 
 func leaseQuantityTx(ctx context.Context, tx *sql.Tx, leaseID, kind string) (int64, error) {
@@ -190,6 +191,7 @@ func (s *Store) reserveNext(ctx context.Context, executorID string) (*Reservatio
 		return nil, err
 	}
 	m.perf = perf
+	m.secretKeyID = s.secretKeyIDOrEmpty()
 	candidates, err := loadPlanCandidates(ctx, tx, m)
 	if err != nil {
 		return nil, err
@@ -907,6 +909,10 @@ func (s *Store) AuthorizeLaunch(ctx context.Context, reservation *Reservation) (
 			return nil, err
 		}
 	}
+	secrets, err := s.launchSecretsTx(ctx, tx, executionID, projectID)
+	if err != nil {
+		return nil, err
+	}
 	if err = tx.Commit(); err != nil {
 		return nil, err
 	}
@@ -939,6 +945,7 @@ func (s *Store) AuthorizeLaunch(ctx context.Context, reservation *Reservation) (
 		Streams:              streams,
 		BenchDisk:            benchDisk,
 		RAMUnknown:           ramUnknown,
+		Secrets:              secrets,
 	}
 	launch.Execution.State = "authorized"
 	launch.Execution.AuthorizedAt = &stamp

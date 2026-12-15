@@ -102,6 +102,20 @@ func serve(args []string) error {
 		return fmt.Errorf("open the database: %w", err)
 	}
 	defer st.Close()
+	if daemonConfig.SecretsKeyFile != "" {
+		if err := secfile.Restrict(daemonConfig.SecretsKeyFile); err != nil {
+			return fmt.Errorf("restrict the secrets key file to its owner: %w", err)
+		}
+		body, err := os.ReadFile(daemonConfig.SecretsKeyFile)
+		if err != nil {
+			return fmt.Errorf("secrets_key_file: %w", err)
+		}
+		key, err := store.ParseSecretKey(body)
+		if err != nil {
+			return fmt.Errorf("secrets_key_file: %w", err)
+		}
+		st.SetSecretKey(key)
+	}
 	policy := st.SchedulingPolicy()
 	if daemonConfig.Scheduler.DiskMinFreeBytes != nil {
 		policy.DiskMinFreeBytes = *daemonConfig.Scheduler.DiskMinFreeBytes

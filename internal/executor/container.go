@@ -375,6 +375,11 @@ func (e *Local) containerCommand(launch *store.Launch, opts containerOptions) (*
 		return nil, err
 	}
 	spec.Mounts = append(spec.Mounts, secrets...)
+	delivered, err := deliverSecrets(id, launch.Execution.ExecutorSelector, launch.Secrets)
+	if err != nil {
+		return nil, err
+	}
+	spec.Mounts = append(spec.Mounts, delivered...)
 	spec.CWD = launch.CWD
 	if launch.Source != nil {
 		src, err := e.storeWork().ensureSource(context.Background(), launch.Source, launch.Store)
