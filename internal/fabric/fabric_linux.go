@@ -90,6 +90,15 @@ func (nlLink) reflexive(ctx context.Context, names string, listenPort int, serve
 	return stunMapped(ctx, stunPort(listenPort), servers)
 }
 
+func (nlLink) dropStun(ctx context.Context, names string) error {
+	cmd := exec.CommandContext(ctx, "nft", "-f", "/proc/self/fd/0")
+	cmd.Stdin = strings.NewReader(fmt.Sprintf("table ip %[1]sstun {}\ndelete table ip %[1]sstun\n", names))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("nft: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
 func (nlLink) peers(ctx context.Context, name string) (map[string]peerSeen, error) {
 	c, err := wgctrl.New()
 	if err != nil {

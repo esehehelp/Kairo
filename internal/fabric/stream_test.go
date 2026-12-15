@@ -127,7 +127,12 @@ func TestServedConnectionsReachTakersWithTheirPeersAddress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sock := filepath.Join(t.TempDir(), "s.sock")
+	short, err := os.MkdirTemp("", "kfs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(short) })
+	sock := filepath.Join(short, "s.sock")
 	takers, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)

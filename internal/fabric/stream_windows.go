@@ -132,11 +132,12 @@ func (v *vmLink) listenAt(ctx context.Context, addr string) (net.Listener, error
 	return l, nil
 }
 
-func (l *vmListener) pause() bool {
+func (l *vmListener) pause(failures int) bool {
+	wait := time.Second << min(failures, 5)
 	select {
 	case <-l.done:
 		return false
-	case <-time.After(time.Second):
+	case <-time.After(min(wait, 30*time.Second)):
 		return true
 	}
 }
@@ -155,8 +156,8 @@ func (l *vmListener) keep(serve *vmStream) {
 		case <-exited:
 			serve.stop()
 		}
-		for {
-			if !l.pause() {
+		for failures := 0; ; failures++ {
+			if !l.pause(failures) {
 				return
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -171,14 +172,17 @@ func (l *vmListener) keep(serve *vmStream) {
 }
 
 func (l *vmListener) take() {
+	failures := 0
 	for {
 		c, err := l.offered()
 		if err != nil {
-			if !l.pause() {
+			if !l.pause(failures) {
 				return
 			}
+			failures++
 			continue
 		}
+		failures = 0
 		select {
 		case l.conns <- c:
 		case <-l.done:

@@ -56,23 +56,27 @@ type Manager struct {
 
 	link link
 
-	mu       sync.Mutex
-	public   string
-	address  string
-	peers    map[string]*peerState
-	view     store.FabricView
-	received []store.FabricReceived
-	reported time.Time
-	relays   relays
-	router   router
-	segMu    sync.Mutex
-	launched map[int]time.Time
-	sampled  map[string]time.Time
-	sent     []store.FabricReceived
-	syncedAt time.Time
-	mapped   []string
-	mappedAt time.Time
-	mapError string
+	mu          sync.Mutex
+	public      string
+	address     string
+	peers       map[string]*peerState
+	view        store.FabricView
+	received    []store.FabricReceived
+	reported    time.Time
+	relays      relays
+	router      router
+	segMu       sync.Mutex
+	launched    map[int]time.Time
+	sampled     map[string]time.Time
+	sent        []store.FabricReceived
+	syncedAt    time.Time
+	mapped      []string
+	mappedAt    time.Time
+	mapError    string
+	mapping     bool
+	mapTried    time.Time
+	stunUp      bool
+	stunChecked bool
 
 	nameServers map[netip.Addr]*nameServer
 	namesFailed map[netip.Addr]string

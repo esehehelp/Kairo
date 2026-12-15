@@ -53,6 +53,12 @@ func stunServer(t *testing.T, shift int, xor bool) string {
 	return c.LocalAddr().String()
 }
 
+func init() {
+	stunListen = func(_ context.Context, port int) (*net.UDPConn, error) {
+		return net.ListenUDP("udp4", &net.UDPAddr{Port: port})
+	}
+}
+
 func TestANodeLearnsItsMappedAddressWhenTwoServersAgree(t *testing.T) {
 	silent, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -123,12 +129,32 @@ func TestANodeSaysItsMappedAddressOnceTheDaemonNamesServers(t *testing.T) {
 	}
 	view.Stun = []string{"stun.example:3478", "stun2.example:3478"}
 	view.Peers = []store.FabricNode{{NodeID: "far", Address: "10.200.0.3", PublicKey: "farkey", Endpoints: []string{"192.168.1.13:51820"}, Reflexive: []string{"203.0.113.9:51820", "192.168.1.13:51820"}, RelayEndpoint: "203.0.113.50:60000"}}
-	for range 2 {
+	settled := func() {
+		t.Helper()
+		for range 400 {
+			m.mu.Lock()
+			busy := m.mapping
+			m.mu.Unlock()
+			if !busy {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatal("the measurement did not end")
+	}
+	once := func() store.FabricSelf {
+		t.Helper()
 		if err := m.Once(context.Background()); err != nil {
 			t.Fatal(err)
 		}
+		return said[len(said)-1]
 	}
-	if got := said[2].Reflexive; len(got) != 1 || got[0] != "198.51.100.7:40000" {
+	once()
+	if got := once().Reflexive; len(got) != 0 {
+		t.Fatalf("the sync waited for STUN: %v", got)
+	}
+	settled()
+	if got := once().Reflexive; len(got) != 1 || got[0] != "198.51.100.7:40000" {
 		t.Fatalf("said %v", got)
 	}
 	if len(link.asked) != 1 || strings.Join(link.asked[0], " ") != "kf stun.example:3478 stun2.example:3478" {
@@ -140,26 +166,36 @@ func TestANodeSaysItsMappedAddressOnceTheDaemonNamesServers(t *testing.T) {
 	link.failing = errors.New("no answer")
 	link.mapped = nil
 	now = now.Add(time.Minute)
-	if err := m.Once(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if got := said[3].Reflexive; len(got) != 1 {
+	if got := once().Reflexive; len(got) != 1 {
 		t.Fatalf("after one failure the last address is still said: %v", got)
 	}
+	settled()
 	now = now.Add(stunKept)
-	if err := m.Once(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if got := said[4].Reflexive; len(got) != 0 {
+	if got := once().Reflexive; len(got) != 0 {
 		t.Fatalf("an address not confirmed for %s is still said: %v", stunKept, got)
 	}
+	settled()
 	link.failing = errMappedPerDestination
-	link.mapped = nil
+	m.mu.Lock()
 	m.mapped, m.mappedAt = []string{"198.51.100.7:40000"}, now
-	if err := m.Once(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if got := said[5].Reflexive; len(got) != 0 {
+	m.mu.Unlock()
+	now = now.Add(stunEvery)
+	once()
+	settled()
+	if got := once().Reflexive; len(got) != 0 {
 		t.Fatalf("a mapping per destination is said: %v", got)
+	}
+	view.Stun = nil
+	once()
+	once()
+	if got := once().Reflexive; len(got) != 0 {
+		t.Fatalf("an address said once the daemon names no servers: %v", got)
+	}
+}
+
+func TestTheSTUNRuleRewritesOnlyMarkedPackets(t *testing.T) {
+	rules := stunRules("kf", 51820)
+	if !strings.Contains(rules, "meta mark 0x4b460057 udp sport 58820 snat to :51820") {
+		t.Fatalf("rules:\n%s", rules)
 	}
 }

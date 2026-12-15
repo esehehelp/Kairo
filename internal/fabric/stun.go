@@ -16,12 +16,20 @@ const (
 	stunTimeout    = 1500 * time.Millisecond
 	stunServers    = 4
 	stunKept       = 2 * time.Minute
+	stunEvery      = 30 * time.Second
+	stunMark       = 0x4b460057
 )
 
 var errMappedPerDestination = errors.New("this NAT gives every destination its own port, so peers cannot be told where to send")
 
 type reflexer interface {
 	reflexive(ctx context.Context, names string, listenPort int, servers []string) ([]string, error)
+}
+
+var stunListen = listenStun
+
+type stunDropper interface {
+	dropStun(ctx context.Context, names string) error
 }
 
 type vmStun struct {
@@ -42,10 +50,10 @@ delete table ip %[1]sstun
 table ip %[1]sstun {
 	chain post {
 		type nat hook postrouting priority 90; policy accept;
-		udp sport %[2]d snat to :%[3]d
+		meta mark %#[4]x udp sport %[2]d snat to :%[3]d
 	}
 }
-`, names, stunPort(listenPort), listenPort)
+`, names, stunPort(listenPort), listenPort, stunMark)
 }
 
 func stunAsk(ctx context.Context, c *net.UDPConn, server string) (netip.AddrPort, error) {
@@ -112,7 +120,7 @@ func stunMappedAddress(attrs []byte) (netip.AddrPort, error) {
 }
 
 func stunMapped(ctx context.Context, port int, servers []string) ([]string, error) {
-	c, err := net.ListenUDP("udp4", &net.UDPAddr{Port: port})
+	c, err := stunListen(ctx, port)
 	if err != nil {
 		return nil, err
 	}
@@ -142,23 +150,51 @@ func stunMapped(ctx context.Context, port int, servers []string) ([]string, erro
 func (m *Manager) reflexive(ctx context.Context) []string {
 	m.mu.Lock()
 	servers := m.view.Stun
+	busy, last := m.mapping, m.mapTried
 	m.mu.Unlock()
-	link, ok := m.linkOf().(reflexer)
+	l := m.linkOf()
+	link, ok := l.(reflexer)
 	if len(servers) == 0 || !ok {
+		m.dropStun(ctx, l)
 		return nil
 	}
-	names := m.Names
-	if names == "" {
-		names = "kf"
+	if !busy && m.now().Sub(last) >= stunEvery {
+		m.mu.Lock()
+		m.mapping, m.mapTried, m.stunUp = true, m.now(), true
+		m.mu.Unlock()
+		go m.measure(link, servers)
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	mapped, err := link.reflexive(ctx, names, m.ListenPort, servers)
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.now().Sub(m.mappedAt) > stunKept {
+		m.mapped = nil
+	}
+	return m.mapped
+}
+
+func (m *Manager) dropStun(ctx context.Context, l link) {
+	m.mu.Lock()
+	up := m.stunUp || !m.stunChecked
+	m.stunUp, m.stunChecked = false, true
+	m.mapped = nil
+	m.mu.Unlock()
+	if d, ok := l.(stunDropper); ok && up {
+		if err := d.dropStun(ctx, m.names()); err != nil {
+			m.logger().Warn("fabric: the STUN table not removed", "error", err)
+		}
+	}
+}
+
+func (m *Manager) measure(link reflexer, servers []string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	mapped, err := link.reflexive(ctx, m.names(), m.ListenPort, servers)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.mapping = false
 	if err == nil {
 		m.mapped, m.mappedAt, m.mapError = mapped, m.now(), ""
-		return mapped
+		return
 	}
 	if msg := err.Error(); msg != m.mapError {
 		m.logger().Warn("fabric: this node's address as others see it not learned", "error", err)
@@ -167,5 +203,4 @@ func (m *Manager) reflexive(ctx context.Context) []string {
 	if errors.Is(err, errMappedPerDestination) || m.now().Sub(m.mappedAt) > stunKept {
 		m.mapped = nil
 	}
-	return m.mapped
 }
