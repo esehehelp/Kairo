@@ -8,8 +8,11 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
+	"time"
 )
 
 func LinkCommand(ctx context.Context, args []string, stdout io.Writer) error {
@@ -81,6 +84,37 @@ func LinkCommand(ctx context.Context, args []string, stdout io.Writer) error {
 		}
 		_, err := run(ctx, "ip", "link", "set", "dev", args[1], "mtu", args[2])
 		return err
+	case "stun":
+		if err := need(3); err != nil {
+			return err
+		}
+		port, err := strconv.Atoi(args[2])
+		if err != nil {
+			return err
+		}
+		mapped, err := l.reflexive(ctx, args[1], port, args[3:])
+		if errors.Is(err, errMappedPerDestination) {
+			return say(vmStun{PerDestination: true})
+		}
+		if err != nil {
+			return err
+		}
+		return say(vmStun{Addresses: mapped})
+	case "dial":
+		if err := need(1); err != nil {
+			return err
+		}
+		return streamDial(ctx, args[1], os.Stdin, stdout)
+	case "serve":
+		if err := need(2); err != nil {
+			return err
+		}
+		ln, takers, err := streamListen(args[1], args[2])
+		if err != nil {
+			return err
+		}
+		defer os.Remove(args[2] + ".pid")
+		return streamServe(ctx, ln, takers, os.Stdin, stdout)
 	case "probe":
 		if err := need(1); err != nil {
 			return err
@@ -186,4 +220,51 @@ func underlay(ctx context.Context) (vmUnderlay, error) {
 		}
 	}
 	return u, nil
+}
+
+func streamListen(addr, sock string) (net.Listener, net.Listener, error) {
+	ln, err := net.Listen("tcp", addr)
+	if errors.Is(err, syscall.EADDRINUSE) && stopStaleServe(sock) {
+		for range 20 {
+			time.Sleep(100 * time.Millisecond)
+			if ln, err = net.Listen("tcp", addr); err == nil {
+				break
+			}
+		}
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
+		ln.Close()
+		return nil, nil, err
+	}
+	os.Remove(sock)
+	takers, err := net.Listen("unix", sock)
+	if err != nil {
+		ln.Close()
+		return nil, nil, err
+	}
+	if err := errors.Join(os.Chmod(sock, 0o600), os.WriteFile(sock+".pid", []byte(strconv.Itoa(os.Getpid())), 0o600)); err != nil {
+		ln.Close()
+		takers.Close()
+		return nil, nil, err
+	}
+	return ln, takers, nil
+}
+
+func stopStaleServe(sock string) bool {
+	b, err := os.ReadFile(sock + ".pid")
+	if err != nil {
+		return false
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || pid <= 1 || pid == os.Getpid() {
+		return false
+	}
+	cmdline, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
+	if err != nil || !strings.Contains(string(cmdline), LinkArg+"\x00serve\x00") {
+		return false
+	}
+	return syscall.Kill(pid, syscall.SIGTERM) == nil
 }

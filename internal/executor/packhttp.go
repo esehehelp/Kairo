@@ -1,6 +1,7 @@
 package executor
 
 import (
+	"context"
 	"crypto/tls"
 	"net"
 	"net/http"
@@ -9,11 +10,14 @@ import (
 	"kairo/internal/tlsutil"
 )
 
-func PackHTTPClient(tlsConfig *tls.Config) *http.Client {
+func PackHTTPClient(tlsConfig *tls.Config, dial func(ctx context.Context, network, addr string) (net.Conn, error)) *http.Client {
 	clientTLS := tlsConfig.Clone()
 	clientTLS.NextProtos = []string{"http/1.1"}
+	if dial == nil {
+		dial = (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	}
 	return &http.Client{Transport: &http.Transport{TLSClientConfig: clientTLS,
-		DialContext:         (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		DialContext:         dial,
 		TLSHandshakeTimeout: 30 * time.Second, ResponseHeaderTimeout: time.Minute, IdleConnTimeout: 90 * time.Second}}
 }
 

@@ -31,3 +31,5 @@ type prober interface {
 }
 
 func HostOnFabric() bool { return hostOnFabric }
+
+func HostReached() bool { return hostReached }

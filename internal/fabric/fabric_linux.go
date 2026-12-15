@@ -17,7 +17,10 @@ import (
 
 type nlLink struct{}
 
-const hostOnFabric = true
+const (
+	hostOnFabric = true
+	hostReached  = true
+)
 
 func newLink() link { return nlLink{} }
 
@@ -76,6 +79,15 @@ func (nlLink) ensure(ctx context.Context, name, address string, bits int, keyFil
 	}
 	_, err = run(ctx, "ip", "link", "set", "dev", name, "mtu", strconv.Itoa(MTU), "up")
 	return err
+}
+
+func (nlLink) reflexive(ctx context.Context, names string, listenPort int, servers []string) ([]string, error) {
+	cmd := exec.CommandContext(ctx, "nft", "-f", "/proc/self/fd/0")
+	cmd.Stdin = strings.NewReader(stunRules(names, listenPort))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("nft: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return stunMapped(ctx, stunPort(listenPort), servers)
 }
 
 func (nlLink) peers(ctx context.Context, name string) (map[string]peerSeen, error) {

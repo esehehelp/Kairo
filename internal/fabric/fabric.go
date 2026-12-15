@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -69,6 +70,9 @@ type Manager struct {
 	sampled  map[string]time.Time
 	sent     []store.FabricReceived
 	syncedAt time.Time
+	mapped   []string
+	mappedAt time.Time
+	mapError string
 
 	nameServers map[netip.Addr]*nameServer
 	namesFailed map[netip.Addr]string
@@ -204,7 +208,7 @@ func (m *Manager) Once(ctx context.Context) error {
 		}
 		m.public = public
 	}
-	view, err := m.Sync(ctx, store.FabricSelf{PublicKey: m.public, ListenPort: m.ListenPort, Endpoints: m.Endpoints, ProbePort: m.ProbePort,
+	view, err := m.Sync(ctx, store.FabricSelf{PublicKey: m.public, ListenPort: m.ListenPort, Endpoints: m.Endpoints, Reflexive: m.reflexive(ctx), ProbePort: m.ProbePort,
 		RelayFrom: m.RelayFrom, RelayTo: m.RelayTo, Routing: m.Routing, Metered: m.Metered})
 	if err != nil {
 		return fmt.Errorf("fabric: %w", err)
@@ -273,6 +277,11 @@ func (m *Manager) apply(ctx context.Context, view store.FabricView) error {
 
 func endpointsOf(peer store.FabricNode) []string {
 	out := append([]string(nil), peer.Endpoints...)
+	for _, mapped := range peer.Reflexive {
+		if !slices.Contains(out, mapped) {
+			out = append(out, mapped)
+		}
+	}
 	if peer.RelayEndpoint != "" {
 		out = append(out, peer.RelayEndpoint)
 	}

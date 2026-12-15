@@ -49,7 +49,7 @@ func TestPackServerAndClientSpeakHTTP1(t *testing.T) {
 	}
 	daemonTLS.NextProtos = []string{"h2", "http/1.1"}
 	old := &http.Client{Transport: &http.Transport{TLSClientConfig: daemonTLS.Clone()}}
-	for name, client := range map[string]*http.Client{"an agent built before": old, "PackHTTPClient": PackHTTPClient(daemonTLS)} {
+	for name, client := range map[string]*http.Client{"an agent built before": old, "PackHTTPClient": PackHTTPClient(daemonTLS, nil)} {
 		resp, err := client.Get(url)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)

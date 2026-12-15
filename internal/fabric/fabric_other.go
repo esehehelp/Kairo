@@ -12,7 +12,10 @@ import (
 
 var errUnsupported = errors.New("the fabric is not yet made on this system (Linux, and Windows in its wslc VM)")
 
-const hostOnFabric = false
+const (
+	hostOnFabric = false
+	hostReached  = false
+)
 
 type noLink struct{}
 

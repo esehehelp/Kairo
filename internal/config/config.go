@@ -633,8 +633,8 @@ func LoadAgent(path string) (Agent, error) {
 		return a, errors.New("owner_use: thresholds are percentages (0-100) and MiB, not negative")
 	}
 	if p := a.Packs; p.Listen != "" || p.Addr != "" || p.CertFile != "" || p.KeyFile != "" {
-		if p.Listen == "" || p.Addr == "" && (!a.Fabric.Enabled || runtime.GOOS == "windows") || p.CertFile == "" || p.KeyFile == "" {
-			return a, errors.New("packs needs listen, addr, cert_file and key_file together (addr may be left out on the fabric, but for Windows)")
+		if p.Listen == "" || p.Addr == "" && !a.Fabric.Enabled || p.CertFile == "" || p.KeyFile == "" {
+			return a, errors.New("packs needs listen, addr, cert_file and key_file together (addr may be left out on the fabric)")
 		}
 		if p.Addr != "" {
 			if _, port, err := net.SplitHostPort(p.Addr); err != nil || port == "" {
