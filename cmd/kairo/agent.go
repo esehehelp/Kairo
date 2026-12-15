@@ -102,7 +102,7 @@ func agentCommand(args []string) error {
 	var fab *fabric.Manager
 	packAddr := cfg.Packs.Addr
 	var bootstrap *agentclient.Client
-	var fabricDial func(ctx context.Context, network, addr string) (net.Conn, error)
+	var fabricDial, daemonDial func(ctx context.Context, network, addr string) (net.Conn, error)
 	if cfg.Fabric.Enabled {
 		if cfg.Fabric.BootstrapURL != "" {
 			bootstrap = agentclient.New(cfg.Fabric.BootstrapURL, cfg.Token, tlsConfig)
@@ -129,6 +129,7 @@ func agentCommand(args []string) error {
 			}
 			md := fab.PreferManagement(u.Hostname(), port, tlsConfig)
 			client.DialWith(md.Dial)
+			daemonDial = md.Dial
 			go func() {
 				tick := time.NewTicker(30 * time.Second)
 				defer tick.Stop()
@@ -262,7 +263,11 @@ func agentCommand(args []string) error {
 			errCh <- err
 		}
 	}()
-	packClient := executor.PackHTTPClient(tlsConfig, fabricDial)
+	packDial := fabricDial
+	if packDial == nil {
+		packDial = daemonDial
+	}
+	packClient := executor.PackHTTPClient(tlsConfig, packDial)
 	var running []*executor.Local
 	for _, configured := range cfg.Executors {
 		if configured.Enabled != nil && !*configured.Enabled {
