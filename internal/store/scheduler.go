@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"kairo/internal/orchestration"
 	"log/slog"
 	"sort"
 	"sync"
@@ -66,6 +67,7 @@ type gpuConstraints struct {
 	MinTotal int64  `json:"min_total_memory_bytes"`
 	MinFree  int64  `json:"min_observed_free_memory_bytes"`
 	Device   string `json:"device,omitempty"`
+	MinCC    string `json:"min_compute_capability,omitempty"`
 }
 
 type conflictPolicy struct {
@@ -549,12 +551,12 @@ func (s *Store) ValidateReservation(ctx context.Context, leaseID string, epoch i
 		return nil
 	}
 	type leasedGPU struct {
-		resourceID, identity string
-		total, free          sql.NullInt64
-		unattributed         bool
+		resourceID, identity, cc string
+		total, free              sql.NullInt64
+		unattributed             bool
 	}
 	var gpus []leasedGPU
-	rows, err := tx.QueryContext(ctx, `SELECT li.resource_id,r.stable_identity,o.valid_until,o.total_bytes,o.free_bytes,
+	rows, err := tx.QueryContext(ctx, `SELECT li.resource_id,r.stable_identity,COALESCE(NULLIF(r.attributes_json,'')::jsonb->>'compute_capability',''),o.valid_until,o.total_bytes,o.free_bytes,
 		EXISTS(SELECT 1 FROM external_claims c WHERE c.resource_id IN `+sameDevice("li.resource_id")+` AND c.cleared_at IS NULL AND c.claim_kind='external_process'),
 		EXISTS(SELECT 1 FROM external_claims c WHERE c.resource_id IN `+sameDevice("li.resource_id")+` AND c.cleared_at IS NULL AND c.claim_kind='unattributed_activity')
 		FROM lease_items li JOIN resource_instances r ON r.id=li.resource_id
@@ -567,7 +569,7 @@ func (s *Store) ValidateReservation(ctx context.Context, leaseID string, epoch i
 		var g leasedGPU
 		var valid sql.NullString
 		var external bool
-		if err = rows.Scan(&g.resourceID, &g.identity, &valid, &g.total, &g.free, &external, &g.unattributed); err != nil {
+		if err = rows.Scan(&g.resourceID, &g.identity, &g.cc, &valid, &g.total, &g.free, &external, &g.unattributed); err != nil {
 			rows.Close()
 			return err
 		}
@@ -587,7 +589,7 @@ func (s *Store) ValidateReservation(ctx context.Context, leaseID string, epoch i
 	}
 	meets := func(g leasedGPU, r gpuRequest) bool {
 		return g.total.Valid && g.total.Int64 >= r.constraints.MinTotal && g.free.Valid && g.free.Int64 >= r.constraints.MinFree &&
-			(r.constraints.Device == "" || r.constraints.Device == g.identity) &&
+			(r.constraints.Device == "" || r.constraints.Device == g.identity) && !orchestration.ComputeCapabilityBelow(g.cc, r.constraints.MinCC) &&
 			(!g.unattributed || r.policy.Unattributed == "allow")
 	}
 	for _, g := range gpus {

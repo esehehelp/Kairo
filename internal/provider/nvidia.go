@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"kairo/internal/orchestration"
 	"runtime"
 	"slices"
 	"strconv"
@@ -92,6 +93,9 @@ func (p *NVIDIA) run(ctx context.Context, args ...string) ([]byte, error) {
 var nvidiaInventoryFields = []string{"uuid", "index", "memory.total", "memory.free", "utilization.gpu", "temperature.gpu"}
 
 var nvidiaQueries = [][]string{
+	append(slices.Clone(nvidiaInventoryFields), "compute_cap", "power.draw.average", "power.draw", "enforced.power.limit", "power.default_limit", "power.min_limit", "power.max_limit",
+		"clocks.sm", "clocks.mem", "clocks.max.sm", "clocks.max.mem", "pstate", "clocks_event_reasons.active",
+		"pcie.link.gen.gpucurrent", "pcie.link.gen.max", "pcie.link.width.current", "pcie.link.width.max", "utilization.memory", "fan.speed", "pci.bus_id"),
 	append(slices.Clone(nvidiaInventoryFields), "power.draw.average", "power.draw", "enforced.power.limit", "power.default_limit", "power.min_limit", "power.max_limit",
 		"clocks.sm", "clocks.mem", "clocks.max.sm", "clocks.max.mem", "pstate", "clocks_event_reasons.active",
 		"pcie.link.gen.gpucurrent", "pcie.link.gen.max", "pcie.link.width.current", "pcie.link.width.max", "utilization.memory", "fan.speed", "pci.bus_id"),
@@ -263,7 +267,11 @@ func (p *NVIDIA) Observe(ctx context.Context) (Snapshot, error) {
 			kairo[uuid] = kairoByAddress[address]
 		}
 		binding, _ := json.Marshal(map[string]string{"cuda_index": index, "uuid": uuid})
-		attrs, _ := json.Marshal(map[string]any{"uuid": uuid})
+		attributes := map[string]any{"uuid": uuid}
+		if cc := strings.TrimSpace(gpu["compute_cap"]); orchestration.ValidComputeCapability(cc) {
+			attributes["compute_capability"] = cc
+		}
+		attrs, _ := json.Marshal(attributes)
 		snap.Resources = append(snap.Resources, store.ResourceInstance{ID: resourceID, NodeID: p.NodeID, ProviderID: p.ProviderID, Kind: "gpu", StableIdentity: uuid, Binding: binding, Attributes: attrs, AdminState: "enabled"})
 		stamp, valid := t.Format(time.RFC3339Nano), t.Add(ttl).Format(time.RFC3339Nano)
 		facts := map[string]any{"source": "nvidia-smi"}

@@ -200,6 +200,9 @@ func normalizeExclusive(requests []ExclusiveRequest) ([]ExclusiveRequest, error)
 		if r.MinTotalMemoryBytes < 0 || r.MinObservedFreeMemoryBytes < 0 {
 			return nil, fmt.Errorf("exclusive request %d has negative memory", i)
 		}
+		if r.MinComputeCapability != "" && !orchestration.ValidComputeCapability(r.MinComputeCapability) {
+			return nil, fmt.Errorf("exclusive request %d: min_compute_capability %q: major.minor, such as 7.0", i, r.MinComputeCapability)
+		}
 		if r.OnExternalClaim == "" {
 			r.OnExternalClaim = "wait"
 		}
@@ -524,6 +527,9 @@ func specRequestRows(spec ExecutionSpec) ([]requestRow, error) {
 		fields := map[string]any{"same_node": request.SameNode, "min_total_memory_bytes": request.MinTotalMemoryBytes, "min_observed_free_memory_bytes": request.MinObservedFreeMemoryBytes}
 		if request.Device != "" {
 			fields["device"] = request.Device
+		}
+		if request.MinComputeCapability != "" {
+			fields["min_compute_capability"] = request.MinComputeCapability
 		}
 		constraints, err := json.Marshal(fields)
 		if err != nil {

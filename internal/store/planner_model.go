@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"kairo/internal/orchestration"
 	"slices"
 	"sort"
 	"strconv"
@@ -231,7 +232,8 @@ func (m *planModel) loadResources(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT ri.id,ri.node_id,ri.kind,ri.stable_identity,o.observed_at,o.valid_until,o.total_bytes,o.free_bytes,
-		ri.kind<>'gpu' OR `+declaredGPUFilter+`,CASE WHEN ri.kind IN('ram','disk') THEN o.evidence_json END
+		ri.kind<>'gpu' OR `+declaredGPUFilter+`,CASE WHEN ri.kind IN('ram','disk') THEN o.evidence_json END,
+		CASE WHEN ri.kind='gpu' THEN COALESCE(NULLIF(ri.attributes_json,'')::jsonb->>'compute_capability','') ELSE '' END
 		FROM resource_instances ri
 		LEFT JOIN resource_observations o ON o.id=(SELECT id FROM resource_observations WHERE resource_id=ri.id ORDER BY id DESC LIMIT 1)
 		WHERE ri.admin_state='enabled' AND ri.kind IN('gpu','cpu','ram','disk') ORDER BY ri.id`)
@@ -245,7 +247,8 @@ func (m *planModel) loadResources(ctx context.Context, tx *sql.Tx) error {
 		var total, free sql.NullInt64
 		var declared bool
 		var evidence sql.NullString
-		if err = rows.Scan(&resourceID, &nodeID, &kind, &identity, &observed, &valid, &total, &free, &declared, &evidence); err != nil {
+		var cc string
+		if err = rows.Scan(&resourceID, &nodeID, &kind, &identity, &observed, &valid, &total, &free, &declared, &evidence, &cc); err != nil {
 			return err
 		}
 		fresh := false
@@ -256,7 +259,7 @@ func (m *planModel) loadResources(ctx context.Context, tx *sql.Tx) error {
 			if !declared {
 				continue
 			}
-			m.gpus[nodeID] = append(m.gpus[nodeID], planGPU{id: resourceID, nodeID: nodeID, device: identity, fresh: fresh, total: total, free: free})
+			m.gpus[nodeID] = append(m.gpus[nodeID], planGPU{id: resourceID, nodeID: nodeID, device: identity, cc: cc, fresh: fresh, total: total, free: free})
 			if m.devices[identity] == nil {
 				m.devices[identity] = &planDevice{}
 			}
@@ -823,7 +826,7 @@ func (m *planModel) fit(node string, demand planDemand, ov planOverlay, freed fu
 	taken := map[string]bool{}
 	for _, d := range demand.gpus {
 		var chosen int64
-		var external, unattributed, stale, leased, held, lowMemory, owned bool
+		var external, unattributed, stale, leased, held, lowMemory, owned, oldGPU bool
 		var holders, evidence, heldFor []string
 		for _, g := range m.gpus[node] {
 			if chosen == d.count {
@@ -867,6 +870,10 @@ func (m *planModel) fit(node string, demand planDemand, ov planOverlay, freed fu
 			if !g.total.Valid || g.total.Int64 < d.constraints.MinTotal {
 				continue
 			}
+			if orchestration.ComputeCapabilityBelow(g.cc, d.constraints.MinCC) {
+				oldGPU = true
+				continue
+			}
 			if !released && (!g.free.Valid || g.free.Int64 < d.constraints.MinFree) || released && g.total.Int64 < d.constraints.MinFree {
 				lowMemory = true
 				continue
@@ -885,6 +892,9 @@ func (m *planModel) fit(node string, demand planDemand, ov planOverlay, freed fu
 		}
 		if d.constraints.Device != "" {
 			need = fmt.Sprintf("%s: GPU %s needed, not usable", node, d.constraints.Device)
+		}
+		if oldGPU {
+			need += fmt.Sprintf("; compute capability %s or newer needed", d.constraints.MinCC)
 		}
 		switch {
 		case owned:
@@ -1148,7 +1158,7 @@ func (m *planModel) neverHolds(node string, demand planDemand, kept func(string)
 			if usable == d.count {
 				break
 			}
-			if taken[g.device] || d.constraints.Device != "" && g.device != d.constraints.Device || g.total.Valid && (g.total.Int64 < d.constraints.MinTotal || g.total.Int64 < d.constraints.MinFree) {
+			if taken[g.device] || d.constraints.Device != "" && g.device != d.constraints.Device || g.total.Valid && (g.total.Int64 < d.constraints.MinTotal || g.total.Int64 < d.constraints.MinFree) || orchestration.ComputeCapabilityBelow(g.cc, d.constraints.MinCC) {
 				continue
 			}
 			if device := m.devices[g.device]; device != nil && device.lease != "" && kept(device.lease) {

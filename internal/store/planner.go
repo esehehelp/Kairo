@@ -46,9 +46,9 @@ type planExecutor struct {
 }
 
 type planGPU struct {
-	id, nodeID, device string
-	fresh              bool
-	total, free        sql.NullInt64
+	id, nodeID, device, cc string
+	fresh                  bool
+	total, free            sql.NullInt64
 }
 
 type planDevice struct {

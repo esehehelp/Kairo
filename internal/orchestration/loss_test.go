@@ -169,3 +169,19 @@ cwd = "/work"
 		}
 	}
 }
+
+func TestComputeCapabilities(t *testing.T) {
+	for _, c := range []struct {
+		have, need string
+		below      bool
+	}{{"6.1", "7.0", true}, {"7.0", "7.0", false}, {"8.6", "7.5", false}, {"7.5", "8.0", true}, {"", "7.0", false}, {"8.6", "", false}, {"12.0", "8.9", false}} {
+		if got := ComputeCapabilityBelow(c.have, c.need); got != c.below {
+			t.Errorf("%q below %q: %v", c.have, c.need, got)
+		}
+	}
+	for _, bad := range []string{"7", "seven", "7.", ".5", "7.0.1"} {
+		if ValidComputeCapability(bad) {
+			t.Errorf("%q taken for a compute capability", bad)
+		}
+	}
+}

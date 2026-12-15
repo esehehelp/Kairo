@@ -1485,7 +1485,7 @@ func convertExclusive(values []orchestration.ExclusiveRequest) []ExclusiveReques
 	result := make([]ExclusiveRequest, len(values))
 	for i, value := range values {
 		result[i] = ExclusiveRequest{Kind: value.Kind, Count: value.Count, Device: value.Device, SameNode: value.SameNode, MinTotalMemoryBytes: value.MinTotalMemoryBytes,
-			MinObservedFreeMemoryBytes: value.MinObservedFreeMemoryBytes, OnExternalClaim: value.OnExternalClaim,
+			MinObservedFreeMemoryBytes: value.MinObservedFreeMemoryBytes, MinComputeCapability: value.MinComputeCapability, OnExternalClaim: value.OnExternalClaim,
 			OnUnattributedActivity: value.OnUnattributedActivity, OnStaleObservation: value.OnStaleObservation}
 	}
 	return result

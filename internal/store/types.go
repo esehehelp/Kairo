@@ -42,6 +42,7 @@ type ExclusiveRequest struct {
 	Device                     string `json:"device,omitempty"`
 	SameNode                   bool   `json:"same_node"`
 	MinTotalMemoryBytes        int64  `json:"min_total_memory_bytes"`
+	MinComputeCapability       string `json:"min_compute_capability,omitempty"`
 	MinObservedFreeMemoryBytes int64  `json:"min_observed_free_memory_bytes"`
 	OnExternalClaim            string `json:"on_external_claim"`
 	OnUnattributedActivity     string `json:"on_unattributed_activity"`

@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -189,6 +190,7 @@ type ExclusiveRequest struct {
 	SameNode                   bool   `toml:"same_node" json:"same_node"`
 	MinTotalMemoryBytes        int64  `toml:"min_total_memory_bytes" json:"min_total_memory_bytes"`
 	MinObservedFreeMemoryBytes int64  `toml:"min_observed_free_memory_bytes" json:"min_observed_free_memory_bytes"`
+	MinComputeCapability       string `toml:"min_compute_capability" json:"min_compute_capability,omitempty"`
 	OnExternalClaim            string `toml:"on_external_claim" json:"on_external_claim"`
 	OnUnattributedActivity     string `toml:"on_unattributed_activity" json:"on_unattributed_activity"`
 	OnStaleObservation         string `toml:"on_stale_observation" json:"on_stale_observation"`
@@ -814,6 +816,10 @@ func normalizeExclusive(requests []ExclusiveRequest) ([]ExclusiveRequest, error)
 		if request.MinTotalMemoryBytes < 0 || request.MinObservedFreeMemoryBytes < 0 {
 			return nil, fmt.Errorf("exclusive request %d has negative memory", i)
 		}
+		request.MinComputeCapability = strings.TrimSpace(request.MinComputeCapability)
+		if request.MinComputeCapability != "" && !ValidComputeCapability(request.MinComputeCapability) {
+			return nil, fmt.Errorf("exclusive request %d: min_compute_capability %q: a GPU's compute capability as major.minor, such as 7.0", i, request.MinComputeCapability)
+		}
 		if request.OnExternalClaim == "" {
 			request.OnExternalClaim = "wait"
 		}
@@ -1103,4 +1109,31 @@ func PlacementRefused(fields []string) error {
 		return nil
 	}
 	return fmt.Errorf("%s: %s", placementHelp, strings.Join(fields, "; "))
+}
+
+func ValidComputeCapability(s string) bool {
+	_, _, ok := ParseComputeCapability(s)
+	return ok
+}
+
+func ParseComputeCapability(s string) (major, minor int, ok bool) {
+	a, b, found := strings.Cut(strings.TrimSpace(s), ".")
+	if !found || a == "" || b == "" || len(a) > 3 || len(b) > 3 {
+		return 0, 0, false
+	}
+	major, errA := strconv.Atoi(a)
+	minor, errB := strconv.Atoi(b)
+	return major, minor, errA == nil && errB == nil && major >= 0 && minor >= 0
+}
+
+func ComputeCapabilityBelow(have, need string) bool {
+	if need == "" || have == "" {
+		return false
+	}
+	nm, nn, okN := ParseComputeCapability(need)
+	hm, hn, okH := ParseComputeCapability(have)
+	if !okN || !okH {
+		return false
+	}
+	return hm < nm || hm == nm && hn < nn
 }

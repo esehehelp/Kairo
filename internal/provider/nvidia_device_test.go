@@ -126,10 +126,11 @@ func TestNVIDIAFallsBackToFieldsTheDriverKnows(t *testing.T) {
 		knows    func(field string) bool
 		wantUsed int
 	}{
+		{"no compute capability", func(field string) bool { return field != "compute_cap" }, 1},
 		{"older aliases", func(field string) bool {
-			return field != "power.draw.average" && field != "clocks_event_reasons.active" && field != "pcie.link.gen.gpucurrent"
-		}, 1},
-		{"inventory only", func(field string) bool { return slices.Contains(nvidiaInventoryFields, field) }, 2},
+			return field != "compute_cap" && field != "power.draw.average" && field != "clocks_event_reasons.active" && field != "pcie.link.gen.gpucurrent"
+		}, 2},
+		{"inventory only", func(field string) bool { return slices.Contains(nvidiaInventoryFields, field) }, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var asked []int
@@ -152,11 +153,13 @@ func TestNVIDIAFallsBackToFieldsTheDriverKnows(t *testing.T) {
 					t.Fatal(err)
 				}
 				device := snap.Observations[0].Device
-				if tc.wantUsed == 2 {
+				if tc.wantUsed == len(nvidiaQueries)-1 {
 					if device != nil {
 						t.Fatalf("the inventory alone has no device sample: %s", sampleText(device))
 					}
-				} else if device == nil || *device.PowerW != 55.5 || *device.EventReasons != 1 || *device.PCIeGen != 3 {
+				} else if device == nil {
+					t.Fatal("no device sample")
+				} else if tc.name == "older aliases" && (device.PowerW == nil || *device.PowerW != 55.5 || *device.EventReasons != 1 || *device.PCIeGen != 3) {
 					t.Fatalf("older aliases: %s", sampleText(device))
 				}
 			}
@@ -177,5 +180,21 @@ func TestNVIDIAFallsBackToFieldsTheDriverKnows(t *testing.T) {
 	}}
 	if _, err := p.Observe(context.Background()); err == nil || runs != 1 || !errors.As(err, new(exitError)) {
 		t.Fatalf("driver failure: error %v after %d runs", err, runs)
+	}
+}
+
+func TestNVIDIASaysEachGPUsComputeCapability(t *testing.T) {
+	p := &NVIDIA{ProviderID: "p", NodeID: "n", Command: func(_ context.Context, args ...string) ([]byte, error) {
+		if args[0] == "pmon" {
+			return []byte("# gpu pid type fb command\n"), nil
+		}
+		return queryAnswer(args, inventory("GPU-a, 0, 11264, 11000, 0, 25", "compute_cap=6.1")), nil
+	}}
+	snap, err := p.Observe(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(snap.Resources[0].Attributes); !strings.Contains(got, `"compute_capability":"6.1"`) {
+		t.Fatalf("attributes %s", got)
 	}
 }
