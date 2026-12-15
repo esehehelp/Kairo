@@ -294,7 +294,7 @@ func (e *Local) containerCommand(launch *store.Launch, opts containerOptions) (*
 	if opts.runtime == "incus" {
 		spec.Pool = e.incusPool()
 	}
-	if e.APIProxy != "" && opts.runtime == "incus" {
+	if e.APIProxy != "" && opts.runtime == "incus" && (launch.Service == nil || launch.Service.API == "") {
 		spec.APIProxy = e.APIProxy
 	}
 	if g := launch.Gang; g != nil {

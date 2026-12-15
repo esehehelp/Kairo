@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -156,7 +157,7 @@ func TestARenameAtADeclaredVNIIsRefusedAndAStoppedDaemonHasNoManagementAddress(t
 	}
 }
 
-func TestTheDaemonStaysOffTheWorkloadNetworkAndOnlyMembersAreToldManagement(t *testing.T) {
+func TestTheDaemonIsOnTheWorkloadNetworkAndOnlyMembersAreToldManagement(t *testing.T) {
 	c := newPlanCluster(t)
 	plan := FabricPlan{Prefix: "10.209.0.0/16", SegmentPrefix: "10.210.0.0/16", DaemonNode: "d", Reflectors: []string{"typo-1", "typo-2"},
 		Networks: []FabricNetwork{{Name: ManagementNetwork, VNI: 10001, Prefix: "10.210.1.0/24", HostsOnly: true}}}
@@ -179,10 +180,14 @@ func TestTheDaemonStaysOffTheWorkloadNetworkAndOnlyMembersAreToldManagement(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
+	onWorkload := false
 	for _, seg := range views["d"].Segments {
-		if seg.Purpose == "service" {
-			t.Fatalf("the daemon is on the workload network: %+v", seg)
+		if seg.Purpose == "service" && seg.HostAddress != "" {
+			onWorkload = true
 		}
+	}
+	if !onWorkload {
+		t.Fatalf("the daemon is not on the workload network: %+v", views["d"].Segments)
 	}
 	if again.Management != "10.210.1.1" {
 		t.Fatalf("a member is not told the daemon's management address: %q", again.Management)
@@ -219,7 +224,7 @@ func TestTheDaemonStaysOffTheWorkloadNetworkAndOnlyMembersAreToldManagement(t *t
 	}
 }
 
-func TestTheDaemonLeavesTheWorkloadNetworkAndAMovedVNIStillAdmitsNodes(t *testing.T) {
+func TestTheDaemonKeepsTheWorkloadNetworkAndAMovedVNIStillAdmitsNodes(t *testing.T) {
 	c := newPlanCluster(t)
 	plan := FabricPlan{Prefix: "10.209.0.0/16", SegmentPrefix: "10.210.0.0/16",
 		Networks: []FabricNetwork{{Name: ManagementNetwork, VNI: 10001, Prefix: "10.210.1.0/24", HostsOnly: true}}}
@@ -244,8 +249,8 @@ func TestTheDaemonLeavesTheWorkloadNetworkAndAMovedVNIStillAdmitsNodes(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if onWorkload(after) {
-		t.Fatalf("the daemon stays on the workload network: %+v", after.Segments)
+	if !onWorkload(after) {
+		t.Fatalf("the daemon left the workload network: %+v", after.Segments)
 	}
 	moved := plan
 	moved.Networks = []FabricNetwork{{Name: ManagementNetwork, VNI: 10005, Prefix: "10.210.1.0/24", HostsOnly: true}}
@@ -300,5 +305,57 @@ func TestAVNIMovedOntoAnotherNetworkAdmitsNodesOnlyToItsOwn(t *testing.T) {
 	}
 	if member != 1 {
 		t.Fatalf("lab's own declaration should still admit the late node to lab (members %d)", member)
+	}
+}
+
+func TestAnAttemptIsHandedTheDaemonsWorkloadAddressOnlyWhileItsCertificateNamesIt(t *testing.T) {
+	c := newPlanCluster(t)
+	plan := FabricPlan{Prefix: "10.209.0.0/16", SegmentPrefix: "10.210.0.0/16", DaemonNode: "d"}
+	var daemonAt string
+	for i, node := range []string{"d", "a"} {
+		c.node(node, 0, 16000, 64, 500)
+		view, err := c.store.SyncFabric(c.ctx, node, plan, FabricSelf{PublicKey: fabricKey(byte('a' + i)), ListenPort: 51820, Routing: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, seg := range view.Segments {
+			if node == "d" && seg.Purpose == "service" {
+				daemonAt, _, _ = strings.Cut(seg.HostAddress, "/")
+			}
+		}
+	}
+	if daemonAt == "" {
+		t.Fatal("setup: the daemon has no workload address")
+	}
+	if err := c.store.UpsertExecutor(c.ctx, Executor{ID: "exec-a", NodeID: "a", Kind: "incus", Enabled: true, Attributes: json.RawMessage(`{"site":"a","pool":"all","runtime":"incus"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	usableScratch(t, c.store, "a", "exec-a")
+	named := false
+	c.store.SetDaemonAPI("d", 7474, func(address string) bool { return named && address == daemonAt })
+	spec := planSpec("serve", "p1", 0)
+	spec.Image = testImagePin
+	c.submit(spec)
+	reservation := c.reserve("exec-a")
+	if reservation == nil {
+		t.Fatal("nothing to reserve")
+	}
+	if err := c.store.MarkLeasePrepared(c.ctx, reservation.Lease.ID, reservation.Lease.CoordinationEpoch); err != nil {
+		t.Fatal(err)
+	}
+	launch, err := c.store.AuthorizeLaunch(c.ctx, reservation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if launch.Service == nil || launch.Service.API != "" {
+		t.Fatalf("an API address handed while the certificate does not name it: %+v", launch.Service)
+	}
+	named = true
+	again, err := c.store.AuthorizeLaunch(c.ctx, reservation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Service == nil || again.Service.API != daemonAt+":7474" {
+		t.Fatalf("the daemon's workload API address was not handed on the re-issued launch: %+v (daemon at %s)", again.Service, daemonAt)
 	}
 }

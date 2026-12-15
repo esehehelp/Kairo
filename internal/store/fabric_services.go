@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -16,6 +18,7 @@ type ServiceLaunch struct {
 	MTU        int    `json:"mtu"`
 	Address    string `json:"address"`
 	Nameserver string `json:"nameserver,omitempty"`
+	API        string `json:"api,omitempty"`
 }
 
 const ServiceDomain = "kairo.local"
@@ -164,4 +167,34 @@ func attemptServiceAddressTx(ctx context.Context, q queryer, attemptID string) (
 		return "", nil
 	}
 	return address, err
+}
+
+type daemonAPI struct {
+	node   string
+	port   int
+	covers func(address string) bool
+}
+
+func (s *Store) SetDaemonAPI(node string, port int, covers func(address string) bool) {
+	s.daemonAPI = daemonAPI{node: node, port: port, covers: covers}
+}
+
+func (s *Store) daemonAPITx(ctx context.Context, tx *sql.Tx, vni int) (string, error) {
+	d := s.daemonAPI
+	if d.node == "" || d.port == 0 || d.covers == nil {
+		return "", nil
+	}
+	var address string
+	err := tx.QueryRowContext(ctx, `SELECT address FROM fabric_service_addresses WHERE vni=$1 AND kind='host' AND owner=$2`, vni, d.node).Scan(&address)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	host, _, _ := strings.Cut(address, "/")
+	if !d.covers(host) {
+		return "", nil
+	}
+	return net.JoinHostPort(host, strconv.Itoa(d.port)), nil
 }

@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -14,7 +16,9 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
@@ -167,6 +171,10 @@ func serve(args []string) error {
 			}}
 		if _, port, err := net.SplitHostPort(daemonConfig.Listen); err == nil {
 			fab.ProbePort, _ = strconv.Atoi(port)
+			if daemonRouting(daemonConfig) != "" && fab.ProbePort > 0 {
+				fab.HostPorts = []int{fab.ProbePort}
+				st.SetDaemonAPI(daemonConfig.Node.ID, fab.ProbePort, certNames(daemonConfig.TLSCertFile))
+			}
 		}
 		if fab.RelayFrom, fab.RelayTo, err = config.ParseRelayPorts(f.RelayPorts); err != nil {
 			return err
@@ -544,4 +552,30 @@ func daemonRouting(c config.Config) string {
 		return c.Node.ID
 	}
 	return ""
+}
+
+func certNames(certFile string) func(address string) bool {
+	var mu sync.Mutex
+	var ips []net.IP
+	var read time.Time
+	return func(address string) bool {
+		ip := net.ParseIP(address)
+		if certFile == "" || ip == nil {
+			return false
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if time.Since(read) > time.Minute {
+			read = time.Now()
+			ips = nil
+			if body, err := os.ReadFile(certFile); err == nil {
+				if block, _ := pem.Decode(body); block != nil {
+					if cert, err := x509.ParseCertificate(block.Bytes); err == nil {
+						ips = cert.IPAddresses
+					}
+				}
+			}
+		}
+		return slices.ContainsFunc(ips, ip.Equal)
+	}
 }

@@ -788,7 +788,7 @@ func (e *Local) launchEnv(launch *store.Launch) []string {
 		bindings = append(bindings, resourceBinding(resource))
 		resourceIDs = append(resourceIDs, resource.ID)
 	}
-	env := []string{"KAIRO_NODE_ID=" + e.NodeID, "KAIRO_EXECUTOR_ID=" + e.ID, "KAIRO_EXECUTION_ID=" + launch.Execution.ID, "KAIRO_ATTEMPT_ID=" + launch.Attempt.ID, "KAIRO_ATTEMPT_TOKEN=" + launch.WorkerToken, "KAIRO_RESOURCE_IDS=" + strings.Join(resourceIDs, ","), "KAIRO_RESOURCE_BINDINGS=" + strings.Join(bindings, ","), "KAIRO_API_URL=" + e.APIURL}
+	env := []string{"KAIRO_NODE_ID=" + e.NodeID, "KAIRO_EXECUTOR_ID=" + e.ID, "KAIRO_EXECUTION_ID=" + launch.Execution.ID, "KAIRO_ATTEMPT_ID=" + launch.Attempt.ID, "KAIRO_ATTEMPT_TOKEN=" + launch.WorkerToken, "KAIRO_RESOURCE_IDS=" + strings.Join(resourceIDs, ","), "KAIRO_RESOURCE_BINDINGS=" + strings.Join(bindings, ","), "KAIRO_API_URL=" + e.apiURLFor(launch)}
 	if e.APICA != "" {
 		env = append(env, "KAIRO_API_CA="+e.APICA)
 	}
@@ -859,6 +859,13 @@ func hasEnv(env []string, name string) bool {
 		}
 	}
 	return false
+}
+
+func (e *Local) apiURLFor(launch *store.Launch) string {
+	if launch.Service != nil && launch.Service.API != "" {
+		return "https://" + launch.Service.API
+	}
+	return e.APIURL
 }
 
 func (e *Local) attemptEnv(launch *store.Launch) []string {

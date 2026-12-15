@@ -39,6 +39,7 @@ const (
 )
 
 type Manager struct {
+	HostPorts          []int
 	problems           []string
 	Interface          string
 	ListenPort         int

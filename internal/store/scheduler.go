@@ -805,6 +805,11 @@ func (s *Store) AuthorizeLaunch(ctx context.Context, reservation *Reservation) (
 		if launch.Secrets, err = s.launchSecretsTx(ctx, tx, executionID, projectID); err != nil {
 			return nil, err
 		}
+		if launch.Service != nil {
+			if launch.Service.API, err = s.daemonAPITx(ctx, tx, launch.Service.VNI); err != nil {
+				return nil, err
+			}
+		}
 		return launch, tx.Commit()
 	}
 	if leaseState != "prepared" || executionState != "waiting" {
@@ -912,6 +917,11 @@ func (s *Store) AuthorizeLaunch(ctx context.Context, reservation *Reservation) (
 	if image != "" {
 		if service, err = serviceLaunchTx(ctx, tx, attemptID, executorID); err != nil {
 			return nil, err
+		}
+		if service != nil {
+			if service.API, err = s.daemonAPITx(ctx, tx, service.VNI); err != nil {
+				return nil, err
+			}
 		}
 	}
 	secrets, err := s.launchSecretsTx(ctx, tx, executionID, projectID)

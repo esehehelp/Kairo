@@ -97,6 +97,26 @@ func (m *Manager) applyRouting(ctx context.Context, view store.FabricView) error
 	var failed []error
 	var hostBridges []hostBridge
 	served := map[netip.Addr]namesWanted{}
+	allows := func(seg store.FabricSegment) []int {
+		if seg.Purpose == "service" {
+			return m.HostPorts
+		}
+		return nil
+	}
+	guarded := true
+	if g, ok := link.(ingressGuard); ok {
+		var planned []hostBridge
+		for _, seg := range view.Segments {
+			if seg.HostAddress != "" {
+				bridge, _ := segmentDevices(names, seg.VNI)
+				planned = append(planned, hostBridge{name: bridge, open: seg.HostsOnly, allow: allows(seg)})
+			}
+		}
+		if err := g.guardIngress(ctx, names, m.Interface, view.Address, r.VXLANPort, m.Reach, planned); err != nil {
+			failed = append(failed, fmt.Errorf("ingress guard before host addresses: %w", err))
+			guarded = false
+		}
+	}
 	for _, seg := range view.Segments {
 		bridge, _ := segmentDevices(names, seg.VNI)
 		var namesAt netip.Addr
@@ -106,11 +126,11 @@ func (m *Manager) applyRouting(ctx context.Context, view store.FabricView) error
 		keep := func() {
 			if s := m.nameServers[namesAt]; namesAt.IsValid() && s != nil {
 				served[namesAt] = namesWanted{iface: s.iface, table: tableOf(seg.Names)}
-				hostBridges = append(hostBridges, hostBridge{name: s.iface, names: namesAt, open: seg.HostsOnly})
+				hostBridges = append(hostBridges, hostBridge{name: s.iface, names: namesAt, open: seg.HostsOnly, allow: allows(seg)})
 				return
 			}
 			if seg.HostAddress != "" {
-				hostBridges = append(hostBridges, hostBridge{name: bridge, open: seg.HostsOnly})
+				hostBridges = append(hostBridges, hostBridge{name: bridge, open: seg.HostsOnly, allow: allows(seg)})
 			}
 		}
 		if err := link.ensureSegment(ctx, names, seg, view.Address, r.VXLANPort); err != nil {
@@ -119,6 +139,11 @@ func (m *Manager) applyRouting(ctx context.Context, view store.FabricView) error
 			continue
 		}
 		if h, ok := link.(segmentHost); ok && seg.HostAddress != "" {
+			if !guarded && !seg.HostsOnly {
+				failed = append(failed, fmt.Errorf("segment %d: the host's address %s is not set while the ingress guard is not in place", seg.VNI, seg.HostAddress))
+				keep()
+				continue
+			}
 			if err := h.hostOnSegment(ctx, names, seg); err != nil {
 				failed = append(failed, fmt.Errorf("segment %d, the host's address %s: %w", seg.VNI, seg.HostAddress, err))
 				keep()
@@ -127,7 +152,7 @@ func (m *Manager) applyRouting(ctx context.Context, view store.FabricView) error
 			if namesAt.IsValid() {
 				served[namesAt] = namesWanted{iface: bridge, table: tableOf(seg.Names)}
 			}
-			hostBridges = append(hostBridges, hostBridge{name: bridge, names: namesAt, open: seg.HostsOnly})
+			hostBridges = append(hostBridges, hostBridge{name: bridge, names: namesAt, open: seg.HostsOnly, allow: allows(seg)})
 		}
 		if seg.Purpose == "service" {
 			if err := m.servicePolicy(ctx, link, names, seg); err != nil {
@@ -210,6 +235,7 @@ type hostBridge struct {
 	name  string
 	names netip.Addr
 	open  bool
+	allow []int
 }
 
 type segmentHost interface {
@@ -284,6 +310,9 @@ func ingressRules(names, iface, address string, vxlanPort int, reach []netip.Add
 		if hb.names.Is4() {
 			fmt.Fprintf(&hostIn, "\t\tiifname %[1]q ip daddr %[2]s udp dport %[3]d accept\n\t\tiifname %[1]q ip daddr %[2]s tcp dport %[3]d accept\n\t\tiifname %[1]q ip daddr %[4]s udp dport %[5]d accept\n",
 				b, hb.names, dnsPort, mdnsGroup, mdnsPort)
+		}
+		for _, port := range hb.allow {
+			fmt.Fprintf(&hostIn, "\t\tiifname %q tcp dport %d accept\n", b, port)
 		}
 		if hb.open {
 			fmt.Fprintf(&hostIn, "\t\tiifname %q accept\n", b)

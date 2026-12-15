@@ -243,15 +243,7 @@ func (s *Store) SyncFabric(ctx context.Context, nodeID string, plan FabricPlan, 
 	if view.Routing != nil && len(view.Routing.missing) > 0 {
 		view.Problems = append(view.Problems, fmt.Sprintf("fabric.reflectors: %s are not routing nodes on the fabric", strings.Join(view.Routing.missing, ", ")))
 	}
-	if nodeID != "" && nodeID == plan.DaemonNode {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM fabric_service_addresses a USING fabric_segments s WHERE s.vni=a.vni AND s.purpose='service' AND a.kind='host' AND a.owner=$1`, nodeID); err != nil {
-			return FabricView{}, err
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM fabric_segment_members m USING fabric_segments s WHERE s.vni=m.vni AND s.purpose='service' AND m.node_id=$1`, nodeID); err != nil {
-			return FabricView{}, err
-		}
-	}
-	if view.Routing != nil && nodeID != plan.DaemonNode {
+	if view.Routing != nil {
 		seg, err := serviceSegmentTx(ctx, tx, plan.SegmentPrefix, nodeID)
 		if err != nil {
 			return FabricView{}, err
