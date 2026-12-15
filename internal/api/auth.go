@@ -35,7 +35,43 @@ type Principal struct {
 	NodeID     string                `json:"node_id,omitempty"`
 	Scopes     *[]string             `json:"scopes,omitempty"`
 	Worker     *store.WorkerIdentity `json:"-"`
+	Caller     json.RawMessage       `json:"-"`
+	ByAgent    string                `json:"-"`
 }
+
+func callerAgent(caller json.RawMessage) string {
+	if len(caller) == 0 {
+		return ""
+	}
+	var info struct {
+		RootKind string `json:"root_kind"`
+		Root     *struct {
+			Name  string `json:"name"`
+			Agent string `json:"agent"`
+		} `json:"root"`
+	}
+	if json.Unmarshal(caller, &info) != nil || info.RootKind != "agent" || info.Root == nil {
+		return ""
+	}
+	name := info.Root.Agent
+	if name == "" {
+		name = strings.ToLower(strings.TrimSpace(info.Root.Name))
+		if i := strings.Index(name, ".exe"); i > 0 {
+			name = name[:i]
+		}
+	}
+	if name == "" {
+		name = "agent"
+	}
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, name)
+}
+
+func (p Principal) needsReason() bool { return p.agent() || p.ByAgent != "" }
 
 func inFamily(project, root string) bool {
 	return project == root || strings.HasPrefix(project, root+"-")
@@ -165,8 +201,8 @@ func callerOf(r *http.Request) json.RawMessage {
 }
 
 var (
-	ErrReasonNeeded  = errors.New("a change made with an agent token needs a reason")
-	ErrAuditDown     = errors.New("the audit log cannot be written, so a change made with an agent token is refused")
+	ErrReasonNeeded  = errors.New("a change made by an AI agent needs a reason")
+	ErrAuditDown     = errors.New("the audit log cannot be written, so a change made by an AI agent is refused")
 	auditedReads     = map[string]bool{"/api/control/snapshot": true}
 	auditTextLimit   = 1024
 	auditWriteFor    = 10 * time.Second
@@ -240,6 +276,10 @@ func (s *Server) authorize(role string, next http.HandlerFunc) http.HandlerFunc 
 			writeError(w, ErrForbidden)
 			return
 		}
+		if p.Role == roleAdmin || p.Role == roleRead {
+			p.Caller = callerOf(r)
+			p.ByAgent = callerAgent(p.Caller)
+		}
 		next(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, p)))
 	}
 }
@@ -248,6 +288,9 @@ func actorOr(r *http.Request, actor string) string {
 	p := principalOf(r)
 	if p.agent() {
 		return p.Name + " (agent for " + p.OnBehalfOf + ")"
+	}
+	if p.ByAgent != "" {
+		return p.Name + " (" + p.ByAgent + ")"
 	}
 	if strings.TrimSpace(actor) != "" {
 		return actor
@@ -279,7 +322,7 @@ func (s *Server) audited(pattern string, next http.HandlerFunc) http.HandlerFunc
 			writeError(w, err)
 			return
 		}
-		entry := store.AuditEntry{TokenID: p.TokenID, Principal: p.Name, Kind: p.Kind, Method: method, Route: route, Path: strings.ToValidUTF8(r.URL.Path, "\uFFFD"), Caller: callerOf(r)}
+		entry := store.AuditEntry{TokenID: p.TokenID, Principal: p.Name, Kind: p.Kind, Method: method, Route: route, Path: strings.ToValidUTF8(r.URL.Path, "\uFFFD"), Caller: p.Caller}
 		if entry.Kind == "" {
 			entry.Kind = store.TokenHuman
 		}
@@ -302,7 +345,7 @@ func (s *Server) audited(pattern string, next http.HandlerFunc) http.HandlerFunc
 		ctx, cancel := auditCtx()
 		defer cancel()
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
-		if p.agent() && reason == "" {
+		if p.needsReason() && reason == "" {
 			writeError(sw, fmt.Errorf("%w: send it in the %s header (kairo sends KAIRO_REASON)", ErrReasonNeeded, reasonHeader))
 			entry.Status = sw.status
 			if err := s.Store.RecordAudit(ctx, entry); err != nil {
@@ -313,7 +356,7 @@ func (s *Server) audited(pattern string, next http.HandlerFunc) http.HandlerFunc
 		id, err := s.Store.BeginAudit(ctx, entry)
 		if err != nil {
 			logger.Warn("audit entry not recorded", "principal", p.Name, "route", pattern, "path", entry.Path, "error", err)
-			if p.agent() {
+			if p.needsReason() {
 				writeError(w, fmt.Errorf("%w: %v", ErrAuditDown, err))
 				return
 			}

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -213,18 +214,29 @@ func TestTheCallersProcessChainIsWrittenWithTheChange(t *testing.T) {
 	}
 	caller := `{"pid":11,"root":{"pid":7,"name":"agy.exe","identity":"pid:7:start:1"},"root_kind":"agent","chain":[{"pid":11,"name":"kairo.exe","identity":"pid:11:start:2"}]}`
 	stamp := base64.RawURLEncoding.EncodeToString([]byte(caller))
-	if status, body := d.callWith(t, http.MethodPost, "/api/nodes/n1/quarantine", d.admin, map[string]string{"X-Kairo-Caller": stamp}, nil); status != http.StatusAccepted {
+	if status, body := d.callWith(t, http.MethodPost, "/api/nodes/n1/quarantine", d.admin, map[string]string{"X-Kairo-Caller": stamp}, nil); status != http.StatusPreconditionRequired {
+		t.Fatalf("a change made by an agent, its token a person's, with no reason: %d %s", status, body)
+	}
+	if status, body := d.callWith(t, http.MethodPost, "/api/nodes/n1/quarantine", d.admin, map[string]string{"X-Kairo-Caller": stamp, "X-Kairo-Reason": "disk"}, map[string]string{"actor": "someone"}); status != http.StatusAccepted {
 		t.Fatalf("a change with its caller: %d %s", status, body)
+	}
+	quarantines, err := d.store.ListNodeQuarantines(ctx)
+	if err != nil || len(quarantines) != 1 || !strings.HasSuffix(quarantines[0].Actor, " (agy)") || quarantines[0].Actor == "someone" {
+		t.Fatalf("the actor of a change an agent made: %+v %v", quarantines, err)
 	}
 	if status, body := d.callWith(t, http.MethodDelete, "/api/nodes/n1/quarantine", d.admin, map[string]string{"X-Kairo-Caller": "not base64 %%%"}, nil); status >= 400 {
 		t.Fatalf("a change with an unreadable caller is still taken: %d %s", status, body)
 	}
 	entries, err := d.store.ListAudit(ctx, store.AuditFilter{Since: time.Now().Add(-time.Hour)})
-	if err != nil || len(entries) != 2 {
+	if err != nil || len(entries) != 3 {
 		t.Fatalf("audit %+v %v", entries, err)
 	}
 	if entries[0].Caller != nil {
 		t.Fatalf("an unreadable caller was written: %s", entries[0].Caller)
+	}
+	person := base64.RawURLEncoding.EncodeToString([]byte(`{"pid":11,"root":{"pid":5,"name":"pwsh.exe","identity":"x"},"root_kind":"terminal","host":"WindowsTerminal.exe","chain":[]}`))
+	if status, body := d.callWith(t, http.MethodPost, "/api/nodes/n1/quarantine", d.admin, map[string]string{"X-Kairo-Caller": person}, nil); status == http.StatusPreconditionRequired {
+		t.Fatalf("a person's change from a terminal asked for a reason: %d %s", status, body)
 	}
 	var got struct {
 		Root struct {
