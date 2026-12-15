@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"slices"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -134,6 +135,7 @@ func killProcessTree(pid int) error {
 		}
 	}()
 	refused := map[uint32]bool{}
+	denied := map[processLink]error{}
 	var errs []error
 	if err := root.terminate(); err != nil {
 		errs = append(errs, fmt.Errorf("terminate process %d: %w", pid, err))
@@ -164,7 +166,11 @@ func killProcessTree(pid int) error {
 			if err != nil {
 				if !processGone(err) && !(errors.Is(err, windows.ERROR_ACCESS_DENIED) && gone(l)) {
 					refused[l.pid] = true
-					errs = append(errs, fmt.Errorf("open process %d (under %d): %w", l.pid, pid, err))
+					if errors.Is(err, windows.ERROR_ACCESS_DENIED) && !hasChildren(links, l.pid) {
+						denied[l] = err
+					} else {
+						errs = append(errs, fmt.Errorf("open process %d (under %d): %w", l.pid, pid, err))
+					}
 				}
 				continue
 			}
@@ -186,5 +192,21 @@ func killProcessTree(pid int) error {
 			break
 		}
 	}
+	for deadline := time.Now().Add(deniedWait); len(denied) > 0; time.Sleep(100 * time.Millisecond) {
+		links := freshLinks()
+		for l := range denied {
+			if links != nil && !slices.Contains(links, l) {
+				delete(denied, l)
+			}
+		}
+		if len(denied) == 0 || time.Now().After(deadline) {
+			break
+		}
+	}
+	for l, err := range denied {
+		errs = append(errs, fmt.Errorf("open process %d (under %d): %w", l.pid, pid, err))
+	}
 	return errors.Join(errs...)
 }
+
+const deniedWait = 2 * time.Second
