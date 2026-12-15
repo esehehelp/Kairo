@@ -128,6 +128,14 @@ func (m *Manager) applyRouting(ctx context.Context, view store.FabricView) error
 			retained = append(retained, hostBridge{name: bridge})
 		}
 	}
+	var withdrawn []int
+	for _, seg := range view.Segments {
+		if seg.HostAddress == "" && m.hosted[seg.VNI] {
+			bridge, _ := segmentDevices(names, seg.VNI)
+			retained = append(retained, hostBridge{name: bridge})
+			withdrawn = append(withdrawn, seg.VNI)
+		}
+	}
 	guard, hasGuard := link.(ingressGuard)
 	guarded := hasGuard
 	if listErr != nil {
@@ -225,6 +233,15 @@ func (m *Manager) applyRouting(ctx context.Context, view store.FabricView) error
 			failed = append(failed, fmt.Errorf("ingress guard: %w", err))
 			guarded = false
 			unguard()
+		}
+	}
+	if off, ok := link.(segmentUnhost); ok {
+		for _, vni := range withdrawn {
+			if err := off.hostOffSegment(ctx, names, vni, false); err != nil {
+				failed = append(failed, fmt.Errorf("segment %d: the host's withdrawn address not taken off: %w", vni, err))
+				continue
+			}
+			delete(m.hosted, vni)
 		}
 	}
 	if m.router == nil {
