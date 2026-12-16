@@ -120,12 +120,16 @@ func (s *Server) retireNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errors.New("retiring a node needs confirm_node_gone: the node (its container or host) is gone for good"))
 		return
 	}
-	released, err := s.Store.RetireNode(r.Context(), id, actorOr(r, body.Actor), body.Reason)
+	retired, err := s.Store.RetireNode(r.Context(), id, actorOr(r, body.Actor), body.Reason)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"node": id, "released_leases": released})
+	out := map[string]any{"node": id, "released_leases": retired.Released}
+	if retired.AlreadyRetiredAt != "" {
+		out["already_retired_at"] = retired.AlreadyRetiredAt
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) useNodeAsOwner(w http.ResponseWriter, r *http.Request) {

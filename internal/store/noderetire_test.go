@@ -40,8 +40,8 @@ func TestARetiredNodesLeasesAreReleased(t *testing.T) {
 		t.Fatal(err)
 	}
 	released, err := store.RetireNode(ctx, "node", "me", "container deleted")
-	if err != nil || released != 1 {
-		t.Fatalf("retired: %d %v", released, err)
+	if err != nil || released.Released != 1 || released.AlreadyRetiredAt != "" {
+		t.Fatalf("retired: %+v %v", released, err)
 	}
 	if err = store.db.QueryRow(`SELECT l.state,a.state FROM leases l JOIN attempts a ON a.id=l.attempt_id WHERE l.id=$1`, launch.Lease.ID).Scan(&lease, &attempt); err != nil {
 		t.Fatal(err)
@@ -84,8 +84,8 @@ func TestARunThatExitedOnANodeRetiredBeforeItsAgentSettledItContinues(t *testing
 		t.Fatal(err)
 	}
 	released, err := store.RetireNode(ctx, "node", "me", "gone")
-	if err != nil || released != 1 {
-		t.Fatalf("retired with %d leases released: %v", released, err)
+	if err != nil || released.Released != 1 {
+		t.Fatalf("retired with %+v: %v", released, err)
 	}
 	var attempt, lease string
 	if err = store.db.QueryRow(`SELECT a.state,l.state FROM attempts a JOIN leases l ON l.attempt_id=a.id WHERE a.id=$1`, launch.Attempt.ID).Scan(&attempt, &lease); err != nil || attempt != "quiesced" || lease != "released" {
@@ -97,6 +97,19 @@ func TestARunThatExitedOnANodeRetiredBeforeItsAgentSettledItContinues(t *testing
 	var continuations int
 	if err = store.db.QueryRow(`SELECT COUNT(*) FROM execution_requests WHERE input_continuation_ref='/kairo/output/ckpt/retired'`).Scan(&continuations); err != nil || continuations != 1 {
 		t.Fatalf("the run suspended on the retired node has %d continuations: %v", continuations, err)
+	}
+	if _, err = store.testExec(`UPDATE attempts SET state='exited',quiesced_at=NULL WHERE id=$1`, launch.Attempt.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.testExec(`UPDATE leases SET state='releasing',released_at=NULL WHERE attempt_id=$1`, launch.Attempt.ID); err != nil {
+		t.Fatal(err)
+	}
+	again, err := store.RetireNode(ctx, "node", "me", "gone")
+	if err != nil || again.Released != 1 || again.AlreadyRetiredAt == "" {
+		t.Fatalf("a retire again, with an exited attempt left: %+v %v", again, err)
+	}
+	if err = store.db.QueryRow(`SELECT a.state,l.state FROM attempts a JOIN leases l ON l.attempt_id=a.id WHERE a.id=$1`, launch.Attempt.ID).Scan(&attempt, &lease); err != nil || attempt != "quiesced" || lease != "released" {
+		t.Fatalf("left settled by a retire again: attempt %s, lease %s: %v", attempt, lease, err)
 	}
 }
 
@@ -163,8 +176,13 @@ func TestARetireSettlesTheExitedRunsOfItsOwnNodeOnce(t *testing.T) {
 		return events, continuations
 	}
 	for i := range 2 {
-		if _, err := store.RetireNode(ctx, "node", "me", "gone"); err != nil {
-			t.Fatalf("retire %d: %v", i, err)
+		retired, err := store.RetireNode(ctx, "node", "me", "gone")
+		if err != nil || i == 0 && (retired.Released != 1 || retired.AlreadyRetiredAt != "") || i == 1 && (retired.Released != 0 || retired.AlreadyRetiredAt == "") {
+			t.Fatalf("retire %d: %+v %v", i, retired, err)
+		}
+		var fenced, retirements int
+		if err := store.db.QueryRow(`SELECT COUNT(*) FILTER (WHERE event_type='node_fenced'),COUNT(*) FILTER (WHERE event_type='node_retired') FROM coordination_events WHERE aggregate_type='node' AND aggregate_id='node'`).Scan(&fenced, &retirements); err != nil || fenced != 1 || retirements != 1 {
+			t.Fatalf("after retire %d: fenced %d times, retired %d times: %v", i, fenced, retirements, err)
 		}
 		for range 2 {
 			if err := store.ReconcileProjectTasks(ctx); err != nil {
