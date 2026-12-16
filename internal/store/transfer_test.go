@@ -192,9 +192,13 @@ func TestTemporalDataIsBroughtFromWhereItIs(t *testing.T) {
 	if why := wait(); !strings.Contains(why, "being brought to node2 from node") {
 		t.Fatalf("wait: %q", why)
 	}
+	store.WriterLockHolds()
 	fetches, err := store.FetchesToMake(ctx, "exec2")
 	if err != nil || len(fetches) != 1 || fetches[0].PackSHA256 != packSHA || fetches[0].Source.Addr != "192.0.2.12:7475" || fetches[0].Source.Token == "" || fetches[0].Source.Month != "" {
 		t.Fatalf("fetches %+v %v", fetches, err)
+	}
+	if holds, _ := store.WriterLockHolds(); len(holds) != 1 || holds[0].Count != 1 {
+		t.Fatalf("a fetch handed out with a token, which is written, took the writer lock %+v", holds)
 	}
 	if read, err := store.AuthorizePackRead(ctx, "node", object, fetches[0].Source.Token); err != nil || read.StoreID != "d-scratch" {
 		t.Fatalf("pack read %+v %v", read, err)
