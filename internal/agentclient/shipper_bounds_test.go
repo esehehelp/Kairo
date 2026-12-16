@@ -22,6 +22,7 @@ type fakeLogDaemon struct {
 	stall     bool
 	slow      time.Duration
 	failAfter int64
+	arrived   chan struct{}
 }
 
 func (f *fakeLogDaemon) size(name string) int64 {
@@ -44,6 +45,9 @@ func (f *fakeLogDaemon) serve(t *testing.T) *httptest.Server {
 		time.Sleep(f.slow)
 		f.mu.Lock()
 		f.calls++
+		if f.arrived != nil && f.calls == 1 {
+			close(f.arrived)
+		}
 		stall := f.stall
 		refuse := f.failAfter > 0 && len(in.Data) > 0 && f.sizes[in.Name] >= f.failAfter
 		if !stall && !refuse && in.Offset == f.sizes[in.Name] {
@@ -113,7 +117,7 @@ func TestOldShippedLogsAreRemovedAndUnshippedOnesKept(t *testing.T) {
 }
 
 func TestASweepStopsAtADaemonThatDoesNotAnswer(t *testing.T) {
-	f := &fakeLogDaemon{sizes: map[string]int64{}, stall: true}
+	f := &fakeLogDaemon{sizes: map[string]int64{}, stall: true, arrived: make(chan struct{})}
 	ts := f.serve(t)
 	dir := t.TempDir()
 	for _, name := range []string{"att_a.stdout.log", "att_b.stdout.log", "att_c.stdout.log"} {
@@ -122,12 +126,27 @@ func TestASweepStopsAtADaemonThatDoesNotAnswer(t *testing.T) {
 		}
 	}
 	s := &LogShipper{Client: New(ts.URL, "token", nil), Dir: dir}
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		s.Sweep(ctx)
+		close(done)
+	}()
+	select {
+	case <-f.arrived:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the sweep's first call never reached the daemon")
+	}
+	cancel()
 	at := time.Now()
-	s.Sweep(ctx)
-	if f.count() != 1 || time.Since(at) > 3*time.Second {
-		t.Fatalf("%d calls in %s: the rest of the sweep was not given up", f.count(), time.Since(at))
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("the sweep went on for %s after its context ended", time.Since(at))
+	}
+	if f.count() != 1 {
+		t.Fatalf("%d calls: the rest of the sweep was not given up", f.count())
 	}
 }
 
