@@ -12,7 +12,7 @@ import (
 var ErrNotAbandonable = errors.New("not an import waiting to be packed")
 
 func (s *Store) AbandonPack(ctx context.Context, executorID, objectID, reason string) error {
-	return s.abandonImport(ctx, objectID, executorID, "source gone: "+reason, "executor "+executorID)
+	return s.abandonImport(ctx, objectID, executorID, reason, "executor "+executorID)
 }
 
 func (s *Store) CancelImport(ctx context.Context, objectID, actor string) error {
@@ -35,17 +35,33 @@ func (s *Store) abandonImport(ctx context.Context, objectID, executorID, reason,
 		return err
 	}
 	gone := executorID != "" && (kind == ObjectOutput || kind == ObjectScratch)
+	superseded := false
+	if executorID != "" && kind == ObjectRunSnapshot {
+		if err = tx.QueryRowContext(ctx, `SELECT `+supersededSnapshot("d")+` FROM data_objects d WHERE d.id=$1`, objectID).Scan(&superseded); err != nil {
+			return err
+		}
+	}
 	switch {
 	case executorID != "" && owner != executorID:
 		return fmt.Errorf("%w: object %s is packed by executor %s, not %s", ErrNotAbandonable, objectID, owner, executorID)
 	case state == "abandoned":
 		return tx.Commit()
-	case kind != ObjectImport && !gone || state != "packing":
+	case kind != ObjectImport && !gone && !superseded || state != "packing":
 		return fmt.Errorf("%w: object %s is a %s object, %s", ErrNotAbandonable, objectID, kind, state)
+	}
+	if executorID != "" {
+		if superseded {
+			reason = "superseded: " + reason
+		} else {
+			reason = "source gone: " + reason
+		}
 	}
 	t := dbtx.Now()
 	settled, event := SourceKept, "import_abandoned"
-	if kind != ObjectImport {
+	switch {
+	case superseded:
+		event = "pack_abandoned"
+	case kind != ObjectImport:
 		settled, event = SourceDeleted, "pack_abandoned"
 	}
 	if err := errors.Join(checkTransition(recObject, state, "abandoned"), checkTransition(recSource, sourceState, settled)); err != nil {

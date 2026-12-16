@@ -700,11 +700,15 @@ func (e *storeWorker) packDue(ctx context.Context) {
 			continue
 		}
 		var need int64
-		if o.Bytes != nil {
-			need = *o.Bytes
-		} else if !o.Identity || o.Transfer {
-			if size, err := s.fs.Size(ctx, kindPath(s.fs, s.decl.Root, kind, o.SourceID)); err == nil {
+		if !o.Identity || o.Transfer {
+			if o.Bytes != nil {
+				need = *o.Bytes
+			} else if size, err := s.fs.Size(ctx, kindPath(s.fs, s.decl.Root, kind, o.SourceID)); err == nil {
 				need = size
+			}
+			if err := removeUnrecordedPack(s, o.ObjectID, false); err != nil {
+				e.packProblem(o.ObjectID, "not packed: an earlier unrecorded pack not removed", err)
+				continue
 			}
 		}
 		release, err := e.claimRoom(ctx, s, need, o.LeaveFree)
@@ -761,11 +765,18 @@ func (e *storeWorker) packImport(ctx context.Context, o store.PackOrder, s serve
 	if !served || !s.usable || s.decl.Root != o.Root || !e.due(&e.packs, o.ObjectID) {
 		return
 	}
-	size, err := s.fs.Size(ctx, o.Path)
-	if err == nil {
-		var free int64
-		if _, free, err = s.fs.Usage(ctx, s.decl.Root); err == nil && free-size < headroom(s, o.LeaveFree) {
-			err = fmt.Errorf("%d bytes free on %s, %d to pack, %d to leave free", free, s.decl.ID, size, headroom(s, o.LeaveFree))
+	var err error
+	if !o.Identity || o.Transfer {
+		err = removeUnrecordedPack(s, o.ObjectID, false)
+		var size int64
+		if err == nil {
+			size, err = s.fs.Size(ctx, o.Path)
+		}
+		if err == nil {
+			var free int64
+			if _, free, err = s.fs.Usage(ctx, s.decl.Root); err == nil && free-size < headroom(s, o.LeaveFree) {
+				err = fmt.Errorf("%d bytes free on %s, %d to pack, %d to leave free", free, s.decl.ID, size, headroom(s, o.LeaveFree))
+			}
 		}
 	}
 	started := time.Now()
@@ -805,6 +816,23 @@ func (e *storeWorker) packRunSnapshot(ctx context.Context, o store.PackOrder, s 
 	if !served || !s.usable || s.decl.Root != o.Root || !e.due(&e.packs, o.ObjectID) {
 		return
 	}
+	if o.Superseded {
+		if err := removeUnrecordedPack(s, o.ObjectID, true); err != nil {
+			e.packProblem(o.ObjectID, "superseded run snapshot's unrecorded pack not removed", err)
+			return
+		}
+		if err := e.Store.AbandonPack(ctx, e.ID, o.ObjectID, "its run's output is packed in its place"); err != nil {
+			e.packProblem(o.ObjectID, "superseded run snapshot not abandoned", err)
+			return
+		}
+		e.packProblem(o.ObjectID, "", nil)
+		e.Logger.Info("run snapshot abandoned: its run ended and its output is packed in its place", "object_id", o.ObjectID, "source_id", o.SourceID)
+		return
+	}
+	if err := removeUnrecordedPack(s, o.ObjectID, false); err != nil {
+		e.packProblem(o.ObjectID, "run snapshot not packed: an earlier unrecorded pack not removed", err)
+		return
+	}
 	var since time.Time
 	if o.Since != "" {
 		t, err := time.Parse(time.RFC3339Nano, o.Since)
@@ -840,6 +868,17 @@ func (e *storeWorker) packRunSnapshot(ctx context.Context, o store.PackOrder, s 
 	e.packProblem(o.ObjectID, "", nil)
 	e.Logger.Info("run snapshot packed", "object_id", o.ObjectID, "source_id", o.SourceID, "files", res.files, "content_bytes", res.contentBytes,
 		"pack_bytes", res.packBytes, "changing", res.changing, "seconds", time.Since(started).Seconds())
+}
+
+func removeUnrecordedPack(s servedStore, objectID string, withList bool) error {
+	names := []string{objectID + packSuffix, objectID + packSuffix + partialSuffix}
+	if withList {
+		names = append(names, objectID+packSuffix+manifestSuffix, objectID+packSuffix+manifestSuffix+partialSuffix)
+	}
+	if err := removePackFiles(s.fs, s.decl.Root, objectID, names...); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 func packMade(executorID string, o store.PackOrder, res packResult) store.PackMade {

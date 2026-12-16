@@ -22,6 +22,10 @@ func RunOfSnapshot(sourceID string) string {
 	return sourceID
 }
 
+func supersededSnapshot(d string) string {
+	return `(` + d + `.kind='run-snapshot' AND ` + d + `.checkpoint_command_id IS NULL AND EXISTS(SELECT 1 FROM data_objects n WHERE n.kind='output' AND n.source_id=snapshot_run(` + d + `.source_id) AND n.store_id=` + d + `.store_id))`
+}
+
 func (s *Store) orderRunSnapshotsTx(ctx context.Context, tx *sql.Tx, declared []machine.Store, executorID string) error {
 	every := s.policy.RunSnapshotInterval
 	if every <= 0 {
@@ -32,19 +36,20 @@ func (s *Store) orderRunSnapshotsTx(ctx context.Context, tx *sql.Tx, declared []
 		runID, storeID, root, path, nodeID, projectID, created, attemptID string
 		last                                                              sql.NullString
 		count                                                             int
-		busy                                                              bool
+		busy, regenerable                                                 bool
 	}
 	var runs []running
 	err := dbtx.EachRow(ctx, tx, `SELECT o.run_id,o.store_id,o.root,o.path,x.node_id,e.project_scope_id,o.created_at,a.id,
 		(SELECT d.created_at FROM data_objects d WHERE d.kind='run-snapshot' AND d.store_id=o.store_id AND snapshot_run(d.source_id)=o.run_id ORDER BY d.created_at::timestamptz DESC LIMIT 1),
 		(SELECT COUNT(*) FROM data_objects d WHERE d.kind='run-snapshot' AND d.store_id=o.store_id AND snapshot_run(d.source_id)=o.run_id),
-		EXISTS(SELECT 1 FROM data_objects d WHERE d.kind='run-snapshot' AND d.store_id=o.store_id AND snapshot_run(d.source_id)=o.run_id AND d.state='packing')
+		EXISTS(SELECT 1 FROM data_objects d WHERE d.kind='run-snapshot' AND d.store_id=o.store_id AND snapshot_run(d.source_id)=o.run_id AND d.state='packing'),
+		e.regenerable AND EXISTS(SELECT 1 FROM orchestration_task_executions t WHERE t.execution_id=e.id)
 		FROM run_outputs o JOIN attempts a ON a.id=o.last_attempt_id JOIN execution_requests e ON e.id=a.execution_id JOIN executors x ON x.id=o.executor_id
 		WHERE o.executor_id=$1 AND o.state='active' AND (NOT e.persistent OR e.durable_outputs)
 		AND NOT EXISTS(SELECT 1 FROM data_objects d WHERE d.kind='output' AND d.source_id=o.run_id AND d.store_id=o.store_id)
 		ORDER BY o.created_at,o.run_id`, []any{executorID}, func(rows *sql.Rows) error {
 		var r running
-		if err := rows.Scan(&r.runID, &r.storeID, &r.root, &r.path, &r.nodeID, &r.projectID, &r.created, &r.attemptID, &r.last, &r.count, &r.busy); err != nil {
+		if err := rows.Scan(&r.runID, &r.storeID, &r.root, &r.path, &r.nodeID, &r.projectID, &r.created, &r.attemptID, &r.last, &r.count, &r.busy, &r.regenerable); err != nil {
 			return err
 		}
 		runs = append(runs, r)
@@ -84,7 +89,7 @@ func (s *Store) orderRunSnapshotsTx(ctx context.Context, tx *sql.Tx, declared []
 			return err
 		}
 		checkpointed := checkpoint.Valid
-		periodic := (state == "running" || state == "quiescing") && sinceTime.Before(cutoff)
+		periodic := !r.regenerable && (state == "running" || state == "quiescing") && sinceTime.Before(cutoff)
 		if !periodic && !checkpointed {
 			continue
 		}

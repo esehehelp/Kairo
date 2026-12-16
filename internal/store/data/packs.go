@@ -37,6 +37,7 @@ type PackOrder struct {
 	DropSource     bool   `json:"drop_source,omitempty"`
 	Since          string `json:"since,omitempty"`
 	LeaveFree      int64  `json:"leave_free,omitempty"`
+	Superseded     bool   `json:"superseded,omitempty"`
 }
 
 type PackMade struct {
@@ -216,12 +217,12 @@ func (s *Store) PacksToMake(ctx context.Context, executorID string) ([]PackOrder
 	err = dbtx.EachRow(ctx, tx, `SELECT d.id,d.kind,d.source_id,d.store_id,d.root,d.source_path,x.node_id,
 		CASE WHEN d.kind='output' THEN (SELECT o.bytes FROM run_outputs o WHERE o.run_id=d.source_id AND o.store_id=d.store_id)
 		WHEN d.kind='output-move' THEN (SELECT o.bytes FROM run_outputs o WHERE o.run_id=split_part(d.source_id,'~',1) AND o.store_id=d.store_id)
-		ELSE (SELECT k.bytes FROM attempt_scratch k WHERE k.attempt_id=d.source_id) END,d.lifecycle,COALESCE(d.snapshot_since,'')
+		ELSE (SELECT k.bytes FROM attempt_scratch k WHERE k.attempt_id=d.source_id) END,d.lifecycle,COALESCE(d.snapshot_since,''),`+supersededSnapshot("d")+`
 		FROM data_objects d JOIN executors x ON x.id=d.executor_id WHERE d.executor_id=$1 AND d.state='packing' ORDER BY d.created_at,d.id`, []any{executorID}, func(rows *sql.Rows) error {
 		var o PackOrder
 		var nodeID, lifecycle string
 		var bytes sql.NullInt64
-		if err := rows.Scan(&o.ObjectID, &o.Kind, &o.SourceID, &o.StoreID, &o.Root, &o.Path, &nodeID, &bytes, &lifecycle, &o.Since); err != nil {
+		if err := rows.Scan(&o.ObjectID, &o.Kind, &o.SourceID, &o.StoreID, &o.Root, &o.Path, &nodeID, &bytes, &lifecycle, &o.Since, &o.Superseded); err != nil {
 			return err
 		}
 		o.Identity = lifecycle == LifecycleTemporal && o.Kind != ObjectOutputMove
