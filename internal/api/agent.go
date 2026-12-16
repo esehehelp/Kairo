@@ -633,7 +633,11 @@ func (s *Server) agentRegister(ctx context.Context, b agentops.RegisterRequest) 
 	if _, err := s.Store.UndeclareExecutors(ctx, b.Node.ID, declared); err != nil {
 		return none, err
 	}
-	return agentops.RegisterAnswer{StaleLeases: stale, Adopted: adopted}, nil
+	onNode, err := s.Store.NodeExecutorIDs(ctx, b.Node.ID)
+	if err != nil {
+		return none, err
+	}
+	return agentops.RegisterAnswer{StaleLeases: stale, Adopted: adopted, NodeExecutors: onNode}, nil
 }
 
 func (s *Server) agentSetLogPaths(ctx context.Context, b agentops.LogPathsRequest) (agentops.OK, error) {

@@ -137,17 +137,16 @@ func done[Req any](ctx context.Context, c *Client, op agentops.Op[Req, agentops.
 type Provider = agentops.Provider
 
 func (c *Client) Register(ctx context.Context, node store.Node, executors []store.Executor, providers []Provider) (map[string]int, error) {
-	stale, _, err := c.RegisterAdopting(ctx, node, executors, providers, nil, nil)
-	return stale, err
+	out, err := c.RegisterAdopting(ctx, node, executors, providers, nil, nil)
+	return out.StaleLeases, err
 }
 
-func (c *Client) RegisterAdopting(ctx context.Context, node store.Node, executors []store.Executor, providers []Provider, adopt []store.AdoptedAttempt, absent []store.AbsentAttempt) (stale map[string]int, adopted []string, err error) {
+func (c *Client) RegisterAdopting(ctx context.Context, node store.Node, executors []store.Executor, providers []Provider, adopt []store.AdoptedAttempt, absent []store.AbsentAttempt) (agentops.RegisterAnswer, error) {
 	req := agentops.RegisterRequest{Node: node, Executors: executors, Providers: providers, Adopt: adopt, Absent: absent}
 	if seconds, ok := uptimeSeconds(); ok {
 		req.UptimeSeconds = &seconds
 	}
-	out, err := do(ctx, c, agentops.Register, req)
-	return out.StaleLeases, out.Adopted, err
+	return do(ctx, c, agentops.Register, req)
 }
 
 func (c *Client) ApplyObservationBatch(ctx context.Context, providerID string, resources []store.ResourceInstance, observations []store.Observation, claims []store.ExternalClaim) error {

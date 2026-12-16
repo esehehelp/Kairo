@@ -73,8 +73,9 @@ type (
 		Absent        []store.AbsentAttempt  `json:"absent,omitempty"`
 	}
 	RegisterAnswer struct {
-		StaleLeases map[string]int `json:"stale_leases"`
-		Adopted     []string       `json:"adopted"`
+		StaleLeases   map[string]int `json:"stale_leases"`
+		Adopted       []string       `json:"adopted"`
+		NodeExecutors []string       `json:"node_executors,omitempty"`
 	}
 	ObservationRequest struct {
 		ProviderID   string                   `json:"provider_id"`

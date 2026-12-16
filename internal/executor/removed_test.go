@@ -38,12 +38,52 @@ func (r *runningRuntime) kill(_ context.Context, handle string) error {
 	return nil
 }
 
+func (r *runningRuntime) state() ([]string, map[string]bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	killed := append([]string(nil), r.killed...)
+	sort.Strings(killed)
+	running := map[string]bool{}
+	for id, on := range r.running {
+		running[id] = on
+	}
+	return killed, running
+}
+
+func fakeRuntimes(t *testing.T, runtimes map[string]ociRuntime, present map[string]bool) {
+	t.Helper()
+	old, oldPresent, poll := runtimeFor, runtimePresent, adoptPoll
+	runtimeFor = func(kind string) (ociRuntime, bool) {
+		rt, ok := runtimes[kind]
+		return rt, ok
+	}
+	runtimePresent = func(kind string) bool { return present[kind] }
+	adoptPoll = 50 * time.Millisecond
+	t.Cleanup(func() { runtimeFor, runtimePresent, adoptPoll = old, oldPresent, poll })
+}
+
+func toldOf(fake *fakeAbsences, want int) []string {
+	deadline := time.Now().Add(10 * time.Second)
+	for len(fake.told()) < want && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	time.Sleep(20 * adoptPoll)
+	var got []string
+	for _, a := range fake.told() {
+		got = append(got, a.ExecutorID+"/"+a.AttemptID)
+	}
+	sort.Strings(got)
+	return got
+}
+
 func TestAnAttemptOfAnExecutorNoLongerInTheConfigIsStoppedAndToldAbsent(t *testing.T) {
 	dir := t.TempDir()
 	shimmed, exited := startRecordedShim(t, dir, "att_kindless")
 	shimmed.ExecutorID = "gone"
-	contained := AttemptRecord{AttemptID: "att_contained", ExecutorID: "gone-too", LeaseID: "lease", Epoch: 2, PID: 0x7ffffff0, Identity: "gone", Kind: "incus"}
-	for _, r := range []AttemptRecord{shimmed, contained, {AttemptID: "att_off", ExecutorID: "off", PID: 1}} {
+	contained := AttemptRecord{AttemptID: "att_typed", ExecutorID: "gone-too", LeaseID: "lease", Epoch: 2, PID: 0x7ffffff0, Identity: "gone", Kind: "incus", NodeID: "here"}
+	elsewhere := AttemptRecord{AttemptID: "att_elsewhere", ExecutorID: "gone", PID: 0x7ffffff0, Identity: "gone", Kind: "incus", NodeID: "there"}
+	foreign := AttemptRecord{AttemptID: "att_foreign", ExecutorID: "not-here", PID: 0x7ffffff0, Identity: "gone", Kind: "incus"}
+	for _, r := range []AttemptRecord{shimmed, contained, elsewhere, foreign, {AttemptID: "att_off", ExecutorID: "off", PID: 1}} {
 		if err := writeRecord(dir, r); err != nil {
 			t.Fatal(err)
 		}
@@ -51,56 +91,62 @@ func TestAnAttemptOfAnExecutorNoLongerInTheConfigIsStoppedAndToldAbsent(t *testi
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
 	out, lost, removed := AdoptableAndLost(dir, map[string]bool{"e": true, "off": false}, logger)
-	sort.Slice(removed, func(i, j int) bool { return removed[i].AttemptID < removed[j].AttemptID })
-	if len(out) != 0 || len(lost) != 0 || len(removed) != 2 || removed[0].AttemptID != "att_contained" || removed[1].AttemptID != "att_kindless" {
+	if len(out) != 0 || len(lost) != 0 || len(removed) != 4 {
 		t.Fatalf("adopted %+v, lost %+v, removed %+v", out, lost, removed)
 	}
 	if !strings.Contains(logs.String(), "an executor disabled in this agent's config") {
 		t.Fatalf("a disabled executor's record not warned of:\n%s", logs.String())
 	}
-	incus := &runningRuntime{running: map[string]bool{"att_contained": true, "att_kindless": true, "att_other": true}}
-	old := runtimeFor
-	runtimeFor = func(kind string) (ociRuntime, bool) {
-		if kind == "incus" {
-			return incus, true
-		}
-		return nil, false
-	}
-	defer func(poll time.Duration) { runtimeFor, adoptPoll = old, poll }(adoptPoll)
-	adoptPoll = 50 * time.Millisecond
+	incus := &runningRuntime{running: map[string]bool{"att_typed": true, "att_elsewhere": true, "att_foreign": true, "att_other": true}}
+	wslc := &runningRuntime{running: map[string]bool{"att_kindless": true, "att_typed": true}}
+	fakeRuntimes(t, map[string]ociRuntime{"incus": incus, "wslc": wslc}, map[string]bool{"incus": true, "wslc": true})
 	fake := &fakeAbsences{}
-	StopRemoved(context.Background(), fake, dir, logger, removed, []string{"incus", "incus"})
+	StopRemoved(context.Background(), fake, dir, logger, removed, "here", []string{"gone", "gone-too", "off"})
 	select {
 	case <-exited:
 	case <-time.After(30 * time.Second):
 		t.Fatal("an attempt of an executor no longer in the config still runs")
 	}
-	deadline := time.Now().Add(10 * time.Second)
-	for len(fake.told()) < 2 && time.Now().Before(deadline) {
-		time.Sleep(20 * time.Millisecond)
-	}
-	told := fake.told()
-	var got []string
-	for _, a := range told {
-		got = append(got, a.ExecutorID+"/"+a.AttemptID)
-	}
-	sort.Strings(got)
-	if len(got) != 2 || got[0] != "gone-too/att_contained" || got[1] != "gone/att_kindless" {
+	if got := toldOf(fake, 2); len(got) != 2 || got[0] != "gone-too/att_typed" || got[1] != "gone/att_kindless" {
 		t.Fatalf("absence told %v", got)
 	}
-	incus.mu.Lock()
-	killed, other := incus.killed, incus.running["att_other"]
-	incus.mu.Unlock()
-	sort.Strings(killed)
-	if len(killed) != 2 || killed[0] != "att_contained" || killed[1] != "att_kindless" || !other {
-		t.Fatalf("containers killed %v, another attempt's still running %v", killed, other)
+	if killed, running := incus.state(); len(killed) != 1 || killed[0] != "att_typed" || !running["att_elsewhere"] || !running["att_foreign"] || !running["att_other"] {
+		t.Fatalf("incus containers killed %v, left %v", killed, running)
 	}
-	for _, id := range []string{"att_kindless", "att_contained"} {
+	if killed, running := wslc.state(); len(killed) != 1 || killed[0] != "att_kindless" || !running["att_typed"] {
+		t.Fatalf("wslc containers killed %v, left %v: an incus attempt's namesake in wslc is not its container", killed, running)
+	}
+	for _, id := range []string{"att_kindless", "att_typed"} {
 		if err := recordGone(recordPath(dir, id)); err != nil {
 			t.Fatalf("record %s kept once its absence was told: %v", id, err)
 		}
 	}
-	if _, err := os.Stat(recordPath(dir, "att_off")); err != nil {
-		t.Fatalf("a disabled executor's record removed: %v", err)
+	for _, id := range []string{"att_off", "att_elsewhere", "att_foreign"} {
+		if _, err := os.Stat(recordPath(dir, id)); err != nil {
+			t.Fatalf("record %s, not this node's to stop, removed: %v", id, err)
+		}
+	}
+	for _, want := range []string{"launched on another node: left alone", "which the daemon does not have on this node: left alone"} {
+		if !strings.Contains(logs.String(), want) {
+			t.Fatalf("not warned %q:\n%s", want, logs.String())
+		}
+	}
+}
+
+func TestARuntimeNotOnTheHostHoldsNoAttemptOfARemovedExecutor(t *testing.T) {
+	dir := t.TempDir()
+	r := AttemptRecord{AttemptID: "att_dead", ExecutorID: "gone", PID: 0x7ffffff0, Identity: "gone"}
+	if err := writeRecord(dir, r); err != nil {
+		t.Fatal(err)
+	}
+	down := &absentRuntime{listFail: true}
+	fakeRuntimes(t, map[string]ociRuntime{"incus": down, "wslc": down}, map[string]bool{})
+	fake := &fakeAbsences{}
+	StopRemoved(context.Background(), fake, dir, slog.Default(), []AttemptRecord{r}, "here", []string{"gone"})
+	if got := toldOf(fake, 1); len(got) != 1 || got[0] != "gone/att_dead" {
+		t.Fatalf("absence told %v: a runtime not on the host was asked, or its failure kept the record", got)
+	}
+	if err := recordGone(recordPath(dir, "att_dead")); err != nil {
+		t.Fatal(err)
 	}
 }

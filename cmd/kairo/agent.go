@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -217,21 +216,17 @@ func agentCommand(args []string) error {
 	}
 	records, lost, removed := executor.AdoptableAndLost(cfg.LogDirectory, ours, logger)
 	kinds := map[string]string{}
-	var runKinds []string
 	for _, e := range executors {
 		kinds[e.ID] = e.Kind
-		if !slices.Contains(runKinds, e.Kind) {
-			runKinds = append(runKinds, e.Kind)
-		}
 	}
 	absent := executor.ConfirmAbsent(ctx, kinds, lost, logger)
-	var adopted []string
+	var adopted, onNode []string
 	for delay := time.Second; ; delay = min(2*delay, 30*time.Second) {
-		stale, kept, regErr := client.RegisterAdopting(ctx, node, executors, registered, executor.Adopted(records), absent)
+		answer, regErr := client.RegisterAdopting(ctx, node, executors, registered, executor.Adopted(records), absent)
 		if regErr != nil && bootstrap != nil {
-			if s, k, err := bootstrap.RegisterAdopting(ctx, node, executors, registered, executor.Adopted(records), absent); err == nil {
+			if a, err := bootstrap.RegisterAdopting(ctx, node, executors, registered, executor.Adopted(records), absent); err == nil {
 				logger.Info("registered at the fabric's bootstrap address", "server_url_error", regErr)
-				stale, kept, regErr = s, k, nil
+				answer, regErr = a, nil
 				if fab != nil {
 					if err := fab.Once(ctx); err != nil {
 						logger.Warn("fabric not set up after registration (set up later)", "error", err)
@@ -239,10 +234,10 @@ func agentCommand(args []string) error {
 				}
 			}
 		}
-		adopted = kept
+		adopted, onNode = answer.Adopted, answer.NodeExecutors
 		if regErr == nil {
 			executor.ForgetAbsent(cfg.LogDirectory, absent)
-			for id, n := range stale {
+			for id, n := range answer.StaleLeases {
 				if n > 0 {
 					logger.Warn("executor has stale leases pending reconciliation", "executor_id", id, "count", n)
 				}
@@ -262,7 +257,7 @@ func agentCommand(args []string) error {
 			logger.Warn("attempt record of an executor no longer in this agent's config: not stopped, as this agent only observes", "attempt_id", r.AttemptID, "executor_id", r.ExecutorID)
 		}
 	} else {
-		executor.StopRemoved(ctx, client, cfg.LogDirectory, logger, removed, runKinds)
+		executor.StopRemoved(ctx, client, cfg.LogDirectory, logger, removed, cfg.Node.ID, onNode)
 	}
 	if !cfg.ObserveOnly {
 		go (&hostDeclaration{client: client, nodeID: cfg.Node.ID, path: declarationPath(*configPath), logger: logger}).run(ctx)

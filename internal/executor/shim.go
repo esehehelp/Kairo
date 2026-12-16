@@ -11,9 +11,11 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"time"
 
+	"kairo/internal/config"
 	"kairo/internal/processidentity"
 	"kairo/internal/store"
 )
@@ -137,6 +139,7 @@ type AttemptRecord struct {
 	Job        string  `json:"job,omitempty"`
 	Cache      *string `json:"cache,omitempty"`
 	Kind       string  `json:"kind,omitempty"`
+	NodeID     string  `json:"node_id,omitempty"`
 }
 
 func recordsDir(logDir string) string { return filepath.Join(logDir, "running") }
@@ -227,16 +230,26 @@ func AdoptableAndLost(logDir string, executors map[string]bool, logger *slog.Log
 	return out, lost, removed
 }
 
-func StopRemoved(ctx context.Context, st Coordinator, logDir string, logger *slog.Logger, records []AttemptRecord, kinds []string) {
+var containerKinds = []string{config.KindIncus, config.KindWSLC}
+
+func StopRemoved(ctx context.Context, st Coordinator, logDir string, logger *slog.Logger, records []AttemptRecord, nodeID string, nodeExecutors []string) {
 	stoppers := map[[2]string]*Local{}
 	for _, r := range records {
+		if r.NodeID != "" && r.NodeID != nodeID {
+			logger.Warn("attempt record of an executor no longer in this agent's config, launched on another node: left alone", "attempt_id", r.AttemptID, "executor_id", r.ExecutorID, "node_id", r.NodeID)
+			continue
+		}
+		if !slices.Contains(nodeExecutors, r.ExecutorID) {
+			logger.Warn("attempt record of an executor no longer in this agent's config, which the daemon does not have on this node: left alone", "attempt_id", r.AttemptID, "executor_id", r.ExecutorID)
+			continue
+		}
 		key := [2]string{r.ExecutorID, r.Kind}
 		e := stoppers[key]
 		if e == nil {
 			e = NewLocal(r.ExecutorID, st, logDir, logger)
-			e.Kind = r.Kind
-			if r.Kind == "" {
-				e.anyKind, e.runKinds = true, kinds
+			e.Kind, e.anyKind, e.runKinds = r.Kind, true, containerKinds
+			if r.Kind != "" {
+				e.runKinds = []string{r.Kind}
 			}
 			stoppers[key] = e
 		}

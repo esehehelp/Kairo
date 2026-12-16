@@ -29,7 +29,7 @@ func (e *Local) backend() backend {
 	if e.anyKind {
 		b := anyKindBackend{ociBackend: ociBackend{e: e}}
 		for _, kind := range e.runKinds {
-			if rt, ok := runtimeFor(kind); ok && rt != nil {
+			if rt, ok := runtimeFor(kind); ok && rt != nil && runtimePresent(kind) {
 				b.rts = append(b.rts, rt)
 			}
 		}

@@ -709,6 +709,19 @@ func (s *Store) ConfirmAttemptsAbsent(ctx context.Context, executorID string, ab
 	return len(confirmed), tx.Commit()
 }
 
+func (s *Store) NodeExecutorIDs(ctx context.Context, nodeID string) ([]string, error) {
+	out := []string{}
+	err := eachRow(ctx, s.db, `SELECT id FROM executors WHERE node_id=$1 ORDER BY id`, []any{nodeID}, func(rows *sql.Rows) error {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		out = append(out, id)
+		return nil
+	})
+	return out, err
+}
+
 func (s *Store) ReregisterExecutor(ctx context.Context, executorID string, adopt []AdoptedAttempt) (int, []string, error) {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {

@@ -986,7 +986,7 @@ func (e *Local) start(launch *store.Launch) error {
 		return e.Store.ActivateLaunch(context.Background(), id, launch.Lease.ID, launch.Lease.CoordinationEpoch, launch.AuthorizationToken, shim.Process.Pid, identity)
 	})
 	record := AttemptRecord{AttemptID: id, ExecutorID: e.ID, LeaseID: launch.Lease.ID, Epoch: launch.Lease.CoordinationEpoch,
-		RunID: launch.RunID, PID: shim.Process.Pid, Identity: identity, Job: job, Cache: e.cacheOf(launch), Kind: e.Kind}
+		RunID: launch.RunID, PID: shim.Process.Pid, Identity: identity, Job: job, Cache: e.cacheOf(launch), Kind: e.Kind, NodeID: e.NodeID}
 	if err == nil {
 		err = writeRecord(e.LogDir, record)
 	}
