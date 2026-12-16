@@ -299,6 +299,8 @@ func (p *planner) followOutput(c *planCandidate) (planPlacement, bool) {
 
 func landingMessage(o *candidateOutput, l *landingView) string {
 	switch {
+	case l.state == data.LandingWaiting && l.problem != "":
+		return "the state of run " + l.fromRun + " at its checkpoint is to be brought to " + l.node + ": " + l.problem
 	case l.state == data.LandingWaiting:
 		return "the output of run " + l.fromRun + ", which holds its checkpoint, is to be brought to " + l.node + " once packed"
 	case l.reason == data.LandingCheckpoint:

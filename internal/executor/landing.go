@@ -75,7 +75,9 @@ func (e *storeWorker) landOne(ctx context.Context, s servedStore, o store.FetchO
 	defer dir.Close()
 	name := landingPrefix + o.RunID
 	packName, listName := name+packSuffix, name+packSuffix+manifestSuffix
-	needed := fetchBytesNeeded(o)
+	chained := o.PresentListed || len(o.Chain) != 0
+	removeChainParts(dir, o)
+	needed := fetchBytesNeeded(o) + chainBytesNeeded(o)
 	release, err := e.claimRoom(ctx, s, needed, o.LeaveFree)
 	if err != nil {
 		var short *roomShort
@@ -99,7 +101,11 @@ func (e *storeWorker) landOne(ctx context.Context, s servedStore, o store.FetchO
 		return made, err
 	}
 	var skipped []string
-	made.Bytes, err = e.unpackFetched(ctx, copyOrder, served, dir, dirPath, o.ObjectID+packSuffix, packName, into, unpackOpts{links: true, skipped: &skipped})
+	if chained {
+		err = e.unpackChain(ctx, o, served, dir, dirPath, into, packName, true, &skipped)
+	} else {
+		made.Bytes, err = e.unpackFetched(ctx, copyOrder, served, dir, dirPath, o.ObjectID+packSuffix, packName, into, unpackOpts{links: true, skipped: &skipped})
+	}
 	if err == nil {
 		err = writeMarkerOf(into, kindOutput.marker, o.RunID)
 	}
@@ -112,10 +118,18 @@ func (e *storeWorker) landOne(ctx context.Context, s servedStore, o store.FetchO
 	}
 	if err != nil {
 		_ = dir.RemoveAll(unpacking)
+		if errors.Is(err, errCopyMismatch) {
+			removeChainParts(dir, o)
+		}
 		return made, err
 	}
 	if err = renameSettled(ctx, r, filepath.Join(inputsDirName, unpacking), filepath.Join(kindOutput.dir, o.RunID), nil); err != nil {
 		return made, err
+	}
+	if chained {
+		if made.Bytes, err = s.fs.Size(ctx, made.Path); err != nil {
+			return made, err
+		}
 	}
 	outs, err = openPlainDir(r, kindOutput.dir)
 	if err != nil {
@@ -128,6 +142,7 @@ func (e *storeWorker) landOne(ctx context.Context, s servedStore, o store.FetchO
 	}
 	_ = dir.Remove(packName + partialSuffix)
 	_ = dir.Remove(listName + partialSuffix)
+	removeChainParts(dir, o)
 	e.forgetOutputSize(o.RunID)
 	return made, nil
 }

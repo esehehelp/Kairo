@@ -268,6 +268,22 @@ func landingFetchOrdersTx(ctx context.Context, tx *sql.Tx, me executorInfo, exec
 			continue
 		}
 		o := x.order
+		if x.kind == ObjectRunSnapshot {
+			if !me.landings {
+				continue
+			}
+			if o.PresentListed, err = listedSnapshotTx(ctx, tx, o.ObjectID); err != nil {
+				return nil, err
+			}
+			chain, ok, err := chainPartsTx(ctx, tx, me, executorID, byID, o.ObjectID, landingPartToken(ctx, tx, x.executionID, expires))
+			if err != nil {
+				return nil, err
+			}
+			if !ok || !o.PresentListed {
+				continue
+			}
+			o.Chain = chain
+		}
 		o.Source = *chosen
 		hash := any(nil)
 		if !o.Source.Local {
@@ -290,12 +306,26 @@ func landingFetchOrdersTx(ctx context.Context, tx *sql.Tx, me executorInfo, exec
 	return out, nil
 }
 
+func landingPartToken(ctx context.Context, tx *sql.Tx, executionID, expires string) partToken {
+	return func(partID, hash string, src CopySource, node string) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO landing_parts(execution_id,part_id,token_hash,token_expires_at,source_store_id,source_root,source_month,source_node_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8)
+			ON CONFLICT(execution_id,part_id) DO UPDATE SET token_hash=excluded.token_hash,token_expires_at=excluded.token_expires_at,source_store_id=excluded.source_store_id,
+			source_root=excluded.source_root,source_month=excluded.source_month,source_node_id=excluded.source_node_id`,
+			executionID, partID, hash, expires, src.StoreID, src.Root, dbtx.Nullable(src.Month), node)
+		return err
+	}
+}
+
 func authorizeLandingRead(ctx context.Context, q dbtx.Queryer, nodeID, objectID, token string) (PackRead, string, error) {
 	var read PackRead
 	var month sql.NullString
 	var expires string
 	err := q.QueryRowContext(ctx, `SELECT l.source_store_id,l.source_root,l.source_month,l.token_expires_at FROM output_landings l
 		WHERE l.object_id=$1 AND l.token_hash=$2 AND l.state=$3 AND l.source_node_id=$4`, objectID, dbtx.HashToken(token), LandingBringing, nodeID).Scan(&read.StoreID, &read.Root, &month, &expires)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = q.QueryRowContext(ctx, `SELECT p.source_store_id,p.source_root,p.source_month,p.token_expires_at FROM landing_parts p JOIN output_landings l ON l.execution_id=p.execution_id
+			WHERE p.part_id=$1 AND p.token_hash=$2 AND l.state=$3 AND p.source_node_id=$4`, objectID, dbtx.HashToken(token), LandingBringing, nodeID).Scan(&read.StoreID, &read.Root, &month, &expires)
+	}
 	read.Month = month.String
 	return read, expires, err
 }
@@ -375,6 +405,9 @@ func recordLandingTx(ctx context.Context, tx *sql.Tx, made FetchMade) error {
 		}
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE output_landings SET state=$1,bytes=$2,token_hash=NULL,token_expires_at=NULL,updated_at=$3 WHERE execution_id=$4`, next, made.Bytes, t, executionID); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM landing_parts WHERE execution_id=$1`, executionID); err != nil {
 		return err
 	}
 	return dbtx.AppendEvent(ctx, tx, "output_landed", &projectID, "execution", executionID, nil, map[string]any{
@@ -459,12 +492,13 @@ func (s *Store) ReconcileOutputLandings(ctx context.Context) error {
 		return err
 	}
 	t := dbtx.Now()
-	type waiting struct{ executionID, fromRun, node, named string }
+	type waiting struct{ executionID, projectID, fromRun, node, named, command string }
 	var waits []waiting
-	err = dbtx.EachRow(ctx, tx, `SELECT l.execution_id,l.from_run_id,l.node_id,COALESCE(e.store_id,'') FROM output_landings l JOIN execution_requests e ON e.id=l.execution_id WHERE l.state=$1`,
-		[]any{LandingWaiting}, func(rows *sql.Rows) error {
+	err = dbtx.EachRow(ctx, tx, `SELECT l.execution_id,e.project_scope_id,l.from_run_id,l.node_id,COALESCE(e.store_id,''),CASE WHEN l.reason=$2 THEN COALESCE(e.input_checkpoint_command_id,'') ELSE '' END
+		FROM output_landings l JOIN execution_requests e ON e.id=l.execution_id WHERE l.state=$1`,
+		[]any{LandingWaiting, LandingCheckpoint}, func(rows *sql.Rows) error {
 			var w waiting
-			if err := rows.Scan(&w.executionID, &w.fromRun, &w.node, &w.named); err != nil {
+			if err := rows.Scan(&w.executionID, &w.projectID, &w.fromRun, &w.node, &w.named, &w.command); err != nil {
 				return err
 			}
 			waits = append(waits, w)
@@ -473,22 +507,58 @@ func (s *Store) ReconcileOutputLandings(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	fromSnapshots := map[string]bool{}
+	waitFor := func(executionID, why string) error {
+		_, err := tx.ExecContext(ctx, `UPDATE output_landings SET problem=$1 WHERE execution_id=$2 AND state=$3 AND problem IS DISTINCT FROM $1`, why, executionID, LandingWaiting)
+		return err
+	}
 	for _, w := range waits {
-		var objectID string
-		var bytes int64
-		err := tx.QueryRowContext(ctx, `SELECT id,COALESCE(pack_bytes,0)+COALESCE(content_bytes,0) FROM data_objects WHERE kind='output' AND source_id=$1 AND state='packed' AND lifecycle='durable' ORDER BY packed_at DESC,id DESC LIMIT 1`, w.fromRun).Scan(&objectID, &bytes)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
-		}
+		src, decided, err := checkpointLandingSourceTx(ctx, tx, w.command, w.fromRun)
 		if err != nil {
 			return err
 		}
+		if decided {
+			fromSnapshots[w.executionID] = true
+			switch {
+			case src.problem != "":
+				if err := failLandingTx(ctx, tx, w.executionID, w.projectID, LandingWaiting, src.problem, nil, t); err != nil {
+					return err
+				}
+				continue
+			case src.wait != "":
+				if err := waitFor(w.executionID, src.wait); err != nil {
+					return err
+				}
+				continue
+			}
+		} else {
+			err := tx.QueryRowContext(ctx, `SELECT id,COALESCE(pack_bytes,0)+COALESCE(content_bytes,0) FROM data_objects WHERE kind='output' AND source_id=$1 AND state='packed' AND lifecycle='durable' ORDER BY packed_at DESC,id DESC LIMIT 1`, w.fromRun).Scan(&src.objectID, &src.bytes)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+		}
+		objectID, bytes := src.objectID, src.bytes
 		target, executorID, ok, err := landingStoreTx(ctx, tx, declared, w.node, w.named, objectID)
 		if err != nil {
 			return err
 		}
 		if !ok {
 			continue
+		}
+		if src.chained {
+			info, err := ExecutorInfoTx(ctx, tx, executorID)
+			if err != nil {
+				return err
+			}
+			if !info.landings {
+				if err := waitFor(w.executionID, "the agent on "+w.node+" cannot land a checkpoint's snapshots yet: its run went on after the checkpoint, so its output is not the state to continue from"); err != nil {
+					return err
+				}
+				continue
+			}
 		}
 		if _, err = tx.ExecContext(ctx, `UPDATE output_landings SET object_id=$1,store_id=$2,executor_id=$3,bytes=$4,state=$5,updated_at=$6,problem=NULL,problem_at=NULL WHERE execution_id=$7 AND state=$8`,
 			objectID, target.ID, executorID, bytes, LandingBringing, t, w.executionID, LandingWaiting); err != nil {
@@ -528,7 +598,7 @@ func (s *Store) ReconcileOutputLandings(ctx context.Context) error {
 			problem, retry = fmt.Sprintf("%s, for %s", l.problem, dbtx.FormatAbout(landingNoRoomMost)), true
 		case err == nil && l.state != LandingWaiting && time.Since(created) > landingDeadline(l.bytes):
 			problem, retry = fmt.Sprintf("not brought within %s of when it was ordered", dbtx.FormatAbout(landingDeadline(l.bytes))), true
-		case l.state == LandingWaiting:
+		case l.state == LandingWaiting && !fromSnapshots[l.executionID]:
 			var durable, kept bool
 			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM data_objects WHERE kind='output' AND source_id=$1 AND lifecycle='durable' AND state IN('packing','packed') AND dropped_at IS NULL),
 				EXISTS(SELECT 1 FROM data_objects WHERE kind='output' AND source_id=$1 AND (lifecycle<>'durable' OR dropped_at IS NOT NULL))`, l.fromRun).Scan(&durable, &kept); err != nil {
@@ -554,15 +624,75 @@ func (s *Store) ReconcileOutputLandings(ctx context.Context) error {
 		case retry && l.reason == LandingCheckpoint:
 			problem = fmt.Sprintf("%s (given up after %d tries)", problem, l.tries+1)
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE output_landings SET state=$1,problem=$2,token_hash=NULL,token_expires_at=NULL,updated_at=$3,retry_at=$6 WHERE execution_id=$4 AND state=$5`,
-			LandingFailed, problem, t, l.executionID, l.state, retryAt); err != nil {
-			return err
-		}
-		if err = dbtx.AppendEvent(ctx, tx, "output_landing_failed", &l.projectID, "execution", l.executionID, nil, map[string]any{"problem": problem, "state": l.state}); err != nil {
+		if err := failLandingTx(ctx, tx, l.executionID, l.projectID, l.state, problem, retryAt, t); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
+}
+
+func failLandingTx(ctx context.Context, tx *sql.Tx, executionID, projectID, state, problem string, retryAt any, t string) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE output_landings SET state=$1,problem=$2,token_hash=NULL,token_expires_at=NULL,updated_at=$3,retry_at=$6 WHERE execution_id=$4 AND state=$5`,
+		LandingFailed, problem, t, executionID, state, retryAt); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM landing_parts WHERE execution_id=$1`, executionID); err != nil {
+		return err
+	}
+	return dbtx.AppendEvent(ctx, tx, "output_landing_failed", &projectID, "execution", executionID, nil, map[string]any{"problem": problem, "state": state})
+}
+
+type landingSource struct {
+	objectID      string
+	bytes         int64
+	chained       bool
+	wait, problem string
+}
+
+func checkpointLandingSourceTx(ctx context.Context, tx *sql.Tx, commandID, fromRun string) (landingSource, bool, error) {
+	var out landingSource
+	if commandID == "" {
+		return out, false, nil
+	}
+	var kind string
+	err := tx.QueryRowContext(ctx, `SELECT kind FROM commands WHERE id=$1`, commandID).Scan(&kind)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && kind != "checkpoint" {
+		return out, false, nil
+	}
+	if err != nil {
+		return out, false, err
+	}
+	state, err := checkpointStateTx(ctx, tx, commandID, "checkpoint "+commandID+" of run "+fromRun)
+	if err != nil {
+		return out, false, err
+	}
+	switch {
+	case state.Head == "" && state.Problem == "":
+		ended, err := RunEndedTx(ctx, tx, fromRun)
+		if err != nil || ended {
+			return out, false, err
+		}
+		out.wait = state.Wait
+		return out, true, nil
+	case state.Problem != "":
+		out.problem = state.Problem + "; run " + fromRun + " went on after the checkpoint, so its output is not the state to continue from either"
+		return out, true, nil
+	case state.Wait != "":
+		out.wait = state.Wait
+		return out, true, nil
+	}
+	chain, _, err := snapshotChainTx(ctx, tx, state.Head)
+	if err != nil {
+		return out, false, err
+	}
+	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(pack_bytes,0)+COALESCE(content_bytes,0) FROM data_objects WHERE id=$1`, state.Head).Scan(&out.bytes); err != nil {
+		return out, false, err
+	}
+	for _, p := range chain {
+		out.bytes += p.PackBytes + p.ContentBytes
+	}
+	out.objectID, out.chained = state.Head, true
+	return out, true, nil
 }
 
 func OrderCheckpointLandingsTx(ctx context.Context, tx *sql.Tx, declared []machine.Store) error {

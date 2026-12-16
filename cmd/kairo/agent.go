@@ -193,7 +193,7 @@ func agentCommand(args []string) error {
 			labels[selectors.SecretDeliveryAttribute] = selectors.SecretDeliveryTmpfs
 		}
 		attrs, _ := json.Marshal(labels)
-		executors = append(executors, store.Executor{ID: e.ID, NodeID: cfg.Node.ID, Kind: e.Kind, Attributes: attrs, Enabled: e.Enabled == nil || *e.Enabled, SnapshotChains: true})
+		executors = append(executors, store.Executor{ID: e.ID, NodeID: cfg.Node.ID, Kind: e.Kind, Attributes: attrs, Enabled: e.Enabled == nil || *e.Enabled, SnapshotChains: true, SnapshotLandings: true})
 	}
 	attributes := config.NodeAttributes(cfg.Node.Labels)
 	if v := systemVolume(); v != "" {

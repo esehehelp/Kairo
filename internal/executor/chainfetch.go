@@ -141,7 +141,7 @@ func applyPresent(into *os.Root, list []byte, links bool) error {
 	return nil
 }
 
-func (e *storeWorker) unpackChain(ctx context.Context, o store.FetchOrder, served map[string]servedStore, dir *os.Root, dirPath string, into *os.Root, skipped *[]string) error {
+func (e *storeWorker) unpackChain(ctx context.Context, o store.FetchOrder, served map[string]servedStore, dir *os.Root, dirPath string, into *os.Root, headPack string, links bool, skipped *[]string) error {
 	var discard []byte
 	for _, p := range o.Chain {
 		if !validScratchID(p.ObjectID) || p.Source.Month != "" && !machine.ValidMonth(p.Source.Month) {
@@ -149,18 +149,18 @@ func (e *storeWorker) unpackChain(ctx context.Context, o store.FetchOrder, serve
 		}
 		part := store.CopyOrder{ObjectID: p.ObjectID, PackBytes: p.PackBytes, PackSHA256: p.PackSHA256, ManifestSHA256: p.ManifestSHA256, Source: p.Source}
 		if _, err := e.unpackFetched(ctx, part, served, dir, dirPath, p.ObjectID+packSuffix, chainPackName(o.ObjectID, p.ObjectID), into,
-			unpackOpts{overwrite: true, skipped: skipped, present: &discard}); err != nil {
+			unpackOpts{overwrite: true, links: links, skipped: skipped, present: &discard}); err != nil {
 			return fmt.Errorf("snapshot %s of the chain: %w", p.ObjectID, err)
 		}
 	}
 	var list []byte
 	head := store.CopyOrder{ObjectID: o.ObjectID, PackBytes: o.PackBytes, PackSHA256: o.PackSHA256, ManifestSHA256: o.ManifestSHA256, Source: o.Source}
-	if _, err := e.unpackFetched(ctx, head, served, dir, dirPath, o.ObjectID+packSuffix, o.ObjectID+packSuffix, into,
-		unpackOpts{overwrite: true, skipped: skipped, present: &list}); err != nil {
+	if _, err := e.unpackFetched(ctx, head, served, dir, dirPath, o.ObjectID+packSuffix, headPack, into,
+		unpackOpts{overwrite: true, links: links, skipped: skipped, present: &list}); err != nil {
 		return err
 	}
 	if list == nil {
 		return fmt.Errorf("%w: the last snapshot holds no present list", errChainIncomplete)
 	}
-	return applyPresent(into, list, false)
+	return applyPresent(into, list, links)
 }

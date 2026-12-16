@@ -184,7 +184,7 @@ func (e *storeWorker) fetchOne(ctx context.Context, s servedStore, o store.Fetch
 	}
 	var skipped []string
 	if chained {
-		err = e.unpackChain(ctx, o, served, dir, dirPath, into, &skipped)
+		err = e.unpackChain(ctx, o, served, dir, dirPath, into, packName, false, &skipped)
 	} else {
 		copyOrder := store.CopyOrder{ObjectID: o.ObjectID, PackBytes: o.PackBytes, PackSHA256: o.PackSHA256, ManifestSHA256: o.ManifestSHA256, Source: o.Source}
 		made.Bytes, err = e.unpackFetched(ctx, copyOrder, served, dir, dirPath, packName, packName, into, unpackOpts{skipped: &skipped})

@@ -133,8 +133,11 @@ func CheckpointInputTx(ctx context.Context, q dbtx.Queryer, projectScopeID strin
 	if err != nil || problem != "" {
 		return CheckpointInput{Problem: problem}, err
 	}
+	return checkpointStateTx(ctx, q, commandID, "checkpoint "+commandID+" of task "+in.Task)
+}
+
+func checkpointStateTx(ctx context.Context, q dbtx.Queryer, commandID, what string) (CheckpointInput, error) {
 	out := CheckpointInput{CommandID: commandID}
-	what := "checkpoint " + commandID + " of task " + in.Task
 	head, err := scanSnapshotPart(q.QueryRowContext(ctx, `SELECT `+snapshotPartColumns+` FROM data_objects WHERE kind='run-snapshot' AND checkpoint_command_id=$1 ORDER BY created_at,id LIMIT 1`, commandID))
 	if errors.Is(err, sql.ErrNoRows) {
 		var later, laterObject string

@@ -312,6 +312,7 @@ func deleteProjectTx(ctx context.Context, tx *sql.Tx, project, name, actor strin
 		`DELETE FROM object_reads WHERE object_id IN(` + projectObjectsSQL + `)`,
 		`DELETE FROM manual_fetches WHERE object_id IN(` + projectObjectsSQL + `)`,
 		`DELETE FROM placement_parts WHERE object_id IN(` + projectObjectsSQL + `)`,
+		`DELETE FROM landing_parts WHERE part_id IN(` + projectObjectsSQL + `)`,
 		`UPDATE data_objects SET regenerated_as=NULL WHERE regenerated_as IN(` + projectObjectsSQL + `)`,
 	} {
 		if _, err = exec(query); err != nil {

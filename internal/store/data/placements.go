@@ -99,7 +99,19 @@ func chooseRemote(remote []fetchSource) fetchSource {
 	return remote[0]
 }
 
-func chainPartsTx(ctx context.Context, tx *sql.Tx, me executorInfo, executorID string, byID map[string]machine.Store, headID, storeID, expires string) ([]FetchPart, bool, error) {
+type partToken func(partID, hash string, src CopySource, node string) error
+
+func placementPartToken(ctx context.Context, tx *sql.Tx, headID, storeID, expires string) partToken {
+	return func(partID, hash string, src CopySource, node string) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO placement_parts(object_id,store_id,part_id,token_hash,token_expires_at,source_store_id,source_root,source_month,source_node_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
+			ON CONFLICT(object_id,store_id,part_id) DO UPDATE SET token_hash=excluded.token_hash,token_expires_at=excluded.token_expires_at,source_store_id=excluded.source_store_id,
+			source_root=excluded.source_root,source_month=excluded.source_month,source_node_id=excluded.source_node_id`,
+			headID, storeID, partID, hash, expires, src.StoreID, src.Root, dbtx.Nullable(src.Month), node)
+		return err
+	}
+}
+
+func chainPartsTx(ctx context.Context, tx *sql.Tx, me executorInfo, executorID string, byID map[string]machine.Store, headID string, record partToken) ([]FetchPart, bool, error) {
 	chain, listed, err := snapshotChainTx(ctx, tx, headID)
 	if err != nil || !listed || len(chain) == 0 {
 		return nil, err == nil, err
@@ -127,10 +139,7 @@ func chainPartsTx(ctx context.Context, tx *sql.Tx, me executorInfo, executorID s
 				if err != nil {
 					return nil, false, err
 				}
-				if _, err = tx.ExecContext(ctx, `INSERT INTO placement_parts(object_id,store_id,part_id,token_hash,token_expires_at,source_store_id,source_root,source_month,source_node_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
-					ON CONFLICT(object_id,store_id,part_id) DO UPDATE SET token_hash=excluded.token_hash,token_expires_at=excluded.token_expires_at,source_store_id=excluded.source_store_id,
-					source_root=excluded.source_root,source_month=excluded.source_month,source_node_id=excluded.source_node_id`,
-					headID, storeID, p.ObjectID, hash, expires, part.Source.StoreID, part.Source.Root, dbtx.Nullable(part.Source.Month), chosen.node); err != nil {
+				if err = record(p.ObjectID, hash, part.Source, chosen.node); err != nil {
 					return nil, false, err
 				}
 				part.Source.Token = token
@@ -721,7 +730,7 @@ func (s *Store) FetchesToMake(ctx context.Context, executorID string) ([]FetchOr
 		if o.PresentListed && !me.chains {
 			continue
 		}
-		chain, ok, err := chainPartsTx(ctx, tx, me, executorID, byID, o.ObjectID, o.StoreID, expires)
+		chain, ok, err := chainPartsTx(ctx, tx, me, executorID, byID, o.ObjectID, placementPartToken(ctx, tx, o.ObjectID, o.StoreID, expires))
 		if err != nil {
 			return nil, err
 		}

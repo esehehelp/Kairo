@@ -63,19 +63,20 @@ type PackRead struct {
 var ErrCopyMismatch = errors.New("the copy does not match the pack")
 
 type executorInfo struct {
-	id      string
-	nodeID  string
-	Enabled bool
-	attrs   map[string]string
-	chains  bool
+	id       string
+	nodeID   string
+	Enabled  bool
+	attrs    map[string]string
+	chains   bool
+	landings bool
 }
 
-const executorInfoColumns = `id,node_id,enabled,attributes_json,snapshot_chains`
+const executorInfoColumns = `id,node_id,enabled,attributes_json,snapshot_chains,snapshot_landings`
 
 func scanExecutorInfo(row interface{ Scan(...any) error }) (executorInfo, error) {
 	var info executorInfo
 	var attrs string
-	if err := row.Scan(&info.id, &info.nodeID, &info.Enabled, &attrs, &info.chains); err != nil {
+	if err := row.Scan(&info.id, &info.nodeID, &info.Enabled, &attrs, &info.chains, &info.landings); err != nil {
 		return info, err
 	}
 	_ = json.Unmarshal([]byte(attrs), &info.attrs)
