@@ -33,7 +33,10 @@ type Client struct {
 }
 
 func New(baseURL, token string, tlsConfig *tls.Config) *Client {
-	transport := &http.Transport{Proxy: nil, TLSClientConfig: tlsConfig, ForceAttemptHTTP2: true, IdleConnTimeout: 90 * time.Second}
+	if tlsConfig != nil {
+		tlsConfig = tlsConfig.Clone()
+	}
+	transport := &http.Transport{Proxy: nil, TLSClientConfig: tlsConfig, ForceAttemptHTTP2: true, IdleConnTimeout: 90 * time.Second, TLSHandshakeTimeout: 15 * time.Second}
 	swap := &swapTransport{}
 	swap.cur.Store(transport)
 	return &Client{BaseURL: strings.TrimRight(baseURL, "/"), Token: token, HTTP: &http.Client{

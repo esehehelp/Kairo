@@ -32,6 +32,7 @@ type ManagementDialer struct {
 	moved      atomic.Bool
 	mu         sync.Mutex
 	onMove     []func()
+	notifying  sync.Mutex
 }
 
 func (md *ManagementDialer) OnMove(fn func()) {
@@ -41,6 +42,9 @@ func (md *ManagementDialer) OnMove(fn func()) {
 }
 
 func (m *Manager) PreferManagement(daemonHost, port string, tlsConfig *tls.Config) *ManagementDialer {
+	if tlsConfig != nil {
+		tlsConfig = tlsConfig.Clone()
+	}
 	md := &ManagementDialer{m: m, daemonHost: daemonHost, port: port, tls: tlsConfig}
 	md.verified.Store("")
 	return md
@@ -62,7 +66,13 @@ func (md *ManagementDialer) current() string {
 func (md *ManagementDialer) Dial(ctx context.Context, network, addr string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(addr)
 	mgmt := md.target()
-	if err != nil || host != md.daemonHost || port != md.port || mgmt == "" || md.current() != mgmt {
+	if err != nil || host != md.daemonHost || port != md.port {
+		return md.d.DialContext(ctx, network, addr)
+	}
+	if verified := md.current(); verified == "" || verified != mgmt {
+		if verified != "" {
+			md.moved.Store(true)
+		}
 		return md.d.DialContext(ctx, network, addr)
 	}
 	try, cancel := context.WithTimeout(ctx, managementDialTimeout)
@@ -75,8 +85,8 @@ func (md *ManagementDialer) Dial(ctx context.Context, network, addr string) (net
 		return nil, ctx.Err()
 	}
 	if md.verified.CompareAndSwap(mgmt, "") {
-		md.moved.Store(true)
 		md.m.logger().Warn("fabric: the daemon is not reached over the management network; using its configured address", "address", mgmt, "error", err)
+		go md.notify()
 	}
 	return md.d.DialContext(ctx, network, addr)
 }
@@ -89,8 +99,8 @@ func (md *ManagementDialer) answers(ctx context.Context, mgmt string) bool {
 	if cfg.ServerName == "" {
 		cfg.ServerName = md.daemonHost
 	}
-	cfg.NextProtos = []string{"http/1.1"}
-	transport := &http.Transport{Proxy: nil, TLSClientConfig: cfg, DisableKeepAlives: true,
+	cfg.NextProtos = nil
+	transport := &http.Transport{Proxy: nil, TLSClientConfig: cfg, ForceAttemptHTTP2: true, DisableKeepAlives: true, TLSHandshakeTimeout: managementCheckTimeout,
 		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
 			return md.d.DialContext(ctx, network, net.JoinHostPort(mgmt, md.port))
 		}}
@@ -127,13 +137,20 @@ func (md *ManagementDialer) Check(ctx context.Context) bool {
 	if next == was && !moved {
 		return false
 	}
+	md.notify()
+	return true
+}
+
+func (md *ManagementDialer) notify() {
+	md.notifying.Lock()
+	defer md.notifying.Unlock()
+	md.moved.Store(false)
 	md.mu.Lock()
 	fns := slices.Clone(md.onMove)
 	md.mu.Unlock()
 	for _, fn := range fns {
 		fn()
 	}
-	return true
 }
 
 func (m *Manager) setAPIReady(address string) {

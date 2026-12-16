@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"kairo/internal/store"
 )
@@ -98,5 +99,75 @@ func TestTheAgentMovesToManagementOnlyWhileTheDaemonAnswersThere(t *testing.T) {
 	m.view.Management = "127.0.0.1"
 	if md.Check(ctx) || md.current() != "" {
 		t.Fatal("management equal to the configured address is a move")
+	}
+}
+
+func TestAFailedManagementDialMovesConnectionsAtOnceAndAViewBlipIsNotForgotten(t *testing.T) {
+	lan, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lan.Close()
+	go func() {
+		for {
+			c, err := lan.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	_, port, _ := net.SplitHostPort(lan.Addr().String())
+	ml, err := net.Listen("tcp", "127.0.0.2:"+port)
+	if err != nil {
+		t.Skipf("no second loopback address here: %v", err)
+	}
+	daemon := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }))
+	daemon.Listener.Close()
+	daemon.Listener = ml
+	daemon.EnableHTTP2 = true
+	daemon.StartTLS()
+	roots := x509.NewCertPool()
+	roots.AddCert(daemon.Certificate())
+	shared := &tls.Config{RootCAs: roots}
+	m := &Manager{view: store.FabricView{Management: "127.0.0.2"}}
+	md := m.PreferManagement("127.0.0.1", port, shared)
+	moves := make(chan struct{}, 8)
+	md.OnMove(func() { moves <- struct{}{} })
+	ctx := context.Background()
+	agentLike := &http.Transport{TLSClientConfig: shared, ForceAttemptHTTP2: true}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 20; i++ {
+			if r, err := agentLike.RoundTrip(httptest.NewRequest(http.MethodGet, "https://127.0.0.2:"+port+"/", nil)); err == nil {
+				r.Body.Close()
+			}
+		}
+	}()
+	if !md.Check(ctx) {
+		t.Fatal("no move when the daemon answers over management")
+	}
+	<-done
+	<-moves
+	m.view.Management = ""
+	if c, err := md.Dial(ctx, "tcp", "127.0.0.1:"+port); err == nil {
+		c.Close()
+	}
+	m.view.Management = "127.0.0.2"
+	if !md.Check(ctx) {
+		t.Fatal("a connection opened on the configured address during a view blip was forgotten")
+	}
+	<-moves
+	daemon.Close()
+	c, err := md.Dial(ctx, "tcp", "127.0.0.1:"+port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	select {
+	case <-moves:
+	case <-time.After(3 * time.Second):
+		t.Fatal("a failed management dial did not move the other connections at once")
 	}
 }
