@@ -320,15 +320,15 @@ func (s *Store) CopiesToMake(ctx context.Context, executorID string) ([]CopyOrde
 		order                         CopyOrder
 		sourceExecutor, sourceStoreID string
 		sourceRoot, reserved          string
-		replica                       bool
+		replica, abandoning           bool
 	}
 	var rows []row
 	err = dbtx.EachRow(ctx, tx, `SELECT c.object_id,c.store_id,c.root,c.month,d.pack_bytes,d.pack_sha256,d.manifest_sha256,d.executor_id,d.store_id,d.root,
-		EXISTS(SELECT 1 FROM object_copies v WHERE v.object_id=c.object_id AND v.state='verified') AS replica,c.created_at
+		EXISTS(SELECT 1 FROM object_copies v WHERE v.object_id=c.object_id AND v.state='verified') AS replica,c.created_at,c.abandon_ordered_at IS NOT NULL
 		FROM object_copies c JOIN data_objects d ON d.id=c.object_id WHERE c.executor_id=$1 AND c.state='copying' ORDER BY replica,c.created_at,c.object_id`, []any{executorID}, func(r *sql.Rows) error {
 		var x row
 		if err := r.Scan(&x.order.ObjectID, &x.order.StoreID, &x.order.Root, &x.order.Month, &x.order.PackBytes, &x.order.PackSHA256, &x.order.ManifestSHA256,
-			&x.sourceExecutor, &x.sourceStoreID, &x.sourceRoot, &x.replica, &x.reserved); err != nil {
+			&x.sourceExecutor, &x.sourceStoreID, &x.sourceRoot, &x.replica, &x.reserved, &x.abandoning); err != nil {
 			return err
 		}
 		rows = append(rows, x)
@@ -356,10 +356,20 @@ func (s *Store) CopiesToMake(ctx context.Context, executorID string) ([]CopyOrde
 			continue
 		}
 		if _, declared := byID[x.sourceStoreID]; !x.replica && !declared {
+			if !x.abandoning {
+				if _, err := tx.ExecContext(ctx, `UPDATE object_copies SET abandon_ordered_at=$1 WHERE object_id=$2 AND store_id=$3 AND state='copying' AND abandon_ordered_at IS NULL`, t, x.order.ObjectID, x.order.StoreID); err != nil {
+					return nil, err
+				}
+			}
 			o := x.order
 			o.Abandon, o.Reserved = true, x.reserved
 			out = append(out, o)
 			continue
+		}
+		if x.abandoning {
+			if _, err := tx.ExecContext(ctx, `UPDATE object_copies SET created_at=$1,abandon_ordered_at=NULL,updated_at=$1 WHERE object_id=$2 AND store_id=$3 AND state='copying'`, t, x.order.ObjectID, x.order.StoreID); err != nil {
+				return nil, err
+			}
 		}
 		o := x.order
 		if src, ok := localCopies[o.ObjectID]; ok && x.replica && src.StoreID != o.StoreID {

@@ -247,3 +247,50 @@ func TestAProjectWhoseGangNeverRanIsRemoved(t *testing.T) {
 		t.Fatalf("gang rows left %d %v", gangs, err)
 	}
 }
+
+func TestAnAbandonmentReplayedAfterItsCopyWentBackToCopyingLeavesIt(t *testing.T) {
+	store := importFixture(t)
+	removableImp(t, store)
+	ctx := context.Background()
+	sums := `,pack_sha256='` + strings.Repeat("ab", 32) + `',manifest_sha256='` + strings.Repeat("cd", 32) + `'`
+	importProjectObject(t, store, "obj_back", `store_id='f-scratch',root='F:/kairo',source_state='present',lifecycle='durable',pack_bytes=10`+sums)
+	if _, err := store.testExec(`INSERT INTO object_copies(object_id,store_id,executor_id,root,month,state,created_at,updated_at) VALUES('obj_back','e-durable','win-exec','E:/kairo','202612','copying',$1,$1)`, now()); err != nil {
+		t.Fatal(err)
+	}
+	orderOf := func() data.CopyOrder {
+		t.Helper()
+		orders, err := store.CopiesToMake(ctx, "win-exec")
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(orders, func(o data.CopyOrder) bool { return o.ObjectID == "obj_back" })
+		if i < 0 {
+			t.Fatalf("no order for obj_back: %+v", orders)
+		}
+		return orders[i]
+	}
+	abandon := orderOf()
+	if !abandon.Abandon || abandon.Reserved == "" {
+		t.Fatalf("order while its source store is not declared: %+v", abandon)
+	}
+	addTestDisk(t, store, "node", "F:")
+	declareTestStore(t, store,
+		machine.Store{ID: "d-scratch", Class: machine.StoreVolatile, Node: "node", Executor: "win-exec", Root: "D:/kairo", Filesystem: "D:"},
+		machine.Store{ID: "e-durable", Class: machine.StoreDurable, Node: "node", Executor: "win-exec", Root: "E:/kairo", Filesystem: "D:"},
+		machine.Store{ID: "f-scratch", Class: machine.StoreVolatile, Node: "node", Executor: "win-exec", Root: "F:/kairo", Filesystem: "F:"},
+	)
+	if again := orderOf(); again.Abandon {
+		t.Fatalf("order once its source store is declared again: %+v", again)
+	}
+	declareTestStore(t, store,
+		machine.Store{ID: "d-scratch", Class: machine.StoreVolatile, Node: "node", Executor: "win-exec", Root: "D:/kairo", Filesystem: "D:"},
+		machine.Store{ID: "e-durable", Class: machine.StoreDurable, Node: "node", Executor: "win-exec", Root: "E:/kairo", Filesystem: "D:"},
+	)
+	if err := store.AbandonCopy(ctx, "win-exec", "obj_back", "e-durable", abandon.Reserved); err != nil {
+		t.Fatal(err)
+	}
+	var left int
+	if err := store.db.QueryRow(`SELECT COUNT(*) FROM object_copies WHERE object_id='obj_back' AND state='copying'`).Scan(&left); err != nil || left != 1 {
+		t.Fatalf("a late abandonment took the copy that went back to copying: %d left %v", left, err)
+	}
+}
