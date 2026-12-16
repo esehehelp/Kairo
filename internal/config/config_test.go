@@ -78,7 +78,10 @@ func TestAgentRefusesPlainHTTPUnlessAsked(t *testing.T) {
 		{"https", `server_url = "https://192.0.2.12:7474"`, ""},
 		{"http refused", `server_url = "http://192.0.2.12:7474"`, "plain HTTP"},
 		{"attempt url gone", "server_url = \"https://192.0.2.12:7474\"\nattempt_api_url = \"https://10.200.0.4:7474\"", "unknown agent config field: attempt_api_url"},
-		{"http allowed explicitly", "server_url = \"http://127.0.0.1:7474\"\ninsecure_http = true", ""},
+		{"http allowed explicitly", "server_url = \"http://192.0.2.12:7474\"\ninsecure_http = true", ""},
+		{"loopback refused for container attempts", `server_url = "https://127.0.0.1:7474"`, "cannot reach the daemon"},
+		{"localhost refused for container attempts", `server_url = "https://localhost:7474"`, "cannot reach the daemon"},
+		{"loopback when only observing", "server_url = \"https://127.0.0.1:7474\"\nobserve_only = true", ""},
 		{"not a url", `server_url = "192.0.2.12:7474"`, "not an http(s) URL"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -90,6 +93,20 @@ func TestAgentRefusesPlainHTTPUnlessAsked(t *testing.T) {
 				t.Fatalf("error %v, want %q", err, c.wantErr)
 			}
 		})
+	}
+}
+
+func TestAgentOnLoopbackWithContainerAttemptsNeedsTheFabricRouting(t *testing.T) {
+	base := "server_url = \"https://127.0.0.1:7474\"\ntoken = \"kairo_node_x\"\n[node]\nid = \"host-a\"\nname = \"host-a\"\n[[executors]]\nid = \"host-a-linux\"\nkind = \"" + testKind + "\"\n"
+	if _, err := LoadAgent(writeConfig(t, base+"[fabric]\nenabled = true\n")); err != nil {
+		t.Fatalf("refused with the fabric routing: %v", err)
+	}
+	if _, err := LoadAgent(writeConfig(t, base+"[fabric]\nenabled = true\nrouting = false\n")); err == nil || !strings.Contains(err.Error(), "cannot reach the daemon") {
+		t.Fatalf("accepted with the fabric's routing off: %v", err)
+	}
+	disabled := strings.Replace(base, "kind = ", "enabled = false\nkind = ", 1)
+	if _, err := LoadAgent(writeConfig(t, disabled)); err != nil {
+		t.Fatalf("refused for a disabled container executor: %v", err)
 	}
 }
 

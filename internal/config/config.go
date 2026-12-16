@@ -612,6 +612,9 @@ func LoadAgent(path string) (Agent, error) {
 	if err = checkNodeURL(a.ServerURL, a.InsecureHTTP); err != nil {
 		return a, err
 	}
+	if err = checkAttemptsReachDaemon(a); err != nil {
+		return a, err
+	}
 	if a.Fabric.Enabled {
 		if a.Fabric.Interface == "" {
 			a.Fabric.Interface = "kairo0"
@@ -691,6 +694,28 @@ func LoadAgent(path string) (Agent, error) {
 		return a, err
 	}
 	return a, nil
+}
+
+func checkAttemptsReachDaemon(a Agent) error {
+	if a.ObserveOnly || a.Fabric.Enabled && a.Fabric.FabricRouting() {
+		return nil
+	}
+	u, err := url.Parse(a.ServerURL)
+	if err != nil {
+		return nil
+	}
+	host := u.Hostname()
+	ip, ipErr := netip.ParseAddr(host)
+	if !strings.EqualFold(host, "localhost") && (ipErr != nil || !ip.IsLoopback()) {
+		return nil
+	}
+	for _, e := range a.Executors {
+		if e.Enabled != nil && !*e.Enabled || e.Kind != KindIncus && e.Kind != KindWSLC {
+			continue
+		}
+		return fmt.Errorf("executor %s runs attempts in containers, which cannot reach the daemon at server_url %s on loopback: give a server_url they can reach, or join the fabric with routing so the daemon hands them its overlay address", e.ID, a.ServerURL)
+	}
+	return nil
 }
 
 func checkNodeURL(u string, insecure bool) error {

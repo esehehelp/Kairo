@@ -1,4 +1,5 @@
 use std::fmt;
+use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -506,10 +507,14 @@ impl Inner {
             })?;
             match self.client.register_process(self.options.rank, pid, &identity) {
                 Err(e) if e.code.as_deref() == Some("worker_rank_taken") => {
-                    eprintln!(
-                        "[kairo] rank {} of this attempt is held by another process, so this one heartbeats unregistered: {}",
-                        self.options.rank, e.message
-                    );
+                    if self.options.log_failures {
+                        let _ = writeln!(
+                            std::io::stderr(),
+                            "[kairo] rank {} of this attempt is held by another process, so this one heartbeats unregistered: {}",
+                            self.options.rank,
+                            e.message
+                        );
+                    }
                 }
                 other => other?,
             }
