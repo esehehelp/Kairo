@@ -22,7 +22,8 @@ func TestPacksAreListedAndOnlyThoseNamedAreRemoved(t *testing.T) {
 		"obj_done" + packSuffix + partialSuffix:                  "c",
 		"obj_kept" + packSuffix:                                  "1234567",
 		"obj_kept" + packSuffix + manifestSuffix + partialSuffix: "x",
-		"notes.txt": "not a pack",
+		"notes.txt":                         "not a pack",
+		"obj_done" + packSuffix + ".backup": "an operator's copy",
 	}
 	for name, body := range files {
 		if err := os.WriteFile(filepath.Join(packs, name), []byte(body), 0o644); err != nil {
@@ -40,8 +41,17 @@ func TestPacksAreListedAndOnlyThoseNamedAreRemoved(t *testing.T) {
 	e.storeWork().removeLeftoverPacks(s, []string{"obj_done"})
 	for name := range files {
 		gone := !exists(filepath.Join(packs, name))
-		if want := filepath.Base(name) != "notes.txt" && name[:8] == "obj_done"; gone != want {
+		id, ok := packFileID(name)
+		if want := ok && id == "obj_done"; gone != want {
 			t.Fatalf("%s removed %v, want %v\n%s", name, gone, want, logs.String())
+		}
+	}
+	linked := t.TempDir()
+	if err := os.Symlink(packs, filepath.Join(linked, packsDirName)); err == nil {
+		var through store.StoreObservation
+		scanPacks(servedStore{decl: machine.Store{ID: "linked", Root: linked}, fs: localStoreFS{}, usable: true}, &through)
+		if through.PacksScanned || len(through.Packs) != 0 {
+			t.Fatalf("a packs directory that is a link counted as the store's: %+v", through)
 		}
 	}
 	var none store.StoreObservation

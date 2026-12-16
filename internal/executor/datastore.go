@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -202,18 +200,46 @@ func (e *storeWorker) scanStore(ctx context.Context, s servedStore, obs *store.S
 	obs.ScanSeconds = time.Since(started).Seconds()
 }
 
+func packFileID(name string) (string, bool) {
+	for _, suffix := range []string{packSuffix + manifestSuffix + partialSuffix, packSuffix + partialSuffix, packSuffix + manifestSuffix, packSuffix} {
+		if id, ok := strings.CutSuffix(name, suffix); ok && validScratchID(id) {
+			return id, true
+		}
+	}
+	return "", false
+}
+
 func scanPacks(s servedStore, obs *store.StoreObservation) {
 	if _, isLocal := s.fs.(localStoreFS); !isLocal {
 		return
 	}
-	entries, err := os.ReadDir(filepath.Join(filepath.Clean(s.decl.Root), packsDirName))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	r, err := openDirPath(s.decl.Root, false)
+	if err != nil {
+		return
+	}
+	defer r.Close()
+	dir, err := openPlainDir(r, packsDirName)
+	if errors.Is(err, fs.ErrNotExist) {
+		obs.Packs, obs.PacksScanned = map[string]int64{}, true
+		return
+	}
+	if err != nil {
+		return
+	}
+	defer dir.Close()
+	f, err := dir.Open(".")
+	if err != nil {
+		return
+	}
+	entries, err := f.ReadDir(-1)
+	f.Close()
+	if err != nil {
 		return
 	}
 	obs.Packs = map[string]int64{}
 	for _, entry := range entries {
-		id, _, ok := strings.Cut(entry.Name(), packSuffix)
-		if !ok || !validScratchID(id) || !entry.Type().IsRegular() {
+		id, ok := packFileID(entry.Name())
+		if !ok || !entry.Type().IsRegular() {
 			continue
 		}
 		if info, err := entry.Info(); err == nil {
