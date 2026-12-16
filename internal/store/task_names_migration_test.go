@@ -27,6 +27,7 @@ func TestTheMigrationKeepsTheOldestTaskOfANameAlreadyShared(t *testing.T) {
 		`DROP TABLE project_removals`,
 		`DROP INDEX orchestration_tasks_checkpoint_keep`,
 		`DROP INDEX orchestration_tasks_state_idx`,
+		`DROP TABLE node_declarations`,
 		`ALTER TABLE fabric_nodes DROP COLUMN egress`,
 		`ALTER TABLE fabric_nodes DROP COLUMN egress_ready`,
 		`ALTER TABLE fabric_nodes DROP COLUMN egress_problem`,

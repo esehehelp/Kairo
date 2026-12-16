@@ -67,6 +67,15 @@ func (s *Server) getMachines(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, machines)
 }
 
+func (s *Server) getNodeDeclaration(w http.ResponseWriter, r *http.Request) {
+	part, err := s.Store.NodePart(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, part)
+}
+
 func (s *Server) applyMachines(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		machine.Spec

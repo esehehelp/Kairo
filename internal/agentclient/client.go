@@ -169,6 +169,14 @@ func (c *Client) EnsureRoom(ctx context.Context, executorID string) ([]string, e
 	return out.Commands, err
 }
 
+func (c *Client) Declare(ctx context.Context, nodeID string, d *machine.Declaration, hash, readError string, dryRun bool) (store.DeclareResult, error) {
+	return do(ctx, c, agentops.Declare, agentops.DeclareRequest{NodeID: nodeID, Declaration: d, Hash: hash, ReadError: readError, DryRun: dryRun})
+}
+
+func (c *Client) Withdraw(ctx context.Context, nodeID string) (store.DeclareResult, error) {
+	return do(ctx, c, agentops.Declare, agentops.DeclareRequest{NodeID: nodeID, Hash: "missing", Absent: true})
+}
+
 func (c *Client) NodeStores(ctx context.Context, nodeID string) ([]machine.Store, error) {
 	out, err := do(ctx, c, agentops.Stores, agentops.NodeRequest{NodeID: nodeID})
 	return out.Stores, err

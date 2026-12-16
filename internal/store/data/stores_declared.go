@@ -165,7 +165,7 @@ func sameStore(a, b machine.Store) bool {
 	return bytes.Equal(x, y)
 }
 
-func CheckScratchBeingDeletedTx(ctx context.Context, tx *sql.Tx, stores []machine.Store) error {
+func CheckScratchBeingDeletedTx(ctx context.Context, tx *sql.Tx, stores []machine.Store, nodes map[string]bool) error {
 	next := make([]machine.Store, 0, len(stores))
 	for _, store := range stores {
 		next = append(next, store.Normalized())
@@ -176,6 +176,9 @@ func CheckScratchBeingDeletedTx(ctx context.Context, tx *sql.Tx, stores []machin
 		var attemptID, storeID, executorID, root, path, nodeID string
 		if err := rows.Scan(&attemptID, &storeID, &executorID, &root, &path, &nodeID); err != nil {
 			return err
+		}
+		if nodes != nil && !nodes[nodeID] {
+			return nil
 		}
 		if why := scratchOwnership(next, nodeID, storeID, root, path, attemptID); why != "" {
 			busy = append(busy, fmt.Sprintf("%s (attempt %s, executor %s: %s)", path, attemptID, executorID, why))
@@ -191,6 +194,9 @@ func CheckScratchBeingDeletedTx(ctx context.Context, tx *sql.Tx, stores []machin
 		if err := rows.Scan(&objectID, &kind, &sourceID, &storeID, &executorID, &root, &path, &nodeID); err != nil {
 			return err
 		}
+		if nodes != nil && !nodes[nodeID] {
+			return nil
+		}
 		if why := sourceOwnership(next, kind, nodeID, storeID, root, path, sourceID); why != "" {
 			busy = append(busy, fmt.Sprintf("%s (object %s, executor %s: %s)", path, objectID, executorID, why))
 		}
@@ -204,6 +210,9 @@ func CheckScratchBeingDeletedTx(ctx context.Context, tx *sql.Tx, stores []machin
 		var objectID, storeID, executorID, root, path, nodeID string
 		if err := rows.Scan(&objectID, &storeID, &executorID, &root, &path, &nodeID); err != nil {
 			return err
+		}
+		if nodes != nil && !nodes[nodeID] {
+			return nil
 		}
 		for _, d := range next {
 			if d.ID == storeID && d.Class == machine.StoreVolatile && d.Node == nodeID && d.Root == root {

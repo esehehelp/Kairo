@@ -99,6 +99,15 @@ func TestUndeclaredGPUIsReportedNotRegisteredAndTheRestOfThePollApplies(t *testi
 	if len(machines.GPUs) != 1 || machines.GPUs[0].State != "observed" {
 		t.Fatalf("declared GPUs: %+v", machines.GPUs)
 	}
+	if _, err = store.testExec(`UPDATE nodes SET enabled=FALSE WHERE id='a'`); err != nil {
+		t.Fatal(err)
+	}
+	if machines, _ = store.ListMachines(ctx); len(machines.Undeclared) != 0 {
+		t.Fatalf("a retired node's last report is still shown: %+v", machines.Undeclared)
+	}
+	if _, err = store.testExec(`UPDATE nodes SET enabled=TRUE WHERE id='a'`); err != nil {
+		t.Fatal(err)
+	}
 	if err := gpuPoll(t, store, "a-gpu", "a", "GPU-1", false); err != nil {
 		t.Fatal(err)
 	}

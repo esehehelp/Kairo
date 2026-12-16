@@ -194,8 +194,10 @@ func init() {
 		}},
 		{name: "machine", summary: "declare which node holds which GPU and which host holds which node (apply), and show it", group: &commandGroup{
 			subs: []command{
-				{"apply", "FILE [--dry-run] [--force] [--json]", "replace the machine declaration with FILE's", machineApply},
-				{"show", "[--json]", "declared GPUs and their state, GPUs reported but not declared, hosts and their devices' policies", machineShow},
+				{"apply", "FILE [--dry-run] [--force] [--json]", "replace the machine declaration with FILE's, except for the nodes that declare themselves (host.toml beside their agent's configuration)", machineApply},
+				{"show", "[--json]", "declared GPUs and their state, GPUs reported but not declared, hosts and their devices' policies, and the nodes that declare themselves", machineShow},
+				{"check", "--agent-config AGENT.toml [--json]", "on a host: read host.toml beside AGENT.toml and ask the daemon what declaring it would change (nothing is applied; the agent applies it once the file is saved)", machineCheck},
+				{"export", "NODE", "a node's declaration as the daemon holds it, written as host.toml (to start that node declaring itself)", machineExport},
 			},
 			aliases: map[string]string{
 				"status": "show", "get": "show", "ls": "show", "list": "show",

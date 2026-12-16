@@ -131,6 +131,13 @@ func formatApply(verb string, result store.MachineApplyResult) string {
 	for _, s := range result.ClearedSettings {
 		fmt.Fprintf(&b, "  - setting %s/%s  %s: %s (no longer controllable)\n", s.HostID, s.DeviceID, s.Owner.String(), s.Settings.String())
 	}
+	if len(result.SelfPending) != 0 {
+		fmt.Fprintf(&b, "note: %s sent declarations of their own (%s) not applied yet: once one is, it replaces this file's part for its node\n", strings.Join(result.SelfPending, ", "), machine.DeclarationFile)
+	}
+	if len(result.SelfDeclared) != 0 {
+		fmt.Fprintf(&b, "not %s for %s: they declare themselves (%s beside their agent's configuration), so this file's part for them is left as they declared it\n",
+			strings.TrimPrefix(verb, "would "), strings.Join(result.SelfDeclared, ", "), machine.DeclarationFile)
+	}
 	return b.String()
 }
 
@@ -249,5 +256,6 @@ func formatMachines(m store.Machines) string {
 		}
 		w.Flush()
 	}
+	b.WriteString(formatDeclarations(m.Declarations))
 	return b.String()
 }

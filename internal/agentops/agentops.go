@@ -174,6 +174,14 @@ type (
 	StoresAnswer struct {
 		Stores []machine.Store `json:"stores"`
 	}
+	DeclareRequest struct {
+		NodeID      string               `json:"node_id"`
+		Declaration *machine.Declaration `json:"declaration,omitempty"`
+		Hash        string               `json:"hash"`
+		ReadError   string               `json:"read_error,omitempty"`
+		Absent      bool                 `json:"absent,omitempty"`
+		DryRun      bool                 `json:"dry_run,omitempty"`
+	}
 	StoreObservationRequest struct {
 		Observation store.StoreObservation `json:"observation"`
 	}
@@ -438,6 +446,7 @@ var (
 	EnsurePreemption     = Op[ExecutorRequest, CommandsAnswer]{Name: "ensure-preemption", Observe: Empty, Empty: CommandsAnswer{Commands: []string{}}}
 	AttemptsAbsent       = Op[AttemptsAbsentRequest, OK]{Name: "attempts-absent", Observe: Refused}
 	Stores               = Op[NodeRequest, StoresAnswer]{Name: "stores", Observe: Empty, Empty: StoresAnswer{Stores: []machine.Store{}}}
+	Declare              = Op[DeclareRequest, store.DeclareResult]{Name: "declare", Observe: Refused}
 	StoreObservation     = Op[StoreObservationRequest, OK]{Name: "store-observation", Observe: Allowed}
 	AttemptScratch       = Op[AttemptScratchRequest, OK]{Name: "attempt-scratch", Observe: Refused}
 	ScratchToSettle      = Op[ExecutorRequest, ScratchAnswer]{Name: "scratch-to-settle", Observe: Empty, Empty: ScratchAnswer{Scratch: []store.ScratchSettlement{}}}
@@ -522,7 +531,7 @@ var (
 const ServicePathPrefix = "/services/"
 
 var All = []Named{
-	Register, Observations, ReserveNext, EnsurePreemption, AttemptsAbsent, Stores, StoreObservation, AttemptScratch, ScratchToSettle,
+	Register, Observations, ReserveNext, EnsurePreemption, AttemptsAbsent, Stores, Declare, StoreObservation, AttemptScratch, ScratchToSettle,
 	SettleScratch, RunOutput, PacksToMake, RecordPack, CopiesToMake, RecordDescribed, AbandonPack, PackProblem, EngineHealth, InPlaceSources,
 	InputGone, InputIsFile, ClaimShed, KeepIdentity, RecordSupersession, RemovalsToMake, SettleRemoval, RawPlaced, RawIdentity, RawSources, RawRead, ObjectSources, ObjectRead, DatabaseChecked, RawRecords, InventoryDurable, AdoptCopies, RecordCopy, FetchesToMake, RecordFetch, RefuseFetch,
 	DeletionsToMake, SettleDeletion, SourcesInUse, EvictionsToMake, SettleEviction, ScrubsToMake, RecordScrub,

@@ -252,6 +252,9 @@ func agentCommand(args []string) error {
 		}
 	}
 	logger.Info("agent registered", "node_id", cfg.Node.ID, "server", cfg.ServerURL, "executors", len(executors))
+	if !cfg.ObserveOnly {
+		go (&hostDeclaration{client: client, nodeID: cfg.Node.ID, path: declarationPath(*configPath), logger: logger}).run(ctx)
+	}
 	if fab != nil {
 		go fab.Run(ctx)
 	}

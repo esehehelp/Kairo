@@ -616,7 +616,7 @@ func UncontrollableSettingsTx(ctx context.Context, tx *sql.Tx, policies []machin
 	return out, nil
 }
 
-func PruneDeviceStateTx(ctx context.Context, tx *sql.Tx, policies []machine.DevicePolicy) error {
+func PruneDeviceStateTx(ctx context.Context, tx *sql.Tx, policies []machine.DevicePolicy, hosts map[string]bool) error {
 	declared := map[[2]string]bool{}
 	for _, policy := range policies {
 		declared[[2]string{policy.HostID, policy.DeviceID}] = true
@@ -632,7 +632,7 @@ func PruneDeviceStateTx(ctx context.Context, tx *sql.Tx, policies []machine.Devi
 			rows.Close()
 			return err
 		}
-		if !declared[device] {
+		if !declared[device] && (hosts == nil || hosts[device[0]]) {
 			gone = append(gone, device)
 		}
 	}

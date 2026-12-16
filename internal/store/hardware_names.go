@@ -98,8 +98,8 @@ func uncontrollableSettingsTx(ctx context.Context, tx *sql.Tx, policies []machin
 	return hardware.UncontrollableSettingsTx(ctx, tx, policies)
 }
 
-func pruneDeviceStateTx(ctx context.Context, tx *sql.Tx, policies []machine.DevicePolicy) error {
-	return hardware.PruneDeviceStateTx(ctx, tx, policies)
+func pruneDeviceStateTx(ctx context.Context, tx *sql.Tx, policies []machine.DevicePolicy, hosts map[string]bool) error {
+	return hardware.PruneDeviceStateTx(ctx, tx, policies, hosts)
 }
 
 func diskThermalTx(ctx context.Context, tx *sql.Tx, p ThermalPolicy, o Observation) error {

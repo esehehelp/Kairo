@@ -358,6 +358,29 @@ func serve(args []string) error {
 			ticker := time.NewTicker(time.Minute)
 			defer ticker.Stop()
 			for {
+				outcomes, err := st.ApplyPendingDeclarations(dbtx.WithHolder(ctx, "host declarations"))
+				if err != nil && ctx.Err() == nil {
+					logger.Error("host declarations not tried again", "error", err)
+				}
+				for _, o := range outcomes {
+					switch {
+					case o.Applied:
+						logger.Info("host declaration applied once nothing stood in its way", "node", o.NodeID)
+					case o.Changed:
+						logger.Warn("host declaration not applied yet", "node", o.NodeID, "problem", o.Problem)
+					}
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+				}
+			}
+		}()
+		go func() {
+			ticker := time.NewTicker(time.Minute)
+			defer ticker.Stop()
+			for {
 				removed, err := st.FinishProjectRemovals(dbtx.WithHolder(ctx, "project removals"))
 				if err != nil && ctx.Err() == nil {
 					logger.Error("projects being removed not removed", "error", err)

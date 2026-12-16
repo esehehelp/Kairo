@@ -111,6 +111,19 @@ func (s *Server) agentOps() []agentOp {
 				commands, err := s.Store.EnsureRoom(ctx, b.ExecutorID)
 				return agentops.CommandsAnswer{Commands: commands}, err
 			}),
+		handle(s, agentops.Declare,
+			func(_ context.Context, b agentops.DeclareRequest) (string, error) { return b.NodeID, nil },
+			func(ctx context.Context, b agentops.DeclareRequest) (store.DeclareResult, error) {
+				switch {
+				case b.Absent && !b.DryRun:
+					return s.Store.WithdrawNode(ctx, b.NodeID)
+				case b.Absent:
+					return store.DeclareResult{}, errors.New("a dry run needs a declaration")
+				case b.Declaration != nil && b.Declaration.GPUs == nil:
+					return store.DeclareResult{}, errors.New("declaration.gpus is missing: a declaration names its GPUs, an empty list for none")
+				}
+				return s.Store.DeclareNode(ctx, b.NodeID, b.Declaration, b.Hash, b.ReadError, b.DryRun)
+			}),
 		handle(s, agentops.Stores, byNode,
 			func(ctx context.Context, b agentops.NodeRequest) (agentops.StoresAnswer, error) {
 				stores, err := s.Store.NodeStores(ctx, b.NodeID)

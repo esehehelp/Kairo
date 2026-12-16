@@ -72,6 +72,7 @@ func (s *Server) routes() []route {
 		{"POST", "/api/secrets", roleAdmin, s.putSecret},
 		{"DELETE", "/api/secrets/{name}", roleAdmin, s.removeSecret},
 		{"GET", "/api/machines", roleRead, s.getMachines},
+		{"GET", "/api/machines/nodes/{id}/declaration", roleRead, s.getNodeDeclaration},
 		{"POST", "/api/machines", roleAdmin, s.applyMachines},
 		{"GET", "/api/stores", roleRead, s.storeStatus},
 		{"GET", "/api/fabric", roleRead, s.fabricStatus},

@@ -27,7 +27,7 @@ func namedUpTo(users []string) string {
 	return strings.Join(named, ", ")
 }
 
-func CheckStoresLetGoTx(ctx context.Context, tx *sql.Tx, changes []StoreChange, stores []machine.Store) error {
+func CheckStoresLetGoTx(ctx context.Context, tx *sql.Tx, changes []StoreChange, stores []machine.Store, hint string) error {
 	var held []string
 	for _, c := range changes {
 		if !volatileLetGo(c) {
@@ -67,7 +67,7 @@ func CheckStoresLetGoTx(ctx context.Context, tx *sql.Tx, changes []StoreChange, 
 		}
 	}
 	if len(held) != 0 {
-		return fmt.Errorf("%w: a volatile store would be let go: %s (apply with --force to let it go anyway)", dbtx.ErrMachineConflict, strings.Join(held, "; "))
+		return fmt.Errorf("%w: a volatile store would be let go: %s (%s)", dbtx.ErrMachineConflict, strings.Join(held, "; "), hint)
 	}
 	return nil
 }
