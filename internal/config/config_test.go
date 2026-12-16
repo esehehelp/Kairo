@@ -81,6 +81,9 @@ func TestAgentRefusesPlainHTTPUnlessAsked(t *testing.T) {
 		{"http allowed explicitly", "server_url = \"http://192.0.2.12:7474\"\ninsecure_http = true", ""},
 		{"loopback refused for container attempts", `server_url = "https://127.0.0.1:7474"`, "cannot reach the daemon"},
 		{"localhost refused for container attempts", `server_url = "https://localhost:7474"`, "cannot reach the daemon"},
+		{"localhost with its root dot refused", `server_url = "https://localhost.:7474"`, "cannot reach the daemon"},
+		{"the unspecified address refused", `server_url = "https://0.0.0.0:7474"`, "cannot reach the daemon"},
+		{"the unspecified IPv6 address refused", `server_url = "https://[::]:7474"`, "cannot reach the daemon"},
 		{"loopback when only observing", "server_url = \"https://127.0.0.1:7474\"\nobserve_only = true", ""},
 		{"not a url", `server_url = "192.0.2.12:7474"`, "not an http(s) URL"},
 	} {

@@ -32,70 +32,230 @@ func TestKairosFRRContainerRunsNoDHCPOnTheHostItShares(t *testing.T) {
 	}
 }
 
-func fakeIncus(t *testing.T, failInit bool) *[]string {
+type fakeInstance struct {
+	state  string
+	config map[string]string
+}
+
+type incusWorld struct {
+	instances map[string]*fakeInstance
+	calls     []string
+	failInit  bool
+	failStart func(name string, i *fakeInstance) bool
+	failGet   bool
+}
+
+func fakeIncusWorld(t *testing.T) *incusWorld {
 	t.Helper()
 	previous := incus
 	t.Cleanup(func() { incus = previous })
-	var calls []string
+	w := &incusWorld{instances: map[string]*fakeInstance{}}
 	incus = func(_ context.Context, args ...string) ([]byte, error) {
-		call := strings.Join(args, " ")
-		calls = append(calls, call)
-		switch {
-		case args[0] == "remote" && args[1] == "list":
+		w.calls = append(w.calls, strings.Join(args, " "))
+		switch args[0] {
+		case "remote":
 			return []byte(frrRemote + ",https://quay.io,oci,none,YES,NO,NO\n"), nil
-		case args[0] == "init" && failInit:
-			return nil, errors.New("Failed getting remote image info: quay.io unreachable")
+		case "list":
+			name := strings.TrimSuffix(strings.TrimPrefix(args[1], "^"), "$")
+			if i := w.instances[strings.ReplaceAll(name, `\`, "")]; i != nil {
+				return []byte(i.state + "\n"), nil
+			}
+			return nil, nil
+		case "init":
+			if w.failInit {
+				return nil, errors.New("Failed getting remote image info: quay.io unreachable")
+			}
+			i := &fakeInstance{state: "STOPPED", config: map[string]string{}}
+			for n := 3; n+1 < len(args); n++ {
+				if args[n] == "-c" {
+					key, value, _ := strings.Cut(args[n+1], "=")
+					i.config[key] = value
+				}
+			}
+			w.instances[args[2]] = i
+			return nil, nil
+		}
+		i := w.instances[args[len(args)-1]]
+		if len(args) > 2 {
+			if found := w.instances[args[2]]; found != nil && (args[0] == "config" || args[0] == "rename") {
+				i = found
+			}
+			if args[0] == "rename" || args[0] == "stop" || args[0] == "delete" {
+				i = w.instances[args[1]]
+				if args[0] == "delete" {
+					i = w.instances[args[2]]
+				}
+			}
+		}
+		switch args[0] {
+		case "config":
+			name := args[2]
+			if args[1] == "device" {
+				name = args[3]
+			}
+			i = w.instances[name]
+			if i == nil {
+				return nil, errors.New("Error: Instance not found")
+			}
+			switch args[1] {
+			case "get":
+				if w.failGet {
+					return nil, errors.New("Error: Failed to connect to the local Incus daemon")
+				}
+				return []byte(i.config[args[3]] + "\n"), nil
+			case "set":
+				i.config[args[3]] = args[4]
+			}
+			return nil, nil
+		case "start", "restart":
+			if i == nil {
+				return nil, errors.New("Error: Instance not found")
+			}
+			if w.failStart != nil && w.failStart(args[1], i) {
+				return nil, errors.New("Error: Failed to run: forkstart")
+			}
+			i.state = "RUNNING"
+		case "stop":
+			if i == nil {
+				return nil, errors.New("Error: Instance not found")
+			}
+			i.state = "STOPPED"
+		case "rename":
+			if i == nil || w.instances[args[2]] != nil {
+				return nil, errors.New("Error: rename refused")
+			}
+			delete(w.instances, args[1])
+			w.instances[args[2]] = i
+		case "delete":
+			delete(w.instances, args[2])
 		}
 		return nil, nil
 	}
-	return &calls
+	return w
 }
 
-func TestARouterOfTheSameImageIsReconfiguredInPlace(t *testing.T) {
-	calls := fakeIncus(t, false)
+func (w *incusWorld) router(name, spec, state string) {
+	w.instances[name] = &fakeInstance{state: state, config: map[string]string{"user.kairo.spec": spec, "boot.autostart": "true", "raw.lxc": "lxc.namespace.share.net=1"}}
+}
+
+func TestARouterOfTheSameImageIsReconfiguredInPlaceAndItsSpecKeptOnlyOnceRestarted(t *testing.T) {
+	w := fakeIncusWorld(t)
+	w.router("kairo-frr", FRRDigest+" pve0", "RUNNING")
 	r := incusRouter{name: "kairo-frr", hostname: "pve0", dir: t.TempDir()}
-	if err := r.replace(context.Background(), FRRDigest+" pve0", "RUNNING"); err != nil {
+	w.failStart = func(string, *fakeInstance) bool { return true }
+	if err := r.converge(context.Background(), false); err == nil {
+		t.Fatal("a failed restart reported as done")
+	}
+	if got := w.instances["kairo-frr"].config["user.kairo.spec"]; got == routerSpec("pve0") {
+		t.Fatal("the new spec was kept though the router did not restart with it")
+	}
+	w.failStart = nil
+	if err := r.converge(context.Background(), false); err != nil {
 		t.Fatal(err)
 	}
-	got := strings.Join(*calls, "\n")
-	for _, want := range []string{"config set kairo-frr raw.lxc " + routerRawLXC("pve0"), "config set kairo-frr user.kairo.spec " + routerSpec("pve0"), "restart kairo-frr"} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("calls %q lack %q", *calls, want)
-		}
+	i := w.instances["kairo-frr"]
+	if i.config["user.kairo.spec"] != routerSpec("pve0") || i.config["raw.lxc"] != routerRawLXC("pve0") || i.state != "RUNNING" || len(w.instances) != 1 {
+		t.Fatalf("reconfigured in place: %+v %d instances", i, len(w.instances))
 	}
-	if strings.Contains(got, "delete") || strings.Contains(got, "init") {
-		t.Fatalf("a router of the same image was made again: %q", *calls)
+	if slices.ContainsFunc(w.calls, func(c string) bool { return strings.HasPrefix(c, "init") || strings.HasPrefix(c, "delete") }) {
+		t.Fatalf("a router of the same image was made again: %q", w.calls)
 	}
 }
 
-func TestARouterOfANewImageIsMadeBeforeTheOldOneGoes(t *testing.T) {
-	calls := fakeIncus(t, false)
+func TestARouterOfANewImageReplacesTheOldOneOnceItRuns(t *testing.T) {
+	w := fakeIncusWorld(t)
+	w.router("kairo-frr", "sha256:old pve0", "RUNNING")
 	r := incusRouter{name: "kairo-frr", hostname: "pve0", dir: t.TempDir()}
-	if err := r.replace(context.Background(), "sha256:old pve0", "RUNNING"); err != nil {
+	staged := false
+	w.failStart = func(name string, i *fakeInstance) bool {
+		staged = staged || i.config["boot.autostart"] == "false" && i.config["user.kairo.spec"] == routerSpec("pve0")
+		return false
+	}
+	if err := r.converge(context.Background(), false); err != nil {
 		t.Fatal(err)
 	}
-	order := []string{"init ", "config set kairo-frr-next user.kairo.spec", "delete --force kairo-frr", "rename kairo-frr-next kairo-frr", "start kairo-frr"}
-	at := -1
-	for _, want := range order {
-		found := slices.IndexFunc(*calls, func(c string) bool { return strings.HasPrefix(c, want) && c != "delete --force kairo-frr-next" })
-		if found <= at {
-			t.Fatalf("calls %q: %q not after the step before it", *calls, want)
-		}
-		at = found
+	i := w.instances["kairo-frr"]
+	if len(w.instances) != 1 || i == nil || i.state != "RUNNING" || i.config["user.kairo.spec"] != routerSpec("pve0") || i.config["boot.autostart"] != "true" || i.config["user.kairo.router"] != "true" {
+		t.Fatalf("after the replacement: %+v %d instances", i, len(w.instances))
 	}
-	if !strings.Contains((*calls)[slices.IndexFunc(*calls, func(c string) bool { return strings.HasPrefix(c, "init ") })], " kairo-frr-next ") {
-		t.Fatalf("the new router was not made under its own name: %q", *calls)
+	if !staged {
+		t.Fatalf("the new router was started with boot.autostart on, so a reboot could start two routers: %q", w.calls)
+	}
+	if !strings.Contains(i.config["raw.lxc"], "lxc.hook.start-host =") {
+		t.Fatalf("the new router's raw.lxc %q leaves Incus's start-host hooks", i.config["raw.lxc"])
+	}
+}
+
+func TestARouterWhoseNewImageDoesNotStartGivesWayToTheOldOneAgain(t *testing.T) {
+	w := fakeIncusWorld(t)
+	w.router("kairo-frr", "sha256:old pve0", "RUNNING")
+	r := incusRouter{name: "kairo-frr", hostname: "pve0", dir: t.TempDir()}
+	w.failStart = func(name string, i *fakeInstance) bool { return i.config["user.kairo.spec"] == routerSpec("pve0") }
+	err := r.converge(context.Background(), false)
+	if err == nil || !strings.Contains(err.Error(), "the one before it runs again") {
+		t.Fatalf("error %v", err)
+	}
+	i := w.instances["kairo-frr"]
+	if len(w.instances) != 1 || i == nil || i.state != "RUNNING" || i.config["user.kairo.spec"] != "sha256:old pve0" || i.config["boot.autostart"] != "true" {
+		t.Fatalf("after a replacement that did not start: %+v %d instances", i, len(w.instances))
 	}
 }
 
 func TestARouterWhoseNewImageCannotBeMadeKeepsTheOldOne(t *testing.T) {
-	calls := fakeIncus(t, true)
+	w := fakeIncusWorld(t)
+	w.router("kairo-frr", "sha256:old pve0", "RUNNING")
+	w.failInit = true
 	r := incusRouter{name: "kairo-frr", hostname: "pve0", dir: t.TempDir()}
-	err := r.replace(context.Background(), "sha256:old pve0", "RUNNING")
+	err := r.converge(context.Background(), false)
 	if err == nil || !strings.Contains(err.Error(), "the running one is kept") {
 		t.Fatalf("error %v", err)
 	}
-	if slices.Contains(*calls, "delete --force kairo-frr") || slices.ContainsFunc(*calls, func(c string) bool { return strings.HasPrefix(c, "rename") }) {
-		t.Fatalf("the running router was removed though its replacement was not made: %q", *calls)
+	i := w.instances["kairo-frr"]
+	if len(w.instances) != 1 || i.state != "RUNNING" || i.config["boot.autostart"] != "true" {
+		t.Fatalf("the running router was touched though its replacement was not made: %+v %q", i, w.calls)
+	}
+}
+
+func TestAReplacementInterruptedAfterTheOldRouterWasRenamedIsTakenUpAgain(t *testing.T) {
+	w := fakeIncusWorld(t)
+	w.router("kairo-frr-old", "sha256:old pve0", "STOPPED")
+	w.instances["kairo-frr-old"].config["boot.autostart"] = "false"
+	w.instances["kairo-frr-next"] = &fakeInstance{state: "STOPPED", config: map[string]string{"user.kairo.router": "true", "boot.autostart": "false"}}
+	r := incusRouter{name: "kairo-frr", hostname: "pve0", dir: t.TempDir()}
+	if err := r.converge(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	i := w.instances["kairo-frr"]
+	if len(w.instances) != 1 || i == nil || i.state != "RUNNING" || i.config["user.kairo.spec"] != routerSpec("pve0") || i.config["boot.autostart"] != "true" {
+		t.Fatalf("after taking up an interrupted replacement: %+v %d instances %q", i, len(w.instances), w.calls)
+	}
+}
+
+func TestAnInstanceKairoDidNotMakeIsNotRemovedToStageARouter(t *testing.T) {
+	w := fakeIncusWorld(t)
+	w.router("kairo-frr", "sha256:old pve0", "RUNNING")
+	w.instances["kairo-frr-next"] = &fakeInstance{state: "RUNNING", config: map[string]string{}}
+	r := incusRouter{name: "kairo-frr", hostname: "pve0", dir: t.TempDir()}
+	err := r.converge(context.Background(), false)
+	if err == nil || !strings.Contains(err.Error(), "Kairo did not make") {
+		t.Fatalf("error %v", err)
+	}
+	if w.instances["kairo-frr-next"] == nil || w.instances["kairo-frr"].state != "RUNNING" {
+		t.Fatalf("an instance Kairo did not make was removed, or the router stopped: %q", w.calls)
+	}
+}
+
+func TestARouterWhoseSpecCannotBeReadIsLeftAsItIs(t *testing.T) {
+	w := fakeIncusWorld(t)
+	w.router("kairo-frr", routerSpec("pve0"), "RUNNING")
+	w.failGet = true
+	r := incusRouter{name: "kairo-frr", hostname: "pve0", dir: t.TempDir()}
+	if err := r.converge(context.Background(), true); err == nil || !strings.Contains(err.Error(), "spec is not read") {
+		t.Fatalf("error %v", err)
+	}
+	if slices.ContainsFunc(w.calls, func(c string) bool {
+		return strings.HasPrefix(c, "init") || strings.HasPrefix(c, "delete") || strings.HasPrefix(c, "stop") || strings.HasPrefix(c, "restart")
+	}) {
+		t.Fatalf("a router whose spec could not be read was replaced or restarted: %q", w.calls)
 	}
 }

@@ -704,9 +704,9 @@ func checkAttemptsReachDaemon(a Agent) error {
 	if err != nil {
 		return nil
 	}
-	host := u.Hostname()
+	host := strings.TrimSuffix(u.Hostname(), ".")
 	ip, ipErr := netip.ParseAddr(host)
-	if !strings.EqualFold(host, "localhost") && (ipErr != nil || !ip.IsLoopback()) {
+	if !strings.EqualFold(host, "localhost") && (ipErr != nil || !ip.IsLoopback() && !ip.IsUnspecified()) {
 		return nil
 	}
 	for _, e := range a.Executors {
