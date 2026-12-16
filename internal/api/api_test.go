@@ -353,6 +353,14 @@ func TestObserveOnlyRejectsActuatingEndpoints(t *testing.T) {
 	if status, _ = d.call(t, http.MethodPost, "/api/resources/gpu-0/reconcile", d.admin, map[string]bool{"confirm_process_absent": true}); status != http.StatusLocked {
 		t.Fatalf("observe-only reconcile status=%d", status)
 	}
+	for _, method := range []string{http.MethodPost, http.MethodDelete} {
+		if status, payload := d.call(t, method, "/api/nodes/node/quarantine", d.admin, map[string]string{"reason": "test"}); status != http.StatusLocked {
+			t.Fatalf("observe-only %s quarantine status=%d %s", method, status, payload)
+		}
+	}
+	if quarantines, err := d.store.ListNodeQuarantines(t.Context()); err != nil || len(quarantines) != 0 {
+		t.Fatalf("observe-only quarantines %+v %v", quarantines, err)
+	}
 }
 
 func TestForcedScopePause(t *testing.T) {

@@ -27,6 +27,10 @@ func (s *Server) listNodeQuarantines(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) quarantineNode(w http.ResponseWriter, r *http.Request) {
+	if s.ObserveOnly {
+		writeError(w, errObserveOnly)
+		return
+	}
 	var body struct {
 		Actor  string `json:"actor"`
 		Reason string `json:"reason"`
@@ -44,6 +48,10 @@ func (s *Server) quarantineNode(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) releaseNodeQuarantine(w http.ResponseWriter, r *http.Request) {
+	if s.ObserveOnly {
+		writeError(w, errObserveOnly)
+		return
+	}
 	var body struct {
 		Actor string `json:"actor"`
 	}
