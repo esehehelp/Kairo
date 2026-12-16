@@ -195,7 +195,7 @@ func exchange(t *testing.T, network, at string, req []byte) dnsmessage.Message {
 
 func TestTheNameServerAnswersOverUDPAndTCPWhileItsTableIsFresh(t *testing.T) {
 	clock := newTestClock()
-	s, err := startNameServer(netip.MustParseAddr("127.0.0.1"), 0, "", clock.now, slog.Default())
+	s, err := startNameServer(netip.MustParseAddr("127.0.0.1"), 0, "", clock.now, slog.Default(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +229,7 @@ func TestTheNameServerAnswersOverUDPAndTCPWhileItsTableIsFresh(t *testing.T) {
 }
 
 func TestStoppingTheNameServerEndsItsOpenTCPConnections(t *testing.T) {
-	s, err := startNameServer(netip.MustParseAddr("127.0.0.1"), 0, "", time.Now, slog.Default())
+	s, err := startNameServer(netip.MustParseAddr("127.0.0.1"), 0, "", time.Now, slog.Default(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

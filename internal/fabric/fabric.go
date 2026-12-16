@@ -88,6 +88,7 @@ type Manager struct {
 
 	nameServers map[netip.Addr]*nameServer
 	namesFailed map[netip.Addr]string
+	resolvers   hostResolvers
 
 	policies   map[int]string
 	pending    []store.ServiceFlow

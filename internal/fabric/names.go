@@ -1,6 +1,7 @@
 package fabric
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -208,10 +209,12 @@ type nameServer struct {
 	connMu     sync.Mutex
 	conns      map[net.Conn]struct{}
 	closed     bool
+	upstreams  func() []netip.AddrPort
+	slots      chan struct{}
 }
 
-func startNameServer(addr netip.Addr, port int, iface string, now func() time.Time, log *slog.Logger) (*nameServer, error) {
-	s := &nameServer{addr: addr, iface: iface, now: now, log: log, conns: map[net.Conn]struct{}{}}
+func startNameServer(addr netip.Addr, port int, iface string, now func() time.Time, log *slog.Logger, upstreams func() []netip.AddrPort) (*nameServer, error) {
+	s := &nameServer{addr: addr, iface: iface, now: now, log: log, conns: map[net.Conn]struct{}{}, upstreams: upstreams, slots: make(chan struct{}, forwardSlots)}
 	empty := nameTable{}
 	s.table.Store(&empty)
 	udp, tcp, err := listenDNS(addr, port)
@@ -342,6 +345,25 @@ func (s *nameServer) serveUDP() {
 			}
 			continue
 		}
+		if h, questions, limit, ok := forwardable(buf[:n]); ok && s.upstreams != nil {
+			select {
+			case s.slots <- struct{}{}:
+				req := bytes.Clone(buf[:n])
+				s.wg.Add(1)
+				go func() {
+					defer s.wg.Done()
+					defer func() { <-s.slots }()
+					if resp := s.forward(req, h, questions, limit); resp != nil {
+						_, _ = s.udp.WriteToUDPAddrPort(resp, from)
+					}
+				}()
+			default:
+				if resp := reply(h, questions, dnsmessage.RCodeServerFailure, false, nil, limit); resp != nil {
+					_, _ = s.udp.WriteToUDPAddrPort(resp, from)
+				}
+			}
+			continue
+		}
 		table, fresh := s.names()
 		if resp := answerQuery(buf[:n], table, fresh, true); resp != nil {
 			_, _ = s.udp.WriteToUDPAddrPort(resp, from)
@@ -390,8 +412,13 @@ func (s *nameServer) serveTCP() {
 				if err != nil {
 					return
 				}
-				table, fresh := s.names()
-				resp := answerQuery(req, table, fresh, false)
+				var resp []byte
+				if h, questions, _, ok := forwardable(req); ok && s.upstreams != nil {
+					resp = s.forward(req, h, questions, 0)
+				} else {
+					table, fresh := s.names()
+					resp = answerQuery(req, table, fresh, false)
+				}
 				if resp == nil || writeTCPMessage(c, resp) != nil {
 					return
 				}
@@ -466,7 +493,7 @@ func (m *Manager) serveNames(want map[netip.Addr]namesWanted) {
 			if port == 0 {
 				port = dnsPort
 			}
-			started, err := startNameServer(addr, port, w.iface, m.now, m.logger())
+			started, err := startNameServer(addr, port, w.iface, m.now, m.logger(), m.resolvers.get)
 			if err != nil {
 				if m.namesFailed[addr] != err.Error() {
 					m.logger().Warn("names on the service segment not answered here (tried again at each sync)", "address", addr, "error", err)
