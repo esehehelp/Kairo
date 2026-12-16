@@ -23,7 +23,7 @@ jobs:
         check: [linux, linux-race, linux-root]
     services:
       postgres:
-        image: postgres:17
+        image: mirror.gcr.io/library/postgres:17
         env:
           POSTGRES_USER: kairo
           POSTGRES_PASSWORD: kairo-test
