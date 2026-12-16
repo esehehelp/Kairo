@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"strings"
 	"testing"
 )
 
@@ -107,8 +109,11 @@ func TestAllNodeQuarantineCoversEveryNode(t *testing.T) {
 	if r, err := store.ReserveNext(ctx, "executor"); err != nil || r != nil {
 		t.Fatalf("all-node quarantine let the node reserve %+v %v", r, err)
 	}
-	if _, err := store.QuarantineNode(ctx, "missing-node", "tester", "x"); err != ErrNotFound {
+	if _, err := store.QuarantineNode(ctx, "missing-node", "tester", "x"); !errors.Is(err, ErrNotFound) || !strings.Contains(err.Error(), "missing-node") {
 		t.Fatalf("unknown node: %v", err)
+	}
+	if err := store.ReleaseNodeQuarantine(ctx, "node", "tester"); !errors.Is(err, ErrNotFound) || !strings.Contains(err.Error(), "node node is not quarantined") {
+		t.Fatalf("releasing a node not quarantined: %v", err)
 	}
 }
 

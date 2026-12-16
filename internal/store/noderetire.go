@@ -59,6 +59,10 @@ func (s *Store) RetireNode(ctx context.Context, nodeID, actor, reason string) (i
 			return 0, err
 		}
 	}
+	exited, err := settleExitedOnNodeTx(ctx, tx, nodeID, t)
+	if err != nil {
+		return 0, err
+	}
 	if err = clearReleasedLeaseSettingsTx(ctx, tx); err != nil {
 		return 0, err
 	}
@@ -68,8 +72,53 @@ func (s *Store) RetireNode(ctx context.Context, nodeID, actor, reason string) (i
 	if _, err = tx.ExecContext(ctx, `UPDATE nodes SET enabled=FALSE,updated_at=$1 WHERE id=$2`, t, nodeID); err != nil {
 		return 0, fmt.Errorf("disable node %s: %w", nodeID, err)
 	}
-	if err = appendCoordinationEventTx(ctx, tx, "node_retired", nil, "node", nodeID, nil, map[string]any{"actor": actor, "reason": reason, "released_leases": len(leases)}); err != nil {
+	if err = appendCoordinationEventTx(ctx, tx, "node_retired", nil, "node", nodeID, nil, map[string]any{"actor": actor, "reason": reason, "released_leases": len(leases) + exited}); err != nil {
 		return 0, err
 	}
-	return len(leases), tx.Commit()
+	return len(leases) + exited, tx.Commit()
+}
+
+func settleExitedOnNodeTx(ctx context.Context, tx *sql.Tx, nodeID, t string) (int, error) {
+	type exited struct {
+		lease, attempt, executionID string
+		epoch                       int64
+	}
+	var found []exited
+	err := eachRow(ctx, tx, `SELECT l.id,a.id,a.execution_id,l.coordination_epoch FROM leases l JOIN attempts a ON a.id=l.attempt_id JOIN executors x ON x.id=l.executor_id
+		WHERE x.node_id=$1 AND l.state='releasing' AND a.state='exited' ORDER BY l.id`, []any{nodeID}, func(rows *sql.Rows) error {
+		var x exited
+		if err := rows.Scan(&x.lease, &x.attempt, &x.executionID, &x.epoch); err != nil {
+			return err
+		}
+		found = append(found, x)
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	for _, x := range found {
+		if _, err = tx.ExecContext(ctx, `UPDATE attempt_processes SET exited_at=$1,last_seen_at=$1 WHERE attempt_id=$2 AND exited_at IS NULL`, t, x.attempt); err != nil {
+			return 0, err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE attempts SET state='quiesced',quiesced_at=$1 WHERE id=$2 AND state='exited'`, t, x.attempt); err != nil {
+			return 0, err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE leases SET state='released',released_at=$1 WHERE id=$2 AND state='releasing'`, t, x.lease); err != nil {
+			return 0, err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE pause_targets SET state='quiesced',updated_at=$1 WHERE execution_id=$2 AND attempt_id=$3`, t, x.executionID, x.attempt); err != nil {
+			return 0, err
+		}
+		projectID, err := executionProjectIDTx(ctx, tx, x.executionID)
+		if err != nil {
+			return 0, err
+		}
+		if err = appendCoordinationEventTx(ctx, tx, "attempt_quiesced", &projectID, "attempt", x.attempt, &x.epoch, map[string]any{"execution_id": x.executionID, "lease_id": x.lease, "reason": "node " + nodeID + " retired"}); err != nil {
+			return 0, err
+		}
+		if err = appendCoordinationEventTx(ctx, tx, "lease_released", &projectID, "lease", x.lease, &x.epoch, map[string]any{"execution_id": x.executionID, "attempt_id": x.attempt, "reason": "node " + nodeID + " retired"}); err != nil {
+			return 0, err
+		}
+	}
+	return len(found), nil
 }

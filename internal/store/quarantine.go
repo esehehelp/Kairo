@@ -48,7 +48,7 @@ func (s *Store) QuarantineNode(ctx context.Context, nodeID, actor, reason string
 			return NodeQuarantine{}, err
 		}
 		if exists == 0 {
-			return NodeQuarantine{}, ErrNotFound
+			return NodeQuarantine{}, fmt.Errorf("%w: node %s", ErrNotFound, nodeID)
 		}
 	}
 	t := now()
@@ -81,7 +81,7 @@ func (s *Store) ReleaseNodeQuarantine(ctx context.Context, nodeID, actor string)
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
+		return fmt.Errorf("%w: node %s is not quarantined", ErrNotFound, nodeID)
 	}
 	if err = appendCoordinationEventTx(ctx, tx, "node_quarantine_released", nil, "node", nodeID, nil, map[string]any{"actor": actor}); err != nil {
 		return err
