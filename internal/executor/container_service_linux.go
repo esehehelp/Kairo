@@ -36,6 +36,8 @@ func nameserverFirst(path, staged, nameserver string) error {
 	return nil
 }
 
+var errOffLANUnmet = errors.New("off the LAN without a way out")
+
 func routeMessage(index int, gateway netip.Addr) []byte {
 	msg := make([]byte, unix.SizeofRtMsg)
 	msg[0] = unix.AF_INET
@@ -72,11 +74,16 @@ func serviceJoin(s *containerService, logs io.Writer) error {
 		if name, ok := interfaceWith(want.Addr()); ok {
 			fmt.Fprintf(logs, "kairo container: on the service segment at %s (%s)\n", want.Addr(), name)
 			if s.Gateway != "" {
-				if err := defaultRouteVia(s.Gateway, name); err != nil {
-					fmt.Fprintf(logs, "kairo container: no default route via the node's egress %s: %v\n", s.Gateway, err)
-				} else {
-					fmt.Fprintf(logs, "kairo container: off the LAN, the default route via the node's egress %s\n", s.Gateway)
+				var err error
+				for routeBy := time.Now().Add(offLANRouteWait); ; time.Sleep(500 * time.Millisecond) {
+					if err = defaultRouteVia(s.Gateway, name); err == nil || time.Now().After(routeBy) {
+						break
+					}
 				}
+				if err != nil {
+					return fmt.Errorf("%w: no default route via the node's egress %s: %v", errOffLANUnmet, s.Gateway, err)
+				}
+				fmt.Fprintf(logs, "kairo container: off the LAN, the default route via the node's egress %s\n", s.Gateway)
 			}
 			if s.Nameserver != "" {
 				if err := nameserverFirst(resolvConfPath, filepath.Join(containerRunDir, "resolv.conf"), s.Nameserver); err != nil {

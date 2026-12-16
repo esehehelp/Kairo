@@ -30,6 +30,7 @@ func (p *Host) Observe(context.Context) (Snapshot, error) {
 			if resident, found := vmResident("vmmem" + session); found {
 				return boundByGuest(p.snapshotWithGuest(int64(m.TotalPhys), int64(m.AvailPhys), resident, used), guestTotal, used), nil
 			}
+			return boundByGuest(p.snapshot(int64(m.TotalPhys), int64(m.AvailPhys)), guestTotal, used), nil
 		}
 	}
 	return boundByGuest(p.snapshot(int64(m.TotalPhys), int64(m.AvailPhys)), guestTotal, -1), nil

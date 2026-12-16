@@ -829,7 +829,10 @@ func unquoteSetting(v string) string {
 	return v
 }
 
-const guestMemoryFresh = 10 * time.Minute
+const (
+	guestMemoryFresh = 10 * time.Minute
+	guestMemoryRetry = 30 * time.Second
+)
 
 func memTotalOf(meminfo []byte) int64 {
 	for _, line := range strings.Split(string(meminfo), "\n") {
@@ -867,6 +870,8 @@ func (e *Local) GuestMemory() (int64, bool) {
 			g.memReading, g.memAt = false, time.Now()
 			if read > 0 {
 				g.memTotal = read
+			} else {
+				g.memAt = time.Now().Add(guestMemoryRetry - guestMemoryFresh)
 			}
 		}()
 	}

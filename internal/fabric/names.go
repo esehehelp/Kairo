@@ -211,10 +211,13 @@ type nameServer struct {
 	closed     bool
 	upstreams  func() []netip.AddrPort
 	slots      chan struct{}
+	ctx        context.Context
+	cancel     context.CancelFunc
 }
 
 func startNameServer(addr netip.Addr, port int, iface string, now func() time.Time, log *slog.Logger, upstreams func() []netip.AddrPort) (*nameServer, error) {
 	s := &nameServer{addr: addr, iface: iface, now: now, log: log, conns: map[net.Conn]struct{}{}, upstreams: upstreams, slots: make(chan struct{}, forwardSlots)}
+	s.ctx, s.cancel = context.WithCancel(context.Background())
 	empty := nameTable{}
 	s.table.Store(&empty)
 	udp, tcp, err := listenDNS(addr, port)
@@ -320,6 +323,7 @@ func (s *nameServer) names() (nameTable, bool) {
 func (s *nameServer) port() int { return s.udp.LocalAddr().(*net.UDPAddr).Port }
 
 func (s *nameServer) close() {
+	s.cancel()
 	s.udp.Close()
 	s.tcp.Close()
 	if s.mdnsConn != nil {
@@ -414,7 +418,13 @@ func (s *nameServer) serveTCP() {
 				}
 				var resp []byte
 				if h, questions, _, ok := forwardable(req); ok && s.upstreams != nil {
-					resp = s.forward(req, h, questions, 0)
+					select {
+					case s.slots <- struct{}{}:
+						resp = s.forward(req, h, questions, 0)
+						<-s.slots
+					default:
+						resp = reply(h, questions, dnsmessage.RCodeServerFailure, false, nil, 0)
+					}
 				} else {
 					table, fresh := s.names()
 					resp = answerQuery(req, table, fresh, false)

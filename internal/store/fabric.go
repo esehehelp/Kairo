@@ -271,8 +271,6 @@ func (s *Store) SyncFabric(ctx context.Context, nodeID string, plan FabricPlan, 
 				if view.Egress, err = serviceAddressTx(ctx, tx, *seg, "egress", nodeID, nodeID); err != nil {
 					return FabricView{}, err
 				}
-			} else if _, err = tx.ExecContext(ctx, `DELETE FROM fabric_service_addresses WHERE vni=$1 AND kind='egress' AND owner=$2`, seg.VNI, nodeID); err != nil {
-				return FabricView{}, err
 			}
 		}
 	}

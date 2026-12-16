@@ -437,9 +437,12 @@ func TestAnAttemptIsHandedItsNodesEgressGatewayOnlyWhileTheEgressIsReadyAndItsPr
 		t.Fatalf("a gateway handed on a stale egress report: %q", got)
 	}
 	if gone := sync("a", 'b', nil); gone.Egress != "" {
-		t.Fatalf("the egress address kept once the node stopped reporting one: %q", gone.Egress)
+		t.Fatalf("an egress address named once the node stopped reporting one: %q", gone.Egress)
 	}
 	if got := gatewayOf(); got != "" {
 		t.Fatalf("a gateway handed with no egress: %q", got)
+	}
+	if back := sync("a", 'b', &FabricEgress{Ready: true}); back.Egress != view.Egress {
+		t.Fatalf("the egress address was given up while running attempts may still route through it: %q, was %q", back.Egress, view.Egress)
 	}
 }

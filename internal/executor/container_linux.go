@@ -737,6 +737,9 @@ func containerInit(specPath string) int {
 	if spec.Service != nil {
 		if err := serviceJoin(spec.Service, stderr); err != nil {
 			fmt.Fprintln(stderr, "kairo container: service segment:", err)
+			if offLAN {
+				return writeShimExit(containerExitIn, shimOffLANUnmet)
+			}
 		}
 	}
 	env := containerEnv(os.Environ(), spec.Env, len(spec.GPUs) > 0)

@@ -2,6 +2,7 @@ package executor
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -51,5 +52,35 @@ func TestTheWSLCVMsMemoryIsReadFromItsMeminfoInTheBackground(t *testing.T) {
 	}
 	if _, ok := (&Local{Kind: config.KindIncus}).GuestMemory(); ok {
 		t.Fatal("an Incus executor reported a VM")
+	}
+}
+
+func TestAFailedReadOfTheVMsMemoryIsTriedAgainSoon(t *testing.T) {
+	e := &Local{Kind: config.KindWSLC}
+	done := make(chan struct{}, 1)
+	e.engine = &wslcEngine{run: func(context.Context, ...string) ([]byte, error) {
+		defer func() { done <- struct{}{} }()
+		return nil, errors.New("the session is not up yet")
+	}}
+	e.GuestMemory()
+	<-done
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		e.engine.memMu.Lock()
+		reading, at := e.engine.memReading, e.engine.memAt
+		e.engine.memMu.Unlock()
+		if !reading && !at.IsZero() {
+			if wait := time.Until(at.Add(guestMemoryFresh)); wait > guestMemoryRetry {
+				t.Fatalf("a failed read is tried again only in %s", wait)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the failed read never settled")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if total, ok := e.GuestMemory(); ok || total != 0 {
+		t.Fatalf("a size reported from a failed read: %d", total)
 	}
 }

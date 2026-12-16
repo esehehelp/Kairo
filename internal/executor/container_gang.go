@@ -11,4 +11,6 @@ const (
 	gangBarrierWait    = 30 * time.Minute
 	segmentWait        = 2 * time.Minute
 	shimGangUnmet      = 124
+	shimOffLANUnmet    = 125
+	offLANRouteWait    = 10 * time.Second
 )

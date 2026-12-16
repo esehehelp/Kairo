@@ -170,3 +170,18 @@ func TestTheHostsResolversAreReadFromResolvConf(t *testing.T) {
 		t.Fatalf("read again within %s: %v", resolversFresh, again)
 	}
 }
+
+func TestAnUpstreamAnswerToAnotherQuestionIsNotTaken(t *testing.T) {
+	req := query(t, 21, "huggingface.example.test.", dnsmessage.TypeA)
+	if !answersQuery(req, fakeUpstreamAnswer(t, req)) {
+		t.Fatal("the answer to the question asked was not taken")
+	}
+	other := fakeUpstreamAnswer(t, query(t, 21, "elsewhere.example.test.", dnsmessage.TypeA))
+	if answersQuery(req, other) {
+		t.Fatal("an answer with the same ID to another name was taken")
+	}
+	aaaa := fakeUpstreamAnswer(t, query(t, 21, "huggingface.example.test.", dnsmessage.TypeAAAA))
+	if answersQuery(req, aaaa) {
+		t.Fatal("an answer with the same ID to another type was taken")
+	}
+}
