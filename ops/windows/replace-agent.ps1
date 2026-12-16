@@ -56,9 +56,15 @@ if (-not $copied) {
 $linuxNew = $New -replace '\.exe$', '-linux'
 if (Test-Path $linuxNew) {
   $linux = Join-Path $bin 'kairo-linux'
-  if (Test-Path $linux) { Remove-Item $linux -Force }
-  Copy-Item $linuxNew $linux
-  Log "installed $linuxNew as $linux (the init of wslc containers)"
+  $place = "`$ErrorActionPreference = 'Stop'; Copy-Item -LiteralPath '$linuxNew' -Destination '$linux.new' -Force; Move-Item -LiteralPath '$linux.new' -Destination '$linux' -Force"
+  $step = Start-Process pwsh -PassThru -WindowStyle Hidden -ArgumentList @('-NoProfile', '-Command', $place)
+  if ($step.WaitForExit(60000) -and $step.ExitCode -eq 0) {
+    Log "installed $linuxNew as $linux (the init of wslc containers)"
+  } else {
+    if (-not $step.HasExited) { Stop-Process -Id $step.Id -Force -ErrorAction SilentlyContinue }
+    Remove-Item -LiteralPath "$linux.new" -Force -ErrorAction SilentlyContinue
+    Log "$linux not replaced within a minute: the previous one stays, and the next replace tries again"
+  }
 }
 $supervisor = Join-Path $bin 'supervise-agent.ps1'
 $restart = $false
