@@ -189,6 +189,7 @@ fn a_later_process_heartbeats_when_its_rank_is_held_by_an_earlier_one() {
         ),
         Exchange::heartbeat(None),
         Exchange::heartbeat(Some(json!({"unit": "rows"}))),
+        Exchange::heartbeat(Some(json!({"unit": "rows"}))),
     ]);
     let session = Attempt::from_vars(daemon.vars()).unwrap().unwrap().start(options());
     daemon.wait_served(2);
