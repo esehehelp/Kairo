@@ -8,53 +8,54 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 )
 
 func TestTheAgentMarksItselfAliveOnlyWhileItsTicksGoOn(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "agent.alive")
-	var last atomic.Int64
-	last.Store(time.Now().UnixNano())
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done := make(chan struct{})
-	go func() {
-		keepAlive(ctx, path, 10*time.Millisecond, time.Second, func() time.Time { return time.Unix(0, last.Load()) }, slog.New(slog.NewTextHandler(io.Discard, nil)))
-		close(done)
-	}()
-	written := func() bool {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "agent.alive")
+	last := time.Now()
+	m := &aliveMarker{path: path, window: time.Second, lastTick: func() time.Time { return last }, logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	holds := func() string {
 		t.Helper()
-		deadline := time.Now().Add(2 * time.Second)
-		for time.Now().Before(deadline) {
-			if b, err := os.ReadFile(path); err == nil && len(b) > 0 {
-				return true
-			}
-			time.Sleep(5 * time.Millisecond)
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
 		}
-		return false
+		if fields := strings.Fields(string(b)); len(fields) != 2 || fields[0] != strconv.Itoa(os.Getpid()) {
+			t.Fatalf("alive file holds %q", b)
+		}
+		return string(b)
 	}
-	if !written() {
-		t.Fatal("not marked alive while ticking")
+	m.mark()
+	holds()
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
 	}
-	b, _ := os.ReadFile(path)
-	if fields := strings.Fields(string(b)); len(fields) != 2 || fields[0] != strconv.Itoa(os.Getpid()) {
-		t.Fatalf("alive file holds %q", b)
+	m.mark()
+	holds()
+	if info, err := os.Stat(path); err != nil || !info.ModTime().After(old.Add(time.Minute)) {
+		t.Fatalf("an alive file marked again keeps an old time: %v %v", info, err)
 	}
-	last.Store(time.Now().Add(-2 * time.Second).UnixNano())
-	time.Sleep(300 * time.Millisecond)
+	last = time.Now().Add(-2 * time.Second)
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(200 * time.Millisecond)
+	m.mark()
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("marked alive with its last tick 2 s ago, past a window of 1 s: %v", err)
 	}
-	last.Store(time.Now().UnixNano())
-	if !written() {
-		t.Fatal("not marked alive again once ticking again")
+	last = time.Now()
+	m.mark()
+	holds()
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("the alive file's directory holds %v %v: a write leaves only the alive file", entries, err)
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	<-done
+	keepAlive(ctx, path, time.Hour, time.Second, func() time.Time { return time.Now() }, m.logger)
+	holds()
 }

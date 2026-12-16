@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -403,27 +404,57 @@ func oldestProgress(ticking []*executor.Local) time.Time {
 func keepAlive(ctx context.Context, path string, every, window time.Duration, lastTick func() time.Time, logger *slog.Logger) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
-	quiet, failing := false, false
+	m := &aliveMarker{path: path, window: window, lastTick: lastTick, logger: logger}
 	for {
-		if since := time.Since(lastTick()); since < window {
-			err := os.WriteFile(path, []byte(fmt.Sprintf("%d %s\n", os.Getpid(), time.Now().UTC().Format(time.RFC3339))), 0o644)
-			if err != nil && !failing {
-				logger.Warn("agent alive file not written", "path", path, "error", err)
-			}
-			if quiet {
-				logger.Info("agent shows progress again: marking it alive", "path", path)
-			}
-			quiet, failing = false, err != nil
-		} else if !quiet {
-			logger.Warn("agent shows no progress: no longer marking it alive", "path", path, "last_progress_seconds_ago", since.Seconds())
-			quiet = true
-		}
+		m.mark()
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 		}
 	}
+}
+
+type aliveMarker struct {
+	path           string
+	window         time.Duration
+	lastTick       func() time.Time
+	logger         *slog.Logger
+	quiet, failing bool
+}
+
+func (m *aliveMarker) mark() {
+	if since := time.Since(m.lastTick()); since < m.window {
+		err := replaceFile(m.path, []byte(fmt.Sprintf("%d %s\n", os.Getpid(), time.Now().UTC().Format(time.RFC3339))))
+		if err != nil && !m.failing {
+			m.logger.Warn("agent alive file not written", "path", m.path, "error", err)
+		}
+		if m.quiet {
+			m.logger.Info("agent shows progress again: marking it alive", "path", m.path)
+		}
+		m.quiet, m.failing = false, err != nil
+	} else if !m.quiet {
+		m.logger.Warn("agent shows no progress: no longer marking it alive", "path", m.path, "last_progress_seconds_ago", since.Seconds())
+		m.quiet = true
+	}
+}
+
+func replaceFile(path string, body []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+"-*.partial")
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(body)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Rename(f.Name(), path)
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
+	}
+	return err
 }
 
 func apiReach(ctx context.Context, u string) []netip.AddrPort {
