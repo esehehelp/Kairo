@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"testing"
 	"time"
@@ -120,15 +121,19 @@ labels = { environment = "wsl2" }
 	if err := store.AbandonPack(ctx, "executor", checkpointed, "test"); !errors.Is(err, data.ErrNotAbandonable) {
 		t.Fatalf("a checkpoint's snapshot abandoned: %v", err)
 	}
+	if err := store.RecordPackProblem(ctx, "executor", periodic, "run snapshot not packed: 94455828480 bytes free"); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.AbandonPack(ctx, "executor", periodic, "its run's output is packed in its place"); err != nil {
 		t.Fatal(err)
 	}
 	var state, source, reason string
-	if err := store.db.QueryRow(`SELECT state,source_state,source_reason FROM data_objects WHERE id=$1`, periodic).Scan(&state, &source, &reason); err != nil {
+	var problem sql.NullString
+	if err := store.db.QueryRow(`SELECT state,source_state,source_reason,pack_problem FROM data_objects WHERE id=$1`, periodic).Scan(&state, &source, &reason, &problem); err != nil {
 		t.Fatal(err)
 	}
-	if state != "abandoned" || source != data.SourceKept || reason != "superseded: its run's output is packed in its place" {
-		t.Fatalf("abandoned snapshot: %s %s %q", state, source, reason)
+	if state != "abandoned" || source != data.SourceKept || reason != "superseded: its run's output is packed in its place" || problem.Valid {
+		t.Fatalf("abandoned snapshot: %s %s %q, problem %v", state, source, reason, problem)
 	}
 	if _, still := orders()[fetch.RunID+"~1"]; still {
 		t.Fatal("an abandoned snapshot is still ordered")

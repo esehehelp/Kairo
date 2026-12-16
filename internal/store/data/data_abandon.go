@@ -67,7 +67,7 @@ func (s *Store) abandonImport(ctx context.Context, objectID, executorID, reason,
 	if err := errors.Join(checkTransition(recObject, state, "abandoned"), checkTransition(recSource, sourceState, settled)); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE data_objects SET state='abandoned',source_state=$1,source_reason=$2,updated_at=$3 WHERE id=$4`, settled, reason, t, objectID); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE data_objects SET state='abandoned',source_state=$1,source_reason=$2,updated_at=$3,pack_problem=NULL,pack_problem_at=NULL WHERE id=$4`, settled, reason, t, objectID); err != nil {
 		return err
 	}
 	if err = dbtx.AppendEvent(ctx, tx, event, projectID, "object", objectID, nil, map[string]any{"reason": reason, "actor": actor}); err != nil {
