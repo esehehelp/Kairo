@@ -380,3 +380,56 @@ func TestAWorkerHeartbeatDoesNotWaitBehindTheWriterLock(t *testing.T) {
 		t.Fatalf("a heartbeat on a stale epoch: %v", err)
 	}
 }
+
+func TestAHeartbeatAfterARevocationCommitsIsStaleAndRecordsNothing(t *testing.T) {
+	store, _, launch := startCooperativeExecution(t, "heartbeat-revoked")
+	ctx := context.Background()
+	revoker, err := store.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer revoker.Rollback()
+	if _, err = revoker.ExecContext(ctx, `SET TRANSACTION READ WRITE`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = revoker.ExecContext(ctx, `UPDATE attempts SET state='lost' WHERE id=$1`, launch.Attempt.ID); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- store.Heartbeat(ctx, launch.Attempt.ID, launch.Lease.ID, launch.Lease.CoordinationEpoch, json.RawMessage(`{"unit":"steps","current":7}`))
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var waiting int
+		if err = store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE 'UPDATE attempts SET last_heartbeat_at%'`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting > 0 {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("the heartbeat did not wait for the revocation's row: %v", err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the heartbeat never waited for the revocation's row")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err = revoker.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err = <-done; !errors.Is(err, ErrStaleEpoch) {
+		t.Fatalf("a heartbeat over a revocation committed first: %v", err)
+	}
+	var progress string
+	var history int
+	if err = store.db.QueryRowContext(ctx, `SELECT COALESCE(progress_json,''),(SELECT COUNT(*) FROM attempt_progress WHERE attempt_id=$1 AND current=7) FROM attempts WHERE id=$1`, launch.Attempt.ID).Scan(&progress, &history); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(progress, `"current":7`) || history != 0 {
+		t.Fatalf("a stale heartbeat recorded progress %q (%d history rows)", progress, history)
+	}
+}

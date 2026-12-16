@@ -158,6 +158,7 @@ func TestAStatementUnderTheWriterLockIsCappedAndASlowOneIsNamed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer tx.Rollback()
 	var cap string
 	if err := tx.QueryRowContext(ctx, `SHOW statement_timeout`).Scan(&cap); err != nil {
 		t.Fatal(err)

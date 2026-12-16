@@ -30,7 +30,7 @@ const LiveLeaseStates = `('reserved','prepared','active','releasing','stale','re
 
 const decisionLock int64 = 0x4b4149524f
 
-var LockStatement = "SET TRANSACTION READ WRITE; SET LOCAL statement_timeout='60s'; SELECT pg_advisory_xact_lock(" + strconv.FormatInt(decisionLock, 10) + ")"
+var LockStatement = "SET TRANSACTION READ WRITE; SELECT pg_advisory_xact_lock(" + strconv.FormatInt(decisionLock, 10) + "); SET LOCAL statement_timeout='60s'"
 
 var UnboundedLockStatement = "SET TRANSACTION READ WRITE; SET LOCAL statement_timeout=0; SET LOCAL lock_timeout=0; SET LOCAL idle_in_transaction_session_timeout=0; SELECT pg_advisory_xact_lock(" + strconv.FormatInt(decisionLock, 10) + ")"
 

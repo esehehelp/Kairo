@@ -144,8 +144,17 @@ func serve(args []string) error {
 	st.SetDataPolicy(store.DataPolicy{ScrubInterval: scrubEvery, ScrubBytesPerDay: daemonConfig.Data.ScrubBytesPerDay, ConfineFrom: confineFrom, RunSnapshotInterval: runSnapshotEvery, Replicas: daemonConfig.Data.Replicas})
 	st.SetThermalPolicy(store.ThermalPolicy{DiskHotC: daemonConfig.Thermal.DiskHotC, DiskCoolC: daemonConfig.Thermal.DiskCoolC, GPUPowerPct: daemonConfig.Thermal.GPUPowerPct})
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	slowStatements := make(chan dbtx.SlowStatement, 64)
+	go func() {
+		for s := range slowStatements {
+			logger.Warn("slow statement under the writer lock", "holder", s.Holder, "seconds", s.Took.Seconds(), "sql", s.SQL, "error", s.Error)
+		}
+	}()
 	st.OnSlowLockedStatement(func(s dbtx.SlowStatement) {
-		logger.Warn("slow statement under the writer lock", "holder", s.Holder, "seconds", s.Took.Seconds(), "sql", s.SQL, "error", s.Error)
+		select {
+		case slowStatements <- s:
+		default:
+		}
 	})
 	slog.SetDefault(logger)
 	attributes, _ := json.Marshal(config.NodeAttributes(daemonConfig.Node.Labels))
