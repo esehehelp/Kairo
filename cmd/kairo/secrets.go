@@ -20,8 +20,14 @@ import (
 
 func secretFiles(paths []string) (map[string][]byte, error) {
 	files := map[string][]byte{}
-	add := func(root *os.Root, rel, shown, name string) error {
-		body, err := readSecretFile(root, rel, shown)
+	add := func(root *os.Root, rel, shown, name string, found os.FileInfo) error {
+		var body []byte
+		var err error
+		if found != nil {
+			body, err = readLstatted(root, rel, shown, found)
+		} else {
+			body, err = readSecretFile(root, rel, shown)
+		}
 		if err != nil {
 			return err
 		}
@@ -37,18 +43,21 @@ func secretFiles(paths []string) (map[string][]byte, error) {
 			return nil, err
 		}
 		if !info.IsDir() {
+			if !info.Mode().IsRegular() {
+				return nil, fmt.Errorf("%s is no regular file", p)
+			}
 			root, err := os.OpenRoot(filepath.Dir(p))
 			if err != nil {
 				return nil, err
 			}
-			err = add(root, filepath.Base(p), p, filepath.Base(p))
+			err = add(root, filepath.Base(p), p, filepath.Base(p), info)
 			root.Close()
 			if err != nil {
 				return nil, err
 			}
 			continue
 		}
-		root, err := os.OpenRoot(p)
+		root, err := openFoundDir(p, info)
 		if err != nil {
 			return nil, err
 		}
@@ -59,7 +68,7 @@ func secretFiles(paths []string) (map[string][]byte, error) {
 			if !entry.Type().IsRegular() {
 				return nil
 			}
-			return add(root, filepath.FromSlash(rel), filepath.Join(p, filepath.FromSlash(rel)), rel)
+			return add(root, filepath.FromSlash(rel), filepath.Join(p, filepath.FromSlash(rel)), rel, nil)
 		})
 		root.Close()
 		if err != nil {
@@ -70,6 +79,22 @@ func secretFiles(paths []string) (map[string][]byte, error) {
 		return nil, errors.New("no files: give --file FILE or a directory of files")
 	}
 	return files, nil
+}
+
+func openFoundDir(p string, found os.FileInfo) (*os.Root, error) {
+	root, err := os.OpenRoot(p)
+	if err != nil {
+		return nil, err
+	}
+	opened, err := root.Stat(".")
+	if err == nil && !os.SameFile(found, opened) {
+		err = fmt.Errorf("%s changed while it was read", p)
+	}
+	if err != nil {
+		root.Close()
+		return nil, err
+	}
+	return root, nil
 }
 
 func readSecretFile(root *os.Root, rel, shown string) ([]byte, error) {

@@ -53,3 +53,24 @@ func TestSecretFilesAreReadAsTheFilesFoundAndNoLink(t *testing.T) {
 		}
 	}
 }
+
+func TestASecretDirectorySwappedWhileItIsReadIsRefused(t *testing.T) {
+	a, b := t.TempDir(), t.TempDir()
+	foundA, err := os.Lstat(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := openFoundDir(a, foundA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root.Close()
+	foundB, err := os.Lstat(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if root, err := openFoundDir(a, foundB); err == nil {
+		root.Close()
+		t.Fatal("a directory other than the one found opened")
+	}
+}
