@@ -1038,7 +1038,9 @@ func (e *Local) endFailedLaunch(id string) {
 	delete(e.outputRuns, id)
 	if e.running[id] == 0 {
 		delete(e.running, id)
-		removeAttemptSecrets(e.ID, id)
+		if err := removeAttemptSecrets(e.ID, id); err != nil {
+			e.Logger.Warn("secrets of a launch that failed not removed", "attempt_id", id, "error", err)
+		}
 	}
 	e.endCacheUseLocked(id)
 }

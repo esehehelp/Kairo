@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,7 +13,7 @@ import (
 )
 
 func pathElement(s string) bool {
-	return s != "" && s != "." && s != ".." && filepath.Base(s) == s
+	return s != "" && s != "." && s != ".." && !strings.ContainsAny(s, "/\\\x00") && filepath.Base(s) == s
 }
 
 func executorSecretsDir(executorID string) string {
@@ -24,16 +25,28 @@ func executorSecretsDir(executorID string) string {
 
 func attemptSecretsDir(executorID, attemptID string) string {
 	dir := executorSecretsDir(executorID)
-	if dir == "" || !pathElement(attemptID) {
+	if dir == "" || !validScratchID(attemptID) {
 		return ""
 	}
 	return filepath.Join(dir, attemptID)
 }
 
-func removeAttemptSecrets(executorID, attemptID string) {
-	if dir := attemptSecretsDir(executorID, attemptID); dir != "" {
-		_ = os.RemoveAll(dir)
+func removeAttemptSecrets(executorID, attemptID string) error {
+	if attemptSecretsDir(executorID, attemptID) == "" {
+		return nil
 	}
+	dir, err := openDirPath(executorSecretsDir(executorID), false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("secrets of attempt %s not removed: %w", attemptID, err)
+	}
+	defer dir.Close()
+	if err = dir.RemoveAll(attemptID); err != nil {
+		return fmt.Errorf("secrets of attempt %s not removed: %w", attemptID, err)
+	}
+	return nil
 }
 
 func privateDir(dir string) error {
@@ -50,60 +63,123 @@ func privateDir(dir string) error {
 	return os.Chmod(dir, 0o700)
 }
 
-func deliverSecrets(executorID, attemptID string, selector json.RawMessage, delivered map[string]map[string][]byte) ([]containerMount, error) {
+func deliverSecrets(executorID, attemptID string, selector json.RawMessage, delivered map[string]map[string][]byte) (mounts []containerMount, err error) {
 	names := selectors.Delivered(selector)
 	if len(names) == 0 {
 		return nil, nil
 	}
+	if secretsRoot == "" {
+		return nil, errors.New("secrets the daemon delivers are written to a tmpfs, which only a Linux container executor has here")
+	}
 	base := attemptSecretsDir(executorID, attemptID)
 	if base == "" {
-		return nil, errors.New("secrets the daemon delivers are written to a tmpfs, which only a Linux container executor has here")
+		return nil, fmt.Errorf("executor %q or attempt %q cannot name a secrets directory", executorID, attemptID)
 	}
 	for _, dir := range []string{secretsRoot, executorSecretsDir(executorID)} {
 		if err := privateDir(dir); err != nil {
 			return nil, err
 		}
 	}
-	if err := secretsOnTmpfs(secretsRoot); err != nil {
+	parent, err := openDirPath(executorSecretsDir(executorID), false)
+	if err != nil {
+		return nil, err
+	}
+	defer parent.Close()
+	if err = removeAttemptSecrets(executorID, attemptID); err != nil {
+		return nil, err
+	}
+	if err = parent.Mkdir(attemptID, 0o700); err != nil {
+		return nil, fmt.Errorf("secrets directory of attempt %s: %w", attemptID, err)
+	}
+	defer func() {
+		if err != nil {
+			mounts = nil
+			if cleanup := removeAttemptSecrets(executorID, attemptID); cleanup != nil {
+				err = errors.Join(err, cleanup)
+			}
+		}
+	}()
+	att, err := openPlainDir(parent, attemptID)
+	if err != nil {
+		return nil, err
+	}
+	defer att.Close()
+	here, err := att.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	defer here.Close()
+	if err = secretsDirOwned(here); err != nil {
+		return nil, fmt.Errorf("secrets directory of attempt %s: %w", attemptID, err)
+	}
+	if err = secretsOnTmpfs(here); err != nil {
 		return nil, fmt.Errorf("delivered secrets are never written to a disk: %w", err)
 	}
-	var mounts []containerMount
 	for _, name := range names {
 		files, ok := delivered[name]
 		if !ok || !selectors.ValidSecretName(name) {
-			removeAttemptSecrets(executorID, attemptID)
 			return nil, fmt.Errorf("secret %s was not delivered with the launch", name)
 		}
-		dir := filepath.Join(base, name)
-		if err := os.RemoveAll(dir); err != nil {
+		if err = writeSecret(att, name, files); err != nil {
 			return nil, err
 		}
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return nil, err
-		}
-		for file, body := range files {
-			parts := strings.Split(file, "/")
-			valid := len(parts) <= 4
-			for _, part := range parts {
-				valid = valid && pathElement(part)
-			}
-			if !valid {
-				removeAttemptSecrets(executorID, attemptID)
-				return nil, fmt.Errorf("secret %s: file name %q", name, file)
-			}
-			p := filepath.Join(append([]string{dir}, parts...)...)
-			if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-				removeAttemptSecrets(executorID, attemptID)
-				return nil, err
-			}
-			if err := os.WriteFile(p, body, 0o400); err != nil {
-				removeAttemptSecrets(executorID, attemptID)
-				return nil, err
-			}
-		}
-		mounts = append(mounts, containerMount{Source: dir, Path: containerSecrets + "/" + name, ReadOnly: true, Secret: true})
+		mounts = append(mounts, containerMount{Source: filepath.Join(base, name), Path: containerSecrets + "/" + name, ReadOnly: true, Secret: true})
 	}
 	return mounts, nil
+}
+
+func writeSecret(att *os.Root, name string, files map[string][]byte) error {
+	if err := att.Mkdir(name, 0o700); err != nil {
+		return fmt.Errorf("secret %s: %w", name, err)
+	}
+	dir, err := openPlainDir(att, name)
+	if err != nil {
+		return fmt.Errorf("secret %s: %w", name, err)
+	}
+	defer dir.Close()
+	for file, body := range files {
+		parts := strings.Split(file, "/")
+		valid := len(parts) <= 4
+		for _, part := range parts {
+			valid = valid && pathElement(part)
+		}
+		if !valid {
+			return fmt.Errorf("secret %s: file name %q", name, file)
+		}
+		if err := writeSecretFile(dir, parts, body); err != nil {
+			return fmt.Errorf("secret %s: file %s: %w", name, file, err)
+		}
+	}
+	return nil
+}
+
+func writeSecretFile(dir *os.Root, parts []string, body []byte) error {
+	cur := dir
+	for _, part := range parts[:len(parts)-1] {
+		if err := cur.Mkdir(part, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+		next, err := openPlainDir(cur, part)
+		if cur != dir {
+			cur.Close()
+		}
+		if err != nil {
+			return err
+		}
+		cur = next
+	}
+	if cur != dir {
+		defer cur.Close()
+	}
+	f, err := cur.OpenFile(parts[len(parts)-1], os.O_WRONLY|os.O_CREATE|os.O_EXCL|secretNoFollow, 0o400)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(body)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	return err
 }
 
 func (e *storeWorker) sweepSecrets() {
@@ -111,13 +187,16 @@ func (e *storeWorker) sweepSecrets() {
 	if dir == "" {
 		return
 	}
+	defer ensureSecretsMount(e.Logger)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
 	}
 	for _, entry := range entries {
-		if entry.IsDir() && !e.attemptRunsHere(entry.Name()) {
-			removeAttemptSecrets(e.ID, entry.Name())
+		if !e.attemptRunsHere(entry.Name()) {
+			if err := removeAttemptSecrets(e.ID, entry.Name()); err != nil {
+				e.Logger.Warn("secrets of an attempt no longer here not removed", "executor_id", e.ID, "attempt_id", entry.Name(), "error", err)
+			}
 		}
 	}
 }
