@@ -76,10 +76,11 @@ type containerService struct {
 	MTU        int    `json:"mtu"`
 	Address    string `json:"address"`
 	Nameserver string `json:"nameserver,omitempty"`
+	Gateway    string `json:"gateway,omitempty"`
 }
 
 func serviceOf(s *store.ServiceLaunch, device string, servesNames func(string) bool) *containerService {
-	out := &containerService{Device: device, MTU: s.MTU, Address: s.Address}
+	out := &containerService{Device: device, MTU: s.MTU, Address: s.Address, Gateway: s.Gateway}
 	if s.Nameserver != "" && servesNames != nil && servesNames(s.Nameserver) {
 		out.Nameserver = s.Nameserver
 	}

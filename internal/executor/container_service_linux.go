@@ -1,6 +1,7 @@
 package executor
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -35,6 +36,32 @@ func nameserverFirst(path, staged, nameserver string) error {
 	return nil
 }
 
+func routeMessage(index int, gateway netip.Addr) []byte {
+	msg := make([]byte, unix.SizeofRtMsg)
+	msg[0] = unix.AF_INET
+	msg[4] = unix.RT_TABLE_MAIN
+	msg[5] = unix.RTPROT_BOOT
+	msg[6] = unix.RT_SCOPE_UNIVERSE
+	msg[7] = unix.RTN_UNICAST
+	a := gateway.As4()
+	msg = append(msg, rtattr(unix.RTA_GATEWAY, a[:])...)
+	oif := make([]byte, 4)
+	binary.NativeEndian.PutUint32(oif, uint32(index))
+	return append(msg, rtattr(unix.RTA_OIF, oif)...)
+}
+
+func defaultRouteVia(gateway, iface string) error {
+	gw, err := netip.ParseAddr(gateway)
+	if err != nil || !gw.Is4() {
+		return fmt.Errorf("gateway %q is no IPv4 address", gateway)
+	}
+	ifi, err := net.InterfaceByName(iface)
+	if err != nil {
+		return err
+	}
+	return netlinkRequest(unix.RTM_NEWROUTE, unix.NLM_F_CREATE|unix.NLM_F_REPLACE, routeMessage(ifi.Index, gw))
+}
+
 func serviceJoin(s *containerService, logs io.Writer) error {
 	want, err := netip.ParsePrefix(s.Address)
 	if err != nil || !want.Addr().Is4() {
@@ -44,6 +71,13 @@ func serviceJoin(s *containerService, logs io.Writer) error {
 	for {
 		if name, ok := interfaceWith(want.Addr()); ok {
 			fmt.Fprintf(logs, "kairo container: on the service segment at %s (%s)\n", want.Addr(), name)
+			if s.Gateway != "" {
+				if err := defaultRouteVia(s.Gateway, name); err != nil {
+					fmt.Fprintf(logs, "kairo container: no default route via the node's egress %s: %v\n", s.Gateway, err)
+				} else {
+					fmt.Fprintf(logs, "kairo container: off the LAN, the default route via the node's egress %s\n", s.Gateway)
+				}
+			}
 			if s.Nameserver != "" {
 				if err := nameserverFirst(resolvConfPath, filepath.Join(containerRunDir, "resolv.conf"), s.Nameserver); err != nil {
 					fmt.Fprintf(logs, "kairo container: names under %s not resolved here: %v\n", store.ServiceDomain, err)

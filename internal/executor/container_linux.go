@@ -171,6 +171,9 @@ func runInstance(ctx context.Context, spec containerSpec, logf func(string, ...a
 	}
 	if s := spec.Service; s != nil {
 		devices["kairo-service"] = map[string]string{"type": "nic", "nictype": "bridged", "parent": s.Device, "mtu": strconv.Itoa(s.MTU), "name": serviceNIC}
+		if s.Gateway != "" {
+			devices["eth0"] = map[string]string{"type": "none"}
+		}
 	}
 	for name, d := range portDevices(spec.Ports) {
 		devices[name] = d
@@ -713,7 +716,8 @@ func containerInit(specPath string) int {
 	if len(unowned) != 0 {
 		_ = writeRunFile(containerRunDir, unownedName, []byte(strings.Join(unowned, "\n")+"\n"))
 	}
-	if !waitForNetwork("/sys/class/net", "/proc/net/route", "/proc/net/ipv6_route", networkWait) {
+	offLAN := spec.Service != nil && spec.Service.Gateway != ""
+	if !offLAN && !waitForNetwork("/sys/class/net", "/proc/net/route", "/proc/net/ipv6_route", networkWait) {
 		fmt.Fprintln(stderr, "kairo container: no default route after", networkWait, "(starting without one)")
 	}
 	sigs := make(chan os.Signal, 8)
