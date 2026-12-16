@@ -97,6 +97,36 @@ func StoreUsersTx(ctx context.Context, tx *sql.Tx, storeID string) ([]string, er
 
 func NamedUpTo(users []string) string { return namedUpTo(users) }
 
+func CheckStoresKeepTheirNodeTx(ctx context.Context, tx *sql.Tx, changes []StoreChange) error {
+	var held []string
+	for _, c := range changes {
+		if c.To == nil || c.From != nil && c.From.Node == c.To.Node {
+			continue
+		}
+		var nodes []string
+		err := dbtx.EachRow(ctx, tx, `SELECT DISTINCT x.node_id FROM data_objects d JOIN executors x ON x.id=d.executor_id
+			WHERE d.store_id=$1 AND x.node_id<>$2 AND (d.source_state IN('present','deleting','evicting') OR d.pack_path IS NOT NULL AND `+goneImportSQL+`) ORDER BY 1`,
+			[]any{c.Store, c.To.Node}, func(rows *sql.Rows) error {
+				var node string
+				if err := rows.Scan(&node); err != nil {
+					return err
+				}
+				nodes = append(nodes, node)
+				return nil
+			})
+		if err != nil {
+			return err
+		}
+		if len(nodes) > 0 {
+			held = append(held, fmt.Sprintf("%s (data on it is recorded for node %s)", c.Store, strings.Join(nodes, ", ")))
+		}
+	}
+	if len(held) != 0 {
+		return fmt.Errorf("%w: a store id declared on another node still has data left by the node that had it: %s (name the store another way, or settle that data first: kairo data forget --store once no node declares it)", dbtx.ErrMachineConflict, strings.Join(held, "; "))
+	}
+	return nil
+}
+
 func CheckStoresInUseTx(ctx context.Context, tx *sql.Tx, changes []StoreChange, _ []machine.Store) error {
 	var busy []string
 	for _, c := range changes {

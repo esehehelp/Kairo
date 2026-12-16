@@ -181,6 +181,9 @@ func applyMachinesTx(ctx context.Context, tx *sql.Tx, spec machine.Spec, scope, 
 	if err = data.CheckStoresTx(ctx, tx, checked); err != nil {
 		return MachineApplyResult{}, false, err
 	}
+	if err = data.CheckStoresKeepTheirNodeTx(ctx, tx, result.StoreChanges); err != nil {
+		return MachineApplyResult{}, false, err
+	}
 	if scope != nil {
 		if err = outOfScope(result, scope); err != nil {
 			return MachineApplyResult{}, false, err

@@ -91,7 +91,7 @@ func (s *Store) DeletionsToMake(ctx context.Context, executorID string) ([]Delet
 	}
 	var rows []row
 	err = dbtx.EachRow(ctx, tx, `SELECT d.id,d.kind,d.source_id,d.store_id,d.root,d.source_path,d.delete_source,d.source_state,x.node_id,COALESCE(d.source_reason,'') FROM data_objects d JOIN executors x ON x.id=d.executor_id
-		WHERE d.executor_id=$1 AND d.state='packed' AND d.source_state IN('present','deleting')
+		WHERE d.executor_id=$1 AND d.state='packed' AND (d.source_state IN('present','deleting') OR `+goneImportSQL+` AND d.pack_path IS NOT NULL)
 		AND (EXISTS(SELECT 1 FROM object_copies c WHERE c.object_id=d.id AND c.state='verified') OR d.kind='output' AND COALESCE(d.files,-1)=0) ORDER BY d.packed_at,d.id`, []any{executorID}, func(r *sql.Rows) error {
 		var x row
 		var reason string
@@ -108,6 +108,9 @@ func (s *Store) DeletionsToMake(ctx context.Context, executorID string) ([]Delet
 	out := []DeletionOrder{}
 	for _, x := range rows {
 		o := x.order
+		if x.state == SourceDeleted {
+			o.DeleteSource = false
+		}
 		if x.state != SourceDeleting {
 			if sourceOwnership(declared, o.Kind, x.nodeID, o.StoreID, o.Root, o.Path, o.SourceID) != "" {
 				continue
@@ -145,14 +148,14 @@ func (s *Store) SettleDeletion(ctx context.Context, settled ObjectDeletion) erro
 		return err
 	}
 	defer tx.Rollback()
-	var executorID, kind, sourceID, storeID, root, path, state, nodeID string
-	var deleteSource bool
+	var executorID, kind, sourceID, storeID, root, path, state, nodeID, reason string
+	var deleteSource, packHere bool
 	var projectID sql.NullString
 	var bytes sql.NullInt64
 	err = tx.QueryRowContext(ctx, `SELECT d.executor_id,d.kind,d.source_id,d.store_id,d.root,d.source_path,d.delete_source,d.source_state,x.node_id,d.project_scope_id,
-		COALESCE(d.content_bytes,0)+COALESCE(d.pack_bytes,0)
+		COALESCE(d.content_bytes,0)+COALESCE(d.pack_bytes,0),COALESCE(d.source_reason,''),d.pack_path IS NOT NULL
 		FROM data_objects d JOIN executors x ON x.id=d.executor_id WHERE d.id=$1 FOR UPDATE OF d`, settled.ObjectID).
-		Scan(&executorID, &kind, &sourceID, &storeID, &root, &path, &deleteSource, &state, &nodeID, &projectID, &bytes)
+		Scan(&executorID, &kind, &sourceID, &storeID, &root, &path, &deleteSource, &state, &nodeID, &projectID, &bytes, &reason, &packHere)
 	if errors.Is(err, sql.ErrNoRows) {
 		return dbtx.ErrNotFound
 	}
@@ -163,6 +166,23 @@ func (s *Store) SettleDeletion(ctx context.Context, settled ObjectDeletion) erro
 		return fmt.Errorf("object %s is executor %s's, not %s's", settled.ObjectID, executorID, settled.ExecutorID)
 	}
 	if state == settled.State {
+		return tx.Commit()
+	}
+	if state == SourceDeleted && settled.State == SourceKept && kind == ObjectImport && strings.HasPrefix(reason, InputGonePrefix) {
+		if !packHere {
+			return tx.Commit()
+		}
+		t := dbtx.Now()
+		if _, err = tx.ExecContext(ctx, `UPDATE data_objects SET pack_path=NULL,updated_at=$1 WHERE id=$2`, t, settled.ObjectID); err != nil {
+			return err
+		}
+		var project *string
+		if projectID.Valid {
+			project = &projectID.String
+		}
+		if err = dbtx.AppendEvent(ctx, tx, "pack_deleted", project, "object", settled.ObjectID, nil, map[string]any{"executor_id": executorID, "reason": "its imported directory had gone: only its pack was left on its node"}); err != nil {
+			return err
+		}
 		return tx.Commit()
 	}
 	switch settled.State {

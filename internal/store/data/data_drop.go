@@ -208,12 +208,23 @@ func snapshotKeptForTx(ctx context.Context, tx *sql.Tx, objectID string, droppin
 const sourceWaitsForCopySQL = `(d.source_state='kept' AND (d.kind IN('output','scratch') OR d.kind='import' AND d.delete_source)
 	OR d.source_state IN('present','deleting') AND starts_with(COALESCE(d.source_reason,''),'` + ReleasedPrefix + `'))`
 
-const PackOnNodeSQL = `d.pack_path IS NOT NULL AND d.source_state IN('present','deleting')
-	AND EXISTS(SELECT 1 FROM machine_stores m WHERE m.id=d.store_id AND m.declaration_json::jsonb->>'root'=d.root)`
+const projectRemovedSQL = `EXISTS(SELECT 1 FROM project_removals r WHERE r.project_scope_id=d.project_scope_id)`
+
+const InputGonePrefix = "gone from its path"
+
+const goneImportSQL = `(d.kind='import' AND d.source_state='deleted' AND starts_with(COALESCE(d.source_reason,''),'` + InputGonePrefix + `'))`
+
+func rootKeySQL(e string) string {
+	return `(CASE WHEN ` + e + ` ~ '^[A-Za-z]:' THEN lower(rtrim(replace(` + e + `,'\','/'),'/')) ELSE rtrim(replace(` + e + `,'\','/'),'/') END)`
+}
+
+var PackOnNodeSQL = `d.pack_path IS NOT NULL AND (d.source_state IN('present','deleting') OR ` + goneImportSQL + `)
+	AND EXISTS(SELECT 1 FROM machine_stores m WHERE m.id=d.store_id AND (` + rootKeySQL(`(m.declaration_json::jsonb->>'root')`) + `=` + rootKeySQL(`d.root`) + `
+		OR ` + rootKeySQL(`COALESCE(m.declaration_json::jsonb->>'moved_from','')`) + `=` + rootKeySQL(`d.root`) + `))`
 
 func dropShedOrdersTx(ctx context.Context, tx *sql.Tx, s machine.Store) ([]CopyOrder, error) {
 	var out []CopyOrder
-	err := dbtx.EachRow(ctx, tx, `SELECT c.object_id,c.month,c.root,COALESCE(d.pack_bytes,0),d.manifest IS NULL FROM object_copies c JOIN data_objects d ON d.id=c.object_id
+	err := dbtx.EachRow(ctx, tx, `SELECT c.object_id,c.month,c.root,COALESCE(d.pack_bytes,0),d.manifest IS NULL AND NOT `+projectRemovedSQL+` FROM object_copies c JOIN data_objects d ON d.id=c.object_id
 		WHERE c.store_id=$1 AND c.root=$2 AND c.state='verified' AND d.dropped_at IS NOT NULL AND NOT (`+PackOnNodeSQL+`) AND NOT `+sourceWaitsForCopySQL+`
 		AND NOT EXISTS(SELECT 1 FROM object_copies r WHERE r.object_id=c.object_id AND r.state='copying' AND (r.source_store_id=c.store_id OR r.source_store_id IS NULL))
 		AND NOT EXISTS(SELECT 1 FROM object_placements p WHERE p.object_id=c.object_id AND p.state='fetching' AND p.source_store_id=c.store_id)

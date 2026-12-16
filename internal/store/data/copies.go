@@ -207,7 +207,8 @@ func (s *Store) CopiesToMake(ctx context.Context, executorID string) ([]CopyOrde
 			bytes                        int64
 		}
 		err = dbtx.EachRow(ctx, tx, `SELECT d.id,d.created_at,COALESCE(d.project_scope_id,''),COALESCE(d.pack_bytes,0),COALESCE(x.node_id,'') FROM data_objects d LEFT JOIN executors x ON x.id=d.executor_id
-			WHERE d.state='packed' AND d.lifecycle='durable' AND NOT (d.kind='output' AND COALESCE(d.files,-1)=0) AND NOT EXISTS(SELECT 1 FROM object_copies c WHERE c.object_id=d.id) ORDER BY d.packed_at,d.id`, nil, func(rows *sql.Rows) error {
+			WHERE d.state='packed' AND d.lifecycle='durable' AND NOT (d.kind='output' AND COALESCE(d.files,-1)=0) AND NOT EXISTS(SELECT 1 FROM object_copies c WHERE c.object_id=d.id)
+			AND EXISTS(SELECT 1 FROM machine_stores m WHERE m.id=d.store_id) ORDER BY d.packed_at,d.id`, nil, func(rows *sql.Rows) error {
 			var d struct {
 				id, created, projectID, node string
 				bytes                        int64
@@ -294,6 +295,21 @@ func (s *Store) CopiesToMake(ctx context.Context, executorID string) ([]CopyOrde
 	out := []CopyOrder{}
 	for _, x := range rows {
 		if d, ok := byID[x.order.StoreID]; !ok || d.Class != machine.StoreDurable || d.Root != x.order.Root || d.Drain || !me.Serves(d, executorID) {
+			if err := checkTransition(recCopy, "copying", noRecord); err != nil {
+				return nil, err
+			}
+			result, err := tx.ExecContext(ctx, `DELETE FROM object_copies WHERE object_id=$1 AND store_id=$2 AND executor_id=$3 AND state='copying'`, x.order.ObjectID, x.order.StoreID, executorID)
+			if err != nil {
+				return nil, err
+			}
+			if n, _ := result.RowsAffected(); n == 1 {
+				if free, ok := room[x.order.StoreID]; ok && free != unknownRoom {
+					room[x.order.StoreID] += x.order.PackBytes
+				}
+			}
+			continue
+		}
+		if _, declared := byID[x.sourceStoreID]; !x.replica && !declared {
 			if err := checkTransition(recCopy, "copying", noRecord); err != nil {
 				return nil, err
 			}

@@ -270,7 +270,7 @@ func removableProjectTx(ctx context.Context, tx *sql.Tx, project, name string) e
 		(SELECT COUNT(*) FROM orchestration_tasks WHERE project_scope_id=$1 AND state IN('pending','running','blocked')),
 		(SELECT COUNT(*) FROM execution_requests WHERE project_scope_id=$1 AND state<>'terminal'),
 		(SELECT COUNT(*) FROM (`+projectExecutionsSQL+`) e WHERE EXISTS(SELECT 1 FROM attempts WHERE execution_id=e.id) OR EXISTS(SELECT 1 FROM leases WHERE execution_id=e.id)
-			OR EXISTS(SELECT 1 FROM gang_members WHERE execution_id=e.id) OR EXISTS(SELECT 1 FROM commands WHERE execution_id=e.id)
+			OR EXISTS(SELECT 1 FROM gang_members gm JOIN gang_placements gp ON gp.gang_id=gm.gang_id WHERE gm.execution_id=e.id) OR EXISTS(SELECT 1 FROM commands WHERE execution_id=e.id)
 			OR EXISTS(SELECT 1 FROM output_landings WHERE execution_id=e.id) OR EXISTS(SELECT 1 FROM bench_runs WHERE execution_id=e.id)
 			OR EXISTS(SELECT 1 FROM control_dumps WHERE execution_id=e.id OR base_execution_id=e.id) OR EXISTS(SELECT 1 FROM control_source_runs WHERE execution_id=e.id)),
 		(SELECT COUNT(*) FROM project_caches WHERE project_scope_id=$1),
@@ -328,6 +328,8 @@ func deleteProjectTx(ctx context.Context, tx *sql.Tx, project, name, actor strin
 		`DELETE FROM admission_waits WHERE execution_id IN(` + projectExecutionsSQL + `)`,
 		`DELETE FROM admission_wait_history WHERE execution_id IN(` + projectExecutionsSQL + `)`,
 		`DELETE FROM resource_requests WHERE execution_id IN(` + projectExecutionsSQL + `)`,
+		`DELETE FROM gang_members WHERE gang_id IN(SELECT id FROM execution_gangs WHERE leader_execution_id IN(` + projectExecutionsSQL + `)) OR execution_id IN(` + projectExecutionsSQL + `)`,
+		`DELETE FROM execution_gangs WHERE leader_execution_id IN(` + projectExecutionsSQL + `)`,
 		`DELETE FROM force_stops WHERE execution_id IN(` + projectExecutionsSQL + `)`,
 		`DELETE FROM pause_targets WHERE execution_id IN(` + projectExecutionsSQL + `)`,
 		`DELETE FROM orchestration_task_executions WHERE execution_id IN(` + projectExecutionsSQL + `) OR task_scope_id IN(` + ownTasks + `)`,

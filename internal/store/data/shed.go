@@ -159,7 +159,7 @@ func (s *Store) ClaimShed(ctx context.Context, executorID, objectID, storeID str
 	var state string
 	var projectID *string
 	var dropped, identityKept bool
-	err = tx.QueryRowContext(ctx, `SELECT c.state,d.project_scope_id,d.dropped_at IS NOT NULL AND NOT `+sourceWaitsForCopySQL+`,d.manifest IS NOT NULL FROM object_copies c JOIN data_objects d ON d.id=c.object_id WHERE c.object_id=$1 AND c.store_id=$2 FOR UPDATE OF c`,
+	err = tx.QueryRowContext(ctx, `SELECT c.state,d.project_scope_id,d.dropped_at IS NOT NULL AND NOT `+sourceWaitsForCopySQL+`,d.manifest IS NOT NULL OR `+projectRemovedSQL+` FROM object_copies c JOIN data_objects d ON d.id=c.object_id WHERE c.object_id=$1 AND c.store_id=$2 FOR UPDATE OF c`,
 		objectID, storeID).Scan(&state, &projectID, &dropped, &identityKept)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil

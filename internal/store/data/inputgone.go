@@ -49,7 +49,7 @@ func (s *Store) InputGone(ctx context.Context, executorID, objectID, path string
 			return err
 		}
 		if _, err = tx.ExecContext(ctx, `UPDATE data_objects SET source_state='deleted',source_reason=$1,source_deleted_at=$2,updated_at=$3 WHERE id=$4`,
-			"gone from its path (found missing when an attempt was to read it)", t, t, objectID); err != nil {
+			InputGonePrefix+" (found missing when an attempt was to read it)", t, t, objectID); err != nil {
 			return err
 		}
 		what = "import source"
