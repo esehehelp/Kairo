@@ -248,3 +248,72 @@ func formatDeclarations(declarations []store.NodeDeclaration) string {
 	}
 	return b.String()
 }
+
+func machineForget(args []string) error {
+	fs := newFlags("machine forget")
+	api := apiFlag(fs)
+	var gpus, stores stringList
+	fs.Var(&gpus, "gpu", "a GPU (UUID) the node declares (repeatable)")
+	fs.Var(&stores, "store", "a store the node declares (repeatable)")
+	all := fs.Bool("all", false, "everything the node declares: its GPUs, its stores and its host")
+	confirm := fs.Bool("confirm", false, "forget it: without it, nothing changes")
+	asJSON := fs.Bool("json", false, "print the daemon's response")
+	positional, err := parseFlags(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(positional) != 1 {
+		return usageError("machine forget requires a NODE")
+	}
+	client, err := newAPIClient(*api)
+	if err != nil {
+		return err
+	}
+	payload, err := client.call(http.MethodPost, "/api/machines/forgets", store.MachineForgetRequest{Node: positional[0], GPUs: gpus, Stores: stores, All: *all, Confirm: *confirm})
+	if routeMissing(err) {
+		return fmt.Errorf("the daemon does not forget a node's declaration: %s", olderDaemonHint())
+	}
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		_, err = os.Stdout.Write(payload)
+		return err
+	}
+	var result store.MachineForgetResult
+	if err := json.Unmarshal(payload, &result); err != nil {
+		return fmt.Errorf("decode forget: %w", err)
+	}
+	fmt.Print(formatMachineForget(result))
+	return nil
+}
+
+func formatMachineForget(r store.MachineForgetResult) string {
+	var b strings.Builder
+	for _, c := range r.Changes {
+		fmt.Fprintf(&b, "GPU %s: node %s -> %s\n", c.UUID, dash(c.From), dash(c.To))
+	}
+	for _, c := range r.StoreChanges {
+		if c.To == nil {
+			fmt.Fprintf(&b, "store %s: no longer declared\n", c.Store)
+		}
+	}
+	for _, c := range r.HostChanges {
+		if c.To == nil {
+			fmt.Fprintf(&b, "host %s: no longer declared\n", c.Host)
+		}
+	}
+	for _, id := range r.DataLeft {
+		fmt.Fprintf(&b, "store %s still has data recorded on it: settle it next with kairo data forget --store %s (a dry run first)\n", id, id)
+	}
+	what := fmt.Sprintf("%d GPU(s) and %d store(s)", len(r.GPUs), len(r.Stores))
+	switch {
+	case r.Forgotten && r.Central:
+		fmt.Fprintf(&b, "node %s: %s forgotten; it no longer declares itself (its agent, if it comes back, declares it afresh)\n", r.Node, what)
+	case r.Forgotten:
+		fmt.Fprintf(&b, "node %s: %s forgotten\n", r.Node, what)
+	default:
+		fmt.Fprintf(&b, "node %s: %s to forget; nothing changed: run again with --confirm\n", r.Node, what)
+	}
+	return b.String()
+}

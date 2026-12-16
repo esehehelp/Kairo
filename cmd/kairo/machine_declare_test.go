@@ -17,6 +17,7 @@ import (
 
 	"kairo/internal/machine"
 	"kairo/internal/store"
+	"kairo/internal/store/data"
 )
 
 type declareCall struct {
@@ -214,5 +215,21 @@ func TestMachineCheckTriesTheBootstrapAddressWhenTheServerIsNotReached(t *testin
 	}
 	if asked["node_id"] != "n" || asked["dry_run"] != true {
 		t.Fatalf("asked: %+v", asked)
+	}
+}
+
+func TestMachineForgetSaysWhatGoesAndWhatComesNext(t *testing.T) {
+	r := store.MachineForgetResult{Node: "pve1", GPUs: []string{"GPU-1"}, Stores: []string{"pve1-v"}, DataLeft: []string{"pve1-v"}, Central: true}
+	r.Changes = []store.MachineChange{{UUID: "GPU-1", From: "pve1"}}
+	r.StoreChanges = []data.StoreChange{{Store: "pve1-v", From: &machine.Store{ID: "pve1-v"}}}
+	dry := formatMachineForget(r)
+	for _, want := range []string{"GPU GPU-1: node pve1 -> -", "store pve1-v: no longer declared", "kairo data forget --store pve1-v", "nothing changed: run again with --confirm"} {
+		if !strings.Contains(dry, want) {
+			t.Fatalf("dry run, %q missing:\n%s", want, dry)
+		}
+	}
+	r.Forgotten = true
+	if done := formatMachineForget(r); !strings.Contains(done, "1 GPU(s) and 1 store(s) forgotten; it no longer declares itself") || strings.Contains(done, "--confirm") {
+		t.Fatalf("forgotten:\n%s", done)
 	}
 }

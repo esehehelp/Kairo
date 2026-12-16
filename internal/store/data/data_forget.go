@@ -58,6 +58,12 @@ const forgetExecutorsSQL = `SELECT executor_id FROM data_objects WHERE store_id=
 	UNION SELECT executor_id FROM output_landings WHERE store_id=$1 AND executor_id IS NOT NULL
 	UNION SELECT executor_id FROM checkpoint_removals WHERE store_id=$1`
 
+func StoreHasRecordsTx(ctx context.Context, q dbtx.Queryer, storeID string) (bool, error) {
+	var held bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(`+forgetExecutorsSQL+`) OR EXISTS(SELECT 1 FROM output_landings WHERE store_id=$1)`, storeID).Scan(&held)
+	return held, err
+}
+
 func (s *Store) ForgetStore(ctx context.Context, req ForgetRequest, actor string) (ForgetResult, error) {
 	out := ForgetResult{Store: req.Store, Nodes: []string{}, Objects: []ForgottenObject{}, Records: []ForgottenRecords{}}
 	if req.Store == "" {

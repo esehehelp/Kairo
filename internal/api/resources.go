@@ -94,6 +94,20 @@ func (s *Server) applyMachines(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, result)
 }
 
+func (s *Server) forgetMachine(w http.ResponseWriter, r *http.Request) {
+	var body store.MachineForgetRequest
+	if err := decode(r, &body); err != nil {
+		writeError(w, err)
+		return
+	}
+	result, err := s.Store.ForgetMachine(r.Context(), body, actorOr(r, ""))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
 func (s *Server) enableResource(w http.ResponseWriter, r *http.Request) {
 	if err := s.Store.SetResourceAdminState(r.Context(), r.PathValue("id"), "enabled", ""); err != nil {
 		writeError(w, err)

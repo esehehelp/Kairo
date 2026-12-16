@@ -101,6 +101,7 @@ var errorCodes = []struct {
 	{"task_conflict", http.StatusConflict, store.ErrTaskConflict},
 	{"ownership_conflict", http.StatusConflict, store.ErrOwnershipConflict},
 	{"machine_conflict", http.StatusConflict, store.ErrMachineConflict},
+	{"machine_forget_refused", http.StatusConflict, store.ErrMachineForgetRefused},
 	{"device_setting_conflict", http.StatusConflict, store.ErrDeviceSettingConflict},
 	{"bench_conflict", http.StatusConflict, store.ErrBenchConflict},
 	{"gang_not_ready", http.StatusConflict, store.ErrGangNotReady},

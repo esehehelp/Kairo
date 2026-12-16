@@ -198,6 +198,7 @@ func init() {
 				{"show", "[--json]", "declared GPUs and their state, GPUs reported but not declared, hosts and their devices' policies, and the nodes that declare themselves", machineShow},
 				{"check", "--agent-config AGENT.toml [--json]", "on a host: read host.toml beside AGENT.toml and ask the daemon what declaring it would change (nothing is applied; the agent applies it once the file is saved)", machineCheck},
 				{"export", "NODE", "a node's declaration as the daemon holds it, written as host.toml (to start that node declaring itself)", machineExport},
+				{"forget", "NODE [--gpu UUID]... [--store ID]... [--all] [--confirm] [--json]", "take GPUs, stores or all a dead node declares off it (the node retired or fenced, with no lease on them), so they can be declared on another; the node no longer declares itself (without --confirm, nothing changes)", machineForget},
 			},
 			aliases: map[string]string{
 				"status": "show", "get": "show", "ls": "show", "list": "show",

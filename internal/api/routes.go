@@ -74,6 +74,7 @@ func (s *Server) routes() []route {
 		{"GET", "/api/machines", roleRead, s.getMachines},
 		{"GET", "/api/machines/nodes/{id}/declaration", roleRead, s.getNodeDeclaration},
 		{"POST", "/api/machines", roleAdmin, s.applyMachines},
+		{"POST", "/api/machines/forgets", roleAdmin, s.forgetMachine},
 		{"GET", "/api/stores", roleRead, s.storeStatus},
 		{"GET", "/api/fabric", roleRead, s.fabricStatus},
 		{"GET", "/api/fabric/service-flows", roleRead, s.listServiceFlows},
