@@ -281,3 +281,50 @@ func TestSecretsWithAMountUnderThemAreNotRemoved(t *testing.T) {
 		t.Fatalf("what is under a mount: %q %v", body, err)
 	}
 }
+
+func TestAFreshDeliveryNeedsNoMountsAndALeftoverIsRemovedOnlyIfItCanBeMadeSafe(t *testing.T) {
+	secretsUnderTest(t)
+	saved := mountsUnderFn
+	t.Cleanup(func() { mountsUnderFn = saved })
+	mountsUnderFn = func(string) ([]string, error) { return nil, errors.New("mounts not read") }
+	selector := json.RawMessage(`{"container":true,"delivered_secrets":["s"]}`)
+	secret := map[string]map[string][]byte{"s": {"key": []byte("v")}}
+	if _, err := deliverSecrets("ex1", "att_1", selector, secret); err != nil {
+		t.Fatalf("a delivery with nothing left before it, with mounts not read: %v", err)
+	}
+	if _, err := deliverSecrets("ex1", "att_1", selector, secret); err == nil || !strings.Contains(err.Error(), "mounts not read") {
+		t.Fatalf("a delivery over a leftover whose mounts are not read: %v", err)
+	}
+	if body, err := os.ReadFile(filepath.Join(secretsRoot, "ex1", "att_1", "s", "key")); err != nil || string(body) != "v" {
+		t.Fatalf("the leftover: %q %v", body, err)
+	}
+}
+
+func TestRemovingSecretsStopsAtAnotherMount(t *testing.T) {
+	secretsUnderTest(t)
+	selector := json.RawMessage(`{"container":true,"delivered_secrets":["s","t"]}`)
+	if _, err := deliverSecrets("ex1", "att_1", selector, map[string]map[string][]byte{"s": {"key": []byte("v")}, "t": {"inner/key": []byte("w")}}); err != nil {
+		t.Fatal(err)
+	}
+	saved := mountIDOf
+	t.Cleanup(func() { mountIDOf = saved })
+	mountIDOf = func(parent *os.Root, name string) (uint64, error) {
+		if name == "inner" {
+			return 2, nil
+		}
+		return 1, nil
+	}
+	if err := removeAttemptSecrets("ex1", "att_1"); err == nil || !strings.Contains(err.Error(), "is on another mount") {
+		t.Fatalf("a removal reaching another mount: %v", err)
+	}
+	if body, err := os.ReadFile(filepath.Join(secretsRoot, "ex1", "att_1", "t", "inner", "key")); err != nil || string(body) != "w" {
+		t.Fatalf("what is on the other mount: %q %v", body, err)
+	}
+	mountIDOf = func(*os.Root, string) (uint64, error) { return 1, nil }
+	if err := removeAttemptSecrets("ex1", "att_1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(secretsRoot, "ex1", "att_1")); !os.IsNotExist(err) {
+		t.Fatalf("left: %v", err)
+	}
+}

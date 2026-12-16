@@ -95,9 +95,66 @@ func ensureSecretsMount(logger *slog.Logger) {
 	})
 }
 
+func lockSecretsFile(exclusive bool) (func(), error) {
+	dir := filepath.Dir(secretsRoot)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	fd, err := unix.Open(filepath.Join(dir, "secrets.lock"), unix.O_RDWR|unix.O_CREAT|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("secrets lock: %w", err)
+	}
+	how := unix.LOCK_SH
+	if exclusive {
+		how = unix.LOCK_EX
+	}
+	for {
+		if err = unix.Flock(fd, how); !errors.Is(err, unix.EINTR) {
+			break
+		}
+	}
+	if err != nil {
+		unix.Close(fd)
+		return nil, fmt.Errorf("secrets lock: %w", err)
+	}
+	return func() {
+		_ = unix.Flock(fd, unix.LOCK_UN)
+		unix.Close(fd)
+	}, nil
+}
+
+func entryMountID(parent *os.Root, name string) (uint64, error) {
+	f, err := parent.Open(".")
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	var st unix.Statx_t
+	if err = unix.Statx(int(f.Fd()), name, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_MNT_ID, &st); err != nil {
+		return 0, err
+	}
+	if st.Mask&unix.STATX_MNT_ID != 0 {
+		return st.Mnt_id, nil
+	}
+	return 1<<63 | unix.Mkdev(st.Dev_major, st.Dev_minor), nil
+}
+
+func rootOwnedDir(st unix.Stat_t) bool {
+	writable := st.Mode&0o022 != 0 && st.Mode&unix.S_ISVTX == 0
+	return st.Mode&unix.S_IFMT == unix.S_IFDIR && st.Uid == 0 && !writable
+}
+
 func openRootOwnedDir(path string) (int, error) {
 	fd, err := unix.Open("/", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
+		return -1, err
+	}
+	var top unix.Stat_t
+	if err = unix.Fstat(fd, &top); err != nil || !rootOwnedDir(top) {
+		unix.Close(fd)
+		if err == nil {
+			err = errors.New("/ is not a directory of root's that only root may write")
+		}
 		return -1, err
 	}
 	parts := strings.Split(strings.Trim(filepath.Clean(path), "/"), "/")
@@ -126,9 +183,9 @@ func openRootOwnedDir(path string) (int, error) {
 			unix.Close(next)
 			return -1, fmt.Errorf("%s: %w", at, err)
 		}
-		if st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Uid != 0 {
+		if !rootOwnedDir(st) {
 			unix.Close(next)
-			return -1, fmt.Errorf("%s is not a directory of root's", at)
+			return -1, fmt.Errorf("%s is not a directory of root's that only root may write", at)
 		}
 		fd = next
 	}

@@ -36,17 +36,33 @@ var secretsLock sync.RWMutex
 
 var secretsMountChecked = func() {}
 
+var mountIDOf = entryMountID
+
 func changeSecretsMount(change func(inUse bool, err error)) {
 	secretsLock.Lock()
 	defer secretsLock.Unlock()
+	unlock, err := lockSecretsFile(true)
+	if err != nil {
+		change(false, err)
+		return
+	}
+	defer unlock()
 	inUse, err := secretsInUse(secretsRoot)
 	secretsMountChecked()
 	change(inUse, err)
 }
 
 func removeAttemptSecrets(executorID, attemptID string) error {
+	if attemptSecretsDir(executorID, attemptID) == "" {
+		return nil
+	}
 	secretsLock.RLock()
 	defer secretsLock.RUnlock()
+	unlock, err := lockSecretsFile(false)
+	if err != nil {
+		return fmt.Errorf("secrets of attempt %s not removed: %w", attemptID, err)
+	}
+	defer unlock()
 	return removeAttemptSecretsLocked(executorID, attemptID)
 }
 
@@ -54,13 +70,6 @@ func removeAttemptSecretsLocked(executorID, attemptID string) error {
 	path := attemptSecretsDir(executorID, attemptID)
 	if path == "" {
 		return nil
-	}
-	mounted, err := mountsUnderFn(path)
-	if err != nil {
-		return fmt.Errorf("secrets of attempt %s not removed: %w", attemptID, err)
-	}
-	if len(mounted) > 0 {
-		return fmt.Errorf("secrets of attempt %s not removed: %s is mounted there", attemptID, strings.Join(mounted, ", "))
 	}
 	dir, err := openDirPath(executorSecretsDir(executorID), false)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -70,10 +79,62 @@ func removeAttemptSecretsLocked(executorID, attemptID string) error {
 		return fmt.Errorf("secrets of attempt %s not removed: %w", attemptID, err)
 	}
 	defer dir.Close()
-	if err = dir.RemoveAll(attemptID); err != nil {
+	if _, err = dir.Lstat(attemptID); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	mounted, err := mountsUnderFn(path)
+	if err != nil {
+		return fmt.Errorf("secrets of attempt %s not removed: %w", attemptID, err)
+	}
+	if len(mounted) > 0 {
+		return fmt.Errorf("secrets of attempt %s not removed: %s is mounted there", attemptID, strings.Join(mounted, ", "))
+	}
+	mount, err := mountIDOf(dir, ".")
+	if err != nil {
+		return fmt.Errorf("secrets of attempt %s not removed: %w", attemptID, err)
+	}
+	if err = removeOnOneMount(dir, attemptID, mount); err != nil {
 		return fmt.Errorf("secrets of attempt %s not removed: %w", attemptID, err)
 	}
 	return nil
+}
+
+func removeOnOneMount(parent *os.Root, name string, mount uint64) error {
+	fi, err := parent.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if id, err := mountIDOf(parent, name); err != nil {
+		return err
+	} else if id != mount {
+		return fmt.Errorf("%s is on another mount", filepath.Join(parent.Name(), name))
+	}
+	if fi.IsDir() && !isLink(fi) {
+		sub, err := openPlainDir(parent, name)
+		if err != nil {
+			return err
+		}
+		f, err := sub.Open(".")
+		var names []string
+		if err == nil {
+			names, err = f.Readdirnames(-1)
+			f.Close()
+		}
+		for _, n := range names {
+			if err != nil {
+				break
+			}
+			err = removeOnOneMount(sub, n, mount)
+		}
+		sub.Close()
+		if err != nil {
+			return err
+		}
+	}
+	return parent.Remove(name)
 }
 
 func privateDir(dir string) error {
@@ -97,6 +158,11 @@ func deliverSecrets(executorID, attemptID string, selector json.RawMessage, deli
 	}
 	secretsLock.RLock()
 	defer secretsLock.RUnlock()
+	unlockFile, err := lockSecretsFile(false)
+	if err != nil {
+		return nil, fmt.Errorf("secrets not delivered: %w", err)
+	}
+	defer unlockFile()
 	if secretsRoot == "" {
 		return nil, errors.New("secrets the daemon delivers are written to a tmpfs, which only a Linux container executor has here")
 	}
@@ -114,10 +180,13 @@ func deliverSecrets(executorID, attemptID string, selector json.RawMessage, deli
 		return nil, err
 	}
 	defer parent.Close()
-	if err = removeAttemptSecretsLocked(executorID, attemptID); err != nil {
-		return nil, err
+	if err = parent.Mkdir(attemptID, 0o700); errors.Is(err, fs.ErrExist) {
+		if err = removeAttemptSecretsLocked(executorID, attemptID); err != nil {
+			return nil, err
+		}
+		err = parent.Mkdir(attemptID, 0o700)
 	}
-	if err = parent.Mkdir(attemptID, 0o700); err != nil {
+	if err != nil {
 		return nil, fmt.Errorf("secrets directory of attempt %s: %w", attemptID, err)
 	}
 	defer func() {
