@@ -33,6 +33,52 @@ func TestDataListPassesOutputFilters(t *testing.T) {
 	}
 }
 
+func TestDataForgetSaysWhatChangesAndConfirms(t *testing.T) {
+	f := newContractAPI()
+	var asked []store.ForgetRequest
+	f.fallback = func(w http.ResponseWriter, r *http.Request) {
+		var req store.ForgetRequest
+		if r.URL.Path != "/api/data/forgets" || json.NewDecoder(r.Body).Decode(&req) != nil {
+			http.NotFound(w, r)
+			return
+		}
+		asked = append(asked, req)
+		writeJSONResponse(w, http.StatusOK, store.ForgetResult{Store: req.Store, Nodes: []string{"pve1"}, Forgotten: req.Confirm,
+			Objects: []store.ForgottenObject{
+				{ObjectID: "obj_out", Kind: "output", Lifecycle: "temporal", StoreID: req.Store, Bytes: 2 << 30, State: "packed", NewState: "packed", Source: "present", NewSource: "evicted"},
+				{ObjectID: "obj_snap", Kind: "run-snapshot", Lifecycle: "durable", StoreID: req.Store, State: "packing", NewState: "abandoned", Source: "present", NewSource: "deleted"},
+				{ObjectID: "obj_lost", Kind: "output", Lifecycle: "durable", StoreID: req.Store, State: "packed", NewState: "packed", Source: "kept", NewSource: "deleted", Lost: true, Note: "no copy is left anywhere"},
+			},
+			Records: []store.ForgottenRecords{{Record: "placement", Change: "dropped", Count: 2}}})
+	}
+	server := f.serve(t)
+	if _, err := captureStdout(t, func() error { return run([]string{"data", "forget", "--api", server.URL}) }); err == nil || !strings.Contains(err.Error(), "--store") {
+		t.Fatalf("forget without --store: %v", err)
+	}
+	out, err := captureStdout(t, func() error { return run([]string{"data", "forget", "--api", server.URL, "--store", "pve1"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"obj_out", "present -> evicted", "packing -> abandoned", "no copy is left anywhere", "2 placement: dropped", "3 objects to settle", "1 with no copy left", "nothing changed"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("dry run lacks %q:\n%s", want, out)
+		}
+	}
+	out, err = captureStdout(t, func() error {
+		return run([]string{"data", "forget", "--api", server.URL, "--store", "pve1", "--confirm"})
+	})
+	if err != nil || !strings.Contains(out, "store pve1 forgotten (pve1): 3 objects settled") {
+		t.Fatalf("confirmed: %q %v", out, err)
+	}
+	out, err = captureStdout(t, func() error { return run([]string{"data", "forget", "--api", server.URL, "--store", "pve1", "--json"}) })
+	if err != nil || !json.Valid([]byte(out)) {
+		t.Fatalf("--json: %q %v", out, err)
+	}
+	if len(asked) != 3 || asked[0] != (store.ForgetRequest{Store: "pve1"}) || asked[1] != (store.ForgetRequest{Store: "pve1", Confirm: true}) {
+		t.Fatalf("requests %+v", asked)
+	}
+}
+
 func TestDataFetchWaitPrintsPathsWhenReady(t *testing.T) {
 	clock := useFakeClock(t, time.Now())
 	f := newContractAPI()

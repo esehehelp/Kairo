@@ -54,6 +54,20 @@ func (s *Server) releaseSources(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"sources": sources})
 }
 
+func (s *Server) forgetStore(w http.ResponseWriter, r *http.Request) {
+	var body store.ForgetRequest
+	if err := decode(r, &body); err != nil {
+		writeError(w, err)
+		return
+	}
+	result, err := s.Store.ForgetStore(r.Context(), body, actorOr(r, ""))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
 func (s *Server) cancelImport(w http.ResponseWriter, r *http.Request) {
 	if err := s.Store.CancelImport(r.Context(), r.PathValue("id"), actorOr(r, "")); err != nil {
 		writeError(w, err)

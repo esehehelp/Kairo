@@ -239,6 +239,83 @@ func dataDrop(args []string) error {
 	return nil
 }
 
+func dataForget(args []string) error {
+	fs := newFlags("data forget")
+	api := apiFlag(fs)
+	storeID := fs.String("store", "", "the store no longer declared, on a node with no enabled executor (required)")
+	confirm := fs.Bool("confirm", false, "forget it: without it, nothing changes")
+	asJSON := fs.Bool("json", false, "print the daemon's response")
+	positional, err := parseFlags(fs, args)
+	if err != nil {
+		return err
+	}
+	if *storeID == "" || len(positional) != 0 {
+		return usageError("data forget needs --store and no arguments")
+	}
+	client, err := newAPIClient(*api)
+	if err != nil {
+		return err
+	}
+	payload, err := client.call(http.MethodPost, "/api/data/forgets", store.ForgetRequest{Store: *storeID, Confirm: *confirm})
+	if routeMissing(err) {
+		return fmt.Errorf("the daemon does not forget stores: %s", olderDaemonHint())
+	}
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		_, err = os.Stdout.Write(payload)
+		return err
+	}
+	var result store.ForgetResult
+	if err := json.Unmarshal(payload, &result); err != nil {
+		return fmt.Errorf("decode forget: %w", err)
+	}
+	var b strings.Builder
+	w := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "OBJECT\tKIND\tLIFECYCLE\tSIZE\tSTATE\tSOURCE\tNOTE")
+	var bytes int64
+	lost := 0
+	for _, o := range result.Objects {
+		state, source := o.State, o.Source
+		if o.NewState != o.State {
+			state += " -> " + o.NewState
+		}
+		if o.NewSource != o.Source {
+			source += " -> " + o.NewSource
+		}
+		note := o.Note
+		if o.Transfer != "" {
+			note = strings.TrimPrefix(note+"; transfer pack "+o.Transfer+" dropped", "; ")
+		}
+		if o.Lost {
+			lost++
+		}
+		bytes += o.Bytes
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", o.ObjectID, o.Kind, o.Lifecycle, formatSize(o.Bytes), state, source, note)
+	}
+	w.Flush()
+	if len(result.Objects) > 0 {
+		fmt.Print(b.String())
+	}
+	for _, r := range result.Records {
+		fmt.Printf("%d %s: %s\n", r.Count, r.Record, r.Change)
+	}
+	nodes := strings.Join(result.Nodes, ", ")
+	if nodes == "" {
+		nodes = "no known node"
+	}
+	switch {
+	case len(result.Objects) == 0 && len(result.Records) == 0:
+		fmt.Printf("nothing on store %s is left to settle (%s)\n", result.Store, nodes)
+	case result.Forgotten:
+		fmt.Printf("store %s forgotten (%s): %d objects settled (%s), %d with no copy left\n", result.Store, nodes, len(result.Objects), formatSize(bytes), lost)
+	default:
+		fmt.Printf("store %s (%s): %d objects to settle (%s), %d with no copy left; nothing changed: run again with --confirm to forget it (no file is deleted)\n", result.Store, nodes, len(result.Objects), formatSize(bytes), lost)
+	}
+	return nil
+}
+
 func dataList(args []string) error {
 	fs := newFlags("data list")
 	api := apiFlag(fs)

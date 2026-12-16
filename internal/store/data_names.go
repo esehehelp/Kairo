@@ -25,6 +25,10 @@ type (
 	EvictionOrder     = data.EvictionOrder
 	EvictionSettled   = data.EvictionSettled
 	FetchMade         = data.FetchMade
+	ForgetRequest     = data.ForgetRequest
+	ForgetResult      = data.ForgetResult
+	ForgottenObject   = data.ForgottenObject
+	ForgottenRecords  = data.ForgottenRecords
 	FetchRefused      = data.FetchRefused
 	FetchOrder        = data.FetchOrder
 	FetchPart         = data.FetchPart
@@ -92,6 +96,7 @@ var (
 	ErrRawChanged          = data.ErrRawChanged
 	ErrRawEvicting         = data.ErrRawEvicting
 	ErrReleaseRefused      = data.ErrReleaseRefused
+	ErrForgetRefused       = data.ErrForgetRefused
 	ErrRemovalRefused      = data.ErrRemovalRefused
 	ErrStreamPositions     = data.ErrStreamPositions
 	ErrStreamReportRefused = data.ErrStreamReportRefused

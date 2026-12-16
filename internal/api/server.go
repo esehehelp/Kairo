@@ -112,6 +112,7 @@ var errorCodes = []struct {
 	{"stream_positions", http.StatusConflict, store.ErrStreamPositions},
 	{"fabric", http.StatusConflict, store.ErrFabric},
 	{"release_refused", http.StatusConflict, store.ErrReleaseRefused},
+	{"forget_refused", http.StatusConflict, store.ErrForgetRefused},
 	{"removal_refused", http.StatusConflict, store.ErrRemovalRefused},
 	{"gate_closed", http.StatusLocked, store.ErrGateClosed},
 	{"observe_only", http.StatusLocked, errObserveOnly},

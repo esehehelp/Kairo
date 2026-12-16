@@ -84,6 +84,7 @@ func (s *Server) routes() []route {
 		{"POST", "/api/data/objects/{id}/cancel", roleAdmin, s.cancelImport},
 		{"POST", "/api/data/drops", roleAdmin, s.dropData},
 		{"POST", "/api/data/releases", roleAdmin, s.releaseSources},
+		{"POST", "/api/data/forgets", roleAdmin, s.forgetStore},
 		{"POST", "/api/data/fetches", roleAdmin, s.fetchData},
 		{"GET", "/api/hardware", roleRead, s.listHardware},
 		{"GET", "/api/hardware/samples", roleRead, s.hardwareSamples},

@@ -235,6 +235,7 @@ func init() {
 				{"cancel", "OBJECT...", "abandon imports not packed yet (their paths are left as they are)", dataCancel},
 				{"drop", "--project P [--match NAME_PREFIX] [--task-match TASK_PREFIX] [--reason TEXT] [--confirm] [--json] [OBJECT|NAME...]", "data made again or fetched again (a corpus, a mix, raw data): keep only its file list, delete every copy; without --confirm, say what would go", dataDrop},
 				{"release", "[--all] [--confirm] [--json] [OBJECT...]", "sources Kairo kept once copied (an output or scratch holding what its pack does not): delete them, losing that; without --confirm, say what would go", dataRelease},
+				{"forget", "--store STORE [--confirm] [--json]", "a store no longer declared, whose node has no enabled executor: settle what Kairo still counts on there (temporal data made again when read, packing abandoned, kept sources deleted, its copies and placements dropped); no file is deleted; without --confirm, say what would change", dataForget},
 			},
 			aliases: map[string]string{"ls": "list", "show": "list", "add": "import"},
 		}},

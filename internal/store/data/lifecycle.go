@@ -40,8 +40,8 @@ var lifecycle = map[lifecycleRecord]map[string][]string{
 	},
 	recTransfer: {
 		noRecord:         {transferPacking},
-		transferPacking:  {transferPacked},
-		transferPacked:   {transferDropping},
+		transferPacking:  {transferPacked, noRecord},
+		transferPacked:   {transferDropping, noRecord},
 		transferDropping: {noRecord},
 	},
 	recCopy: {
@@ -51,7 +51,7 @@ var lifecycle = map[lifecycleRecord]map[string][]string{
 	},
 	recPlacement: {
 		noRecord:   {"fetching"},
-		"fetching": {"ready"},
+		"fetching": {"ready", noRecord},
 		"ready":    {"evicting", noRecord},
 		"evicting": {"ready", noRecord},
 	},
