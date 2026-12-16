@@ -2,6 +2,8 @@ package fabric
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -16,6 +18,7 @@ type policyLink struct {
 	removed []string
 	flows   string
 	taken   int
+	takeErr error
 }
 
 func (p *policyLink) applyServicePolicy(_ context.Context, _, rules string) error {
@@ -29,6 +32,9 @@ func (p *policyLink) removeServicePolicy(_ context.Context, table string) error 
 }
 
 func (p *policyLink) takeServiceFlows(context.Context, string) ([]byte, error) {
+	if p.takeErr != nil {
+		return nil, p.takeErr
+	}
 	body := p.flows
 	p.flows = `{"nftables":[]}`
 	p.taken++
@@ -134,6 +140,26 @@ func TestANodeKeepsItsServicePolicyAndReportsWhatItWouldDrop(t *testing.T) {
 	}
 	if len(link.removed) != 2 {
 		t.Fatalf("a table a former agent left is taken down only by the agent that put it up: %v", link.removed)
+	}
+}
+
+func TestACountsReadCutShortByAShutdownIsNotBlamedOnTheKernel(t *testing.T) {
+	var logs strings.Builder
+	m := &Manager{Logger: slog.New(slog.NewTextHandler(&logs, nil))}
+	stopped, stop := context.WithCancel(context.Background())
+	stop()
+	m.keepFlows(stopped, &policyLink{takeErr: errors.New("nft -j reset set bridge kfsvc10000 seen: context canceled: ")}, "kfsvc10000", 10000)
+	if logs.Len() != 0 || m.takeFailed["kfsvc10000"] {
+		t.Fatalf("a read cut short by stopping was reported: %q, failed %v", logs.String(), m.takeFailed)
+	}
+	m.keepFlows(context.Background(), &policyLink{takeErr: errors.New("nft -j reset set bridge kfsvc10000 seen: exit status 1: Error: syntax error, unexpected reset")}, "kfsvc10000", 10000)
+	if !strings.Contains(logs.String(), "needs Linux 6.5 or later") {
+		t.Fatalf("an nft without reset was not named: %q", logs.String())
+	}
+	logs.Reset()
+	m.keepFlows(context.Background(), &policyLink{takeErr: errors.New("nft -j reset set bridge kfsvc10001 seen: exit status 1: Error: Could not process rule: Device or resource busy")}, "kfsvc10001", 10001)
+	if !strings.Contains(logs.String(), "counts not read") || strings.Contains(logs.String(), "Linux 6.5") {
+		t.Fatalf("another failure was blamed on the kernel: %q", logs.String())
 	}
 }
 

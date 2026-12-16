@@ -183,9 +183,17 @@ func (m *Manager) servicePolicy(ctx context.Context, l link, names string, seg s
 	return nil
 }
 
+func resetUnsupported(err error) bool {
+	text := strings.ToLower(err.Error())
+	return strings.Contains(text, "not supported") || strings.Contains(text, "syntax error")
+}
+
 func (m *Manager) keepFlows(ctx context.Context, p servicePolicer, table string, vni int) {
 	body, err := p.takeServiceFlows(ctx, table)
 	if err != nil {
+		if ctx.Err() != nil {
+			return
+		}
 		m.mu.Lock()
 		said := m.takeFailed[table]
 		if m.takeFailed == nil {
@@ -194,7 +202,11 @@ func (m *Manager) keepFlows(ctx context.Context, p servicePolicer, table string,
 		m.takeFailed[table] = true
 		m.mu.Unlock()
 		if !said && !strings.Contains(err.Error(), "No such file") {
-			m.logger().Warn("service policy's counts not read (resetting set elements needs Linux 6.5 or later)", "table", table, "error", err)
+			msg := "service policy's counts not read"
+			if resetUnsupported(err) {
+				msg += " (resetting set elements needs Linux 6.5 or later)"
+			}
+			m.logger().Warn(msg, "table", table, "error", err)
 		}
 		return
 	}
