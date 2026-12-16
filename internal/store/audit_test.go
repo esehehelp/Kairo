@@ -29,9 +29,9 @@ func TestAnAgentTokenKnowsWhomItActsForAndTheAuditIsFiltered(t *testing.T) {
 	if _, _, err := store.CreateAPITokenFor(ctx, "n1-agent", RoleNode, "n1", "owner"); err == nil {
 		t.Fatal("a node token acting for someone")
 	}
-	reason, owner := "because", "owner"
+	reason, owner, harness, model, effort := "because", "owner", "claude", "claude-opus-5-5", "max"
 	for _, e := range []AuditEntry{
-		{Principal: "claude-a", Kind: TokenAgent, OnBehalfOf: &owner, Method: "POST", Route: "/api/x", Path: "/api/x", Status: 200, Reason: &reason},
+		{Principal: "claude-a", Kind: TokenAgent, OnBehalfOf: &owner, Method: "POST", Route: "/api/x", Path: "/api/x", Status: 200, Reason: &reason, Harness: &harness, Model: &model, Effort: &effort},
 		{Principal: "owner-cli", Kind: TokenHuman, Method: "DELETE", Route: "/api/y", Path: "/api/y", Status: 204},
 		{At: time.Now().Add(-48 * time.Hour).UTC().Format(time.RFC3339Nano), Principal: "claude-a", Kind: TokenAgent, OnBehalfOf: &owner, Method: "POST", Route: "/api/old", Path: "/api/old", Status: 200, Reason: &reason},
 	} {
@@ -42,6 +42,9 @@ func TestAnAgentTokenKnowsWhomItActsForAndTheAuditIsFiltered(t *testing.T) {
 	day, err := store.ListAudit(ctx, AuditFilter{Since: time.Now().Add(-24 * time.Hour)})
 	if err != nil || len(day) != 2 || day[0].Principal != "owner-cli" || day[1].Reason == nil || *day[1].Reason != "because" {
 		t.Fatalf("the last day: %+v %v", day, err)
+	}
+	if a, h := day[1], day[0]; a.Harness == nil || *a.Harness != "claude" || a.Model == nil || *a.Model != "claude-opus-5-5" || a.Effort == nil || *a.Effort != "max" || h.Harness != nil || h.Model != nil || h.Effort != nil {
+		t.Fatalf("the harness, model and effort read back: agent %+v, person %+v", a, h)
 	}
 	mine, err := store.ListAudit(ctx, AuditFilter{Since: time.Now().Add(-72 * time.Hour), Principal: "owner"})
 	if err != nil || len(mine) != 2 {

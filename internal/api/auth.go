@@ -176,6 +176,9 @@ func (s *Server) scoped(pattern, role string, next http.HandlerFunc) http.Handle
 const (
 	reasonHeader  = "X-Kairo-Reason"
 	sessionHeader = "X-Kairo-Session"
+	harnessHeader = "X-Kairo-Harness"
+	modelHeader   = "X-Kairo-Model"
+	effortHeader  = "X-Kairo-Effort"
 	callerHeader  = "X-Kairo-Caller"
 	callerLimit   = 16 << 10
 )
@@ -202,6 +205,7 @@ func callerOf(r *http.Request) json.RawMessage {
 
 var (
 	ErrReasonNeeded  = errors.New("a change made by an AI agent needs a reason")
+	ErrAgentUnnamed  = errors.New("a change made by an AI agent needs its harness, model, effort and session")
 	ErrAuditDown     = errors.New("the audit log cannot be written, so a change made by an AI agent is refused")
 	auditedReads     = map[string]bool{"/api/control/snapshot": true}
 	auditTextLimit   = 1024
@@ -298,6 +302,40 @@ func actorOr(r *http.Request, actor string) string {
 	return p.Name
 }
 
+func agentUnsaid(p Principal, reason, harness, model, effort, session string) error {
+	if !p.needsReason() {
+		return nil
+	}
+	var missing []string
+	for _, f := range []struct{ name, value, header, env string }{
+		{"a reason", reason, reasonHeader, "KAIRO_REASON"},
+		{"its harness", harness, harnessHeader, "KAIRO_HARNESS, or kairo run under the agent"},
+		{"its model", model, modelHeader, "KAIRO_MODEL"},
+		{"its effort", effort, effortHeader, "KAIRO_EFFORT"},
+		{"its session", session, sessionHeader, "KAIRO_SESSION"},
+	} {
+		if f.value == "" {
+			missing = append(missing, fmt.Sprintf("%s (the %s header; kairo sends %s)", f.name, f.header, f.env))
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	err := ErrAgentUnnamed
+	if reason == "" {
+		err = ErrReasonNeeded
+	}
+	return fmt.Errorf("%w: missing %s", err, strings.Join(missing, ", "))
+}
+
+func auditValue(r *http.Request, header string) (string, error) {
+	value, err := auditText(header, strings.TrimSpace(r.Header.Get(header)))
+	if strings.EqualFold(value, "null") || strings.EqualFold(value, "undefined") {
+		value = ""
+	}
+	return value, err
+}
+
 func auditText(header, value string) (string, error) {
 	if !utf8.ValidString(value) || len(value) > auditTextLimit {
 		return "", fmt.Errorf("%s %w", header, auditTextInvalid)
@@ -316,11 +354,13 @@ func (s *Server) audited(pattern string, next http.HandlerFunc) http.HandlerFunc
 			next(w, r)
 			return
 		}
-		reason, rerr := auditText(reasonHeader, strings.TrimSpace(r.Header.Get(reasonHeader)))
-		session, serr := auditText(sessionHeader, strings.TrimSpace(r.Header.Get(sessionHeader)))
-		if err := errors.Join(rerr, serr); err != nil {
-			writeError(w, err)
-			return
+		reason, rerr := auditValue(r, reasonHeader)
+		session, serr := auditValue(r, sessionHeader)
+		harness, herr := auditValue(r, harnessHeader)
+		model, merr := auditValue(r, modelHeader)
+		effort, eerr := auditValue(r, effortHeader)
+		if p.ByAgent != "" {
+			harness = p.ByAgent
 		}
 		entry := store.AuditEntry{TokenID: p.TokenID, Principal: p.Name, Kind: p.Kind, Method: method, Route: route, Path: strings.ToValidUTF8(r.URL.Path, "\uFFFD"), Caller: p.Caller}
 		if entry.Kind == "" {
@@ -329,11 +369,14 @@ func (s *Server) audited(pattern string, next http.HandlerFunc) http.HandlerFunc
 		if p.OnBehalfOf != "" {
 			entry.OnBehalfOf = &p.OnBehalfOf
 		}
-		if session != "" {
-			entry.Session = &session
-		}
-		if reason != "" {
-			entry.Reason = &reason
+		for _, f := range []struct {
+			value string
+			field **string
+		}{{session, &entry.Session}, {reason, &entry.Reason}, {harness, &entry.Harness}, {model, &entry.Model}, {effort, &entry.Effort}} {
+			if f.value != "" {
+				value := f.value
+				*f.field = &value
+			}
 		}
 		logger := s.Logger
 		if logger == nil {
@@ -345,8 +388,12 @@ func (s *Server) audited(pattern string, next http.HandlerFunc) http.HandlerFunc
 		ctx, cancel := auditCtx()
 		defer cancel()
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
-		if p.needsReason() && reason == "" {
-			writeError(sw, fmt.Errorf("%w: send it in the %s header (kairo sends KAIRO_REASON)", ErrReasonNeeded, reasonHeader))
+		refused := errors.Join(rerr, serr, herr, merr, eerr)
+		if refused == nil {
+			refused = agentUnsaid(p, reason, harness, model, effort, session)
+		}
+		if refused != nil {
+			writeError(sw, refused)
 			entry.Status = sw.status
 			if err := s.Store.RecordAudit(ctx, entry); err != nil {
 				logger.Warn("audit entry of a refused change not recorded", "principal", p.Name, "route", pattern, "path", entry.Path, "error", err)

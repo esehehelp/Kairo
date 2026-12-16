@@ -109,10 +109,8 @@ func setKairoHeaders(h http.Header, token string) {
 	if caller := callerValue(); caller != "" {
 		h.Set(callerHeader, caller)
 	}
-	for header, env := range map[string]string{"X-Kairo-Reason": "KAIRO_REASON", "X-Kairo-Session": "KAIRO_SESSION"} {
-		if v := strings.TrimSpace(os.Getenv(env)); v != "" {
-			h.Set(header, v)
-		}
+	for header, v := range auditHeaders(os.Getenv, callerDescribed().harness()) {
+		h.Set(header, v)
 	}
 }
 

@@ -49,14 +49,18 @@ def test_whoami_and_project():
     assert {r.headers["Authorization"] for r in daemon.requests} == {"Bearer kairo_read_x"}
 
 
-def test_an_agents_reason_and_session_go_with_every_request(monkeypatch):
+def test_an_agents_reason_session_harness_model_and_effort_go_with_every_request(monkeypatch):
     monkeypatch.setenv("KAIRO_REASON", "check the queue before the run")
     monkeypatch.setenv("KAIRO_SESSION", "win-neo-ime")
+    monkeypatch.setenv("KAIRO_HARNESS", "pi")
+    monkeypatch.setenv("KAIRO_MODEL", "gpt-6.3-astra")
+    monkeypatch.setenv("KAIRO_EFFORT", "high")
     routes = {("GET", "/api/whoami"): (200, {"role": "admin", "name": "claude", "kind": "agent"})}
     with serve(FakeDaemon(routes)) as daemon:
         KairoClient(daemon.url, token="kairo_admin_x").whoami()
     assert {r.headers["X-Kairo-Reason"] for r in daemon.requests} == {"check the queue before the run"}
     assert {r.headers["X-Kairo-Session"] for r in daemon.requests} == {"win-neo-ime"}
+    assert {(r.headers["X-Kairo-Harness"], r.headers["X-Kairo-Model"], r.headers["X-Kairo-Effort"]) for r in daemon.requests} == {("pi", "gpt-6.3-astra", "high")}
 
 
 def test_executions_and_attempts_pass_filters_and_limit():

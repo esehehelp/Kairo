@@ -266,7 +266,13 @@ def _send(
 ) -> tuple[bytes, Message]:
     require_token_transport(url)
     headers = {**headers, "Authorization": f"Bearer {token}"}
-    for header, env in (("X-Kairo-Reason", "KAIRO_REASON"), ("X-Kairo-Session", "KAIRO_SESSION")):
+    for header, env in (
+        ("X-Kairo-Reason", "KAIRO_REASON"),
+        ("X-Kairo-Session", "KAIRO_SESSION"),
+        ("X-Kairo-Harness", "KAIRO_HARNESS"),
+        ("X-Kairo-Model", "KAIRO_MODEL"),
+        ("X-Kairo-Effort", "KAIRO_EFFORT"),
+    ):
         value = os.environ.get(env, "").strip()
         if value and header not in headers:
             headers[header] = value

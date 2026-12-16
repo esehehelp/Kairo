@@ -41,6 +41,25 @@ func callerRoot(raw []byte) string {
 	return printable(out)
 }
 
+func auditAgent(e store.AuditEntry) string {
+	if e.Harness == nil && e.Model == nil && e.Effort == nil && e.Session == nil {
+		return "-"
+	}
+	parts := make([]string, 0, 4)
+	for _, v := range []*string{e.Harness, e.Model, e.Effort} {
+		if v == nil {
+			parts = append(parts, "-")
+		} else {
+			parts = append(parts, printable(*v))
+		}
+	}
+	session := "-"
+	if e.Session != nil {
+		session = printable(*e.Session)
+	}
+	return strings.Join(parts, " ") + " [" + session + "]"
+}
+
 func printable(s string) string {
 	return strings.Map(func(r rune) rune {
 		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) {
@@ -83,14 +102,11 @@ func auditCommand(args []string) error {
 		return err
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "AT\tBY\tCHANGE\tSTATUS\tREASON")
+	fmt.Fprintln(w, "AT\tBY\tAGENT\tCHANGE\tSTATUS\tREASON")
 	for _, e := range got.Entries {
 		by := e.Principal
 		if e.OnBehalfOf != nil {
 			by += " (agent for " + *e.OnBehalfOf + ")"
-		}
-		if e.Session != nil {
-			by += " [" + printable(*e.Session) + "]"
 		}
 		if root := callerRoot(e.Caller); root != "" {
 			by += " <- " + root
@@ -99,7 +115,7 @@ func auditCommand(args []string) error {
 		if e.Reason != nil {
 			reason = printable(*e.Reason)
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s %s\t%d\t%s\n", e.At, printable(by), e.Method, printable(e.Path), e.Status, reason)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s %s\t%d\t%s\n", e.At, printable(by), auditAgent(e), e.Method, printable(e.Path), e.Status, reason)
 	}
 	return w.Flush()
 }

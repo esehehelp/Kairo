@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -45,6 +46,98 @@ func (d *testDaemon) callWith(t *testing.T, method, path, token string, headers 
 	return response.StatusCode, payload
 }
 
+func agentSays(headers map[string]string) map[string]string {
+	out := map[string]string{"X-Kairo-Harness": "claude", "X-Kairo-Model": "claude-opus-5-5", "X-Kairo-Effort": "max", "X-Kairo-Session": "sess-0"}
+	for k, v := range headers {
+		out[k] = v
+	}
+	return out
+}
+
+func TestAnAgentsChangeNeedsItsHarnessModelEffortAndSession(t *testing.T) {
+	d := newTestDaemon(t, false)
+	ctx := context.Background()
+	if err := d.store.UpsertNode(ctx, store.Node{ID: "n1", Name: "n1", OS: "linux", Architecture: "amd64", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	_, agent, err := d.store.CreateAPITokenFor(ctx, "claude-test", store.RoleAdmin, "", "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	quarantine := func(token string, headers map[string]string) (int, string) {
+		t.Helper()
+		status, body := d.callWith(t, http.MethodPost, "/api/nodes/n1/quarantine", token, headers, nil)
+		d.callWith(t, http.MethodDelete, "/api/nodes/n1/quarantine", d.admin, nil, nil)
+		return status, string(body)
+	}
+	unnamed := agentSays(map[string]string{"X-Kairo-Reason": "disk"})
+	delete(unnamed, "X-Kairo-Harness")
+	if status, body := quarantine(agent, unnamed); status != http.StatusPreconditionRequired || !strings.Contains(body, "agent_unnamed") || !strings.Contains(body, "its harness (the X-Kairo-Harness header; kairo sends KAIRO_HARNESS") || strings.Contains(body, "its model (the") {
+		t.Fatalf("an agent token's change with no harness: %d %s", status, body)
+	}
+	if status, body := quarantine(agent, agentSays(map[string]string{"X-Kairo-Reason": "disk", "X-Kairo-Model": " "})); status != http.StatusPreconditionRequired || !strings.Contains(body, "its model (the X-Kairo-Model header; kairo sends KAIRO_MODEL)") {
+		t.Fatalf("an agent token's change with a blank model: %d %s", status, body)
+	}
+	if status, body := quarantine(agent, agentSays(map[string]string{"X-Kairo-Reason": "disk", "X-Kairo-Effort": "NULL", "X-Kairo-Session": "undefined"})); status != http.StatusPreconditionRequired || !strings.Contains(body, "its effort (the") || !strings.Contains(body, "its session (the") {
+		t.Fatalf("an agent token's change with null for its effort and session: %d %s", status, body)
+	}
+	if status, body := quarantine(agent, agentSays(map[string]string{"X-Kairo-Reason": "disk", "X-Kairo-Model": strings.Repeat("m", 1025)})); status != http.StatusBadRequest || !strings.Contains(body, "audit_text") {
+		t.Fatalf("an agent token's change with a model of more than 1 KiB: %d %s", status, body)
+	}
+	if status, body := quarantine(agent, agentSays(map[string]string{"X-Kairo-Reason": "disk", "X-Kairo-Harness": "pi", "X-Kairo-Model": "gpt-6.3-astra", "X-Kairo-Effort": "high", "X-Kairo-Session": "s-agent"})); status != http.StatusAccepted {
+		t.Fatalf("an agent token's change saying who it is: %d %s", status, body)
+	}
+	agy := base64.RawURLEncoding.EncodeToString([]byte(`{"pid":11,"root":{"pid":7,"name":"agy.exe.1796951943112468100.old","identity":"pid:7:start:1"},"root_kind":"agent","chain":[]}`))
+	if status, body := quarantine(d.admin, map[string]string{"X-Kairo-Caller": agy, "X-Kairo-Reason": "serve the model", "X-Kairo-Model": "gemini-4-neon"}); status != http.StatusPreconditionRequired || !strings.Contains(body, "agent_unnamed") ||
+		!strings.Contains(body, "its effort (the X-Kairo-Effort header; kairo sends KAIRO_EFFORT), its session (the X-Kairo-Session header; kairo sends KAIRO_SESSION)") || strings.Contains(body, "its harness (the") {
+		t.Fatalf("a change an agent made with a person's token and no effort or session: %d %s", status, body)
+	}
+	if status, body := quarantine(d.admin, map[string]string{"X-Kairo-Caller": agy, "X-Kairo-Model": "gemini-4-neon"}); status != http.StatusPreconditionRequired || !strings.Contains(body, "reason_needed") || !strings.Contains(body, "a reason (the X-Kairo-Reason header") || !strings.Contains(body, "its session") {
+		t.Fatalf("a change an agent made with no reason: %d %s", status, body)
+	}
+	if status, body := quarantine(d.admin, map[string]string{"X-Kairo-Caller": agy, "X-Kairo-Reason": "serve the model", "X-Kairo-Harness": "pi", "X-Kairo-Model": "gemini-4-neon", "X-Kairo-Effort": "high", "X-Kairo-Session": "conv-1"}); status != http.StatusAccepted {
+		t.Fatalf("a change an agent made saying who it is: %d %s", status, body)
+	}
+	terminal := base64.RawURLEncoding.EncodeToString([]byte(`{"pid":11,"root":{"pid":5,"name":"pwsh.exe","identity":"x"},"root_kind":"terminal","host":"WindowsTerminal.exe","chain":[]}`))
+	if status, body := quarantine(d.admin, map[string]string{"X-Kairo-Caller": terminal}); status != http.StatusAccepted {
+		t.Fatalf("a person's change from a terminal: %d %s", status, body)
+	}
+	entries, err := d.store.ListAudit(ctx, store.AuditFilter{Since: time.Now().Add(-time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var changes []store.AuditEntry
+	for _, e := range entries {
+		if e.Method == http.MethodPost {
+			changes = append([]store.AuditEntry{e}, changes...)
+		}
+	}
+	text := func(v *string) string {
+		if v == nil {
+			return "<nil>"
+		}
+		return *v
+	}
+	got := make([]string, len(changes))
+	for i, e := range changes {
+		got[i] = fmt.Sprintf("%d %s %s %s %s", e.Status, text(e.Harness), text(e.Model), text(e.Effort), text(e.Session))
+	}
+	want := []string{
+		"428 <nil> claude-opus-5-5 max sess-0",
+		"428 claude <nil> max sess-0",
+		"428 claude claude-opus-5-5 <nil> <nil>",
+		"400 claude <nil> max sess-0",
+		"202 pi gpt-6.3-astra high s-agent",
+		"428 agy gemini-4-neon <nil> <nil>",
+		"428 agy gemini-4-neon <nil> <nil>",
+		"202 agy gemini-4-neon high conv-1",
+		"202 <nil> <nil> <nil> <nil>",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("the changes audited:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
 func TestAnAgentsChangeNeedsAReasonAndEveryChangeIsAudited(t *testing.T) {
 	d := newTestDaemon(t, false)
 	ctx := context.Background()
@@ -66,7 +159,7 @@ func TestAnAgentsChangeNeedsAReasonAndEveryChangeIsAudited(t *testing.T) {
 	if status != http.StatusPreconditionRequired || !bytes.Contains(body, []byte("reason_needed")) {
 		t.Fatalf("an agent's change with no reason: %d %s", status, body)
 	}
-	status, body = d.callWith(t, http.MethodPost, "/api/nodes/n1/quarantine", agent, map[string]string{"X-Kairo-Reason": "disk failing on n1", "X-Kairo-Session": "sess-1"}, map[string]string{"actor": "admin", "reason": "disk"})
+	status, body = d.callWith(t, http.MethodPost, "/api/nodes/n1/quarantine", agent, agentSays(map[string]string{"X-Kairo-Reason": "disk failing on n1", "X-Kairo-Session": "sess-1"}), map[string]string{"actor": "admin", "reason": "disk"})
 	if status != http.StatusAccepted {
 		t.Fatalf("an agent's change with a reason: %d %s", status, body)
 	}
@@ -154,10 +247,13 @@ func TestAnAgentsChangeIsRefusedWhenItsAuditCannotBeWrittenOrItsReasonIsNotText(
 	if status, body = d.callWith(t, http.MethodGet, "/api/control/snapshot", agent, nil, nil); status != http.StatusPreconditionRequired {
 		t.Fatalf("an agent taking the control snapshot with no reason: %d %s", status, body)
 	}
-	d.callWith(t, http.MethodGet, "/api/control/snapshot", agent, map[string]string{"X-Kairo-Reason": "backup check"}, nil)
+	d.callWith(t, http.MethodGet, "/api/control/snapshot", agent, agentSays(map[string]string{"X-Kairo-Reason": "backup check"}), nil)
 	entries, err := d.store.ListAudit(ctx, store.AuditFilter{Since: time.Now().Add(-time.Hour)})
-	if err != nil || len(entries) != 2 || entries[0].Route != "/api/control/snapshot" || entries[0].Reason == nil || entries[0].Status == 0 {
+	if err != nil || len(entries) != 3 || entries[0].Route != "/api/control/snapshot" || entries[0].Reason == nil || entries[0].Status == 0 || entries[0].Status == http.StatusPreconditionRequired {
 		t.Fatalf("the control snapshot taken: %+v %v", entries, err)
+	}
+	if refused := entries[2]; refused.Status != http.StatusBadRequest || refused.Route != "/api/nodes/{id}/quarantine" || refused.Reason != nil {
+		t.Fatalf("a change refused for a reason that is not text is audited too: %+v", refused)
 	}
 	db, err := sql.Open("pgx", d.dsn)
 	if err != nil {
@@ -167,7 +263,7 @@ func TestAnAgentsChangeIsRefusedWhenItsAuditCannotBeWrittenOrItsReasonIsNotText(
 	if _, err := db.Exec(`ALTER TABLE audit_log RENAME TO audit_log_away`); err != nil {
 		t.Fatal(err)
 	}
-	status, body = d.callWith(t, http.MethodPost, "/api/nodes/n2/quarantine", agent, map[string]string{"X-Kairo-Reason": "disk"}, nil)
+	status, body = d.callWith(t, http.MethodPost, "/api/nodes/n2/quarantine", agent, agentSays(map[string]string{"X-Kairo-Reason": "disk"}), nil)
 	if status != http.StatusServiceUnavailable || !bytes.Contains(body, []byte("audit_down")) || quarantined("n2") {
 		t.Fatalf("an agent's change with the audit log down: %d %s, quarantined %v", status, body, quarantined("n2"))
 	}
@@ -192,7 +288,9 @@ func TestTheOutcomeOfAChangeLongerThanTheAuditWriteTimeIsRecorded(t *testing.T) 
 	})
 	owner := "owner"
 	r := httptest.NewRequest(http.MethodPost, "/api/slow/x", nil)
-	r.Header.Set(reasonHeader, "slow change")
+	for k, v := range agentSays(map[string]string{reasonHeader: "slow change"}) {
+		r.Header.Set(k, v)
+	}
 	r.URL.Path = "/api/slow/\xff"
 	r = r.WithContext(context.WithValue(r.Context(), principalKey{}, Principal{Role: roleAdmin, Name: "claude-test", Kind: store.TokenAgent, OnBehalfOf: owner}))
 	w := httptest.NewRecorder()
@@ -217,7 +315,7 @@ func TestTheCallersProcessChainIsWrittenWithTheChange(t *testing.T) {
 	if status, body := d.callWith(t, http.MethodPost, "/api/nodes/n1/quarantine", d.admin, map[string]string{"X-Kairo-Caller": stamp}, nil); status != http.StatusPreconditionRequired {
 		t.Fatalf("a change made by an agent, its token a person's, with no reason: %d %s", status, body)
 	}
-	if status, body := d.callWith(t, http.MethodPost, "/api/nodes/n1/quarantine", d.admin, map[string]string{"X-Kairo-Caller": stamp, "X-Kairo-Reason": "disk"}, map[string]string{"actor": "someone"}); status != http.StatusAccepted {
+	if status, body := d.callWith(t, http.MethodPost, "/api/nodes/n1/quarantine", d.admin, agentSays(map[string]string{"X-Kairo-Caller": stamp, "X-Kairo-Reason": "disk"}), map[string]string{"actor": "someone"}); status != http.StatusAccepted {
 		t.Fatalf("a change with its caller: %d %s", status, body)
 	}
 	quarantines, err := d.store.ListNodeQuarantines(ctx)

@@ -6,8 +6,10 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	if os.Getenv("KAIRO_REASON") == "" {
-		os.Setenv("KAIRO_REASON", "kairo's own tests")
+	for _, env := range []string{"KAIRO_REASON", "KAIRO_MODEL", "KAIRO_EFFORT", "KAIRO_SESSION"} {
+		if os.Getenv(env) == "" {
+			os.Setenv(env, "kairo's own tests")
+		}
 	}
 	os.Exit(m.Run())
 }

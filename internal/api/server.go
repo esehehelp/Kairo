@@ -118,6 +118,7 @@ var errorCodes = []struct {
 	{"gate_closed", http.StatusLocked, store.ErrGateClosed},
 	{"observe_only", http.StatusLocked, errObserveOnly},
 	{"reason_needed", http.StatusPreconditionRequired, ErrReasonNeeded},
+	{"agent_unnamed", http.StatusPreconditionRequired, ErrAgentUnnamed},
 	{"audit_down", http.StatusServiceUnavailable, ErrAuditDown},
 	{"audit_text", http.StatusBadRequest, auditTextInvalid},
 }

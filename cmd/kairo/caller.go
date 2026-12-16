@@ -93,14 +93,64 @@ func homeRelative(path, home string) string {
 	return path
 }
 
-var callerValue = sync.OnceValue(func() string {
+var callerDescribed = sync.OnceValue(func() *callerInfo {
 	chain := processidentity.Chain(os.Getpid())
 	if len(chain) == 0 {
+		return nil
+	}
+	info := describeCaller(chain)
+	return &info
+})
+
+var callerValue = sync.OnceValue(func() string {
+	info := callerDescribed()
+	if info == nil {
 		return ""
 	}
-	body, err := json.Marshal(describeCaller(chain))
+	body, err := json.Marshal(info)
 	if err != nil {
 		return ""
 	}
 	return base64.RawURLEncoding.EncodeToString(body)
 })
+
+func (c *callerInfo) harness() string {
+	if c == nil || c.RootKind != "agent" || c.Root == nil {
+		return ""
+	}
+	if c.Root.Agent != "" {
+		return c.Root.Agent
+	}
+	for _, stem := range []string{processStem(c.Root.Name), processStem(filepath.Base(filepath.FromSlash(c.Root.Path)))} {
+		if slices.Contains(agentRoots, stem) {
+			return stem
+		}
+	}
+	return processStem(c.Root.Name)
+}
+
+var harnessEnv = map[string]map[string][]string{
+	"claude": {"X-Kairo-Session": {"CLAUDE_CODE_SESSION_ID"}, "X-Kairo-Effort": {"CLAUDE_EFFORT"}},
+	"agy":    {"X-Kairo-Session": {"ANTIGRAVITY_CONVERSATION_ID"}},
+}
+
+func auditHeaders(getenv func(string) string, harness string) map[string]string {
+	out := map[string]string{}
+	for header, env := range map[string]string{"X-Kairo-Reason": "KAIRO_REASON", "X-Kairo-Session": "KAIRO_SESSION", "X-Kairo-Harness": "KAIRO_HARNESS", "X-Kairo-Model": "KAIRO_MODEL", "X-Kairo-Effort": "KAIRO_EFFORT"} {
+		if v := strings.TrimSpace(getenv(env)); v != "" {
+			out[header] = v
+		}
+	}
+	for header, envs := range harnessEnv[harness] {
+		if out[header] != "" {
+			continue
+		}
+		for _, env := range envs {
+			if v := strings.TrimSpace(getenv(env)); v != "" {
+				out[header] = v
+				break
+			}
+		}
+	}
+	return out
+}
