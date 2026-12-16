@@ -3,6 +3,8 @@ package fabric
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -310,7 +312,14 @@ func (r *systemRouter) show(ctx context.Context, command string) ([]byte, error)
 	return run(ctx, "vtysh", "-c", command)
 }
 
-func routerSpec(hostname string) string { return FRRDigest + " " + hostname }
+func routerRawLXC(hostname string) string {
+	return "lxc.namespace.share.net=1\nlxc.uts.name=" + hostname + "\nlxc.hook.start-host ="
+}
+
+func routerSpec(hostname string) string {
+	sum := sha256.Sum256([]byte(routerRawLXC(hostname)))
+	return FRRDigest + " " + hostname + " " + hex.EncodeToString(sum[:6])
+}
 
 const frrRemote = "kairo-quay-io"
 
@@ -357,7 +366,7 @@ func (r incusRouter) apply(ctx context.Context, files map[string]string) error {
 		}
 		image := frrRemote + ":" + strings.TrimPrefix(FRRRepository, "quay.io/") + "@" + FRRDigest
 		if _, err := incus(ctx, "init", image, r.name, "--quiet", "-c", "security.privileged=true",
-			"-c", "raw.lxc=lxc.namespace.share.net=1\nlxc.uts.name="+r.hostname, "-c", "boot.autostart=true"); err != nil {
+			"-c", "raw.lxc="+routerRawLXC(r.hostname), "-c", "boot.autostart=true"); err != nil {
 			return err
 		}
 		if _, err := incus(ctx, "config", "device", "add", r.name, "eth0", "none"); err != nil {
