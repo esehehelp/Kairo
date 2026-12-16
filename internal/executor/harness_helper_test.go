@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"strconv"
 	"time"
 
 	"kairo/internal/store"
@@ -29,7 +30,7 @@ func runHarnessHelper(args []string) {
 		}
 		for deadline := time.Now().Add(2 * time.Minute); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
 			if beat != "" {
-				_ = os.WriteFile(beat, []byte(time.Now().UTC().Format(time.RFC3339Nano)), 0o600)
+				_ = os.WriteFile(beat, []byte(strconv.Itoa(os.Getpid())+" "+time.Now().UTC().Format(time.RFC3339Nano)), 0o600)
 			}
 		}
 		os.Exit(0)

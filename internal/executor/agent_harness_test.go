@@ -13,6 +13,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -70,6 +72,35 @@ type harness struct {
 	gpu   *stubGPU
 }
 
+func harnessDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "kairo-harness-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		var err error
+		for until := time.Now().Add(10 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+			if err = os.RemoveAll(dir); err == nil || time.Now().After(until) {
+				break
+			}
+		}
+		if err != nil {
+			t.Errorf("%s not removed: %v", dir, err)
+		}
+	})
+	return dir
+}
+
+func waitExited(t *testing.T, what string, pid int) {
+	t.Helper()
+	for until := time.Now().Add(30 * time.Second); processRunning(pid); time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(until) {
+			t.Fatalf("%s (pid %d) still runs", what, pid)
+		}
+	}
+}
+
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 	ctx := context.Background()
@@ -82,7 +113,7 @@ func newHarness(t *testing.T) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := &api.Server{Store: st, LogDirectory: t.TempDir(), SourceDirectory: t.TempDir()}
+	server := &api.Server{Store: st, LogDirectory: harnessDir(t), SourceDirectory: harnessDir(t)}
 	srv := httptest.NewServer(server.Handler())
 	t.Cleanup(func() {
 		srv.Close()
@@ -179,7 +210,7 @@ policy = "RunToCompletion@v1"
 [tasks.execution]
 schema_version = 2
 argv = [` + argv + `]
-cwd = '` + h.t.TempDir() + `'
+cwd = '` + harnessDir(h.t) + `'
 checkpointable = true
 preemptible = true
 [tasks.execution.executor]
@@ -196,6 +227,15 @@ count = 1
 	}
 	if err = h.st.ReconcileProjectTasks(h.ctx); err != nil {
 		h.t.Fatal(err)
+	}
+}
+
+func (h *harness) waitAttemptsExited() {
+	h.t.Helper()
+	for _, a := range h.attempts() {
+		if a.PID != nil {
+			waitExited(h.t, "the launcher of attempt "+a.ID, *a.PID)
+		}
 	}
 }
 
@@ -257,7 +297,7 @@ func suspend(t *testing.T, h *harness, attemptID string) {
 
 func TestAnAgentSuspendsARunAndItsContinuationRunsToTheEnd(t *testing.T) {
 	h := newHarness(t)
-	a := h.startAgent(t.TempDir(), true)
+	a := h.startAgent(harnessDir(t), true)
 	h.project("__test-harness-worker")
 	var first *store.AttemptView
 	h.until("the run's launch", a, func() bool { first = h.attemptIn("running"); return first != nil })
@@ -281,11 +321,12 @@ func TestAnAgentSuspendsARunAndItsContinuationRunsToTheEnd(t *testing.T) {
 			t.Fatalf("attempt %s: %s, exit %s", at.ID, at.State, exit)
 		}
 	}
+	h.waitAttemptsExited()
 }
 
 func TestAFencedAgentsExitedAttemptIsSettledByTheAgentReplacingIt(t *testing.T) {
 	h := newHarness(t)
-	gone := h.startAgent(t.TempDir(), true)
+	gone := h.startAgent(harnessDir(t), true)
 	h.project("__test-harness-worker")
 	var first *store.AttemptView
 	h.until("the run's launch", gone, func() bool { first = h.attemptIn("running"); return first != nil })
@@ -303,17 +344,18 @@ func TestAFencedAgentsExitedAttemptIsSettledByTheAgentReplacingIt(t *testing.T) 
 		t.Fatalf("fence: %d %s", status, body)
 	}
 	h.gpu.freeze(time.Time{})
-	replacement := h.startAgent(t.TempDir(), true)
+	replacement := h.startAgent(harnessDir(t), true)
 	h.until("the exited attempt settled by the replacing agent", replacement, func() bool {
 		return h.attemptIn("exited") == nil && h.continuations() == 1
 	})
+	h.waitAttemptsExited()
 }
 
 func TestAnAgentStartedWithItsExecutorDisabledStopsWhatItRan(t *testing.T) {
 	h := newHarness(t)
-	logDir := t.TempDir()
+	logDir := harnessDir(t)
 	a := h.startAgent(logDir, true)
-	beat := filepath.Join(t.TempDir(), "beat")
+	beat := filepath.Join(harnessDir(t), "beat")
 	h.project("__test-harness-sleep", beat)
 	var first *store.AttemptView
 	h.until("the run's launch", a, func() bool {
@@ -335,4 +377,11 @@ func TestAnAgentStartedWithItsExecutorDisabledStopsWhatItRan(t *testing.T) {
 	if err := h.db.QueryRow(`SELECT state FROM attempts WHERE id=$1`, first.ID).Scan(&state); err != nil || state == "running" {
 		t.Fatalf("the attempt of the disabled executor: %s %v", state, err)
 	}
+	body, err := os.ReadFile(beat)
+	pid, convErr := strconv.Atoi(strings.Fields(string(body) + " x")[0])
+	if err != nil || convErr != nil {
+		t.Fatalf("the attempt's pid in %q: %v %v", body, err, convErr)
+	}
+	waitExited(t, "the attempt's process", pid)
+	h.waitAttemptsExited()
 }
