@@ -560,7 +560,7 @@ func (s *Store) ReconcileOutputLandings(ctx context.Context) error {
 				continue
 			}
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE output_landings SET object_id=$1,store_id=$2,executor_id=$3,bytes=$4,state=$5,updated_at=$6,problem=NULL,problem_at=NULL WHERE execution_id=$7 AND state=$8`,
+		if _, err = tx.ExecContext(ctx, `UPDATE output_landings SET object_id=$1,store_id=$2,executor_id=$3,bytes=$4,state=$5,created_at=$6,updated_at=$6,problem=NULL,problem_at=NULL WHERE execution_id=$7 AND state=$8`,
 			objectID, target.ID, executorID, bytes, LandingBringing, t, w.executionID, LandingWaiting); err != nil {
 			return err
 		}
@@ -568,17 +568,19 @@ func (s *Store) ReconcileOutputLandings(ctx context.Context) error {
 	type live struct {
 		executionID, projectID, state, executionState, created, fromRun string
 		reason, problem, problemAt                                      string
+		kind, executorID, command                                       string
 		bytes                                                           int64
 		tries                                                           int
 	}
 	var lives []live
 	err = dbtx.EachRow(ctx, tx, `SELECT l.execution_id,e.project_scope_id,l.state,e.state,
 		CASE WHEN d.packed_at IS NOT NULL AND d.packed_at::timestamptz>l.created_at::timestamptz THEN d.packed_at ELSE l.created_at END,COALESCE(l.bytes,0),l.from_run_id,
-		l.reason,COALESCE(l.problem,''),COALESCE(l.problem_at,''),l.tries
+		l.reason,COALESCE(l.problem,''),COALESCE(l.problem_at,''),l.tries,COALESCE(d.kind,''),COALESCE(l.executor_id,''),COALESCE(e.input_checkpoint_command_id,'')
 		FROM output_landings l JOIN execution_requests e ON e.id=l.execution_id LEFT JOIN data_objects d ON d.id=l.object_id
 		WHERE l.state IN `+landingLive, nil, func(rows *sql.Rows) error {
 		var l live
-		if err := rows.Scan(&l.executionID, &l.projectID, &l.state, &l.executionState, &l.created, &l.bytes, &l.fromRun, &l.reason, &l.problem, &l.problemAt, &l.tries); err != nil {
+		if err := rows.Scan(&l.executionID, &l.projectID, &l.state, &l.executionState, &l.created, &l.bytes, &l.fromRun, &l.reason, &l.problem, &l.problemAt, &l.tries,
+			&l.kind, &l.executorID, &l.command); err != nil {
 			return err
 		}
 		lives = append(lives, l)
@@ -588,6 +590,28 @@ func (s *Store) ReconcileOutputLandings(ctx context.Context) error {
 		return err
 	}
 	for _, l := range lives {
+		if l.state == LandingBringing && l.kind == ObjectRunSnapshot && l.executionState == "waiting" {
+			lands, err := landsSnapshotsTx(ctx, tx, l.executorID)
+			if err != nil {
+				return err
+			}
+			if !lands {
+				if err := landingWaitsAgainTx(ctx, tx, l.executionID, l.projectID, "the agent bringing it no longer lands a checkpoint's snapshots", t); err != nil {
+					return err
+				}
+				continue
+			}
+			src, decided, err := checkpointLandingSourceTx(ctx, tx, l.command, l.fromRun)
+			if err != nil {
+				return err
+			}
+			if decided && src.problem != "" {
+				if err := failLandingTx(ctx, tx, l.executionID, l.projectID, l.state, src.problem+" (found while it was being brought)", nil, t); err != nil {
+					return err
+				}
+				continue
+			}
+		}
 		problem, retry := "", false
 		created, err := time.Parse(time.RFC3339Nano, l.created)
 		problemAt, atErr := time.Parse(time.RFC3339Nano, l.problemAt)
@@ -629,6 +653,27 @@ func (s *Store) ReconcileOutputLandings(ctx context.Context) error {
 		}
 	}
 	return tx.Commit()
+}
+
+func landsSnapshotsTx(ctx context.Context, q dbtx.Queryer, executorID string) (bool, error) {
+	var lands bool
+	err := q.QueryRowContext(ctx, `SELECT snapshot_landings FROM executors WHERE id=$1`, executorID).Scan(&lands)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return lands, err
+}
+
+func landingWaitsAgainTx(ctx context.Context, tx *sql.Tx, executionID, projectID, why, t string) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE output_landings SET state=$1,object_id=NULL,store_id=NULL,executor_id=NULL,bytes=NULL,token_hash=NULL,token_expires_at=NULL,
+		source_store_id=NULL,source_root=NULL,source_month=NULL,source_node_id=NULL,problem=$2,problem_at=NULL,updated_at=$3 WHERE execution_id=$4 AND state=$5`,
+		LandingWaiting, why, t, executionID, LandingBringing); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM landing_parts WHERE execution_id=$1`, executionID); err != nil {
+		return err
+	}
+	return dbtx.AppendEvent(ctx, tx, "output_landing_waiting", &projectID, "execution", executionID, nil, map[string]any{"problem": why})
 }
 
 func failLandingTx(ctx context.Context, tx *sql.Tx, executionID, projectID, state, problem string, retryAt any, t string) error {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -25,9 +26,13 @@ func TestACheckpointsSnapshotsLandAsTheRunsOutputWasThen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	literal := dir
+	if runtime.GOOS == "windows" {
+		literal = `\\?\` + dir
+	}
 	write := func(name, body string, at time.Time) {
 		t.Helper()
-		p := filepath.Join(dir, filepath.FromSlash(name))
+		p := filepath.Join(literal, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -38,26 +43,37 @@ func TestACheckpointsSnapshotsLandAsTheRunsOutputWasThen(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	old := time.Now().Add(-3 * time.Hour)
-	write("ckpt/step-5.pt", "gone by the checkpoint", old)
-	write("train.log", "step 5", old)
-	write("ckpt/config.json", "kept as it was", old)
-	first, err := fs.PackSince(ctx, from, kindOutput, "exe_run", "obj_s1", time.Time{})
-	if err != nil {
-		t.Fatal(err)
+	start := time.Now().Add(-4 * time.Hour)
+	at := func(minutes int) time.Time { return start.Add(time.Duration(minutes) * time.Minute) }
+	pack := func(id string, since time.Time) packResult {
+		t.Helper()
+		res, err := fs.PackSince(ctx, from, kindOutput, "exe_run", id, since)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
 	}
-	if err := os.Remove(filepath.Join(dir, "ckpt", "step-5.pt")); err != nil {
-		t.Fatal(err)
+	write("ckpt/step-5.pt", "gone by the checkpoint", at(0))
+	write("train.log", "step 5", at(0))
+	write("ckpt/config.json", "version one", at(0))
+	write("ckpt/LPT9", "a name Windows keeps", at(0))
+	first := pack("obj_s1", time.Time{})
+	write("ckpt/config.json", "version two", at(60))
+	second := pack("obj_s2", at(30))
+	for _, name := range []string{"ckpt/step-5.pt", "ckpt/LPT9"} {
+		if err := os.Remove(filepath.Join(literal, filepath.FromSlash(name))); err != nil {
+			t.Fatal(err)
+		}
 	}
-	write("train.log", "step 7", time.Now())
-	write("ckpt/step-7.pt", "the checkpoint", time.Now())
+	write("train.log", "step 7", at(120))
+	write("ckpt/step-7.pt", "the checkpoint", at(120))
 	if err := os.MkdirAll(filepath.Join(dir, "empty"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	second, err := fs.PackSince(ctx, from, kindOutput, "exe_run", "obj_s2", time.Now().Add(-time.Hour))
-	if err != nil {
-		t.Fatal(err)
-	}
+	third := pack("obj_s3", at(90))
+	write("train.log", "step 9", at(180))
+	write("ckpt/config.json", "version 333", at(180))
+	pack("obj_s4", at(150))
 	var logs bytes.Buffer
 	e := storesExecutor(t, &fakeFetches{}, &logs)
 	e.storeWork().stores = []servedStore{
@@ -66,8 +82,11 @@ func TestACheckpointsSnapshotsLandAsTheRunsOutputWasThen(t *testing.T) {
 	}
 	served := map[string]servedStore{"from": e.storeWork().stores[0]}
 	src := store.CopySource{Local: true, StoreID: "from", Root: from}
-	head := store.FetchOrder{ObjectID: "obj_s2", StoreID: "to", Root: to, PackBytes: second.packBytes, ContentBytes: second.contentBytes,
-		PackSHA256: second.packSHA256, ManifestSHA256: second.manifestHash, Source: src, PresentListed: true, RunID: "exe_rerun"}
+	part := func(id string, res packResult) store.FetchPart {
+		return store.FetchPart{ObjectID: id, PackBytes: res.packBytes, ContentBytes: res.contentBytes, PackSHA256: res.packSHA256, ManifestSHA256: res.manifestHash, Source: src}
+	}
+	head := store.FetchOrder{ObjectID: "obj_s3", StoreID: "to", Root: to, PackBytes: third.packBytes, ContentBytes: third.contentBytes,
+		PackSHA256: third.packSHA256, ManifestSHA256: third.manifestHash, Source: src, PresentListed: true, RunID: "exe_rerun"}
 	landed := filepath.Join(to, outputDirName, "exe_rerun")
 	if _, err := e.storeWork().landOne(ctx, e.storeWork().stores[1], head, served); !errors.Is(err, errChainIncomplete) {
 		t.Fatalf("the last snapshot alone, missing what the first holds: %v", err)
@@ -75,12 +94,12 @@ func TestACheckpointsSnapshotsLandAsTheRunsOutputWasThen(t *testing.T) {
 	if exists(landed) {
 		t.Fatal("a chain that does not make up the output landed")
 	}
-	head.Chain = []store.FetchPart{{ObjectID: "obj_s1", PackBytes: first.packBytes, ContentBytes: first.contentBytes, PackSHA256: first.packSHA256, ManifestSHA256: first.manifestHash, Source: src}}
+	head.Chain = []store.FetchPart{part("obj_s1", first), part("obj_s2", second)}
 	made, err := e.storeWork().landOne(ctx, e.storeWork().stores[1], head, served)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("%v\n%s", err, logs.String())
 	}
-	for name, want := range map[string]string{"train.log": "step 7", "ckpt/step-7.pt": "the checkpoint", "ckpt/config.json": "kept as it was"} {
+	for name, want := range map[string]string{"train.log": "step 7", "ckpt/step-7.pt": "the checkpoint", "ckpt/config.json": "version two"} {
 		if body, err := os.ReadFile(filepath.Join(landed, filepath.FromSlash(name))); err != nil || string(body) != want {
 			t.Fatalf("%s: %q %v", name, body, err)
 		}
@@ -95,10 +114,13 @@ func TestACheckpointsSnapshotsLandAsTheRunsOutputWasThen(t *testing.T) {
 		t.Fatal(err)
 	}
 	named, err := readMarkerOf(r, kindOutput.marker)
-	from2, err2 := readMarkerOf(r, landedMarker)
+	landedFrom, fromErr := readMarkerOf(r, landedMarker)
 	r.Close()
-	if err != nil || named != "exe_rerun" || err2 != nil || from2 != "obj_s2" {
-		t.Fatalf("markers %q %v, %q %v", named, err, from2, err2)
+	if err != nil || named != "exe_rerun" || fromErr != nil || landedFrom != "obj_s3" {
+		t.Fatalf("markers %q %v, %q %v", named, err, landedFrom, fromErr)
+	}
+	if !exists(filepath.Join(to, outputDirName, outerMarkerName(kindOutput, "exe_rerun"))) {
+		t.Fatal("no marker beside the landed directory")
 	}
 	if !exists(filepath.Join(landed, "empty")) || made.Path != landed || made.RunID != "exe_rerun" || made.Bytes <= 0 {
 		t.Fatalf("made %+v, empty directory there %v", made, exists(filepath.Join(landed, "empty")))
@@ -110,4 +132,31 @@ func TestACheckpointsSnapshotsLandAsTheRunsOutputWasThen(t *testing.T) {
 	if err != nil || again.Path != landed {
 		t.Fatalf("landed again: %+v %v", again, err)
 	}
+	sizing := &unsizedFS{}
+	flaky := servedStore{decl: e.storeWork().stores[1].decl, fs: sizing, usable: true}
+	head.RunID = "exe_sized"
+	if _, err := e.storeWork().landOne(ctx, flaky, head, served); !errors.Is(err, errUnsized) {
+		t.Fatalf("a chain whose size is not had: %v", err)
+	}
+	sizing.sized = true
+	if _, err := e.storeWork().landOne(ctx, flaky, head, served); err != nil {
+		t.Fatal(err)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(to, inputsDirName)); len(entries) != 0 || !exists(filepath.Join(to, outputDirName, outerMarkerName(kindOutput, "exe_sized"))) {
+		t.Fatalf("landed once its size was had, leaving in inputs %v", entries)
+	}
+}
+
+var errUnsized = errors.New("size not had")
+
+type unsizedFS struct {
+	localStoreFS
+	sized bool
+}
+
+func (f *unsizedFS) Size(ctx context.Context, dir string) (int64, error) {
+	if !f.sized {
+		return 0, errUnsized
+	}
+	return f.localStoreFS.Size(ctx, dir)
 }

@@ -6,15 +6,16 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"kairo/internal/machine"
 	"kairo/internal/store/data"
 )
 
 type wentOn struct {
-	store                        *Store
-	rerun, output, earlier, head string
-	runID, command               string
+	store                               *Store
+	rerun, output, earlier, head, later string
+	runID, command                      string
 }
 
 func landsSnapshots(t *testing.T, store *Store) {
@@ -65,6 +66,23 @@ func checkpointThenOn(t *testing.T, kind string, before func(w *wentOn)) *wentOn
 	snapshot(w.earlier, "1", "2026-11-06T01:00:00Z")
 	snapshot(w.head, "2", "2026-11-06T02:00:00Z")
 	if _, err = store.testExec(`UPDATE data_objects SET checkpoint_command_id=$1 WHERE id=$2`, w.command, w.head); err != nil {
+		t.Fatal(err)
+	}
+	asked, err = store.CheckpointTask(ctx, "moves", "train", "tester")
+	if err != nil || len(asked.Commands) != 1 {
+		t.Fatalf("a later checkpoint: %+v %v", asked, err)
+	}
+	for _, phase := range []string{"accepted", "checkpointing"} {
+		if err = store.AckCommand(ctx, first.Attempt.ID, first.Lease.ID, epoch, asked.Commands[0], phase, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = store.AckCommand(ctx, first.Attempt.ID, first.Lease.ID, epoch, asked.Commands[0], "checkpointed", json.RawMessage(`{"continuation_ref":"/kairo/output/ckpt/step-9"}`)); err != nil {
+		t.Fatal(err)
+	}
+	w.later = "obj_snap_later"
+	snapshot(w.later, "3", "2026-11-06T03:00:00Z")
+	if _, err = store.testExec(`UPDATE data_objects SET checkpoint_command_id=$1,pack_sha256=$2 WHERE id=$3`, asked.Commands[0], strings.Repeat("99", 32), w.later); err != nil {
 		t.Fatal(err)
 	}
 	if kind == "suspend" {
@@ -136,6 +154,37 @@ func TestARerunFromACheckpointItsRunWentOnFromLandsTheCheckpointsSnapshots(t *te
 	if reason, detail := waitOf(t, store, w.rerun); reason != "output_moving" || !strings.Contains(detail, "cannot land a checkpoint's snapshots yet") {
 		t.Fatalf("wait %s %s", reason, detail)
 	}
+	if _, err := store.testExec(`UPDATE output_landings SET created_at=$1 WHERE execution_id=$2`, time.Now().UTC().Add(-5*time.Hour).Format(time.RFC3339Nano), w.rerun); err != nil {
+		t.Fatal(err)
+	}
+	landsSnapshots(t, store)
+	for range 2 {
+		if err := store.ReconcileOutputLandings(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if state, _, _, objectID := landingState(t, store, w.rerun); state != data.LandingBringing || objectID != w.head {
+		t.Fatalf("a landing that waited hours for its agent, once brought: %s %s %q", state, objectID, landingProblem(t, store, w.rerun))
+	}
+	if _, err := store.testExec(`UPDATE executors SET snapshot_landings=false WHERE id='executor'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReconcileOutputLandings(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var tries int
+	if err := store.db.QueryRow(`SELECT tries FROM output_landings WHERE execution_id=$1`, w.rerun).Scan(&tries); err != nil {
+		t.Fatal(err)
+	}
+	if state, _, _, objectID := landingState(t, store, w.rerun); state != data.LandingWaiting || objectID != "" || tries != 0 || !strings.Contains(landingProblem(t, store, w.rerun), "no longer lands") {
+		t.Fatalf("its agent no longer landing snapshots: %s %s, %d tries, %q", state, objectID, tries, landingProblem(t, store, w.rerun))
+	}
+	if err := store.ReconcileOutputLandings(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if state, _, _, _ := landingState(t, store, w.rerun); state != data.LandingWaiting || !strings.Contains(landingProblem(t, store, w.rerun), "cannot land a checkpoint's snapshots yet") {
+		t.Fatalf("waiting for its agent again: %s %q", state, landingProblem(t, store, w.rerun))
+	}
 	landsSnapshots(t, store)
 	if err := store.ReconcileOutputLandings(ctx); err != nil {
 		t.Fatal(err)
@@ -167,7 +216,7 @@ func TestARerunFromACheckpointItsRunWentOnFromLandsTheCheckpointsSnapshots(t *te
 		t.Fatalf("fetches %+v %v", fetches, err)
 	}
 	f := fetches[0]
-	if f.RunID != w.rerun || f.ObjectID != w.head || !f.PresentListed || len(f.Chain) != 1 || !f.Source.Local {
+	if f.RunID != w.rerun || f.ObjectID != w.head || !f.PresentListed || len(f.Chain) != 1 || !f.Source.Local || f.PackSHA256 != strings.Repeat("ef", 32) {
 		t.Fatalf("fetch %+v", f)
 	}
 	part := f.Chain[0]
@@ -223,6 +272,26 @@ func TestARerunFromACheckpointWhoseSnapshotCannotBeHadWaitsWithTheCause(t *testi
 		}
 		if reason, detail := waitOf(t, w.store, w.rerun); reason != "output_moving" || !strings.Contains(detail, "is being packed") {
 			t.Fatalf("wait %s %s", reason, detail)
+		}
+	})
+	t.Run("dropped while being brought", func(t *testing.T) {
+		w := checkpointThenOn(t, "checkpoint", func(w *wentOn) { landsSnapshots(t, w.store) })
+		if state, _, _, objectID := landingState(t, w.store, w.rerun); state != data.LandingBringing || objectID != w.head {
+			t.Fatalf("landing %s %s", state, objectID)
+		}
+		if _, err := w.store.testExec(`UPDATE data_objects SET lifecycle='temporal',dropped_at=$1 WHERE id=$2`, now(), w.earlier); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.store.ReconcileOutputLandings(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		problem := landingProblem(t, w.store, w.rerun)
+		if state, _, _, _ := landingState(t, w.store, w.rerun); state != data.LandingFailed || !strings.Contains(problem, "cannot be put together") || !strings.Contains(problem, "while it was being brought") {
+			t.Fatalf("landing %s %q", state, problem)
+		}
+		var retry *string
+		if err := w.store.db.QueryRow(`SELECT retry_at FROM output_landings WHERE execution_id=$1`, w.rerun).Scan(&retry); err != nil || retry != nil {
+			t.Fatalf("a landing whose chain is gone tried again at %v %v", retry, err)
 		}
 	})
 	for name, gone := range map[string]struct{ which, want string }{

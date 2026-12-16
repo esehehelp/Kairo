@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -143,24 +144,34 @@ func applyPresent(into *os.Root, list []byte, links bool) error {
 
 func (e *storeWorker) unpackChain(ctx context.Context, o store.FetchOrder, served map[string]servedStore, dir *os.Root, dirPath string, into *os.Root, headPack string, links bool, skipped *[]string) error {
 	var discard []byte
+	var passed []string
 	for _, p := range o.Chain {
 		if !validScratchID(p.ObjectID) || p.Source.Month != "" && !machine.ValidMonth(p.Source.Month) {
 			return fmt.Errorf("%w: snapshot %q, month %q", errOutsideRoot, p.ObjectID, p.Source.Month)
 		}
 		part := store.CopyOrder{ObjectID: p.ObjectID, PackBytes: p.PackBytes, PackSHA256: p.PackSHA256, ManifestSHA256: p.ManifestSHA256, Source: p.Source}
 		if _, err := e.unpackFetched(ctx, part, served, dir, dirPath, p.ObjectID+packSuffix, chainPackName(o.ObjectID, p.ObjectID), into,
-			unpackOpts{overwrite: true, links: links, skipped: skipped, present: &discard}); err != nil {
+			unpackOpts{overwrite: true, links: links, skipped: &passed, present: &discard}); err != nil {
 			return fmt.Errorf("snapshot %s of the chain: %w", p.ObjectID, err)
 		}
 	}
 	var list []byte
 	head := store.CopyOrder{ObjectID: o.ObjectID, PackBytes: o.PackBytes, PackSHA256: o.PackSHA256, ManifestSHA256: o.ManifestSHA256, Source: o.Source}
 	if _, err := e.unpackFetched(ctx, head, served, dir, dirPath, o.ObjectID+packSuffix, headPack, into,
-		unpackOpts{overwrite: true, links: links, skipped: skipped, present: &list}); err != nil {
+		unpackOpts{overwrite: true, links: links, skipped: &passed, present: &list}); err != nil {
 		return err
 	}
 	if list == nil {
 		return fmt.Errorf("%w: the last snapshot holds no present list", errChainIncomplete)
+	}
+	present, err := parsePresent(list)
+	if err != nil {
+		return err
+	}
+	for _, name := range passed {
+		if _, listed := present[name]; listed && !slices.Contains(*skipped, name) {
+			*skipped = append(*skipped, name)
+		}
 	}
 	return applyPresent(into, list, links)
 }

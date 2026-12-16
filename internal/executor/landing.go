@@ -116,6 +116,9 @@ func (e *storeWorker) landOne(ctx context.Context, s servedStore, o store.FetchO
 	if err == nil && len(skipped) != 0 {
 		err = fmt.Errorf("%w: %s", errLinkNotMade, strings.Join(skipped, ", "))
 	}
+	if err == nil && chained {
+		made.Bytes, err = s.fs.Size(ctx, filepath.Join(dirPath, unpacking))
+	}
 	if err != nil {
 		_ = dir.RemoveAll(unpacking)
 		if errors.Is(err, errCopyMismatch) {
@@ -125,11 +128,6 @@ func (e *storeWorker) landOne(ctx context.Context, s servedStore, o store.FetchO
 	}
 	if err = renameSettled(ctx, r, filepath.Join(inputsDirName, unpacking), filepath.Join(kindOutput.dir, o.RunID), nil); err != nil {
 		return made, err
-	}
-	if chained {
-		if made.Bytes, err = s.fs.Size(ctx, made.Path); err != nil {
-			return made, err
-		}
 	}
 	outs, err = openPlainDir(r, kindOutput.dir)
 	if err != nil {
