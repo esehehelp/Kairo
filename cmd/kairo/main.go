@@ -144,6 +144,9 @@ func serve(args []string) error {
 	st.SetDataPolicy(store.DataPolicy{ScrubInterval: scrubEvery, ScrubBytesPerDay: daemonConfig.Data.ScrubBytesPerDay, ConfineFrom: confineFrom, RunSnapshotInterval: runSnapshotEvery, Replicas: daemonConfig.Data.Replicas})
 	st.SetThermalPolicy(store.ThermalPolicy{DiskHotC: daemonConfig.Thermal.DiskHotC, DiskCoolC: daemonConfig.Thermal.DiskCoolC, GPUPowerPct: daemonConfig.Thermal.GPUPowerPct})
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	st.OnSlowLockedStatement(func(s dbtx.SlowStatement) {
+		logger.Warn("slow statement under the writer lock", "holder", s.Holder, "seconds", s.Took.Seconds(), "sql", s.SQL, "error", s.Error)
+	})
 	slog.SetDefault(logger)
 	attributes, _ := json.Marshal(config.NodeAttributes(daemonConfig.Node.Labels))
 	if err := st.UpsertNode(context.Background(), store.Node{ID: daemonConfig.Node.ID, Name: daemonConfig.Node.Name, OS: daemonConfig.Node.OS, Architecture: daemonConfig.Node.Architecture, Attributes: attributes, Enabled: true}); err != nil {

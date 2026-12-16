@@ -147,3 +147,39 @@ func TestAHoldSpanningTwoWindowsIsCountedInEach(t *testing.T) {
 		t.Fatalf("the window it ended in (%s): %+v; its part before is not counted again, its whole length is its max", window, b)
 	}
 }
+
+func TestAStatementUnderTheWriterLockIsCappedAndASlowOneIsNamed(t *testing.T) {
+	store := openCoordinationStore(t)
+	previous := dbtx.SlowStatementAfter
+	dbtx.SlowStatementAfter = 50 * time.Millisecond
+	t.Cleanup(func() { dbtx.SlowStatementAfter = previous })
+	var slow []dbtx.SlowStatement
+	store.OnSlowLockedStatement(func(s dbtx.SlowStatement) { slow = append(slow, s) })
+	ctx := dbtx.WithHolder(context.Background(), "a slow writer")
+	tx, err := store.beginWrite(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cap string
+	if err := tx.QueryRowContext(ctx, `SHOW statement_timeout`).Scan(&cap); err != nil {
+		t.Fatal(err)
+	}
+	if cap != "1min" {
+		t.Fatalf("statement_timeout under the writer lock %q", cap)
+	}
+	if _, err := tx.ExecContext(ctx, `SELECT 1`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, `SELECT pg_sleep(0.1)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.ExecContext(ctx, `SELECT pg_sleep(0.1)`); err != nil {
+		t.Fatal(err)
+	}
+	if len(slow) != 1 || slow[0].Holder != "a slow writer" || !strings.Contains(slow[0].SQL, "pg_sleep") || slow[0].Took < 100*time.Millisecond || slow[0].Error != "" {
+		t.Fatalf("slow statements named: %+v", slow)
+	}
+}

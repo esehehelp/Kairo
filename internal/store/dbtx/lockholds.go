@@ -44,6 +44,32 @@ type LockHolds struct {
 	stats   map[string]*LockHold
 	started time.Time
 	now     func() time.Time
+	onSlow  func(SlowStatement)
+}
+
+type SlowStatement struct {
+	Holder string
+	SQL    string
+	Took   time.Duration
+	Error  string
+}
+
+var SlowStatementAfter = 2 * time.Second
+
+const slowStatementShown = 300
+
+type slowKey struct{}
+
+type slowStart struct {
+	at     time.Time
+	sql    string
+	holder string
+}
+
+func (h *LockHolds) SetOnSlow(f func(SlowStatement)) {
+	h.mu.Lock()
+	h.onSlow = f
+	h.mu.Unlock()
 }
 
 func NewLockHolds() *LockHolds {
@@ -58,11 +84,37 @@ func (h *LockHolds) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pg
 		return context.WithValue(ctx, lockingKey{}, Holder(ctx))
 	case strings.EqualFold(data.SQL, "commit") || strings.EqualFold(data.SQL, "rollback"):
 		h.end(conn)
+	default:
+		h.mu.Lock()
+		was, holding := h.held[conn]
+		h.mu.Unlock()
+		if holding {
+			return context.WithValue(ctx, slowKey{}, slowStart{at: h.now(), sql: data.SQL, holder: was.holder})
+		}
 	}
 	return ctx
 }
 
 func (h *LockHolds) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	if s, ok := ctx.Value(slowKey{}).(slowStart); ok {
+		if took := h.now().Sub(s.at); took >= SlowStatementAfter {
+			h.mu.Lock()
+			f := h.onSlow
+			h.mu.Unlock()
+			if f != nil {
+				sql := strings.Join(strings.Fields(s.sql), " ")
+				if len(sql) > slowStatementShown {
+					sql = sql[:slowStatementShown] + "…"
+				}
+				slow := SlowStatement{Holder: s.holder, SQL: sql, Took: took}
+				if data.Err != nil {
+					slow.Error = data.Err.Error()
+				}
+				f(slow)
+			}
+		}
+		return
+	}
 	holder, ok := ctx.Value(lockingKey{}).(string)
 	if !ok || data.Err != nil {
 		return

@@ -296,6 +296,12 @@ func (s *Store) WriterLockHolding(longer time.Duration) []dbtx.LockHold {
 	return s.holds.Holding(longer)
 }
 
+func (s *Store) OnSlowLockedStatement(f func(dbtx.SlowStatement)) {
+	if s.holds != nil {
+		s.holds.SetOnSlow(f)
+	}
+}
+
 func (s *Store) WriterLockHolds() ([]dbtx.LockHold, time.Duration) {
 	if s.holds == nil {
 		return nil, 0
