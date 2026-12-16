@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -240,24 +241,23 @@ labels = { environment = "wsl2" }
 		t.Fatal(err)
 	}
 	list := "w.bin\t4\t" + strings.Repeat("ab", 32) + "\t1\n"
-	snapshot := func(n string) string {
+	snapshot := func(n, id, created string) string {
 		t.Helper()
-		id := "obj_snap" + n
 		insertPacked(t, store, id, "executor", "f-volatile", "/var/kairo", strings.Repeat("cd", 32))
-		if _, err := store.testExec(`UPDATE data_objects SET kind='run-snapshot',source_id=$1,name=$2,project_scope_id=$3,lifecycle='durable',source_state='kept',manifest=$4 WHERE id=$5`,
-			fetch.RunID+"~"+n, "run-snapshots/"+fetch.RunID+"~"+n, fetch.Execution.ProjectScopeID, list, id); err != nil {
+		if _, err := store.testExec(`UPDATE data_objects SET kind='run-snapshot',source_id=$1,name=$2,project_scope_id=$3,lifecycle='durable',source_state='kept',manifest=$4,created_at=$5 WHERE id=$6`,
+			fetch.RunID+"~"+n, "run-snapshots/"+fetch.RunID+"~"+n, fetch.Execution.ProjectScopeID, list, created, id); err != nil {
 			t.Fatal(err)
 		}
 		return id
 	}
-	first, second := snapshot("1"), snapshot("2")
+	first, second, third := snapshot("1", "obj_snapc", "2026-11-06T01:02:03Z"), snapshot("2", "obj_snapa", "2026-11-06T01:02:01Z"), snapshot("3", "obj_snapb", "2026-11-06T01:02:02Z")
 	commandID := "cmd_drop_ckpt"
 	if _, err := store.testExec(`INSERT INTO commands(id,execution_id,attempt_id,lease_id,coordination_epoch,kind,origin,reason,state,created_at,updated_at)
 		VALUES($1,$2,$3,$4,$5,'checkpoint','operator_checkpoint','test','checkpointed','2026-12-16T00:00:00Z','2026-12-16T00:00:00Z')`,
 		commandID, fetch.Execution.ID, fetch.Attempt.ID, fetch.Lease.ID, epoch); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.testExec(`UPDATE data_objects SET checkpoint_command_id=$1 WHERE id=$2`, commandID, second); err != nil {
+	if _, err := store.testExec(`UPDATE data_objects SET checkpoint_command_id=$1 WHERE id=$2`, commandID, third); err != nil {
 		t.Fatal(err)
 	}
 	refused := func(objects ...string) map[string]string {
@@ -285,22 +285,37 @@ labels = { environment = "wsl2" }
 	if err := store.ReconcileProjectTasks(ctx); err != nil {
 		t.Fatal(err)
 	}
-	why := refused(first, second)
-	if !strings.Contains(why[first], "1 later run snapshot(s) of run "+fetch.RunID+" build on it") || !strings.Contains(why[second], "checkpoint") {
+	later := func(n int) string {
+		return fmt.Sprintf("%d later run snapshot(s) of run %s build on it", n, fetch.RunID)
+	}
+	why := refused(third, first, second)
+	if why[first] != later(2) || why[second] != later(1) || !strings.Contains(why[third], "a rerun from that checkpoint starts from it") {
 		t.Fatalf("refusals %q", why)
 	}
 	if _, err := store.testExec(`INSERT INTO checkpoint_removals(command_id,run_id,store_id,executor_id,path,state,created_at,updated_at)
-		VALUES($1,$2,'f-volatile','executor','/var/kairo/outputs/x','removed','2026-12-16T00:00:00Z','2026-12-16T00:00:00Z')`, commandID, fetch.RunID); err != nil {
+		VALUES($1,$2,'f-volatile','executor','/var/kairo/outputs/x','removing','2026-12-16T00:00:00Z','2026-12-16T00:00:00Z')`, commandID, fetch.RunID); err != nil {
 		t.Fatal(err)
 	}
-	if why := refused(first, second); why[first] != "" || why[second] != "" {
+	if why := refused(second, third, first); !strings.Contains(why[third], "being removed") || why[second] != later(1) || why[first] != later(2) {
+		t.Fatalf("a checkpoint being removed: %q", why)
+	}
+	if _, err := store.testExec(`UPDATE checkpoint_removals SET state='removed' WHERE command_id=$1`, commandID); err != nil {
+		t.Fatal(err)
+	}
+	if why := refused(first); why[first] != later(2) {
+		t.Fatalf("a snapshot alone, while ordinary later snapshots are packed: %q", why)
+	}
+	if why := refused(second, first); why[first] != later(2) || why[second] != later(1) {
+		t.Fatalf("two snapshots, while the last is packed: %q", why)
+	}
+	if why := refused(second, third, first); why[first] != "" || why[second] != "" || why[third] != "" {
 		t.Fatalf("a whole ended run whose checkpoint was removed, in one request: %q", why)
 	}
-	got, err := store.DropData(ctx, data.DropRequest{Project: "kinf", Objects: []string{first, second}, Reason: "a regenerable fetch's snapshots", Confirm: true}, "tester")
-	if err != nil || len(got) != 2 || got[0].ObjectID != first || !got[0].Dropped || !got[1].Dropped {
+	got, err := store.DropData(ctx, data.DropRequest{Project: "kinf", Objects: []string{third, first, second}, Reason: "a regenerable fetch's snapshots", Confirm: true}, "tester")
+	if err != nil || len(got) != 3 || got[0].ObjectID != second || got[1].ObjectID != third || got[2].ObjectID != first || !got[0].Dropped || !got[1].Dropped || !got[2].Dropped {
 		t.Fatalf("drop %+v %v", got, err)
 	}
-	for _, id := range []string{first, second} {
+	for _, id := range []string{first, second, third} {
 		var lifecycle string
 		var dropped bool
 		if err := store.db.QueryRowContext(ctx, `SELECT lifecycle,dropped_at IS NOT NULL FROM data_objects WHERE id=$1`, id).Scan(&lifecycle, &dropped); err != nil || lifecycle != data.LifecycleTemporal || !dropped {

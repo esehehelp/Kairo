@@ -1,6 +1,7 @@
 package data
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -58,16 +59,19 @@ func (s *Store) DropData(ctx context.Context, req DropRequest, actor string) ([]
 		DroppedObject
 		state, lifecycle string
 		before, listed   bool
+		run              string
+		seq              int64
 	}
 	var rows []row
 	named := map[string]bool{}
 	err = dbtx.EachRow(ctx, tx, `SELECT d.id,d.kind,COALESCE(d.name,''),COALESCE(t.external_key,''),COALESCE(d.pack_bytes,0),d.state,d.lifecycle,d.dropped_at IS NOT NULL,
-		d.manifest IS NOT NULL,(SELECT COUNT(*) FROM object_copies c WHERE c.object_id=d.id),(SELECT COUNT(*) FROM object_placements p WHERE p.object_id=d.id)
+		d.manifest IS NOT NULL,(SELECT COUNT(*) FROM object_copies c WHERE c.object_id=d.id),(SELECT COUNT(*) FROM object_placements p WHERE p.object_id=d.id),
+		CASE WHEN d.kind='run-snapshot' THEN snapshot_run(d.source_id) ELSE '' END,CASE WHEN d.kind='run-snapshot' THEN COALESCE(snapshot_seq(d.source_id),0) ELSE 0 END
 		FROM data_objects d LEFT JOIN execution_requests e ON d.kind='output' AND e.id=d.source_id LEFT JOIN coordination_scopes t ON t.id=e.task_scope_id
 		WHERE d.project_scope_id=$1 AND (d.id=ANY($2::text[]) OR d.name=ANY($2::text[]) OR $3<>'' AND starts_with(d.name,$3) OR $4<>'' AND d.kind='output' AND starts_with(t.external_key,$4))
 		ORDER BY d.created_at,d.id`, []any{projectID, req.Objects, req.NamePrefix, req.TaskPrefix}, func(r *sql.Rows) error {
 		var x row
-		if err := r.Scan(&x.ObjectID, &x.Kind, &x.Name, &x.Task, &x.PackBytes, &x.state, &x.lifecycle, &x.before, &x.listed, &x.Copies, &x.Placements); err != nil {
+		if err := r.Scan(&x.ObjectID, &x.Kind, &x.Name, &x.Task, &x.PackBytes, &x.state, &x.lifecycle, &x.before, &x.listed, &x.Copies, &x.Placements, &x.run, &x.seq); err != nil {
 			return err
 		}
 		named[x.ObjectID], named[x.Name] = true, true
@@ -91,9 +95,20 @@ func (s *Store) DropData(ctx context.Context, req DropRequest, actor string) ([]
 		return nil, err
 	}
 	t := dbtx.Now()
-	out := make([]DroppedObject, 0, len(rows))
+	out := make([]DroppedObject, len(rows))
 	dropping := []string{}
-	for i := len(rows) - 1; i >= 0; i-- {
+	order := make([]int, len(rows))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int {
+		x, y := rows[a], rows[b]
+		if c := cmp.Compare(x.run, y.run); c != 0 {
+			return c
+		}
+		return cmp.Compare(y.seq, x.seq)
+	})
+	for _, i := range order {
 		x := rows[i]
 		o := x.DroppedObject
 		switch {
@@ -148,9 +163,8 @@ func (s *Store) DropData(ctx context.Context, req DropRequest, actor string) ([]
 		if o.Refused == "" && !x.before {
 			dropping = append(dropping, o.ObjectID)
 		}
-		out = append(out, o)
+		out[i] = o
 	}
-	slices.Reverse(out)
 	if !req.Confirm {
 		return out, nil
 	}
@@ -160,11 +174,17 @@ func (s *Store) DropData(ctx context.Context, req DropRequest, actor string) ([]
 func snapshotKeptForTx(ctx context.Context, tx *sql.Tx, objectID string, dropping []string) (string, error) {
 	var run string
 	var seq sql.NullInt64
-	var checkpoint bool
-	if err := tx.QueryRowContext(ctx, `SELECT snapshot_run(d.source_id),snapshot_seq(d.source_id),`+keptCheckpoint("d")+` FROM data_objects d WHERE d.id=$1`, objectID).Scan(&run, &seq, &checkpoint); err != nil {
+	var checkpoint, removing bool
+	if err := tx.QueryRowContext(ctx, `SELECT snapshot_run(d.source_id),snapshot_seq(d.source_id),
+		d.checkpoint_command_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM checkpoint_removals r WHERE r.command_id=d.checkpoint_command_id AND r.state='removed'),
+		EXISTS(SELECT 1 FROM checkpoint_removals r WHERE r.command_id=d.checkpoint_command_id AND r.state='removing')
+		FROM data_objects d WHERE d.id=$1`, objectID).Scan(&run, &seq, &checkpoint, &removing); err != nil {
 		return "", err
 	}
-	if checkpoint {
+	switch {
+	case checkpoint && removing:
+		return "a checkpoint's run snapshot: its checkpoint is being removed, and is kept if that fails, so a rerun may still start from it", nil
+	case checkpoint:
 		return "a checkpoint's run snapshot: a rerun from that checkpoint starts from it", nil
 	}
 	ended, err := RunEndedTx(ctx, tx, run)

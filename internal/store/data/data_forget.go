@@ -46,6 +46,8 @@ type ForgetResult struct {
 
 var ErrForgetRefused = errors.New("store not forgotten")
 
+const ForgottenPrefix = "forgotten by "
+
 const forgetExecutorsSQL = `SELECT executor_id FROM data_objects WHERE store_id=$1
 	UNION SELECT executor_id FROM run_outputs WHERE store_id=$1
 	UNION SELECT executor_id FROM attempt_scratch WHERE store_id=$1
@@ -127,20 +129,21 @@ func (s *Store) ForgetStore(ctx context.Context, req ForgetRequest, actor string
 		return out, fmt.Errorf("%w: %d execution(s) using store %s hold a lease (running, starting, or lost and not reconciled)", ErrForgetRefused, leased, req.Store)
 	}
 
-	reason := fmt.Sprintf("forgotten by %s: store %s is not declared, and no executor of %s is enabled", actor, req.Store, strings.Join(out.Nodes, ", "))
+	reason := fmt.Sprintf(ForgottenPrefix+"%s: store %s is not declared, and no executor of %s is enabled", actor, req.Store, strings.Join(out.Nodes, ", "))
 	t := dbtx.Now()
 	type row struct {
 		ForgottenObject
 		deleteSource bool
+		sourceReason string
 		transfer     sql.NullString
 		projectID    sql.NullString
 	}
 	var rows []row
-	err = dbtx.EachRow(ctx, tx, `SELECT d.id,d.kind,d.lifecycle,d.store_id,COALESCE(d.content_bytes,0),d.state,d.source_state,d.transfer_state,d.delete_source,d.project_scope_id
-		FROM data_objects d WHERE d.store_id=$1 OR d.id IN(SELECT object_id FROM object_copies WHERE store_id=$1)
+	err = dbtx.EachRow(ctx, tx, `SELECT d.id,d.kind,d.lifecycle,d.store_id,COALESCE(d.content_bytes,0),d.state,d.source_state,d.transfer_state,d.delete_source,COALESCE(d.source_reason,''),d.project_scope_id
+		FROM data_objects d WHERE d.store_id=$1 OR d.id IN(SELECT object_id FROM object_copies WHERE store_id=$1) OR d.id IN(SELECT object_id FROM object_placements WHERE store_id=$1)
 		ORDER BY d.created_at,d.id FOR UPDATE OF d`, []any{req.Store}, func(r *sql.Rows) error {
 		var x row
-		if err := r.Scan(&x.ObjectID, &x.Kind, &x.Lifecycle, &x.StoreID, &x.Bytes, &x.State, &x.Source, &x.transfer, &x.deleteSource, &x.projectID); err != nil {
+		if err := r.Scan(&x.ObjectID, &x.Kind, &x.Lifecycle, &x.StoreID, &x.Bytes, &x.State, &x.Source, &x.transfer, &x.deleteSource, &x.sourceReason, &x.projectID); err != nil {
 			return err
 		}
 		rows = append(rows, x)
@@ -190,10 +193,12 @@ func (s *Store) ForgetStore(ctx context.Context, req ForgetRequest, actor string
 	}
 	count("fetch from it", "dropped", result)
 
+	var pending []string
 	for _, x := range rows {
 		o := x.ForgottenObject
 		o.NewState, o.NewSource = o.State, o.Source
 		var walk []string
+		marked := false
 		if o.StoreID == req.Store {
 			owner := o.Kind == ObjectImport && !x.deleteSource
 			switch {
@@ -219,6 +224,7 @@ func (s *Store) ForgetStore(ctx context.Context, req ForgetRequest, actor string
 			}
 			if owner && o.NewSource == SourceKept {
 				o.Note = "an import's directory is its owner's: left as it is"
+				marked = !strings.HasPrefix(x.sourceReason, ForgottenPrefix)
 			}
 			if x.transfer.Valid {
 				o.Transfer = x.transfer.String
@@ -237,7 +243,7 @@ func (s *Store) ForgetStore(ctx context.Context, req ForgetRequest, actor string
 				return out, err
 			}
 		}
-		if o.NewState != o.State || o.NewSource != o.Source {
+		if o.NewState != o.State || o.NewSource != o.Source || marked {
 			if _, err := tx.ExecContext(ctx, `UPDATE data_objects SET state=$1,source_state=$2,source_reason=$3,source_deleted_at=CASE WHEN $2 IN('deleted','evicted') THEN $4 ELSE source_deleted_at END,
 				pack_problem=CASE WHEN $1='abandoned' THEN NULL ELSE pack_problem END,pack_problem_at=CASE WHEN $1='abandoned' THEN NULL ELSE pack_problem_at END,updated_at=$4 WHERE id=$5`,
 				o.NewState, o.NewSource, reason, t, o.ObjectID); err != nil {
@@ -249,12 +255,19 @@ func (s *Store) ForgetStore(ctx context.Context, req ForgetRequest, actor string
 				return out, err
 			}
 		}
+		var deleting bool
 		if err := tx.QueryRowContext(ctx, `SELECT d.lifecycle='durable' AND d.dropped_at IS NULL AND d.state='packed' AND NOT (d.kind='output' AND COALESCE(d.files,-1)=0)
 			AND NOT EXISTS(SELECT 1 FROM object_copies c WHERE c.object_id=d.id AND c.state='verified')
-			AND NOT EXISTS(SELECT 1 FROM object_placements p WHERE p.object_id=d.id AND p.state IN('ready','evicting'))
-			AND (d.store_id=$2 OR d.source_state NOT IN('present','kept','deleting'))
-			FROM data_objects d WHERE d.id=$1`, o.ObjectID, req.Store).Scan(&o.Lost); err != nil {
+			AND NOT EXISTS(SELECT 1 FROM object_placements p WHERE p.object_id=d.id AND p.state='ready')
+			AND NOT (d.store_id<>$2 AND (d.source_state='present' OR d.source_state='kept' AND (d.kind IN('output','scratch') OR d.kind='import' AND d.delete_source
+				OR NOT starts_with(COALESCE(d.source_reason,''),$3) OR EXISTS(SELECT 1 FROM machine_stores m WHERE m.id=d.store_id)))),
+			EXISTS(SELECT 1 FROM object_placements p WHERE p.object_id=d.id AND p.state='evicting') OR d.store_id<>$2 AND d.source_state='deleting'
+			FROM data_objects d WHERE d.id=$1`, o.ObjectID, req.Store, ForgottenPrefix).Scan(&o.Lost, &deleting); err != nil {
 			return out, err
+		}
+		if o.Lost && deleting {
+			pending = append(pending, o.ObjectID)
+			continue
 		}
 		if o.Lost {
 			if _, err := tx.ExecContext(ctx, `UPDATE data_objects SET lifecycle='temporal',dropped_at=$1,updated_at=$1 WHERE id=$2`, t, o.ObjectID); err != nil {
@@ -264,7 +277,7 @@ func (s *Store) ForgetStore(ctx context.Context, req ForgetRequest, actor string
 				o.Note = "no copy is left anywhere: dropped, made again when read if a regenerable task makes it"
 			}
 		}
-		if o.NewState == o.State && o.NewSource == o.Source && o.Transfer == "" && !o.Lost {
+		if o.NewState == o.State && o.NewSource == o.Source && o.Transfer == "" && !o.Lost && !marked {
 			continue
 		}
 		var project *string
@@ -277,6 +290,11 @@ func (s *Store) ForgetStore(ctx context.Context, req ForgetRequest, actor string
 			return out, err
 		}
 		out.Objects = append(out.Objects, o)
+	}
+
+	if len(pending) > 0 {
+		return out, fmt.Errorf("%w: the last copy of %d object(s) is being deleted or evicted elsewhere (%s): store %s is forgotten once that has settled",
+			ErrForgetRefused, len(pending), strings.Join(pending, ", "), req.Store)
 	}
 
 	const outputsLeft = `store_id=$1 AND state IN('active','missing')`

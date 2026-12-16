@@ -303,3 +303,141 @@ labels = { environment = "wsl2" }
 		t.Fatalf("forgotten again: %+v %v", again, err)
 	}
 }
+
+func TestStoresForgottenOneAfterAnotherLoseWhatNeitherHoldsInEitherOrder(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	addTestDisk(t, store, "node", "/")
+	ctx := context.Background()
+	if err := store.UpsertNode(ctx, Node{ID: "pve", Name: "pve", OS: "linux", Architecture: "amd64", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertExecutor(ctx, Executor{ID: "pve-exec", NodeID: "pve", Kind: "linux", Attributes: json.RawMessage(`{}`), Enabled: false}); err != nil {
+		t.Fatal(err)
+	}
+	declareTestStore(t, store,
+		machine.Store{ID: "w-scratch", Class: machine.StoreVolatile, Node: "node", Executor: "executor", Root: "/var/kairo", Filesystem: "/"},
+	)
+	where := func(storeID string) (string, string) {
+		if storeID == "w-scratch" {
+			return "executor", "/var/kairo"
+		}
+		return "pve-exec", "/srv/" + storeID
+	}
+	object := func(id, storeID, set string) {
+		t.Helper()
+		executor, root := where(storeID)
+		insertPacked(t, store, id, executor, storeID, root, strings.Repeat("cd", 32))
+		if _, err := store.testExec(`UPDATE data_objects SET `+set+` WHERE id=$1`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	copied := func(id, storeID string) {
+		t.Helper()
+		executor, root := where(storeID)
+		if _, err := store.testExec(`INSERT INTO object_copies(object_id,store_id,executor_id,root,month,state,created_at,updated_at,verified_at)
+			VALUES($1,$2,$3,$4,'202612','verified',$5,$5,$5)`, id, storeID, executor, root, now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	placed := func(id, storeID, state string) {
+		t.Helper()
+		executor, root := where(storeID)
+		if _, err := store.testExec(`INSERT INTO object_placements(object_id,store_id,executor_id,root,path,state,bytes,created_at,updated_at) VALUES($1,$2,$3,$4,$4||'/inputs/'||$1,$5,4,$6,$6)`,
+			id, storeID, executor, root, state, now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	object("obj_placed", "a-store", `source_state='present'`)
+	placed("obj_placed", "b-store", "ready")
+	object("obj_import_ab", "a-store", `kind='import',source_path='/data/ab',source_state='present'`)
+	copied("obj_import_ab", "b-store")
+	object("obj_import_ba", "b-store", `kind='import',source_path='/data/ba',source_state='present'`)
+	copied("obj_import_ba", "a-store")
+	object("obj_evicting", "a-store", `source_state='present'`)
+	placed("obj_evicting", "w-scratch", "evicting")
+	object("obj_deleting", "w-scratch", `source_state='deleting'`)
+	copied("obj_deleting", "a-store")
+
+	forget := func(storeID string, confirm bool) (map[string]data.ForgottenObject, error) {
+		t.Helper()
+		got, err := store.ForgetStore(ctx, data.ForgetRequest{Store: storeID, Confirm: confirm}, "operator-test")
+		by := map[string]data.ForgottenObject{}
+		for _, o := range got.Objects {
+			by[o.ObjectID] = o
+		}
+		return by, err
+	}
+	type state struct {
+		source, lifecycle string
+		dropped           bool
+	}
+	stateOf := func(id string) state {
+		t.Helper()
+		var s state
+		if err := store.db.QueryRowContext(ctx, `SELECT source_state,lifecycle,dropped_at IS NOT NULL FROM data_objects WHERE id=$1`, id).Scan(&s.source, &s.lifecycle, &s.dropped); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	kept := state{source: data.SourcePresent, lifecycle: data.LifecycleDurable}
+	lost := func(source string) state {
+		return state{source: source, lifecycle: data.LifecycleTemporal, dropped: true}
+	}
+
+	_, err := forget("a-store", false)
+	if !errors.Is(err, data.ErrForgetRefused) || !strings.Contains(err.Error(), "2 object(s)") || !strings.Contains(err.Error(), "obj_evicting") || !strings.Contains(err.Error(), "obj_deleting") {
+		t.Fatalf("forget while the last copy elsewhere is being deleted: %v", err)
+	}
+	if _, err := store.testExec(`UPDATE object_placements SET state='ready' WHERE object_id='obj_evicting'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`UPDATE data_objects SET source_state='deleted' WHERE id='obj_deleting'`); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := forget("a-store", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got["obj_deleting"].Lost || got["obj_evicting"].Lost || got["obj_placed"].Lost || got["obj_import_ab"].Lost || got["obj_import_ab"].NewSource != data.SourceKept {
+		t.Fatalf("forgetting a-store: %+v", got)
+	}
+	if _, ok := got["obj_import_ba"]; ok {
+		t.Fatalf("an import whose source is on b-store, not yet forgotten, settled: %+v", got["obj_import_ba"])
+	}
+	for id, want := range map[string]state{
+		"obj_placed":    {source: data.SourceDeleted, lifecycle: data.LifecycleDurable},
+		"obj_import_ab": {source: data.SourceKept, lifecycle: data.LifecycleDurable},
+		"obj_import_ba": kept,
+		"obj_evicting":  {source: data.SourceDeleted, lifecycle: data.LifecycleDurable},
+		"obj_deleting":  lost(data.SourceDeleted),
+	} {
+		if s := stateOf(id); s != want {
+			t.Errorf("after a-store, %s: %+v, want %+v", id, s, want)
+		}
+	}
+
+	got, err = forget("b-store", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got["obj_placed"].Lost || !got["obj_import_ab"].Lost || !got["obj_import_ba"].Lost || got["obj_import_ba"].NewSource != data.SourceKept {
+		t.Fatalf("forgetting b-store: %+v", got)
+	}
+	for id, want := range map[string]state{
+		"obj_placed":    lost(data.SourceDeleted),
+		"obj_import_ab": lost(data.SourceKept),
+		"obj_import_ba": lost(data.SourceKept),
+		"obj_evicting":  {source: data.SourceDeleted, lifecycle: data.LifecycleDurable},
+	} {
+		if s := stateOf(id); s != want {
+			t.Errorf("after b-store, %s: %+v, want %+v", id, s, want)
+		}
+	}
+	for _, s := range []string{"a-store", "b-store"} {
+		if again, err := forget(s, true); err != nil || len(again) != 0 {
+			t.Errorf("%s forgotten again: %+v %v", s, again, err)
+		}
+	}
+}
