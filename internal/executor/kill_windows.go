@@ -48,7 +48,17 @@ func deniedChildGone(links, fresh []processLink, l processLink) bool {
 	if fresh == nil || hasChildren(links, l.pid) {
 		return false
 	}
-	return !slices.Contains(fresh, l)
+	return !slices.Contains(fresh, l) || exitedThoughDenied(l.pid)
+}
+
+func exitedThoughDenied(pid uint32) bool {
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return false
+	}
+	defer windows.CloseHandle(h)
+	var code uint32
+	return windows.GetExitCodeProcess(h, &code) == nil && code != stillActive
 }
 
 func hasChildren(links []processLink, pid uint32) bool {
@@ -195,7 +205,7 @@ func killProcessTree(pid int) error {
 	for deadline := time.Now().Add(deniedWait); len(denied) > 0; time.Sleep(100 * time.Millisecond) {
 		links := freshLinks()
 		for l := range denied {
-			if links != nil && !slices.Contains(links, l) {
+			if links != nil && !slices.Contains(links, l) || exitedThoughDenied(l.pid) {
 				delete(denied, l)
 			}
 		}
