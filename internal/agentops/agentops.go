@@ -29,6 +29,8 @@ type Named interface{ OpName() string }
 
 func (o Op[Req, Resp]) OpName() string { return o.Name }
 
+func (o Op[Req, Resp]) NewRequest() any { return new(Req) }
+
 type OK struct {
 	OK bool `json:"ok"`
 }
