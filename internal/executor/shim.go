@@ -136,6 +136,7 @@ type AttemptRecord struct {
 	Identity   string  `json:"process_identity"`
 	Job        string  `json:"job,omitempty"`
 	Cache      *string `json:"cache,omitempty"`
+	Kind       string  `json:"kind,omitempty"`
 }
 
 func recordsDir(logDir string) string { return filepath.Join(logDir, "running") }
@@ -186,13 +187,13 @@ func readExitFile(path string) (int, bool) {
 }
 
 func AdoptableAttempts(logDir string, executors map[string]bool, logger *slog.Logger) []AttemptRecord {
-	out, _ := AdoptableAndLost(logDir, executors, logger)
+	out, _, _ := AdoptableAndLost(logDir, executors, logger)
 	return out
 }
 
-func AdoptableAndLost(logDir string, executors map[string]bool, logger *slog.Logger) ([]AttemptRecord, []AttemptRecord) {
+func AdoptableAndLost(logDir string, executors map[string]bool, logger *slog.Logger) ([]AttemptRecord, []AttemptRecord, []AttemptRecord) {
 	paths, _ := filepath.Glob(filepath.Join(recordsDir(logDir), "*.json"))
-	var out, lost []AttemptRecord
+	var out, lost, removed []AttemptRecord
 	for _, path := range paths {
 		body, err := os.ReadFile(path)
 		var r AttemptRecord
@@ -201,12 +202,11 @@ func AdoptableAndLost(logDir string, executors map[string]bool, logger *slog.Log
 			_ = os.Remove(path)
 			continue
 		}
-		if enabled, known := executors[r.ExecutorID]; !enabled {
-			why := "an executor this agent does not run"
-			if known {
-				why = "an executor disabled in this agent's config"
-			}
-			logger.Warn("attempt record of "+why+": neither adopted nor stopped until it runs here again", "attempt_id", r.AttemptID, "executor_id", r.ExecutorID, "pid", r.PID)
+		if enabled, known := executors[r.ExecutorID]; !known {
+			removed = append(removed, r)
+			continue
+		} else if !enabled {
+			logger.Warn("attempt record of an executor disabled in this agent's config: neither adopted nor stopped until it runs here again", "attempt_id", r.AttemptID, "executor_id", r.ExecutorID, "pid", r.PID)
 			continue
 		}
 		if _, exited := readExit(logDir, r.AttemptID); exited {
@@ -224,7 +224,47 @@ func AdoptableAndLost(logDir string, executors map[string]bool, logger *slog.Log
 		}
 		out = append(out, r)
 	}
-	return out, lost
+	return out, lost, removed
+}
+
+func StopRemoved(ctx context.Context, st Coordinator, logDir string, logger *slog.Logger, records []AttemptRecord, kinds []string) {
+	stoppers := map[[2]string]*Local{}
+	for _, r := range records {
+		key := [2]string{r.ExecutorID, r.Kind}
+		e := stoppers[key]
+		if e == nil {
+			e = NewLocal(r.ExecutorID, st, logDir, logger)
+			e.Kind = r.Kind
+			if r.Kind == "" {
+				e.anyKind, e.runKinds = true, kinds
+			}
+			stoppers[key] = e
+		}
+		logger.Warn("attempt of an executor no longer in this agent's config: its processes are stopped", "attempt_id", r.AttemptID, "executor_id", r.ExecutorID, "kind", r.Kind, "pid", r.PID)
+		e.queueStop(r)
+	}
+	for _, e := range stoppers {
+		go e.retryStopsUntilDone(ctx)
+	}
+}
+
+func (e *Local) retryStopsUntilDone(ctx context.Context) {
+	tick := time.NewTicker(unkeptStopRetry)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		e.retryStops()
+		e.mu.Lock()
+		left := len(e.stopping)
+		e.mu.Unlock()
+		if left == 0 {
+			return
+		}
+	}
 }
 
 var absentConfirmTimeout = 30 * time.Second

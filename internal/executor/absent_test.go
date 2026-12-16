@@ -58,7 +58,7 @@ func TestOnlyALostAttemptWhoseShimAndContainerAreGoneIsReportedAbsent(t *testing
 			t.Fatal(err)
 		}
 	}
-	adoptable, lost := AdoptableAndLost(dir, map[string]bool{"e": true}, slog.Default())
+	adoptable, lost, _ := AdoptableAndLost(dir, map[string]bool{"e": true}, slog.Default())
 	if len(adoptable) != 1 || adoptable[0].AttemptID != "alive" || len(lost) != 1 || lost[0].AttemptID != "gone" {
 		t.Fatalf("adoptable %+v, lost %+v", adoptable, lost)
 	}

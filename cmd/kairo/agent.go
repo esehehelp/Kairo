@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -214,10 +215,14 @@ func agentCommand(args []string) error {
 	for _, e := range executors {
 		ours[e.ID] = e.Enabled
 	}
-	records, lost := executor.AdoptableAndLost(cfg.LogDirectory, ours, logger)
+	records, lost, removed := executor.AdoptableAndLost(cfg.LogDirectory, ours, logger)
 	kinds := map[string]string{}
+	var runKinds []string
 	for _, e := range executors {
 		kinds[e.ID] = e.Kind
+		if !slices.Contains(runKinds, e.Kind) {
+			runKinds = append(runKinds, e.Kind)
+		}
 	}
 	absent := executor.ConfirmAbsent(ctx, kinds, lost, logger)
 	var adopted []string
@@ -252,6 +257,13 @@ func agentCommand(args []string) error {
 		}
 	}
 	logger.Info("agent registered", "node_id", cfg.Node.ID, "server", cfg.ServerURL, "executors", len(executors))
+	if cfg.ObserveOnly {
+		for _, r := range removed {
+			logger.Warn("attempt record of an executor no longer in this agent's config: not stopped, as this agent only observes", "attempt_id", r.AttemptID, "executor_id", r.ExecutorID)
+		}
+	} else {
+		executor.StopRemoved(ctx, client, cfg.LogDirectory, logger, removed, runKinds)
+	}
 	if !cfg.ObserveOnly {
 		go (&hostDeclaration{client: client, nodeID: cfg.Node.ID, path: declarationPath(*configPath), logger: logger}).run(ctx)
 	}

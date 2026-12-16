@@ -36,7 +36,7 @@ func TestTheShimTriesItsExitAgainUntilItIsWritten(t *testing.T) {
 	}
 }
 
-func TestARecordOfAnExecutorNotRunHereIsWarnedOf(t *testing.T) {
+func TestARecordOfAnExecutorDisabledHereIsWarnedOfAndOneRemovedIsToBeStopped(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.MkdirAll(recordsDir(dir), 0o755); err != nil {
 		t.Fatal(err)
@@ -47,11 +47,11 @@ func TestARecordOfAnExecutorNotRunHereIsWarnedOf(t *testing.T) {
 		}
 	}
 	var logs bytes.Buffer
-	out, lost := AdoptableAndLost(dir, map[string]bool{"off": false}, slog.New(slog.NewTextHandler(&logs, nil)))
-	if len(out) != 0 || len(lost) != 0 {
-		t.Fatalf("adopted %+v, lost %+v", out, lost)
+	out, lost, removed := AdoptableAndLost(dir, map[string]bool{"off": false}, slog.New(slog.NewTextHandler(&logs, nil)))
+	if len(out) != 0 || len(lost) != 0 || len(removed) != 1 || removed[0].AttemptID != "att_gone" {
+		t.Fatalf("adopted %+v, lost %+v, removed %+v", out, lost, removed)
 	}
-	if !strings.Contains(logs.String(), "an executor disabled in this agent's config") || !strings.Contains(logs.String(), "an executor this agent does not run") {
+	if !strings.Contains(logs.String(), "an executor disabled in this agent's config") {
 		t.Fatalf("not warned:\n%s", logs.String())
 	}
 	for _, id := range []string{"att_off", "att_gone"} {
