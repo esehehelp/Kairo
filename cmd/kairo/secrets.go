@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -19,49 +20,48 @@ import (
 
 func secretFiles(paths []string) (map[string][]byte, error) {
 	files := map[string][]byte{}
-	add := func(p, name string) error {
-		info, err := os.Lstat(p)
+	add := func(root *os.Root, rel, shown, name string) error {
+		body, err := readSecretFile(root, rel, shown)
 		if err != nil {
 			return err
-		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("%s is no regular file", p)
 		}
 		if _, dup := files[name]; dup {
 			return fmt.Errorf("two files are named %s", name)
-		}
-		body, err := os.ReadFile(p)
-		if err != nil {
-			return err
 		}
 		files[name] = body
 		return nil
 	}
 	for _, p := range paths {
-		info, err := os.Stat(p)
+		info, err := os.Lstat(p)
 		if err != nil {
 			return nil, err
 		}
 		if !info.IsDir() {
-			if err := add(p, filepath.Base(p)); err != nil {
+			root, err := os.OpenRoot(filepath.Dir(p))
+			if err != nil {
+				return nil, err
+			}
+			err = add(root, filepath.Base(p), p, filepath.Base(p))
+			root.Close()
+			if err != nil {
 				return nil, err
 			}
 			continue
 		}
-		root := p
-		err = filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		root, err := os.OpenRoot(p)
+		if err != nil {
+			return nil, err
+		}
+		err = fs.WalkDir(root.FS(), ".", func(rel string, entry fs.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
 			if !entry.Type().IsRegular() {
 				return nil
 			}
-			rel, err := filepath.Rel(root, path)
-			if err != nil {
-				return err
-			}
-			return add(path, filepath.ToSlash(rel))
+			return add(root, filepath.FromSlash(rel), filepath.Join(p, filepath.FromSlash(rel)), rel)
 		})
+		root.Close()
 		if err != nil {
 			return nil, err
 		}
@@ -70,6 +70,33 @@ func secretFiles(paths []string) (map[string][]byte, error) {
 		return nil, errors.New("no files: give --file FILE or a directory of files")
 	}
 	return files, nil
+}
+
+func readSecretFile(root *os.Root, rel, shown string) ([]byte, error) {
+	info, err := root.Lstat(rel)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is no regular file", shown)
+	}
+	return readLstatted(root, rel, shown, info)
+}
+
+func readLstatted(root *os.Root, rel, shown string, info os.FileInfo) ([]byte, error) {
+	f, err := root.OpenFile(rel, os.O_RDONLY|secretOpenFlags, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+		return nil, fmt.Errorf("%s changed while it was read", shown)
+	}
+	return io.ReadAll(f)
 }
 
 func secretTarFiles(r io.Reader) (map[string][]byte, error) {
