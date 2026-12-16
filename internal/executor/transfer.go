@@ -151,6 +151,16 @@ func (e *storeWorker) abandonCopy(ctx context.Context, s servedStore, o store.Co
 	packName := o.ObjectID + packSuffix
 	listName := packName + manifestSuffix
 	dirPath := filepath.Join(root, objectsDirName, o.Month)
+	absent := func() (bool, error) {
+		for _, name := range []string{packName, listName} {
+			if _, err := dir.Lstat(name); err == nil {
+				return false, nil
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				return false, err
+			}
+		}
+		return true, nil
+	}
 	pack, packErr := dir.Lstat(packName)
 	list, listErr := dir.Lstat(listName)
 	if packErr == nil && listErr == nil && pack.Mode().IsRegular() && list.Mode().IsRegular() {
@@ -170,13 +180,20 @@ func (e *storeWorker) abandonCopy(ctx context.Context, s servedStore, o store.Co
 			return
 		}
 	}
+	if gone, err := absent(); !gone {
+		if err == nil {
+			err = fmt.Errorf("%s or %s is in %s and is not a copy that can be checked: left, and the copy kept recorded", packName, listName, dirPath)
+		}
+		e.copyProblem(o.ObjectID, "copy not abandoned", err)
+		return
+	}
 	for _, name := range []string{packName + partialSuffix, listName + partialSuffix} {
 		if err := dir.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			e.copyProblem(o.ObjectID, "copy not abandoned", err)
 			return
 		}
 	}
-	if err := e.Store.AbandonCopy(ctx, e.ID, o.ObjectID, o.StoreID); err != nil {
+	if err := e.Store.AbandonCopy(ctx, e.ID, o.ObjectID, o.StoreID, o.Reserved); err != nil {
 		e.copyProblem(o.ObjectID, "copy not abandoned", err)
 		return
 	}

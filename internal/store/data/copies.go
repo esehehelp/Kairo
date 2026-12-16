@@ -41,6 +41,7 @@ type CopyOrder struct {
 	ListOnly       bool               `json:"list_only,omitempty"`
 	CoveredBy      *CoverCheck        `json:"covered_by,omitempty"`
 	Abandon        bool               `json:"abandon,omitempty"`
+	Reserved       string             `json:"reserved,omitempty"`
 }
 
 type CopyMade struct {
@@ -162,7 +163,10 @@ func copyRoomTx(ctx context.Context, tx *sql.Tx, s machine.Store) (int64, error)
 	return free - s.ReserveFreeBytes, err
 }
 
-func (s *Store) AbandonCopy(ctx context.Context, executorID, objectID, storeID string) error {
+func (s *Store) AbandonCopy(ctx context.Context, executorID, objectID, storeID, reserved string) error {
+	if reserved == "" {
+		return fmt.Errorf("%w: which copy of %s to %s is abandoned is not said", dbtx.ErrStaleEpoch, objectID, storeID)
+	}
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
 		return err
@@ -172,8 +176,8 @@ func (s *Store) AbandonCopy(ctx context.Context, executorID, objectID, storeID s
 	var replica bool
 	var projectID *string
 	err = tx.QueryRowContext(ctx, `SELECT d.store_id,EXISTS(SELECT 1 FROM object_copies v WHERE v.object_id=c.object_id AND v.state='verified'),d.project_scope_id
-		FROM object_copies c JOIN data_objects d ON d.id=c.object_id WHERE c.object_id=$1 AND c.store_id=$2 AND c.executor_id=$3 AND c.state='copying' FOR UPDATE OF c`,
-		objectID, storeID, executorID).Scan(&sourceStore, &replica, &projectID)
+		FROM object_copies c JOIN data_objects d ON d.id=c.object_id WHERE c.object_id=$1 AND c.store_id=$2 AND c.executor_id=$3 AND c.state='copying' AND c.created_at=$4 FOR UPDATE OF c`,
+		objectID, storeID, executorID, reserved).Scan(&sourceStore, &replica, &projectID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -194,7 +198,7 @@ func (s *Store) AbandonCopy(ctx context.Context, executorID, objectID, storeID s
 	if err := checkTransition(recCopy, "copying", noRecord); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `DELETE FROM object_copies WHERE object_id=$1 AND store_id=$2 AND executor_id=$3 AND state='copying'`, objectID, storeID, executorID); err != nil {
+	if _, err = tx.ExecContext(ctx, `DELETE FROM object_copies WHERE object_id=$1 AND store_id=$2 AND executor_id=$3 AND state='copying' AND created_at=$4`, objectID, storeID, executorID, reserved); err != nil {
 		return err
 	}
 	if err = dbtx.AppendEvent(ctx, tx, "copy_abandoned", projectID, "object", objectID, nil, map[string]any{"store_id": storeID, "executor_id": executorID, "source_store_id": sourceStore}); err != nil {
@@ -315,16 +319,16 @@ func (s *Store) CopiesToMake(ctx context.Context, executorID string) ([]CopyOrde
 	type row struct {
 		order                         CopyOrder
 		sourceExecutor, sourceStoreID string
-		sourceRoot                    string
+		sourceRoot, reserved          string
 		replica                       bool
 	}
 	var rows []row
 	err = dbtx.EachRow(ctx, tx, `SELECT c.object_id,c.store_id,c.root,c.month,d.pack_bytes,d.pack_sha256,d.manifest_sha256,d.executor_id,d.store_id,d.root,
-		EXISTS(SELECT 1 FROM object_copies v WHERE v.object_id=c.object_id AND v.state='verified') AS replica
+		EXISTS(SELECT 1 FROM object_copies v WHERE v.object_id=c.object_id AND v.state='verified') AS replica,c.created_at
 		FROM object_copies c JOIN data_objects d ON d.id=c.object_id WHERE c.executor_id=$1 AND c.state='copying' ORDER BY replica,c.created_at,c.object_id`, []any{executorID}, func(r *sql.Rows) error {
 		var x row
 		if err := r.Scan(&x.order.ObjectID, &x.order.StoreID, &x.order.Root, &x.order.Month, &x.order.PackBytes, &x.order.PackSHA256, &x.order.ManifestSHA256,
-			&x.sourceExecutor, &x.sourceStoreID, &x.sourceRoot, &x.replica); err != nil {
+			&x.sourceExecutor, &x.sourceStoreID, &x.sourceRoot, &x.replica, &x.reserved); err != nil {
 			return err
 		}
 		rows = append(rows, x)
@@ -353,7 +357,7 @@ func (s *Store) CopiesToMake(ctx context.Context, executorID string) ([]CopyOrde
 		}
 		if _, declared := byID[x.sourceStoreID]; !x.replica && !declared {
 			o := x.order
-			o.Abandon = true
+			o.Abandon, o.Reserved = true, x.reserved
 			out = append(out, o)
 			continue
 		}

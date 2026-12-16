@@ -71,6 +71,9 @@ func TestThePackOfAnImportWhoseDirectoryWentIsDeletedOnceCopiedAndHoldsTheRemova
 	if len(orders) != 1 || orders[0].ObjectID != "obj_gone" || orders[0].DeleteSource || orders[0].Kind != data.ObjectImport {
 		t.Fatalf("orders once copied %+v: only its pack is deleted, never its path", orders)
 	}
+	if _, err := store.testExec(`UPDATE object_copies SET check_problem='read back wrong' WHERE object_id='obj_gone'`); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.SettleDeletion(ctx, data.ObjectDeletion{ObjectID: "obj_gone", ExecutorID: "win-exec", State: data.SourceKept, Reason: "imported without delete_source: left where it is"}); err != nil {
 		t.Fatal(err)
 	}
@@ -159,10 +162,15 @@ func TestACopyWhoseSourceStoreIsNoLongerDeclaredIsDroppedAndNoneIsScheduled(t *t
 	if _, err := store.RemoveProject(ctx, RemoveProjectRequest{Project: "imp", Actor: "tester"}); !errors.Is(err, ErrProjectRemovalRefused) || !strings.Contains(err.Error(), "obj_orphan is being copied") {
 		t.Fatalf("removed before the executor said the copy is abandoned (it may have been made): %v", err)
 	}
-	if err := store.AbandonCopy(ctx, "other-exec", "obj_orphan", "e-durable"); err != nil {
-		t.Fatal(err)
+	reserved := orders[slices.IndexFunc(orders, func(o data.CopyOrder) bool { return o.ObjectID == "obj_orphan" })].Reserved
+	for _, c := range []struct{ executor, reserved string }{{"other-exec", reserved}, {"win-exec", "2026-01-01T00:00:00Z"}, {"win-exec", ""}} {
+		_ = store.AbandonCopy(ctx, c.executor, "obj_orphan", "e-durable", c.reserved)
+		var left int
+		if err := store.db.QueryRow(`SELECT COUNT(*) FROM object_copies WHERE object_id='obj_orphan'`).Scan(&left); err != nil || left != 1 {
+			t.Fatalf("abandoned by %s for the copy reserved %q, not this one: %d left %v", c.executor, c.reserved, left, err)
+		}
 	}
-	if err := store.AbandonCopy(ctx, "win-exec", "obj_orphan", "e-durable"); err != nil {
+	if err := store.AbandonCopy(ctx, "win-exec", "obj_orphan", "e-durable", reserved); err != nil {
 		t.Fatal(err)
 	}
 	var copies int

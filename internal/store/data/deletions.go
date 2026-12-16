@@ -106,6 +106,7 @@ func (s *Store) DeletionsToMake(ctx context.Context, executorID string) ([]Delet
 		return nil, err
 	}
 	out := []DeletionOrder{}
+	var packOnly []string
 	for _, x := range rows {
 		o := x.order
 		if x.state == SourceDeleted {
@@ -132,9 +133,26 @@ func (s *Store) DeletionsToMake(ctx context.Context, executorID string) ([]Delet
 				continue
 			}
 		}
+		if x.state == SourceDeleted {
+			packOnly = append(packOnly, o.ObjectID)
+		}
 		out = append(out, o)
 	}
-	return out, nil
+	if len(packOnly) == 0 {
+		return out, nil
+	}
+	if err = tx.Rollback(); err != nil {
+		return nil, err
+	}
+	w, err := s.beginWrite(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer w.Rollback()
+	if _, err = w.ExecContext(ctx, `UPDATE data_objects SET pack_deletion_ordered_at=$1 WHERE id=ANY($2::text[]) AND pack_deletion_ordered_at IS NULL`, dbtx.Now(), packOnly); err != nil {
+		return nil, err
+	}
+	return out, w.Commit()
 }
 
 func (s *Store) SettleDeletion(ctx context.Context, settled ObjectDeletion) error {
@@ -149,13 +167,13 @@ func (s *Store) SettleDeletion(ctx context.Context, settled ObjectDeletion) erro
 	}
 	defer tx.Rollback()
 	var executorID, kind, sourceID, storeID, root, path, state, nodeID, reason string
-	var deleteSource, packHere bool
+	var deleteSource, packHere, packOrdered bool
 	var projectID sql.NullString
 	var bytes sql.NullInt64
 	err = tx.QueryRowContext(ctx, `SELECT d.executor_id,d.kind,d.source_id,d.store_id,d.root,d.source_path,d.delete_source,d.source_state,x.node_id,d.project_scope_id,
-		COALESCE(d.content_bytes,0)+COALESCE(d.pack_bytes,0),COALESCE(d.source_reason,''),d.pack_path IS NOT NULL
+		COALESCE(d.content_bytes,0)+COALESCE(d.pack_bytes,0),COALESCE(d.source_reason,''),d.pack_path IS NOT NULL,d.pack_deletion_ordered_at IS NOT NULL
 		FROM data_objects d JOIN executors x ON x.id=d.executor_id WHERE d.id=$1 FOR UPDATE OF d`, settled.ObjectID).
-		Scan(&executorID, &kind, &sourceID, &storeID, &root, &path, &deleteSource, &state, &nodeID, &projectID, &bytes, &reason, &packHere)
+		Scan(&executorID, &kind, &sourceID, &storeID, &root, &path, &deleteSource, &state, &nodeID, &projectID, &bytes, &reason, &packHere, &packOrdered)
 	if errors.Is(err, sql.ErrNoRows) {
 		return dbtx.ErrNotFound
 	}
@@ -172,16 +190,8 @@ func (s *Store) SettleDeletion(ctx context.Context, settled ObjectDeletion) erro
 		if !packHere {
 			return tx.Commit()
 		}
-		declared, err := DeclaredStores(ctx, tx)
-		if err != nil {
-			return err
-		}
-		good, err := goodCopyTx(ctx, tx, declared, settled.ObjectID)
-		if err != nil {
-			return err
-		}
-		if !good {
-			return fmt.Errorf("%w: object %s has no good copy on a durable store as declared: the pack left of its gone directory is not to be deleted", dbtx.ErrStaleEpoch, settled.ObjectID)
+		if !packOrdered {
+			return fmt.Errorf("%w: object %s's pack, left of its gone directory, was not ordered deleted (it is, once a good copy exists as declared)", dbtx.ErrStaleEpoch, settled.ObjectID)
 		}
 		t := dbtx.Now()
 		if _, err = tx.ExecContext(ctx, `UPDATE data_objects SET pack_path=NULL,updated_at=$1 WHERE id=$2`, t, settled.ObjectID); err != nil {

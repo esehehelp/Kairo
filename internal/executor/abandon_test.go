@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 	"testing"
 
@@ -18,10 +19,10 @@ type fakeAbandons struct {
 	abandoned []string
 }
 
-func (f *fakeAbandons) AbandonCopy(_ context.Context, _, objectID, _ string) error {
+func (f *fakeAbandons) AbandonCopy(_ context.Context, _, objectID, _, reserved string) error {
 	f.amu.Lock()
 	defer f.amu.Unlock()
-	f.abandoned = append(f.abandoned, objectID)
+	f.abandoned = append(f.abandoned, objectID+"@"+reserved)
 	return nil
 }
 
@@ -53,13 +54,23 @@ func TestACopyWhoseSourceIsGoneIsAbandonedUnlessItWasMade(t *testing.T) {
 	}
 	copyTestFile(t, res.packPath, filepath.Join(dir, "obj_made"+packSuffix))
 	copyTestFile(t, res.manifestPath, filepath.Join(dir, "obj_made"+packSuffix+manifestSuffix))
-	order := func(id string) store.CopyOrder {
-		return store.CopyOrder{ObjectID: id, StoreID: "e-durable", Root: durable, Month: "202612", PackBytes: res.packBytes, PackSHA256: res.packSHA256, ManifestSHA256: res.manifestHash, Abandon: true}
+	copyTestFile(t, res.packPath, filepath.Join(dir, "obj_half"+packSuffix))
+	for _, name := range []string{"obj_wrong" + packSuffix, "obj_wrong" + packSuffix + manifestSuffix} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("not the pack"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
-	fake.copies = []store.CopyOrder{order("obj_gone"), order("obj_made")}
+	order := func(id string) store.CopyOrder {
+		return store.CopyOrder{ObjectID: id, StoreID: "e-durable", Root: durable, Month: "202612", PackBytes: res.packBytes, PackSHA256: res.packSHA256, ManifestSHA256: res.manifestHash, Abandon: true, Reserved: "r-" + id}
+	}
+	fake.copies = []store.CopyOrder{order("obj_gone"), order("obj_made"), order("obj_half"), order("obj_wrong")}
 	e.storeWork().copyDue(ctx)
-	if len(fake.abandoned) != 1 || fake.abandoned[0] != "obj_gone" {
-		t.Fatalf("abandoned %v\n%s", fake.abandoned, logs.String())
+	sort.Strings(fake.abandoned)
+	if len(fake.abandoned) != 2 || fake.abandoned[0] != "obj_gone@r-obj_gone" || fake.abandoned[1] != "obj_wrong@r-obj_wrong" {
+		t.Fatalf("abandoned %v: only copies whose files are known gone\n%s", fake.abandoned, logs.String())
+	}
+	if !exists(filepath.Join(dir, "obj_half"+packSuffix)) || exists(filepath.Join(dir, "obj_wrong"+packSuffix)) {
+		t.Fatal("a final pack with no list was removed, or a copy not matching its pack was left")
 	}
 	if exists(filepath.Join(dir, "obj_gone"+packSuffix+partialSuffix)) {
 		t.Fatal("the abandoned copy's partial file left")

@@ -216,6 +216,12 @@ type (
 		ObjectID   string `json:"object_id"`
 		StoreID    string `json:"store_id"`
 	}
+	AbandonCopyRequest struct {
+		ExecutorID string `json:"executor_id"`
+		ObjectID   string `json:"object_id"`
+		StoreID    string `json:"store_id"`
+		Reserved   string `json:"reserved"`
+	}
 	RawPlacedRequest struct {
 		ExecutorID string      `json:"executor_id"`
 		StoreID    string      `json:"store_id"`
@@ -458,7 +464,7 @@ var (
 	RecordPack           = Op[RecordPackRequest, OK]{Name: "record-pack", Observe: Refused}
 	CopiesToMake         = Op[ExecutorRequest, CopiesAnswer]{Name: "copies-to-make", Observe: Empty, Empty: CopiesAnswer{Copies: []store.CopyOrder{}}}
 	RecordDescribed      = Op[ObjectStoreRequest, OK]{Name: "record-described", Observe: Refused}
-	AbandonCopy          = Op[ObjectStoreRequest, OK]{Name: "abandon-copy", Observe: Refused}
+	AbandonCopy          = Op[AbandonCopyRequest, OK]{Name: "abandon-copy", Observe: Refused}
 	AbandonPack          = Op[AbandonPackRequest, OK]{Name: "abandon-pack", Observe: Refused}
 	PackProblem          = Op[PackProblemRequest, OK]{Name: "pack-problem", Observe: Allowed}
 	EngineHealth         = Op[EngineHealthRequest, OK]{Name: "engine-health", Observe: Allowed}
