@@ -4,11 +4,14 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"kairo/internal/processidentity"
 )
 
 type runningRuntime struct {
@@ -84,7 +87,13 @@ func TestAnAttemptOfAnExecutorNoLongerInTheConfigIsStoppedAndToldAbsent(t *testi
 	foreign := AttemptRecord{AttemptID: "att_foreign", ExecutorID: "not-here", PID: 0x7ffffff0, Identity: "gone", Kind: "incus"}
 	unconfirmed := AttemptRecord{AttemptID: "att_unconfirmed", ExecutorID: "gone", PID: 0x7ffffff0, Identity: "gone", Kind: "incus"}
 	unknownKind := AttemptRecord{AttemptID: "att_unknown_kind", ExecutorID: "gone", PID: 0x7ffffff0, Identity: "gone", Kind: "podman", NodeID: "here"}
-	for _, r := range []AttemptRecord{shimmed, contained, elsewhere, foreign, unconfirmed, unknownKind, {AttemptID: "att_off", ExecutorID: "off", PID: 1}} {
+	self, err := processidentity.ForPID(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	disabled := AttemptRecord{AttemptID: "att_off", ExecutorID: "off", PID: 0x7ffffff0, Identity: "gone", Kind: "incus", NodeID: "here"}
+	running := AttemptRecord{AttemptID: "att_running", ExecutorID: "e", PID: os.Getpid(), Identity: self, NodeID: "here"}
+	for _, r := range []AttemptRecord{shimmed, contained, elsewhere, foreign, unconfirmed, unknownKind, disabled, running} {
 		if err := writeRecord(dir, r); err != nil {
 			t.Fatal(err)
 		}
@@ -92,13 +101,10 @@ func TestAnAttemptOfAnExecutorNoLongerInTheConfigIsStoppedAndToldAbsent(t *testi
 	var logs syncBuffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
 	out, lost, removed := AdoptableAndLost(dir, map[string]bool{"e": true, "off": false}, logger)
-	if len(out) != 0 || len(lost) != 0 || len(removed) != 6 {
-		t.Fatalf("adopted %+v, lost %+v, removed %+v", out, lost, removed)
+	if len(out) != 1 || out[0].AttemptID != "att_running" || len(lost) != 0 || len(removed) != 7 || !slices.ContainsFunc(removed, func(r AttemptRecord) bool { return r.AttemptID == "att_off" }) {
+		t.Fatalf("adopted %+v, lost %+v, removed %+v: an enabled executor's attempt is adopted, a disabled one's stopped", out, lost, removed)
 	}
-	if !strings.Contains(logs.String(), "an executor disabled in this agent's config") {
-		t.Fatalf("a disabled executor's record not warned of:\n%s", logs.String())
-	}
-	incus := &runningRuntime{running: map[string]bool{"att_typed": true, "att_elsewhere": true, "att_foreign": true, "att_unconfirmed": true, "att_other": true}}
+	incus := &runningRuntime{running: map[string]bool{"att_typed": true, "att_elsewhere": true, "att_foreign": true, "att_unconfirmed": true, "att_off": true, "att_other": true}}
 	wslc := &runningRuntime{running: map[string]bool{"att_kindless": true, "att_typed": true}}
 	fakeRuntimes(t, map[string]ociRuntime{"incus": incus, "wslc": wslc}, map[string]bool{"incus": true, "wslc": true})
 	fake := &fakeAbsences{}
@@ -108,21 +114,21 @@ func TestAnAttemptOfAnExecutorNoLongerInTheConfigIsStoppedAndToldAbsent(t *testi
 	case <-time.After(30 * time.Second):
 		t.Fatal("an attempt of an executor no longer in the config still runs")
 	}
-	if got := toldOf(fake, 2); len(got) != 2 || got[0] != "gone-too/att_typed" || got[1] != "gone/att_kindless" {
+	if got := toldOf(fake, 3); len(got) != 3 || got[0] != "gone-too/att_typed" || got[1] != "gone/att_kindless" || got[2] != "off/att_off" {
 		t.Fatalf("absence told %v", got)
 	}
-	if killed, running := incus.state(); len(killed) != 1 || killed[0] != "att_typed" || !running["att_elsewhere"] || !running["att_foreign"] || !running["att_unconfirmed"] || !running["att_other"] {
+	if killed, running := incus.state(); len(killed) != 2 || killed[0] != "att_off" || killed[1] != "att_typed" || !running["att_elsewhere"] || !running["att_foreign"] || !running["att_unconfirmed"] || !running["att_other"] {
 		t.Fatalf("incus containers killed %v, left %v", killed, running)
 	}
 	if killed, running := wslc.state(); len(killed) != 1 || killed[0] != "att_kindless" || !running["att_typed"] {
 		t.Fatalf("wslc containers killed %v, left %v: an incus attempt's namesake in wslc is not its container", killed, running)
 	}
-	for _, id := range []string{"att_kindless", "att_typed"} {
+	for _, id := range []string{"att_kindless", "att_typed", "att_off"} {
 		if err := recordGone(recordPath(dir, id)); err != nil {
 			t.Fatalf("record %s kept once its absence was told: %v", id, err)
 		}
 	}
-	for _, id := range []string{"att_off", "att_elsewhere", "att_foreign", "att_unconfirmed", "att_unknown_kind"} {
+	for _, id := range []string{"att_elsewhere", "att_foreign", "att_unconfirmed", "att_unknown_kind", "att_running"} {
 		if _, err := os.Stat(recordPath(dir, id)); err != nil {
 			t.Fatalf("record %s, not this node's to stop, removed: %v", id, err)
 		}

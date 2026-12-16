@@ -619,7 +619,9 @@ func (s *Server) agentRegister(ctx context.Context, b agentops.RegisterRequest) 
 			return none, err
 		}
 		declared = append(declared, e.ID)
-		if e.Enabled && !s.ObserveOnly {
+		switch {
+		case s.ObserveOnly:
+		case e.Enabled:
 			n, kept, err := s.Store.ReregisterExecutor(ctx, e.ID, b.Adopt)
 			if err != nil {
 				return none, err
@@ -629,6 +631,12 @@ func (s *Server) agentRegister(ctx context.Context, b agentops.RegisterRequest) 
 			if _, err := s.Store.ConfirmAttemptsAbsent(ctx, e.ID, b.Absent); err != nil {
 				return none, err
 			}
+		default:
+			n, _, err := s.Store.ReregisterExecutor(ctx, e.ID, nil)
+			if err != nil {
+				return none, err
+			}
+			stale[e.ID] = n
 		}
 	}
 	if s.ObserveOnly {

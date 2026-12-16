@@ -205,11 +205,8 @@ func AdoptableAndLost(logDir string, executors map[string]bool, logger *slog.Log
 			_ = os.Remove(path)
 			continue
 		}
-		if enabled, known := executors[r.ExecutorID]; !known {
+		if !executors[r.ExecutorID] {
 			removed = append(removed, r)
-			continue
-		} else if !enabled {
-			logger.Warn("attempt record of an executor disabled in this agent's config: neither adopted nor stopped until it runs here again", "attempt_id", r.AttemptID, "executor_id", r.ExecutorID, "pid", r.PID)
 			continue
 		}
 		if _, exited := readExit(logDir, r.AttemptID); exited {
@@ -263,7 +260,7 @@ func StopRemoved(ctx context.Context, st Coordinator, logDir string, logger *slo
 			}
 			stoppers[key] = e
 		}
-		logger.Warn("attempt of an executor no longer in this agent's config: its processes are stopped", "attempt_id", r.AttemptID, "executor_id", r.ExecutorID, "kind", r.Kind, "pid", r.PID)
+		logger.Warn("attempt of an executor disabled or no longer in this agent's config: its processes are stopped", "attempt_id", r.AttemptID, "executor_id", r.ExecutorID, "kind", r.Kind, "pid", r.PID)
 		e.queueStop(r)
 	}
 	for _, e := range stoppers {
