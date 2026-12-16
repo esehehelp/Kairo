@@ -492,11 +492,7 @@ func stayedReasons(est moveEstimate, home string, now time.Time) string {
 		case at != nil && at.known:
 			parts = append(parts, fmt.Sprintf("%s: it would end there in about %s, here in about %s", n.Node, formatAbout(n.finish.Sub(now)), formatAbout(at.finish.Sub(now))))
 		default:
-			begin := n.start
-			if arrive := now.Add(time.Duration(n.TransferSeconds * float64(time.Second))); arrive.After(begin) {
-				begin = arrive
-			}
-			parts = append(parts, fmt.Sprintf("%s: it would start there in about %s", n.Node, formatAbout(begin.Sub(now))))
+			parts = append(parts, fmt.Sprintf("%s: it would start there in about %s", n.Node, formatAbout(n.begins(now).Sub(now))))
 		}
 	}
 	if len(parts) == 0 {
@@ -519,11 +515,17 @@ func expectedEnd(now, start time.Time, transfer, run time.Duration, ratio float6
 func bestMove(nodes []nodeEstimate, home string, now time.Time, waited time.Duration) (string, bool) {
 	var at, best *nodeEstimate
 	for i := range nodes {
-		n := &nodes[i]
-		if n.Node == home {
-			at = n
+		if nodes[i].Node == home {
+			at = &nodes[i]
 		}
-		if n.known && (best == nil || n.finish.Before(best.finish)) {
+	}
+	deadline := now.Add(max(moveFromUnknownWithin, waited))
+	for i := range nodes {
+		n := &nodes[i]
+		if !n.known || at != nil && !at.known && n.begins(now).After(deadline) {
+			continue
+		}
+		if best == nil || n.finish.Before(best.finish) {
 			best = n
 		}
 	}
@@ -536,16 +538,15 @@ func bestMove(nodes []nodeEstimate, home string, now time.Time, waited time.Dura
 			return "", false
 		}
 	}
-	if at != nil && !at.known {
-		begin := best.start
-		if arrive := now.Add(time.Duration(best.TransferSeconds * float64(time.Second))); arrive.After(begin) {
-			begin = arrive
-		}
-		if begin.After(now.Add(max(moveFromUnknownWithin, waited))) {
-			return "", false
-		}
-	}
 	return best.Node, true
+}
+
+func (n *nodeEstimate) begins(now time.Time) time.Time {
+	begin := n.start
+	if arrive := now.Add(time.Duration(n.TransferSeconds * float64(time.Second))); arrive.After(begin) {
+		begin = arrive
+	}
+	return begin
 }
 
 func instantString(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }

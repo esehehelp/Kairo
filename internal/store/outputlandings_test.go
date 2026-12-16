@@ -658,6 +658,7 @@ func TestBestMoveNeedsAGain(t *testing.T) {
 		{"home cannot run it, b starts in 22 hours", []nodeEstimate{later("b", 22*time.Hour, 23*time.Hour)}, "b"},
 		{"home cannot run it", []nodeEstimate{node("b", 3*time.Hour, true)}, "b"},
 		{"none known", []nodeEstimate{node("home", 0, false), node("b", 0, false)}, ""},
+		{"home not known, b ends soonest but starts past the hour, c starts within it", []nodeEstimate{node("home", 0, false), later("b", 70*time.Minute, 80*time.Minute), later("c", 5*time.Minute, 95*time.Minute)}, "c"},
 	} {
 		got, ok := bestMove(c.nodes, "home", now, 0)
 		if got != c.want || ok != (c.want != "") {
