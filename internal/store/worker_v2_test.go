@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
+
+	"kairo/internal/store/dbtx"
 )
 
 func startCooperativeExecution(t *testing.T, requestID string) (*Store, ExecutionRequest, *Launch) {
@@ -345,5 +348,35 @@ func TestTheWSLCVMsMemoryIsKairosOnlyWhileAnAttemptRunsOnTheGPU(t *testing.T) {
 	}
 	if err = store.FinalizeQuiescence(ctx, launch.Attempt.ID, launch.Lease.ID, epoch); err == nil {
 		t.Fatal("the lease was released while the VM still held the GPU's memory")
+	}
+}
+
+func TestAWorkerHeartbeatDoesNotWaitBehindTheWriterLock(t *testing.T) {
+	store, _, launch := startCooperativeExecution(t, "heartbeat-unlocked")
+	ctx := context.Background()
+	holder, err := store.beginWrite(dbtx.WithHolder(ctx, "a long planning pass"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback()
+	done := make(chan error, 1)
+	go func() {
+		done <- store.Heartbeat(ctx, launch.Attempt.ID, launch.Lease.ID, launch.Lease.CoordinationEpoch, json.RawMessage(`{"unit":"steps","current":3}`))
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a heartbeat waited behind the writer lock")
+	}
+	holder.Rollback()
+	var progress string
+	if err := store.db.QueryRowContext(ctx, `SELECT progress_json FROM attempts WHERE id=$1`, launch.Attempt.ID).Scan(&progress); err != nil || !strings.Contains(progress, `"current":3`) {
+		t.Fatalf("progress %q %v", progress, err)
+	}
+	if err := store.Heartbeat(ctx, launch.Attempt.ID, launch.Lease.ID, launch.Lease.CoordinationEpoch+1, nil); !errors.Is(err, ErrStaleEpoch) {
+		t.Fatalf("a heartbeat on a stale epoch: %v", err)
 	}
 }

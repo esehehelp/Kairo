@@ -21,7 +21,7 @@ func workerState(attemptState, leaseState string) (live, pending bool) {
 }
 
 func (s *Store) Heartbeat(ctx context.Context, attemptID, leaseID string, epoch int64, progress json.RawMessage) error {
-	tx, err := s.beginWrite(ctx)
+	tx, err := s.beginUnlockedWrite(ctx)
 	if err != nil {
 		return err
 	}
