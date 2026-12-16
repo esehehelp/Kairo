@@ -34,7 +34,8 @@ type candidateOutput struct {
 type landingView struct {
 	reason, state, fromRun, node, source, problem string
 	bytes                                         int64
-	created, updated                              time.Time
+	created, bringing                             time.Time
+	failed                                        map[string]time.Time
 }
 
 type planMove struct {
@@ -110,17 +111,28 @@ func loadCandidateOutputs(ctx context.Context, tx *sql.Tx, m *planModel, candida
 	landings := map[string]*landingView{}
 	busy := map[string]string{}
 	err = eachRow(ctx, tx, `SELECT l.execution_id,l.run_id,l.reason,l.state,l.from_run_id,l.node_id,COALESCE(l.source_node_id,src.node_id,''),COALESCE(l.problem,''),
-		COALESCE(l.bytes,src.bytes,0),l.created_at,l.updated_at FROM output_landings l
+		COALESCE(l.bytes,src.bytes,0),l.created_at,l.updated_at,COALESCE(l.bringing_at,''),l.failed_nodes::text FROM output_landings l
 		LEFT JOIN LATERAL (SELECT x.node_id,o.bytes FROM run_outputs o JOIN executors x ON x.id=o.executor_id
 			WHERE o.run_id=l.from_run_id AND o.state='active' AND (l.from_store_id IS NULL OR o.store_id=l.from_store_id) ORDER BY o.updated_at DESC LIMIT 1) src ON true
 		WHERE l.execution_id=ANY($1::text[]) OR l.run_id=ANY($2::text[]) AND l.state IN('waiting','packing','bringing','placed')`, []any{ids, runs}, func(rows *sql.Rows) error {
-		var execution, run, created, updated string
+		var execution, run, created, updated, bringing, failed string
 		l := &landingView{}
-		if err := rows.Scan(&execution, &run, &l.reason, &l.state, &l.fromRun, &l.node, &l.source, &l.problem, &l.bytes, &created, &updated); err != nil {
+		if err := rows.Scan(&execution, &run, &l.reason, &l.state, &l.fromRun, &l.node, &l.source, &l.problem, &l.bytes, &created, &updated, &bringing, &failed); err != nil {
 			return err
 		}
-		l.created, _ = time.Parse(time.RFC3339Nano, created)
-		l.updated, _ = time.Parse(time.RFC3339Nano, updated)
+		l.created = instantOr(created, m.stamp)
+		if bringing != "" {
+			l.bringing = instantOr(bringing, m.stamp)
+		}
+		var at map[string]string
+		_ = json.Unmarshal([]byte(failed), &at)
+		l.failed = map[string]time.Time{}
+		for node, when := range at {
+			l.failed[node] = instantOr(when, m.stamp)
+		}
+		if _, ok := l.failed[l.node]; !ok && l.state == data.LandingFailed {
+			l.failed[l.node] = instantOr(updated, m.stamp)
+		}
 		landings[execution] = l
 		if l.state != data.LandingDone && l.state != data.LandingFailed {
 			busy[run] = execution
@@ -236,16 +248,21 @@ func (p *planner) planOutput(c *planCandidate, ranks []planRank, options [][]pla
 			if from == "" {
 				from = l.node
 			}
-			ready := l.created.Add(p.m.transferTime(l.bytes, from, l.node))
-			if c.nodeFromInputs {
-				if inputs, ok := p.inputsTransfer(c.inputCosts, l.node); ok {
-					if ready.Before(p.m.stamp) {
-						ready = p.m.stamp
-					}
-					ready = ready.Add(inputs)
-				}
+			begun := p.m.stamp
+			if l.state == data.LandingBringing && !l.bringing.IsZero() {
+				begun = l.bringing
 			}
-			p.holdForLanding(c, ranks, l, ready)
+			ready, held := begun.Add(p.m.transferTime(l.bytes, from, l.node)), true
+			if c.nodeFromInputs {
+				inputs, ok := p.inputsTransfer(c.inputCosts, l.node)
+				if ready.Before(p.m.stamp) {
+					ready = p.m.stamp
+				}
+				ready, held = ready.Add(inputs), ok
+			}
+			if held {
+				p.holdForLanding(c, ranks, l, ready)
+			}
 			return planPlacement{wait: planWait{reason: "output_moving", node: l.node, message: landingMessage(o, l)}}, true
 		case data.LandingFailed:
 			if l.reason == data.LandingCheckpoint {
@@ -401,14 +418,27 @@ func (l *landingView) movable() bool {
 	return l == nil || l.state == data.LandingFailed && l.reason != data.LandingCheckpoint
 }
 
-func (l *landingView) failedTo(now time.Time) string {
-	if l == nil || l.state != data.LandingFailed || !now.Before(l.updated.Add(landingFailedFor)) {
-		return ""
+func (l *landingView) failedTo(now time.Time) map[string]bool {
+	nodes := map[string]bool{}
+	if l == nil {
+		return nodes
 	}
-	return l.node
+	for node, at := range l.failed {
+		if now.Before(at.Add(landingFailedFor)) {
+			nodes[node] = true
+		}
+	}
+	return nodes
 }
 
-func (p *planner) chooseNode(c *planCandidate, ranks []planRank, options [][]planExecutor, h data.OutputHome, failed string) (moveEstimate, bool) {
+func instantOr(s string, fallback time.Time) time.Time {
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil && !t.IsZero() {
+		return t
+	}
+	return fallback
+}
+
+func (p *planner) chooseNode(c *planCandidate, ranks []planRank, options [][]planExecutor, h data.OutputHome, failed map[string]bool) (moveEstimate, bool) {
 	est := moveEstimate{RunID: h.RunID, Bytes: h.Bytes, From: h.NodeID, RemainingSeconds: c.endsIn.Seconds()}
 	homeSpeed := p.m.speed(h.NodeID, ranks[0].demand)
 	seen := map[string]bool{}
@@ -424,7 +454,7 @@ func (p *planner) chooseNode(c *planCandidate, ranks []planRank, options [][]pla
 			decline(e.nodeID, "no volatile store there takes its output")
 			continue
 		}
-		if e.nodeID != h.NodeID && e.nodeID == failed {
+		if e.nodeID != h.NodeID && failed[e.nodeID] {
 			decline(e.nodeID, "bringing its output there failed less than "+formatAbout(landingFailedFor)+" ago")
 			continue
 		}

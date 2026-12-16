@@ -48,7 +48,7 @@ const (
 func retryLandingsTx(ctx context.Context, tx *sql.Tx, t string) error {
 	type again struct{ executionID, projectID string }
 	var due []again
-	err := dbtx.EachRow(ctx, tx, `UPDATE output_landings l SET state=$1,problem=NULL,problem_at=NULL,object_id=NULL,store_id=NULL,executor_id=NULL,bytes=NULL,
+	err := dbtx.EachRow(ctx, tx, `UPDATE output_landings l SET state=$1,problem=NULL,problem_at=NULL,bringing_at=NULL,object_id=NULL,store_id=NULL,executor_id=NULL,bytes=NULL,
 		token_hash=NULL,token_expires_at=NULL,retry_at=NULL,tries=l.tries+1,created_at=$2,updated_at=$2
 		FROM execution_requests e WHERE e.id=l.execution_id AND e.state='waiting' AND l.state=$3 AND l.retry_at IS NOT NULL AND l.retry_at::timestamptz<=$4::text::timestamptz
 		RETURNING l.execution_id,e.project_scope_id`, []any{LandingWaiting, t, LandingFailed, t}, func(rows *sql.Rows) error {
@@ -153,7 +153,7 @@ func OrderOutputMoveTx(ctx context.Context, tx *sql.Tx, executionID, projectID s
 		ON CONFLICT(execution_id) DO UPDATE SET run_id=EXCLUDED.run_id,reason=EXCLUDED.reason,from_run_id=EXCLUDED.from_run_id,from_store_id=EXCLUDED.from_store_id,
 		object_id=EXCLUDED.object_id,node_id=EXCLUDED.node_id,store_id=EXCLUDED.store_id,executor_id=EXCLUDED.executor_id,state=EXCLUDED.state,bytes=EXCLUDED.bytes,
 		estimate_json=EXCLUDED.estimate_json,problem=NULL,problem_at=NULL,token_hash=NULL,token_expires_at=NULL,source_store_id=NULL,source_root=NULL,source_month=NULL,
-		source_node_id=NULL,retry_at=NULL,tries=0,created_at=EXCLUDED.created_at,updated_at=EXCLUDED.updated_at
+		source_node_id=NULL,retry_at=NULL,tries=0,bringing_at=NULL,created_at=EXCLUDED.created_at,updated_at=EXCLUDED.updated_at
 		WHERE output_landings.state=$14 AND output_landings.reason=$3`, executionID, home.RunID, landingMove, home.StoreID, objectID, to, target.ID, executorID,
 		LandingPacking, home.Bytes, string(body), t, t, LandingFailed)
 	if err != nil {
@@ -176,7 +176,7 @@ func movePackedTx(ctx context.Context, tx *sql.Tx, objectID string, project *str
 	if _, err := tx.ExecContext(ctx, `UPDATE data_objects SET transfer_state=$1 WHERE id=$2 AND transfer_state=$3`, transferPacked, objectID, transferPacking); err != nil {
 		return err
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE output_landings SET state=$1,updated_at=$2 WHERE object_id=$3 AND state=$4`, LandingBringing, dbtx.Now(), objectID, LandingPacking)
+	result, err := tx.ExecContext(ctx, `UPDATE output_landings SET state=$1,bringing_at=$2,updated_at=$2 WHERE object_id=$3 AND state=$4`, LandingBringing, dbtx.Now(), objectID, LandingPacking)
 	if err != nil {
 		return err
 	}
@@ -560,7 +560,7 @@ func (s *Store) ReconcileOutputLandings(ctx context.Context) error {
 				continue
 			}
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE output_landings SET object_id=$1,store_id=$2,executor_id=$3,bytes=$4,state=$5,created_at=$6,updated_at=$6,problem=NULL,problem_at=NULL WHERE execution_id=$7 AND state=$8`,
+		if _, err = tx.ExecContext(ctx, `UPDATE output_landings SET object_id=$1,store_id=$2,executor_id=$3,bytes=$4,state=$5,created_at=$6,updated_at=$6,bringing_at=$6,problem=NULL,problem_at=NULL WHERE execution_id=$7 AND state=$8`,
 			objectID, target.ID, executorID, bytes, LandingBringing, t, w.executionID, LandingWaiting); err != nil {
 			return err
 		}
@@ -666,7 +666,7 @@ func landsSnapshotsTx(ctx context.Context, q dbtx.Queryer, executorID string) (b
 
 func landingWaitsAgainTx(ctx context.Context, tx *sql.Tx, executionID, projectID, why, t string) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE output_landings SET state=$1,object_id=NULL,store_id=NULL,executor_id=NULL,bytes=NULL,token_hash=NULL,token_expires_at=NULL,
-		source_store_id=NULL,source_root=NULL,source_month=NULL,source_node_id=NULL,problem=$2,problem_at=NULL,updated_at=$3 WHERE execution_id=$4 AND state=$5`,
+		source_store_id=NULL,source_root=NULL,source_month=NULL,source_node_id=NULL,bringing_at=NULL,problem=$2,problem_at=NULL,updated_at=$3 WHERE execution_id=$4 AND state=$5`,
 		LandingWaiting, why, t, executionID, LandingBringing); err != nil {
 		return err
 	}
@@ -676,8 +676,12 @@ func landingWaitsAgainTx(ctx context.Context, tx *sql.Tx, executionID, projectID
 	return dbtx.AppendEvent(ctx, tx, "output_landing_waiting", &projectID, "execution", executionID, nil, map[string]any{"problem": why})
 }
 
+func failedNodesSQL(at string) string {
+	return `COALESCE((SELECT jsonb_object_agg(f.key,f.value) FROM jsonb_each_text(failed_nodes) f WHERE f.value::timestamptz>` + at + `::text::timestamptz-interval '1 hour'),'{}'::jsonb)||jsonb_build_object(node_id,` + at + `::text)`
+}
+
 func failLandingTx(ctx context.Context, tx *sql.Tx, executionID, projectID, state, problem string, retryAt any, t string) error {
-	if _, err := tx.ExecContext(ctx, `UPDATE output_landings SET state=$1,problem=$2,token_hash=NULL,token_expires_at=NULL,updated_at=$3,retry_at=$6 WHERE execution_id=$4 AND state=$5`,
+	if _, err := tx.ExecContext(ctx, `UPDATE output_landings SET state=$1,problem=$2,token_hash=NULL,token_expires_at=NULL,updated_at=$3,retry_at=$6,failed_nodes=`+failedNodesSQL("$3")+` WHERE execution_id=$4 AND state=$5`,
 		LandingFailed, problem, t, executionID, state, retryAt); err != nil {
 		return err
 	}

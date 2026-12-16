@@ -322,7 +322,7 @@ func (s *Store) ForgetStore(ctx context.Context, req ForgetRequest, actor string
 		return out, err
 	}
 	count("scratch", "deleted", result)
-	if result, err = tx.ExecContext(ctx, `UPDATE output_landings SET state=$2,problem=$3,token_hash=NULL,token_expires_at=NULL,retry_at=NULL,updated_at=$4 WHERE store_id=$1 AND state IN `+landingLive,
+	if result, err = tx.ExecContext(ctx, `UPDATE output_landings SET state=$2,problem=$3,token_hash=NULL,token_expires_at=NULL,retry_at=NULL,updated_at=$4,failed_nodes=`+failedNodesSQL("$4")+` WHERE store_id=$1 AND state IN `+landingLive,
 		req.Store, LandingFailed, reason, t); err != nil {
 		return out, err
 	}
