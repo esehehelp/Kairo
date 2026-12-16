@@ -313,9 +313,17 @@ func (m *Manager) apply(ctx context.Context, view store.FabricView) error {
 	m.relays.set(view.Relays, m.logger().Info)
 	m.sampleAsked(view.Measure)
 	if err := m.applyRouting(ctx, view); err != nil {
-		m.logger().Warn("fabric routing not applied", "error", err)
+		m.routingNotApplied(ctx, err)
 	}
 	return nil
+}
+
+func (m *Manager) routingNotApplied(ctx context.Context, err error) {
+	if errors.Is(ctx.Err(), context.Canceled) {
+		m.logger().Info("fabric routing pass cut short: stopping", "error", err)
+		return
+	}
+	m.logger().Warn("fabric routing not applied", "error", err)
 }
 
 func endpointsOf(peer store.FabricNode) []string {
