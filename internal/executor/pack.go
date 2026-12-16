@@ -408,9 +408,12 @@ func writePack(ctx context.Context, src *os.Root, srcPath string, mounts []strin
 				var line string
 				var size int64
 				var err error
-				if opts.live && time.Since(info.ModTime()) < liveWindow {
+				switch {
+				case opts.live && identity && time.Since(info.ModTime()) < liveWindow:
+					line, size, err = hashLiveFile(ctx, src, rel, &res)
+				case opts.live && time.Since(info.ModTime()) < liveWindow:
 					line, size, err = packLiveFile(ctx, src, packs, packName+stageSuffix, tw, rel, &res)
-				} else {
+				default:
 					line, size, err = packFile(src, tw, rel, info, stable)
 				}
 				if opts.live && errors.Is(err, fs.ErrNotExist) {
@@ -552,6 +555,50 @@ var (
 )
 
 const stageSuffix = ".stage"
+
+func hashLiveFile(ctx context.Context, src *os.Root, rel string, res *packResult) (string, int64, error) {
+	var size int64
+	var listed fs.FileInfo
+	var sum []byte
+	stable := false
+	for try := 1; ; try++ {
+		fh, err := openTreeEntry(src, filepath.FromSlash(rel), os.O_RDONLY|markerOpenFlags)
+		if err != nil {
+			return "", 0, err
+		}
+		before, err := fh.Stat()
+		if err == nil && !before.Mode().IsRegular() {
+			err = fmt.Errorf("%w: %s is not a regular file", errPackChanged, rel)
+		}
+		h := sha256.New()
+		var n int64
+		var after fs.FileInfo
+		if err == nil {
+			n, err = io.Copy(h, fh)
+		}
+		if err == nil {
+			after, err = fh.Stat()
+		}
+		fh.Close()
+		if err != nil {
+			return "", 0, err
+		}
+		size, listed, sum = n, before, h.Sum(nil)
+		stable = before.Size() == n && after.Size() == n && after.ModTime().Equal(before.ModTime())
+		if stable || try >= liveTries {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return "", 0, ctx.Err()
+		case <-time.After(liveRetryDelay):
+		}
+	}
+	if !stable {
+		res.changing++
+	}
+	return fmt.Sprintf("%s\t%d\t%s\t%d", escapeListPath(rel), size, hex.EncodeToString(sum), listed.ModTime().UnixNano()), size, nil
+}
 
 func packLiveFile(ctx context.Context, src *os.Root, packs *os.Root, stageName string, tw *tar.Writer, rel string, res *packResult) (string, int64, error) {
 	defer packs.Remove(stageName)
@@ -871,7 +918,7 @@ func (e *storeWorker) packRunSnapshot(ctx context.Context, o store.PackOrder, s 
 }
 
 func removeUnrecordedPack(s servedStore, objectID string, withList bool) error {
-	names := []string{objectID + packSuffix, objectID + packSuffix + partialSuffix}
+	names := []string{objectID + packSuffix, objectID + packSuffix + partialSuffix, objectID + packSuffix + stageSuffix}
 	if withList {
 		names = append(names, objectID+packSuffix+manifestSuffix, objectID+packSuffix+manifestSuffix+partialSuffix)
 	}

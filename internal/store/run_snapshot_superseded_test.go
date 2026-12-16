@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -138,8 +139,23 @@ labels = { environment = "wsl2" }
 	if _, still := orders()[fetch.RunID+"~1"]; still {
 		t.Fatal("an abandoned snapshot is still ordered")
 	}
+	sha := strings.Repeat("ab", 32)
+	if err := store.RecordPack(ctx, data.PackMade{ObjectID: periodic, ExecutorID: "executor", PackPath: "/var/kairo/packs/" + periodic + ".tar.zst",
+		ManifestPath: "/var/kairo/packs/" + periodic + ".tar.zst.files.tsv", PackBytes: 100, ContentBytes: 50, Files: 1, PackSHA256: sha, ManifestSHA256: sha}); !errors.Is(err, data.ErrPackAbandoned) {
+		t.Fatalf("a late pack of a superseded snapshot recorded: %v", err)
+	}
+	if err := store.db.QueryRow(`SELECT state FROM data_objects WHERE id=$1`, periodic).Scan(&state); err != nil || state != "abandoned" {
+		t.Fatalf("a superseded snapshot after a late pack: %s %v", state, err)
+	}
 	var outputSource string
 	if err := store.db.QueryRow(`SELECT source_state FROM data_objects WHERE kind='output' AND source_id=$1`, fetch.RunID).Scan(&outputSource); err != nil || outputSource != data.SourcePresent {
 		t.Fatalf("the output's source after its snapshot was abandoned: %q %v", outputSource, err)
+	}
+	later := snapshot("3", nil)
+	if err := store.AbandonPack(ctx, "executor", got[fetch.RunID].ObjectID, "its directory is gone"); err != nil {
+		t.Fatal(err)
+	}
+	if o := orders()[fetch.RunID+"~3"]; o.ObjectID != later || o.Superseded {
+		t.Fatalf("a snapshot superseded by an output abandoned for its gone directory: %+v", o)
 	}
 }

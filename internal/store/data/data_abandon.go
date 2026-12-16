@@ -11,6 +11,8 @@ import (
 
 var ErrNotAbandonable = errors.New("not an import waiting to be packed")
 
+var ErrPackAbandoned = errors.New("abandoned, not to be recorded as packed")
+
 func (s *Store) AbandonPack(ctx context.Context, executorID, objectID, reason string) error {
 	return s.abandonImport(ctx, objectID, executorID, reason, "executor "+executorID)
 }

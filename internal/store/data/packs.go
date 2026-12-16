@@ -317,6 +317,9 @@ func (s *Store) RecordPack(ctx context.Context, made PackMade) error {
 	if executorID != made.ExecutorID {
 		return fmt.Errorf("object %s is executor %s's to pack, not %s's", made.ObjectID, executorID, made.ExecutorID)
 	}
+	if state == "abandoned" && kind == ObjectRunSnapshot {
+		return fmt.Errorf("%w: run snapshot %s was abandoned once its run's output was packed, and its files removed", ErrPackAbandoned, made.ObjectID)
+	}
 	if _, err = tx.ExecContext(ctx, `UPDATE data_objects SET pack_problem=NULL,pack_problem_at=NULL WHERE id=$1 AND pack_problem IS NOT NULL`, made.ObjectID); err != nil {
 		return err
 	}

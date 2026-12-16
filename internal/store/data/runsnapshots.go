@@ -23,7 +23,7 @@ func RunOfSnapshot(sourceID string) string {
 }
 
 func supersededSnapshot(d string) string {
-	return `(` + d + `.kind='run-snapshot' AND ` + d + `.checkpoint_command_id IS NULL AND EXISTS(SELECT 1 FROM data_objects n WHERE n.kind='output' AND n.source_id=snapshot_run(` + d + `.source_id) AND n.store_id=` + d + `.store_id))`
+	return `(` + d + `.kind='run-snapshot' AND ` + d + `.checkpoint_command_id IS NULL AND EXISTS(SELECT 1 FROM data_objects n WHERE n.kind='output' AND n.state IN('packing','packed') AND n.source_id=snapshot_run(` + d + `.source_id) AND n.store_id=` + d + `.store_id))`
 }
 
 func (s *Store) orderRunSnapshotsTx(ctx context.Context, tx *sql.Tx, declared []machine.Store, executorID string) error {

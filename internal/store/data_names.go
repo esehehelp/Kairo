@@ -88,6 +88,7 @@ const (
 
 var (
 	ErrNotAbandonable      = data.ErrNotAbandonable
+	ErrPackAbandoned       = data.ErrPackAbandoned
 	ErrRawChanged          = data.ErrRawChanged
 	ErrRawEvicting         = data.ErrRawEvicting
 	ErrReleaseRefused      = data.ErrReleaseRefused

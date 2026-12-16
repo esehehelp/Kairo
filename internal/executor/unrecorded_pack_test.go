@@ -74,7 +74,7 @@ func TestAnUnrecordedPackIsRemovedBeforeThePackIsMadeAgain(t *testing.T) {
 		}
 	}
 	left("obj_out", packSuffix, packSuffix+partialSuffix)
-	left("obj_snap", packSuffix, packSuffix+manifestSuffix)
+	left("obj_snap", packSuffix, packSuffix+manifestSuffix, packSuffix+stageSuffix)
 	left("obj_old", packSuffix, packSuffix+manifestSuffix)
 	big := int64(1 << 30)
 	fake.orders = []store.PackOrder{
@@ -93,9 +93,35 @@ func TestAnUnrecordedPackIsRemovedBeforeThePackIsMadeAgain(t *testing.T) {
 		t.Fatalf("problem told for a run snapshot too big for its store: %q", p)
 	}
 	gone("obj_out", packSuffix, packSuffix+partialSuffix)
-	gone("obj_snap", packSuffix)
+	gone("obj_snap", packSuffix, packSuffix+stageSuffix)
 	gone("obj_old", packSuffix, packSuffix+manifestSuffix)
 	if len(fake.abandoned) != 1 || fake.abandoned[0] != "obj_old" || len(fake.made) != 0 {
 		t.Fatalf("abandoned %v, made %+v", fake.abandoned, fake.made)
+	}
+}
+
+func TestAnIdentityOnlyImportHashesAFileStillBeingWrittenWithoutStagingIt(t *testing.T) {
+	ctx := context.Background()
+	root := filepath.Join(t.TempDir(), "volatile")
+	src := filepath.Join(t.TempDir(), "weights")
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "model.safetensors"), []byte("weights just written"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stage := filepath.Join(root, packsDirName, "obj_imp"+packSuffix+stageSuffix)
+	if err := os.MkdirAll(stage, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stage, "blocks"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := (localStoreFS{}).IdentifyDir(ctx, root, src, "obj_imp")
+	if err != nil {
+		t.Fatalf("an identity-only import of a file still being written: %v", err)
+	}
+	if res.files != 1 || res.packPath != "" || !strings.Contains(res.listBody, "model.safetensors\t20\t") {
+		t.Fatalf("identity: files %d, pack %q, list %q", res.files, res.packPath, res.listBody)
 	}
 }
