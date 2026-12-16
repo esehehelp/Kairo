@@ -8,8 +8,10 @@ import (
 	"net"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type ServiceLaunch struct {
@@ -19,6 +21,49 @@ type ServiceLaunch struct {
 	Address    string `json:"address"`
 	Nameserver string `json:"nameserver,omitempty"`
 	API        string `json:"api,omitempty"`
+	Gateway    string `json:"gateway,omitempty"`
+}
+
+const egressFresh = 3 * time.Minute
+
+func (s *Store) SetAttemptsOffLAN(projects []string) {
+	s.offLAN = slices.Clone(projects)
+}
+
+func (s *Store) egressGatewayTx(ctx context.Context, tx *sql.Tx, vni int, executorID, attemptID string) (string, error) {
+	if len(s.offLAN) == 0 {
+		return "", nil
+	}
+	var project string
+	err := tx.QueryRowContext(ctx, `SELECT p.external_key FROM attempts a JOIN execution_requests e ON e.id=a.execution_id JOIN coordination_scopes p ON p.id=e.project_scope_id WHERE a.id=$1`, attemptID).Scan(&project)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !slices.Contains(s.offLAN, "*") && !slices.Contains(s.offLAN, project) {
+		return "", nil
+	}
+	var address string
+	var ready bool
+	var reported sql.NullString
+	err = tx.QueryRowContext(ctx, `SELECT a.address,f.egress_ready,f.egress_reported_at FROM executors x JOIN fabric_nodes f ON f.node_id=x.node_id AND f.egress
+		JOIN fabric_service_addresses a ON a.vni=$2 AND a.kind='egress' AND a.owner=x.node_id WHERE x.id=$1`, executorID, vni).Scan(&address, &ready, &reported)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !ready || !reported.Valid {
+		return "", nil
+	}
+	if at, err := time.Parse(time.RFC3339Nano, reported.String); err != nil || time.Since(at) > egressFresh {
+		return "", nil
+	}
+	host, _, _ := strings.Cut(address, "/")
+	return host, nil
 }
 
 const ServiceDomain = "kairo.local"

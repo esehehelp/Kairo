@@ -807,6 +807,7 @@ type DaemonFabric struct {
 	Networks      []FabricNetwork `toml:"networks"`
 	Routing       bool            `toml:"routing"`
 	Reflectors    []string        `toml:"reflectors"`
+	OffLAN        []string        `toml:"attempts_off_lan"`
 }
 
 type FabricNetwork struct {

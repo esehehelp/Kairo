@@ -21,15 +21,21 @@ var ErrFabric = errors.New("fabric")
 const maxFabricEndpoints = 8
 
 type FabricSelf struct {
-	PublicKey  string   `json:"public_key"`
-	ListenPort int      `json:"listen_port"`
-	Endpoints  []string `json:"endpoints"`
-	ProbePort  int      `json:"probe_port,omitempty"`
-	RelayFrom  int      `json:"relay_from,omitempty"`
-	RelayTo    int      `json:"relay_to,omitempty"`
-	Routing    bool     `json:"routing,omitempty"`
-	Metered    bool     `json:"metered,omitempty"`
-	Reflexive  []string `json:"reflexive,omitempty"`
+	PublicKey  string        `json:"public_key"`
+	ListenPort int           `json:"listen_port"`
+	Endpoints  []string      `json:"endpoints"`
+	ProbePort  int           `json:"probe_port,omitempty"`
+	RelayFrom  int           `json:"relay_from,omitempty"`
+	RelayTo    int           `json:"relay_to,omitempty"`
+	Routing    bool          `json:"routing,omitempty"`
+	Metered    bool          `json:"metered,omitempty"`
+	Reflexive  []string      `json:"reflexive,omitempty"`
+	Egress     *FabricEgress `json:"egress,omitempty"`
+}
+
+type FabricEgress struct {
+	Ready   bool   `json:"ready"`
+	Problem string `json:"problem,omitempty"`
 }
 
 type FabricNode struct {
@@ -63,6 +69,7 @@ type FabricView struct {
 	Measure    []FabricMeasure `json:"measure,omitempty"`
 	Stun       []string        `json:"stun,omitempty"`
 	Management string          `json:"management,omitempty"`
+	Egress     string          `json:"egress,omitempty"`
 	Problems   []string        `json:"problems,omitempty"`
 }
 
@@ -212,6 +219,14 @@ func (s *Store) SyncFabric(ctx context.Context, nodeID string, plan FabricPlan, 
 			return FabricView{}, err
 		}
 	}
+	egressReady, egressProblem := false, ""
+	if self.Egress != nil {
+		egressReady, egressProblem = self.Egress.Ready, self.Egress.Problem
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE fabric_nodes SET egress=$2,egress_ready=$3,egress_problem=NULLIF($4,''),egress_reported_at=$5 WHERE node_id=$1`,
+		nodeID, self.Egress != nil, egressReady, egressProblem, t); err != nil {
+		return FabricView{}, err
+	}
 	view := FabricView{Address: address, Prefix: p.String(), Peers: []FabricNode{}, Stun: plan.Stun}
 	err = eachRow(ctx, tx, `SELECT f.node_id,f.address,f.public_key,f.listen_port,f.endpoints_json,f.probe_port,f.updated_at,f.reflexive_json FROM fabric_nodes f JOIN nodes n ON n.id=f.node_id
 		WHERE f.node_id<>$1 AND n.enabled AND f.public_key IS NOT NULL ORDER BY f.node_id`, []any{nodeID}, func(rows *sql.Rows) error {
@@ -250,6 +265,13 @@ func (s *Store) SyncFabric(ctx context.Context, nodeID string, plan FabricPlan, 
 		}
 		if seg != nil {
 			if _, err = serviceAddressTx(ctx, tx, *seg, "host", nodeID, nodeID); err != nil {
+				return FabricView{}, err
+			}
+			if self.Egress != nil {
+				if view.Egress, err = serviceAddressTx(ctx, tx, *seg, "egress", nodeID, nodeID); err != nil {
+					return FabricView{}, err
+				}
+			} else if _, err = tx.ExecContext(ctx, `DELETE FROM fabric_service_addresses WHERE vni=$1 AND kind='egress' AND owner=$2`, seg.VNI, nodeID); err != nil {
 				return FabricView{}, err
 			}
 		}

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestADeclaredNetworkIsOnEveryRoutingNodeWithAHostAddress(t *testing.T) {
@@ -357,5 +358,88 @@ func TestAnAttemptIsHandedTheDaemonsWorkloadAddressOnlyWhileItsCertificateNamesI
 	}
 	if again.Service == nil || again.Service.API != daemonAt+":7474" {
 		t.Fatalf("the daemon's workload API address was not handed on the re-issued launch: %+v (daemon at %s)", again.Service, daemonAt)
+	}
+}
+
+func TestAnAttemptIsHandedItsNodesEgressGatewayOnlyWhileTheEgressIsReadyAndItsProjectIsOffTheLAN(t *testing.T) {
+	c := newPlanCluster(t)
+	plan := FabricPlan{Prefix: "10.209.0.0/16", SegmentPrefix: "10.210.0.0/16", DaemonNode: "d"}
+	sync := func(node string, key byte, egress *FabricEgress) FabricView {
+		t.Helper()
+		view, err := c.store.SyncFabric(c.ctx, node, plan, FabricSelf{PublicKey: fabricKey(key), ListenPort: 51820, Routing: true, Egress: egress})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return view
+	}
+	for i, node := range []string{"d", "a"} {
+		c.node(node, 0, 16000, 64, 500)
+		sync(node, byte('a'+i), nil)
+	}
+	view := sync("a", 'b', &FabricEgress{Problem: "the uplink has no address yet"})
+	var host string
+	for _, seg := range view.Segments {
+		if seg.Purpose == "service" {
+			host = seg.HostAddress
+		}
+	}
+	if view.Egress == "" || view.Egress == host || !strings.HasPrefix(view.Egress, "10.210.0.") {
+		t.Fatalf("egress address %q beside host address %q", view.Egress, host)
+	}
+	gateway, _, _ := strings.Cut(view.Egress, "/")
+	if err := c.store.UpsertExecutor(c.ctx, Executor{ID: "exec-a", NodeID: "a", Kind: "incus", Enabled: true, Attributes: json.RawMessage(`{"site":"a","pool":"all","runtime":"incus"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	usableScratch(t, c.store, "a", "exec-a")
+	spec := planSpec("serve", "p1", 0)
+	spec.Image = testImagePin
+	c.submit(spec)
+	reservation := c.reserve("exec-a")
+	if reservation == nil {
+		t.Fatal("nothing to reserve")
+	}
+	if err := c.store.MarkLeasePrepared(c.ctx, reservation.Lease.ID, reservation.Lease.CoordinationEpoch); err != nil {
+		t.Fatal(err)
+	}
+	gatewayOf := func() string {
+		t.Helper()
+		launch, err := c.store.AuthorizeLaunch(c.ctx, reservation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if launch.Service == nil {
+			t.Fatal("no service launch")
+		}
+		return launch.Service.Gateway
+	}
+	if got := gatewayOf(); got != "" {
+		t.Fatalf("a gateway handed while the egress is not ready and no project is off the LAN: %q", got)
+	}
+	c.store.SetAttemptsOffLAN([]string{"p1"})
+	if got := gatewayOf(); got != "" {
+		t.Fatalf("a gateway handed while the egress is not ready: %q", got)
+	}
+	if again := sync("a", 'b', &FabricEgress{Ready: true}); again.Egress != view.Egress {
+		t.Fatalf("the egress address moved: %q, was %q", again.Egress, view.Egress)
+	}
+	if got := gatewayOf(); got != gateway {
+		t.Fatalf("gateway %q, want %q", got, gateway)
+	}
+	c.store.SetAttemptsOffLAN([]string{"other"})
+	if got := gatewayOf(); got != "" {
+		t.Fatalf("a gateway handed to a project not off the LAN: %q", got)
+	}
+	c.store.SetAttemptsOffLAN([]string{"*"})
+	if _, err := c.store.testExec(`UPDATE fabric_nodes SET egress_reported_at=$1 WHERE node_id='a'`, time.Now().Add(-10*time.Minute).UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	if got := gatewayOf(); got != "" {
+		t.Fatalf("a gateway handed on a stale egress report: %q", got)
+	}
+	if gone := sync("a", 'b', nil); gone.Egress != "" {
+		t.Fatalf("the egress address kept once the node stopped reporting one: %q", gone.Egress)
+	}
+	if got := gatewayOf(); got != "" {
+		t.Fatalf("a gateway handed with no egress: %q", got)
 	}
 }

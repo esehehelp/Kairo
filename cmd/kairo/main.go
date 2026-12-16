@@ -128,6 +128,7 @@ func serve(args []string) error {
 	policy.GPUMinComputeCapability = daemonConfig.Scheduler.GPUMinComputeCapability
 	st.SetSchedulingPolicy(policy)
 	st.SetPassThrottle(2 * time.Second)
+	st.SetAttemptsOffLAN(daemonConfig.Fabric.OffLAN)
 	scrubEvery, err := daemonConfig.Data.ScrubEvery()
 	if err != nil {
 		return err

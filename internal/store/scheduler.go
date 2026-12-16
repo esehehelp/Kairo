@@ -809,6 +809,9 @@ func (s *Store) AuthorizeLaunch(ctx context.Context, reservation *Reservation) (
 			if launch.Service.API, err = s.daemonAPITx(ctx, tx, launch.Service.VNI); err != nil {
 				return nil, err
 			}
+			if launch.Service.Gateway, err = s.egressGatewayTx(ctx, tx, launch.Service.VNI, executorID, launch.Attempt.ID); err != nil {
+				return nil, err
+			}
 		}
 		return launch, tx.Commit()
 	}
@@ -920,6 +923,9 @@ func (s *Store) AuthorizeLaunch(ctx context.Context, reservation *Reservation) (
 		}
 		if service != nil {
 			if service.API, err = s.daemonAPITx(ctx, tx, service.VNI); err != nil {
+				return nil, err
+			}
+			if service.Gateway, err = s.egressGatewayTx(ctx, tx, service.VNI, executorID, attemptID); err != nil {
 				return nil, err
 			}
 			if s.daemonAPI.node != "" {

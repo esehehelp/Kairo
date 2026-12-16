@@ -73,6 +73,7 @@ type Store struct {
 	flowsPruned  atomic.Int64
 	secretKey    []byte
 	daemonAPI    daemonAPI
+	offLAN       []string
 	roomEvent    atomic.Int64
 	lastTasks    atomic.Int64
 	tasksEvent   atomic.Int64
