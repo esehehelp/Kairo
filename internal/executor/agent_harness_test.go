@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -130,6 +131,7 @@ func (h *harness) startAgent(logDir string, enabled bool) *agent {
 	local.Attributes = map[string]string{"environment": "harness"}
 	local.APIURL = h.srv.URL
 	local.Providers = map[string]provider.Provider{"gpu-provider": h.gpu}
+	local.ObservationInterval = time.Millisecond
 	local.Adopt(records, answer.Adopted)
 	local.StopLost(lost, absent)
 	return &agent{h: h, local: local}
@@ -272,7 +274,11 @@ func TestAnAgentSuspendsARunAndItsContinuationRunsToTheEnd(t *testing.T) {
 	})
 	for _, at := range h.attempts() {
 		if at.State != "quiesced" || at.ExitCode == nil || at.ID == first.ID && *at.ExitCode != 75 || at.ID != first.ID && *at.ExitCode != 0 {
-			t.Fatalf("attempt %s: %s exit %v", at.ID, at.State, at.ExitCode)
+			exit := "none"
+			if at.ExitCode != nil {
+				exit = fmt.Sprint(*at.ExitCode)
+			}
+			t.Fatalf("attempt %s: %s, exit %s", at.ID, at.State, exit)
 		}
 	}
 }
@@ -286,11 +292,11 @@ func TestAFencedAgentsExitedAttemptIsSettledByTheAgentReplacingIt(t *testing.T) 
 	h.gpu.freeze(time.Now().UTC())
 	suspend(t, h, first.ID)
 	h.until("the run's exit", gone, func() bool { return h.attemptIn("exited") != nil })
-	for range 3 {
+	for until := time.Now().Add(time.Second); time.Now().Before(until); time.Sleep(50 * time.Millisecond) {
 		gone.tick()
-	}
-	if h.attemptIn("exited") == nil || h.continuations() != 0 {
-		t.Fatal("settled by its agent with no GPU observation after the exit")
+		if h.attemptIn("exited") == nil || h.continuations() != 0 {
+			t.Fatal("settled by its agent with no GPU observation after the exit")
+		}
 	}
 	h.agentGone()
 	if status, body := h.post("/api/nodes/n/fence", map[string]any{"confirm_agent_gone": true, "reason": "harness"}); status != http.StatusOK {
