@@ -504,7 +504,15 @@ impl Inner {
             let identity = crate::identity::process_identity(pid).map_err(|e| {
                 Error::new(ErrorKind::Permanent, format!("cannot establish the process identity of pid {pid}: {e}"))
             })?;
-            self.client.register_process(self.options.rank, pid, &identity)?;
+            match self.client.register_process(self.options.rank, pid, &identity) {
+                Err(e) if e.code.as_deref() == Some("worker_rank_taken") => {
+                    eprintln!(
+                        "[kairo] rank {} of this attempt is held by another process, so this one heartbeats unregistered: {}",
+                        self.options.rank, e.message
+                    );
+                }
+                other => other?,
+            }
             lock(&self.state).registered = true;
         }
         let progress = match &lock(&self.state).progress {

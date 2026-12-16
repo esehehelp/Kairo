@@ -286,7 +286,16 @@ class AttemptSession:
         if not self._process_registered:
             with self._registration_lock:
                 if not self._process_registered:
-                    self.register_process()
+                    try:
+                        self.register_process()
+                    except KairoAPIError as error:
+                        if error.code != "worker_rank_taken":
+                            raise
+                        _log.warning(
+                            "Kairo: rank 0 of this attempt is held by another process, so this one heartbeats unregistered: %s",
+                            error,
+                        )
+                        self._process_registered = True
         self._request("POST", "/api/worker/heartbeat", {"progress": self._progress})
         self._last_heartbeat = time.monotonic()
 

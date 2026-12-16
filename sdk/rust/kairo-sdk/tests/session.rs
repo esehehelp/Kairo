@@ -176,3 +176,27 @@ fn an_unanswered_publication_is_sent_again_before_anything_else() {
     drop(session);
     daemon.finish();
 }
+
+#[test]
+fn a_later_process_heartbeats_when_its_rank_is_held_by_an_earlier_one() {
+    let daemon = FakeDaemon::scripted(vec![
+        Exchange::new(
+            "POST",
+            "/api/worker/processes",
+            None,
+            409,
+            json!({"error": "worker rank is already bound to a different or exited process identity", "code": "worker_rank_taken"}),
+        ),
+        Exchange::heartbeat(Some(json!({"unit": "rows"}))),
+        Exchange::heartbeat(Some(json!({"unit": "rows"}))),
+    ]);
+    let session = Attempt::from_vars(daemon.vars()).unwrap().unwrap().start(options());
+    daemon.wait_served(2);
+    session.set_progress(json!({"unit": "rows", "current": 1}));
+    session.flush();
+    assert_eq!(daemon.served(), 3);
+    assert_eq!(session.last_error(), None);
+    assert_eq!(session.status(), Status::Running);
+    drop(session);
+    daemon.finish();
+}

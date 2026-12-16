@@ -4,6 +4,7 @@
     {"role": "worker", "status": 401, "code": "unauthorized", "class": "retired"},
     {"role": "worker", "status": 409, "code": "stale_epoch", "class": "fenced"},
     {"role": "worker", "status": 409, "code": "execution_started", "class": "fenced"},
+    {"role": "worker", "status": 409, "code": "worker_rank_taken", "class": "permanent"},
     {"role": "worker", "status": 404, "code": "not_found", "class": "gone"},
     {"role": "worker", "status": 403, "code": "forbidden", "class": "permanent"},
     {"role": "worker", "status": 400, "code": "bad_request", "class": "permanent"},

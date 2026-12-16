@@ -597,3 +597,22 @@ def test_adapter_checkpoint_now_sends_an_unanswered_publication_again(single_pro
     published = [body for body in acks(daemon) if body["phase"] == "checkpointed"]
     assert len(published) == 2
     assert adapter._pending_publication is None
+
+
+def test_a_later_process_of_the_attempt_heartbeats_when_its_rank_is_held_by_an_earlier_one():
+    taken = (409, {"error": "worker rank is already bound to a different or exited process identity", "code": "worker_rank_taken"})
+    with serve(FakeDaemon(worker_routes({"POST /api/worker/processes": taken}))) as daemon:
+        session = session_for(daemon.url)
+        session.heartbeat({"unit": "items", "current": 1})
+        session.heartbeat({"unit": "items", "current": 2})
+        assert daemon.paths("POST") == ["/api/worker/processes", "/api/worker/heartbeat", "/api/worker/heartbeat"]
+        assert not session.fenced and not session.retired
+
+
+def test_a_refused_registration_for_another_reason_still_fails_the_heartbeat():
+    refused = (400, {"error": "worker rank, PID, and process identity are required", "code": "bad_request"})
+    with serve(FakeDaemon(worker_routes({"POST /api/worker/processes": refused}))) as daemon:
+        session = session_for(daemon.url)
+        with pytest.raises(KairoAPIError):
+            session.heartbeat()
+        assert daemon.paths("POST") == ["/api/worker/processes"]

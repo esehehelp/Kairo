@@ -97,6 +97,7 @@ var errorCodes = []struct {
 	{"spec_file_refused", http.StatusConflict, store.ErrSpecFileRefused},
 	{"not_abandonable", http.StatusConflict, store.ErrNotAbandonable},
 	{"pack_abandoned", http.StatusConflict, store.ErrPackAbandoned},
+	{"worker_rank_taken", http.StatusConflict, store.ErrWorkerRankTaken},
 	{"task_conflict", http.StatusConflict, store.ErrTaskConflict},
 	{"ownership_conflict", http.StatusConflict, store.ErrOwnershipConflict},
 	{"machine_conflict", http.StatusConflict, store.ErrMachineConflict},

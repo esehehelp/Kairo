@@ -61,6 +61,8 @@ func (s *Store) Heartbeat(ctx context.Context, attemptID, leaseID string, epoch 
 	return tx.Commit()
 }
 
+var ErrWorkerRankTaken = errors.New("worker rank is already bound to a different or exited process identity")
+
 func (s *Store) RegisterProcess(ctx context.Context, attemptID, leaseID string, epoch int64, rank, pid int, identity string) error {
 	if rank < 0 || pid <= 0 || identity == "" {
 		return errors.New("worker rank, PID, and process identity are required")
@@ -85,7 +87,7 @@ func (s *Store) RegisterProcess(ctx context.Context, attemptID, leaseID string, 
 	var registeredExited sql.NullString
 	err = tx.QueryRowContext(ctx, `SELECT pid,process_identity,exited_at FROM attempt_processes WHERE attempt_id=$1 AND role='worker' AND rank=$2`, attemptID, rank).Scan(&registeredPID, &registeredIdentity, &registeredExited)
 	if err == nil && (registeredPID != pid || registeredIdentity != identity || registeredExited.Valid) {
-		return errors.New("worker rank is already bound to a different or exited process identity")
+		return ErrWorkerRankTaken
 	}
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err

@@ -42,8 +42,8 @@ func TestSuspendCheckpointExitAndQuiescenceAreDistinctFacts(t *testing.T) {
 	if err := store.RegisterProcess(ctx, launch.Attempt.ID, launch.Lease.ID, epoch, 0, 200, "worker:200"); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.RegisterProcess(ctx, launch.Attempt.ID, launch.Lease.ID, epoch, 0, 201, "worker:201"); err == nil {
-		t.Fatal("live worker rank identity was overwritten")
+	if err := store.RegisterProcess(ctx, launch.Attempt.ID, launch.Lease.ID, epoch, 0, 201, "worker:201"); !errors.Is(err, ErrWorkerRankTaken) {
+		t.Fatalf("live worker rank identity was overwritten: %v", err)
 	}
 	commandID, err := store.EnqueueSuspend(ctx, launch.Attempt.ID, "scope_pause", "test")
 	if err != nil {
