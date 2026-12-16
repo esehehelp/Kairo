@@ -298,6 +298,7 @@ func agentCommand(args []string) error {
 			for _, p := range providerSet {
 				if host, ok := p.(*provider.Host); ok {
 					host.SetGuestHeld(exec.GuestHeld)
+					host.SetGuestMemory(exec.GuestMemory)
 				}
 			}
 		}

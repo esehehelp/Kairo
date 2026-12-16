@@ -26,8 +26,9 @@ type Host struct {
 	ramMu       sync.Mutex
 	ramUnder    time.Time
 
-	guestMu   sync.Mutex
-	guestHeld func() (string, int64, bool)
+	guestMu     sync.Mutex
+	guestHeld   func() (string, int64, bool)
+	guestMemory func() (int64, bool)
 
 	busyMu   sync.Mutex
 	busyLast cpuTimes
@@ -81,6 +82,47 @@ func (p *Host) SetGuestHeld(f func() (string, int64, bool)) {
 	p.guestMu.Lock()
 	p.guestHeld = f
 	p.guestMu.Unlock()
+}
+
+func (p *Host) SetGuestMemory(f func() (int64, bool)) {
+	p.guestMu.Lock()
+	p.guestMemory = f
+	p.guestMu.Unlock()
+}
+
+func (p *Host) guestTotal() int64 {
+	p.guestMu.Lock()
+	f := p.guestMemory
+	p.guestMu.Unlock()
+	if f == nil {
+		return 0
+	}
+	total, ok := f()
+	if !ok {
+		return 0
+	}
+	return total
+}
+
+func boundByGuest(snap Snapshot, guestTotal, held int64) Snapshot {
+	if guestTotal <= 0 || len(snap.Observations) < 2 {
+		return snap
+	}
+	o := &snap.Observations[1]
+	if o.TotalBytes == nil || o.FreeBytes == nil {
+		return snap
+	}
+	total := min(*o.TotalBytes, guestTotal)
+	free := min(*o.FreeBytes, total)
+	if held >= 0 {
+		free = min(free, max(guestTotal-held-guestOverhead, 0))
+	}
+	o.TotalBytes, o.FreeBytes = &total, &free
+	evidence := map[string]any{}
+	_ = json.Unmarshal(o.Evidence, &evidence)
+	evidence["vm_total_bytes"] = guestTotal
+	o.Evidence, _ = json.Marshal(evidence)
+	return snap
 }
 
 func (p *Host) guest() func() (string, int64, bool) {

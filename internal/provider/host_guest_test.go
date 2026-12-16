@@ -23,3 +23,32 @@ func TestTheAgentsVMRAMItDoesNotHoldIsFreeForItsContainers(t *testing.T) {
 		t.Fatalf("free past the total: %d", *snap.Observations[1].FreeBytes)
 	}
 }
+
+func TestAHostWhoseAttemptsRunInAVMSeesNoMoreRAMThanTheVMHas(t *testing.T) {
+	h := &Host{ProviderID: "host", NodeID: "n"}
+	snap := boundByGuest(h.snapshotWithGuest(64<<30, 38<<30, 20<<30, 7<<30), 30<<30, 7<<30)
+	total, free := *snap.Observations[1].TotalBytes, *snap.Observations[1].FreeBytes
+	if total != 30<<30 || free != 30<<30-7<<30-guestOverhead {
+		t.Fatalf("a 30 GiB VM on a 64 GiB host: total %d, free %d", total, free)
+	}
+	var ev map[string]int64
+	if err := json.Unmarshal(snap.Observations[1].Evidence, &ev); err != nil || ev["vm_total_bytes"] != 30<<30 || ev["host_free_bytes"] != 38<<30 {
+		t.Fatalf("evidence %v %v", ev, err)
+	}
+	idle := boundByGuest(h.snapshot(64<<30, 50<<30), 30<<30, -1)
+	if *idle.Observations[1].TotalBytes != 30<<30 || *idle.Observations[1].FreeBytes != 30<<30 {
+		t.Fatalf("an idle VM: total %d, free %d", *idle.Observations[1].TotalBytes, *idle.Observations[1].FreeBytes)
+	}
+	tight := boundByGuest(h.snapshot(64<<30, 4<<30), 30<<30, -1)
+	if *tight.Observations[1].FreeBytes != 4<<30 {
+		t.Fatalf("a host with less free than the VM: free %d", *tight.Observations[1].FreeBytes)
+	}
+	unknown := boundByGuest(h.snapshot(64<<30, 50<<30), 0, -1)
+	if *unknown.Observations[1].TotalBytes != 64<<30 || *unknown.Observations[1].FreeBytes != 50<<30 {
+		t.Fatalf("a VM of unknown size: total %d, free %d", *unknown.Observations[1].TotalBytes, *unknown.Observations[1].FreeBytes)
+	}
+	h.SetGuestMemory(func() (int64, bool) { return 30 << 30, true })
+	if got := h.guestTotal(); got != 30<<30 {
+		t.Fatalf("guest total %d", got)
+	}
+}

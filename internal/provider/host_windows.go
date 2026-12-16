@@ -24,14 +24,15 @@ func (p *Host) Observe(context.Context) (Snapshot, error) {
 	if ok, _, err := procGlobalMemoryStatusEx.Call(uintptr(unsafe.Pointer(&m))); ok == 0 {
 		return Snapshot{}, err
 	}
+	guestTotal := p.guestTotal()
 	if held := p.guest(); held != nil {
 		if session, used, ok := held(); ok && session != "" {
 			if resident, found := vmResident("vmmem" + session); found {
-				return p.snapshotWithGuest(int64(m.TotalPhys), int64(m.AvailPhys), resident, used), nil
+				return boundByGuest(p.snapshotWithGuest(int64(m.TotalPhys), int64(m.AvailPhys), resident, used), guestTotal, used), nil
 			}
 		}
 	}
-	return p.snapshot(int64(m.TotalPhys), int64(m.AvailPhys)), nil
+	return boundByGuest(p.snapshot(int64(m.TotalPhys), int64(m.AvailPhys)), guestTotal, -1), nil
 }
 
 func SessionVMRAM(session string) (int64, int64, int64, bool) {

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -64,6 +65,11 @@ type wslcEngine struct {
 	bases  []string
 	total  int64
 	seenAt time.Time
+
+	memMu      sync.Mutex
+	memTotal   int64
+	memAt      time.Time
+	memReading bool
 }
 
 func newWslcEngine() *wslcEngine {
@@ -821,6 +827,51 @@ func unquoteSetting(v string) string {
 		return strings.ReplaceAll(strings.ReplaceAll(v[1:len(v)-1], `\\`, `\`), `\"`, `"`)
 	}
 	return v
+}
+
+const guestMemoryFresh = 10 * time.Minute
+
+func memTotalOf(meminfo []byte) int64 {
+	for _, line := range strings.Split(string(meminfo), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && fields[0] == "MemTotal:" {
+			kb, err := strconv.ParseInt(fields[1], 10, 64)
+			if err != nil || kb <= 0 {
+				return 0
+			}
+			return kb << 10
+		}
+	}
+	return 0
+}
+
+func (e *Local) GuestMemory() (int64, bool) {
+	if e.Kind != config.KindWSLC {
+		return 0, false
+	}
+	g := e.wslcEngine()
+	g.memMu.Lock()
+	total, fresh := g.memTotal, !g.memAt.IsZero() && time.Since(g.memAt) < guestMemoryFresh
+	if !fresh && !g.memReading {
+		g.memReading = true
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			out, err := g.run(ctx, "system", "session", "run", "cat", "/proc/meminfo")
+			read := int64(0)
+			if err == nil {
+				read = memTotalOf(out)
+			}
+			g.memMu.Lock()
+			defer g.memMu.Unlock()
+			g.memReading, g.memAt = false, time.Now()
+			if read > 0 {
+				g.memTotal = read
+			}
+		}()
+	}
+	g.memMu.Unlock()
+	return total, total > 0
 }
 
 func (e *Local) GuestHeld() (string, int64, bool) {
