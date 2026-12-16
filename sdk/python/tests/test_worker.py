@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import signal
+import threading
 import time
 from pathlib import Path
 
@@ -410,11 +411,18 @@ def test_adapter_raises_terminal_states(single_process, response, error):
 
 
 def test_adapter_treats_a_transient_poll_failure_as_no_command(single_process):
-    routes = worker_routes({"GET /api/worker/commands": UNAVAILABLE})
+    asserted = threading.Event()
+
+    def heartbeat(_request):
+        asserted.wait(5)
+        return OK
+
+    routes = worker_routes({"GET /api/worker/commands": UNAVAILABLE, "POST /api/worker/heartbeat": heartbeat})
     with serve(FakeDaemon(routes)) as daemon:
         adapter = DistributedAdapter(session_for(daemon.url))
         assert adapter.safe_point(lambda _c: "x") is False
         assert isinstance(adapter.session.last_control_error, KairoAPIError)
+        asserted.set()
         adapter.close()
 
 
