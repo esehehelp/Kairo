@@ -17,6 +17,8 @@ const moveMinGain = 10 * time.Minute
 
 const moveFromUnknownWithin = time.Hour
 
+const landingFailedFor = time.Hour
+
 type candidateOutput struct {
 	runID   string
 	reason  string
@@ -25,13 +27,14 @@ type candidateOutput struct {
 	home    *data.OutputHome
 	landing *landingView
 	runBusy bool
+	sized   bool
 	rooms   map[string]data.StoreRoom
 }
 
 type landingView struct {
-	reason, state, fromRun, node, problem string
-	bytes                                 int64
-	created                               time.Time
+	reason, state, fromRun, node, source, problem string
+	bytes                                         int64
+	created, updated                              time.Time
 }
 
 type planMove struct {
@@ -89,12 +92,15 @@ func loadCandidateOutputs(ctx context.Context, tx *sql.Tx, m *planModel, candida
 		return err
 	}
 	homes := map[string]*data.OutputHome{}
-	err = eachRow(ctx, tx, `SELECT DISTINCT ON (o.run_id) o.run_id,o.store_id,o.executor_id,x.node_id,o.root,o.path,COALESCE(o.bytes,0)
+	sized := map[string]bool{}
+	err = eachRow(ctx, tx, `SELECT DISTINCT ON (o.run_id) o.run_id,o.store_id,o.executor_id,x.node_id,o.root,o.path,o.bytes
 		FROM run_outputs o JOIN executors x ON x.id=o.executor_id WHERE o.run_id=ANY($1::text[]) AND o.state='active' ORDER BY o.run_id,o.updated_at DESC`, []any{runs}, func(rows *sql.Rows) error {
 		h := &data.OutputHome{}
-		if err := rows.Scan(&h.RunID, &h.StoreID, &h.ExecutorID, &h.NodeID, &h.Root, &h.Path, &h.Bytes); err != nil {
+		var bytes sql.NullInt64
+		if err := rows.Scan(&h.RunID, &h.StoreID, &h.ExecutorID, &h.NodeID, &h.Root, &h.Path, &bytes); err != nil {
 			return err
 		}
+		h.Bytes, sized[h.RunID] = bytes.Int64, bytes.Valid
 		homes[h.RunID] = h
 		return nil
 	})
@@ -103,14 +109,18 @@ func loadCandidateOutputs(ctx context.Context, tx *sql.Tx, m *planModel, candida
 	}
 	landings := map[string]*landingView{}
 	busy := map[string]string{}
-	err = eachRow(ctx, tx, `SELECT execution_id,run_id,reason,state,from_run_id,node_id,COALESCE(problem,''),COALESCE(bytes,0),created_at FROM output_landings
-		WHERE execution_id=ANY($1::text[]) OR run_id=ANY($2::text[]) AND state IN('waiting','packing','bringing','placed')`, []any{ids, runs}, func(rows *sql.Rows) error {
-		var execution, run, created string
+	err = eachRow(ctx, tx, `SELECT l.execution_id,l.run_id,l.reason,l.state,l.from_run_id,l.node_id,COALESCE(l.source_node_id,src.node_id,''),COALESCE(l.problem,''),
+		COALESCE(l.bytes,src.bytes,0),l.created_at,l.updated_at FROM output_landings l
+		LEFT JOIN LATERAL (SELECT x.node_id,o.bytes FROM run_outputs o JOIN executors x ON x.id=o.executor_id
+			WHERE o.run_id=l.from_run_id AND o.state='active' AND (l.from_store_id IS NULL OR o.store_id=l.from_store_id) ORDER BY o.updated_at DESC LIMIT 1) src ON true
+		WHERE l.execution_id=ANY($1::text[]) OR l.run_id=ANY($2::text[]) AND l.state IN('waiting','packing','bringing','placed')`, []any{ids, runs}, func(rows *sql.Rows) error {
+		var execution, run, created, updated string
 		l := &landingView{}
-		if err := rows.Scan(&execution, &run, &l.reason, &l.state, &l.fromRun, &l.node, &l.problem, &l.bytes, &created); err != nil {
+		if err := rows.Scan(&execution, &run, &l.reason, &l.state, &l.fromRun, &l.node, &l.source, &l.problem, &l.bytes, &created, &updated); err != nil {
 			return err
 		}
 		l.created, _ = time.Parse(time.RFC3339Nano, created)
+		l.updated, _ = time.Parse(time.RFC3339Nano, updated)
 		landings[execution] = l
 		if l.state != data.LandingDone && l.state != data.LandingFailed {
 			busy[run] = execution
@@ -144,7 +154,7 @@ func loadCandidateOutputs(ctx context.Context, tx *sql.Tx, m *planModel, candida
 			continue
 		}
 		if h := homes[o.runID]; h != nil && data.OutputOwnership(declared, h.NodeID, h.StoreID, h.Root, h.Path, h.RunID) == "" {
-			o.home = h
+			o.home, o.sized = h, sized[h.RunID]
 			if o.reason == "continuation" {
 				if rooms == nil {
 					if rooms, err = inputRoomsTx(ctx, tx, declared); err != nil {
@@ -219,11 +229,23 @@ func (p *planner) planOutput(c *planCandidate, ranks []planRank, options [][]pla
 	if l := o.landing; l != nil {
 		switch l.state {
 		case data.LandingWaiting, data.LandingPacking, data.LandingBringing:
-			from := l.node
-			if o.home != nil {
+			from := l.source
+			if from == "" && o.home != nil {
 				from = o.home.NodeID
 			}
-			p.holdForLanding(c, ranks, l, from)
+			if from == "" {
+				from = l.node
+			}
+			ready := l.created.Add(p.m.transferTime(l.bytes, from, l.node))
+			if c.nodeFromInputs {
+				if inputs, ok := p.inputsTransfer(c.inputCosts, l.node); ok {
+					if ready.Before(p.m.stamp) {
+						ready = p.m.stamp
+					}
+					ready = ready.Add(inputs)
+				}
+			}
+			p.holdForLanding(c, ranks, l, ready)
 			return planPlacement{wait: planWait{reason: "output_moving", node: l.node, message: landingMessage(o, l)}}, true
 		case data.LandingFailed:
 			if l.reason == data.LandingCheckpoint {
@@ -239,10 +261,16 @@ func (p *planner) planOutput(c *planCandidate, ranks []planRank, options [][]pla
 	if why := p.whyStays(c, o, h); why != "" {
 		c.stayed = "it does not move: " + why
 	} else {
-		est, ok := p.chooseNode(c, ranks, options, *h, o.landing.failedTo())
+		est, ok := p.chooseNode(c, ranks, options, *h, o.landing.failedTo(p.m.stamp))
 		if ok {
 			move := &planMove{to: est.To, home: *h, estimate: est}
-			p.holdForLanding(c, ranks, &landingView{node: est.To, bytes: h.Bytes, created: p.m.stamp, fromRun: h.RunID}, h.NodeID)
+			ready := p.m.stamp
+			for _, n := range est.Nodes {
+				if n.Node == est.To {
+					ready = n.begins(p.m.stamp)
+				}
+			}
+			p.holdForLanding(c, ranks, &landingView{node: est.To, bytes: h.Bytes, created: p.m.stamp, fromRun: h.RunID}, ready)
 			return planPlacement{move: move, wait: planWait{reason: "output_moving", node: est.To,
 				message: fmt.Sprintf("its run's output directory (%s) is to be brought from %s to %s, where it is expected to end sooner", formatBytes(h.Bytes), h.NodeID, est.To)}}, true
 		}
@@ -322,11 +350,11 @@ func landingMessage(o *candidateOutput, l *landingView) string {
 	return fmt.Sprintf("its run's output directory (%s) is being brought to %s, where it is expected to end sooner", formatBytes(l.bytes), l.node)
 }
 
-func (p *planner) holdForLanding(c *planCandidate, ranks []planRank, l *landingView, fromNode string) {
+func (p *planner) holdForLanding(c *planCandidate, ranks []planRank, l *landingView, ready time.Time) {
 	if l.node == "" {
 		return
 	}
-	from := l.created.Add(p.m.transferTime(l.bytes, fromNode, l.node))
+	from := ready
 	if from.Before(p.m.stamp) {
 		from = p.m.stamp
 	}
@@ -373,8 +401,8 @@ func (l *landingView) movable() bool {
 	return l == nil || l.state == data.LandingFailed && l.reason != data.LandingCheckpoint
 }
 
-func (l *landingView) failedTo() string {
-	if l == nil {
+func (l *landingView) failedTo(now time.Time) string {
+	if l == nil || l.state != data.LandingFailed || !now.Before(l.updated.Add(landingFailedFor)) {
 		return ""
 	}
 	return l.node
@@ -397,7 +425,7 @@ func (p *planner) chooseNode(c *planCandidate, ranks []planRank, options [][]pla
 			continue
 		}
 		if e.nodeID != h.NodeID && e.nodeID == failed {
-			decline(e.nodeID, "bringing its output there failed")
+			decline(e.nodeID, "bringing its output there failed less than "+formatAbout(landingFailedFor)+" ago")
 			continue
 		}
 		var transfer time.Duration
@@ -459,6 +487,8 @@ func (p *planner) whyStays(c *planCandidate, o *candidateOutput, h *data.OutputH
 		return "only the continuation of a suspended run moves, and this is a " + o.reason
 	case !o.landing.movable():
 		return "its output was brought to " + o.landing.node + " for it"
+	case !o.sized:
+		return "the size of its run's output is not yet known"
 	case o.runBusy:
 		return "its run's output is being brought for another execution"
 	}

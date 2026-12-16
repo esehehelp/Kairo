@@ -98,6 +98,13 @@ func observeGPU(t *testing.T, store *Store, resourceID string) {
 	}
 }
 
+func sizeOutput(t *testing.T, store *Store, runID string, bytes int64) {
+	t.Helper()
+	if _, err := store.testExec(`UPDATE run_outputs SET bytes=$1 WHERE run_id=$2 AND state='active'`, bytes, runID); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func reserveOn(t *testing.T, store *Store, executorID string) *Launch {
 	t.Helper()
 	ctx := context.Background()
@@ -190,6 +197,7 @@ func TestAContinuationMovesWithItsRunsOutputToWhereItEndsSooner(t *testing.T) {
 		StoreID: "a-scratch", ExecutorID: "executor", Root: "D:/kairo", Path: "D:/kairo/outputs/" + runID}); err != nil {
 		t.Fatal(err)
 	}
+	sizeOutput(t, store, runID, 1<<30)
 	suspendWith(t, store, first, "/kairo/output/ckpt/step-100")
 	hog := schedulerExecutionSpec("hog")
 	hog.Scope = ScopePath{Project: "hogs", Queue: "q", Task: "hog"}
@@ -401,6 +409,7 @@ func TestACheckpointIsNotMovedOffANodeThatCannotStartItsRunForAMoment(t *testing
 				StoreID: "a-scratch", ExecutorID: "executor", Root: "D:/kairo", Path: "D:/kairo/outputs/" + first.RunID}); err != nil {
 				t.Fatal(err)
 			}
+			sizeOutput(t, store, first.RunID, 1<<30)
 			suspendWith(t, store, first, "/kairo/output/ckpt/step-100")
 			addNode2GPU(t, store)
 			busy := hog("busy", "node2", "exec2")
@@ -755,6 +764,7 @@ func TestAContinuationWhoseMoveFailedMayMoveElsewhere(t *testing.T) {
 		StoreID: "a-scratch", ExecutorID: "executor", Root: "D:/kairo", Path: "D:/kairo/outputs/" + runID}); err != nil {
 		t.Fatal(err)
 	}
+	sizeOutput(t, store, runID, 1<<30)
 	suspendWith(t, store, first, "/kairo/output/ckpt/step-100")
 	hog := schedulerExecutionSpec("hog")
 	hog.Scope = ScopePath{Project: "hogs", Queue: "q", Task: "hog"}
@@ -851,7 +861,7 @@ func TestALandingHoldsTheGPUThatFreesForItOnArrival(t *testing.T) {
 	if start, known, possible := p.expectedStart(second, ranks, on); !possible || !known || !start.Equal(stamp.Add(20*time.Minute)) {
 		t.Fatalf("before any landing: start %v known %v possible %v", start, known, possible)
 	}
-	p.holdForLanding(first, ranks, &landingView{node: "b", bytes: 1 << 20, created: stamp}, "a")
+	p.holdForLanding(first, ranks, &landingView{node: "b", bytes: 1 << 20, created: stamp}, stamp.Add(m.transferTime(1<<20, "a", "b")))
 	if start, known, _ := p.expectedStart(second, ranks, on); known && start.Before(stamp.Add(20*time.Minute+2*time.Hour)) {
 		t.Fatalf("another continuation expected to start on b at %v, on the GPU freeing for the first one's landing", start.Sub(stamp))
 	}
@@ -881,7 +891,7 @@ func TestAHoldForLandingOrInputsIsNotLostToAHoldBeginningAfterTheWorkWouldEnd(t 
 		held := candidate("exe_held")
 		switch how {
 		case "landing":
-			p.holdForLanding(held, ranks, &landingView{node: "b", bytes: 1 << 20, created: stamp}, "a")
+			p.holdForLanding(held, ranks, &landingView{node: "b", bytes: 1 << 20, created: stamp}, stamp.Add(m.transferTime(1<<20, "a", "b")))
 		case "inputs":
 			p.holdForInputs(held, ranks, "b", []nodeEstimate{{Node: "b", start: stamp, known: true}})
 		}
@@ -906,6 +916,7 @@ func TestAContinuationKeptOnItsOutputsNodeSaysWhyAnotherNodeWasNotTaken(t *testi
 		StoreID: "a-scratch", ExecutorID: "executor", Root: "D:/kairo", Path: "D:/kairo/outputs/" + runID}); err != nil {
 		t.Fatal(err)
 	}
+	sizeOutput(t, store, runID, 1<<30)
 	addNode2GPU(t, store)
 	total, free := int64(1<<40), int64(900<<30)
 	if err := store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: "b-scratch", ExecutorID: "exec2", Root: "/srv/kairo-store", Usable: true, TotalBytes: &total, FreeBytes: &free}); err != nil {
