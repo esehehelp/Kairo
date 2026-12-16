@@ -31,6 +31,7 @@ const (
 func TestMain(m *testing.M) {
 	ForTestsRunKindlessAsProcesses()
 	RunHelper(os.Args)
+	runHarnessHelper(os.Args)
 	runScratchHelper(os.Args)
 	if len(os.Args) == 3 && os.Args[1] == helperExitWhen {
 		for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
