@@ -45,6 +45,10 @@ func TestTimeSeriesFromAgentsDoNotWaitBehindTheWriterLock(t *testing.T) {
 		"attempt usage": func() error {
 			return store.RecordAttemptUsage(ctx, launch.Attempt.ID, AttemptUsage{RAMBytes: &ram})
 		},
+		"an executor marked seen while it asks what to quiesce": func() error {
+			_, err := store.ListQuiescenceCandidates(ctx, launch.Lease.ExecutorID)
+			return err
+		},
 		"device samples": func() error {
 			_, err := store.RecordControllerSamples(ctx, "node", []ControllerSample{{DeviceID: "cpu", ObservedAt: time.Now().UTC().Format(time.RFC3339Nano), ValidUntil: time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano)}})
 			return err

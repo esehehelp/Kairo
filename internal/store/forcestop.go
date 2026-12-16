@@ -123,7 +123,7 @@ func (s *Store) forceStopBlocker(ctx context.Context, executionID string) (*stri
 
 func (s *Store) touchExecutor(ctx context.Context, executorID string) error {
 	t := time.Now().UTC()
-	_, err := s.exec(ctx, `UPDATE executors SET last_seen_at=$1 WHERE id=$2 AND (last_seen_at IS NULL OR (last_seen_at)::timestamptz<($3)::timestamptz)`, t.Format(time.RFC3339Nano), executorID, t.Add(-5*time.Second).Format(time.RFC3339Nano))
+	_, err := s.execUnlocked(ctx, `UPDATE executors SET last_seen_at=$1 WHERE id=$2 AND (last_seen_at IS NULL OR (last_seen_at)::timestamptz<($3)::timestamptz)`, t.Format(time.RFC3339Nano), executorID, t.Add(-5*time.Second).Format(time.RFC3339Nano))
 	return err
 }
 
