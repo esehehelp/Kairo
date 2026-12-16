@@ -526,7 +526,7 @@ func recordPacksObservedTx(ctx context.Context, tx *sql.Tx, obs StoreObservation
 	var bytes int64
 	err = dbtx.EachRow(ctx, tx, `SELECT r.object_id,GREATEST(r.bytes,0),
 		EXISTS(SELECT 1 FROM data_objects d WHERE d.id=r.object_id AND d.store_id=$2 AND (d.state='packing' OR d.transfer_state IS NOT NULL
-			OR d.pack_path IS NOT NULL AND (d.source_state IN('present','deleting') OR `+goneImportSQL+` OR `+sourceWaitsForCopySQL+`)
+			OR d.source_state IN('present','deleting') OR d.pack_path IS NOT NULL AND (`+goneImportSQL+` OR `+sourceWaitsForCopySQL+`)
 			OR EXISTS(SELECT 1 FROM object_copies c WHERE c.object_id=d.id AND c.state='copying' AND (c.source_store_id=$2 OR c.source_store_id IS NULL))
 			OR EXISTS(SELECT 1 FROM object_placements p WHERE p.object_id=d.id AND p.state='fetching' AND p.source_store_id=$2)
 			OR EXISTS(SELECT 1 FROM output_landings l WHERE l.object_id=d.id AND l.state IN `+landingLive+` AND l.source_store_id=$2))),

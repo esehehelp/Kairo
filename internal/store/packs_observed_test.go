@@ -66,6 +66,7 @@ func TestNoPackARecordStillNeedsIsRemoved(t *testing.T) {
 		"obj_transfer":  {set: `source_state='deleted',transfer_state='packed'`},
 		"obj_present":   {set: `source_state='present'`},
 		"obj_deleting":  {set: `source_state='deleting'`},
+		"obj_brought":   {set: `kind='output',lifecycle='temporal',source_state='present',transfer_state=NULL,pack_path=NULL`},
 		"obj_gone":      {set: `source_state='deleted',source_reason='` + data.InputGonePrefix + ` (found missing)'`},
 		"obj_waiting":   {set: `kind='output',source_state='kept'`},
 		"obj_copied":    {set: done, then: `INSERT INTO object_copies(object_id,store_id,executor_id,root,month,state,source_store_id,created_at,updated_at) VALUES($1,'e-durable','win-exec','E:/kairo','202612','copying','d-scratch',$2,$2)`},
