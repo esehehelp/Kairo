@@ -1,7 +1,6 @@
 package executor
 
 import (
-	"bytes"
 	"context"
 	"log/slog"
 	"os"
@@ -88,7 +87,7 @@ func TestAnAttemptOfAnExecutorNoLongerInTheConfigIsStoppedAndToldAbsent(t *testi
 			t.Fatal(err)
 		}
 	}
-	var logs bytes.Buffer
+	var logs syncBuffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
 	out, lost, removed := AdoptableAndLost(dir, map[string]bool{"e": true, "off": false}, logger)
 	if len(out) != 0 || len(lost) != 0 || len(removed) != 4 {
