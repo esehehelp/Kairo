@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"kairo/internal/machine"
@@ -46,6 +47,7 @@ type moveEstimate struct {
 	To               string         `json:"to"`
 	RemainingSeconds float64        `json:"remaining_seconds,omitempty"`
 	Nodes            []nodeEstimate `json:"nodes"`
+	declined         []string
 }
 
 type nodeEstimate struct {
@@ -206,6 +208,7 @@ func (m *planModel) speed(node string, demand planDemand) float64 {
 
 func (p *planner) planOutput(c *planCandidate, ranks []planRank, options [][]planExecutor) (planPlacement, bool) {
 	o := c.output
+	c.stayed = ""
 	if o == nil {
 		return planPlacement{}, false
 	}
@@ -233,13 +236,17 @@ func (p *planner) planOutput(c *planCandidate, ranks []planRank, options [][]pla
 	if h == nil {
 		return planPlacement{}, false
 	}
-	if _, live := p.m.executor(h.ExecutorID); live && c.gangID == "" && o.reason == "continuation" && o.landing.movable() && !o.runBusy {
-		if est, ok := p.chooseNode(c, ranks, options, *h, o.landing.failedTo()); ok {
+	if why := p.whyStays(c, o, h); why != "" {
+		c.stayed = "it does not move: " + why
+	} else {
+		est, ok := p.chooseNode(c, ranks, options, *h, o.landing.failedTo())
+		if ok {
 			move := &planMove{to: est.To, home: *h, estimate: est}
 			p.holdForLanding(c, ranks, &landingView{node: est.To, bytes: h.Bytes, created: p.m.stamp, fromRun: h.RunID}, h.NodeID)
 			return planPlacement{move: move, wait: planWait{reason: "output_moving", node: est.To,
 				message: fmt.Sprintf("its run's output directory (%s) is to be brought from %s to %s, where it is expected to end sooner", formatBytes(h.Bytes), h.NodeID, est.To)}}, true
 		}
+		c.stayed = "not moved: " + stayedReasons(est, h.NodeID, p.m.stamp)
 	}
 	var here []planExecutor
 	for _, e := range options[0] {
@@ -254,8 +261,12 @@ func (p *planner) planOutput(c *planCandidate, ranks []planRank, options [][]pla
 		}
 	}
 	if len(here) == 0 {
-		return planPlacement{wait: planWait{reason: "output_elsewhere", node: h.NodeID,
-			message: "its run's output directory (its checkpoint) is on " + h.NodeID + ", where no live executor matches its executor labels"}}, true
+		message := "its run's output directory (its checkpoint) is on " + h.NodeID + ", where no live executor matches its executor labels"
+		if c.stayed != "" {
+			message += " (" + c.stayed + ")"
+			c.stayed = ""
+		}
+		return planPlacement{wait: planWait{reason: "output_elsewhere", node: h.NodeID, message: message}}, true
 	}
 	options[0] = here
 	return planPlacement{}, false
@@ -373,14 +384,26 @@ func (p *planner) chooseNode(c *planCandidate, ranks []planRank, options [][]pla
 	est := moveEstimate{RunID: h.RunID, Bytes: h.Bytes, From: h.NodeID, RemainingSeconds: c.endsIn.Seconds()}
 	homeSpeed := p.m.speed(h.NodeID, ranks[0].demand)
 	seen := map[string]bool{}
+	decline := func(node, why string) {
+		est.declined = append(est.declined, node+": "+why)
+	}
 	for _, e := range options[0] {
-		if seen[e.nodeID] || e.nodeID != h.NodeID && (!p.m.landable[e.nodeID] || e.nodeID == failed) {
+		if seen[e.nodeID] {
 			continue
 		}
 		seen[e.nodeID] = true
+		if e.nodeID != h.NodeID && !p.m.landable[e.nodeID] {
+			decline(e.nodeID, "no volatile store there takes its output")
+			continue
+		}
+		if e.nodeID != h.NodeID && e.nodeID == failed {
+			decline(e.nodeID, "bringing its output there failed")
+			continue
+		}
 		var transfer time.Duration
 		if e.nodeID != h.NodeID {
 			if room, ok := c.output.rooms[e.nodeID]; ok && !room.Holds(h.Bytes) {
+				decline(e.nodeID, "no room for its output ("+formatBytes(h.Bytes)+")")
 				continue
 			}
 			transfer = p.m.transferTime(h.Bytes, h.NodeID, e.nodeID)
@@ -392,6 +415,9 @@ func (p *planner) chooseNode(c *planCandidate, ranks []planRank, options [][]pla
 			}
 			inputs, ok := p.inputsTransfer(c.inputCosts, e.nodeID)
 			if fits, _ := inputsFitWith(c, e.nodeID, moved); !ok || !fits {
+				if e.nodeID != h.NodeID {
+					decline(e.nodeID, "no room for its inputs with its output")
+				}
 				continue
 			}
 			transfer += inputs
@@ -403,6 +429,8 @@ func (p *planner) chooseNode(c *planCandidate, ranks []planRank, options [][]pla
 				if n.Unavailable = p.unavailableNow(h.NodeID, ranks[0].demand); n.Unavailable != "" {
 					est.Nodes = append(est.Nodes, n)
 				}
+			} else {
+				decline(e.nodeID, p.whyNotThere(e.nodeID, ranks[0].demand))
 			}
 			continue
 		}
@@ -418,6 +446,63 @@ func (p *planner) chooseNode(c *planCandidate, ranks []planRank, options [][]pla
 	to, ok := bestMove(est.Nodes, h.NodeID, p.m.stamp, p.m.stamp.Sub(c.submitted))
 	est.To = to
 	return est, ok
+}
+
+func (p *planner) whyStays(c *planCandidate, o *candidateOutput, h *data.OutputHome) string {
+	if _, live := p.m.executor(h.ExecutorID); !live {
+		return "the executor holding its output, " + h.ExecutorID + ", is not live"
+	}
+	switch {
+	case c.gangID != "":
+		return "it is a gang member"
+	case o.reason != "continuation":
+		return "only the continuation of a suspended run moves, and this is a " + o.reason
+	case !o.landing.movable():
+		return "its output was brought to " + o.landing.node + " for it"
+	case o.runBusy:
+		return "its run's output is being brought for another execution"
+	}
+	return ""
+}
+
+func (p *planner) whyNotThere(node string, demand planDemand) string {
+	why := p.m.fit(node, demand, newOverlay(), p.m.transientlyFreed).message
+	if why == "" {
+		why = p.m.neverHolds(node, demand, p.m.keptOn)
+	}
+	if why = strings.TrimPrefix(why, node+": "); why == "" {
+		return "it cannot start there"
+	}
+	return why
+}
+
+func stayedReasons(est moveEstimate, home string, now time.Time) string {
+	var at *nodeEstimate
+	for i := range est.Nodes {
+		if est.Nodes[i].Node == home {
+			at = &est.Nodes[i]
+		}
+	}
+	parts := append([]string(nil), est.declined...)
+	for _, n := range est.Nodes {
+		switch {
+		case n.Node == home:
+		case !n.known:
+			parts = append(parts, n.Node+": when it could start there is not known")
+		case at != nil && at.known:
+			parts = append(parts, fmt.Sprintf("%s: it would end there in about %s, here in about %s", n.Node, formatAbout(n.finish.Sub(now)), formatAbout(at.finish.Sub(now))))
+		default:
+			begin := n.start
+			if arrive := now.Add(time.Duration(n.TransferSeconds * float64(time.Second))); arrive.After(begin) {
+				begin = arrive
+			}
+			parts = append(parts, fmt.Sprintf("%s: it would start there in about %s", n.Node, formatAbout(begin.Sub(now))))
+		}
+	}
+	if len(parts) == 0 {
+		return "no live executor on another node matches its executor labels"
+	}
+	return strings.Join(parts, "; ")
 }
 
 func expectedEnd(now, start time.Time, transfer, run time.Duration, ratio float64) time.Time {

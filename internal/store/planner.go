@@ -157,6 +157,7 @@ type planCandidate struct {
 	storeWait  string
 	secretWait string
 	endsIn     time.Duration
+	stayed     string
 	output     *candidateOutput
 
 	nodeFromInputs bool
@@ -587,6 +588,7 @@ func (p *planner) slotsFor(selector string, gang bool) []planExecutor {
 }
 
 func (p *planner) place(c *planCandidate) planPlacement {
+	c.stayed = ""
 	placement, start := p.decide(c)
 	if len(placement.slots) == 0 && placement.terminal == "" && len(placement.victims) == 0 {
 		p.waited = append(p.waited, waitedAhead{c: c, reason: placement.wait.reason})
@@ -594,8 +596,11 @@ func (p *planner) place(c *planCandidate) planPlacement {
 	}
 	if len(placement.slots) == 0 && placement.terminal == "" {
 		placement.wait.message += p.deadlineNote(c, start)
-		if c.nodeFromInputs && placement.replan == nil {
+		switch {
+		case c.nodeFromInputs && placement.replan == nil:
 			placement.wait.message += p.pinNote(c) + copiesNote(c)
+		case c.stayed != "" && c.output != nil && c.output.home != nil:
+			placement.wait.message += outputHomeNote(c.output.home.NodeID, c.stayed)
 		}
 	}
 	return placement
@@ -630,9 +635,17 @@ func copiesNote(c *planCandidate) string {
 	return "; " + strings.Join(notes, "; ")
 }
 
+func outputHomeNote(node, stayed string) string {
+	note := "; on " + node + ", where its run's output directory (its checkpoint) is"
+	if stayed != "" {
+		note += " (" + stayed + ")"
+	}
+	return note
+}
+
 func (p *planner) pinNote(c *planCandidate) string {
 	if h := c.followsOutput(); h != nil && h.NodeID == selectors.Node(c.selectorJSON) {
-		return "; on " + h.NodeID + ", where its run's output directory (its checkpoint) is"
+		return outputHomeNote(h.NodeID, c.stayed)
 	}
 	note := "; on " + selectors.Node(c.selectorJSON) + " for its inputs: other nodes are weighed by when it would end there"
 	if next := c.replannedAt.Add(replanSettle); next.After(p.m.stamp) {

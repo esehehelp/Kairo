@@ -611,6 +611,28 @@ func TestALandingIsNotPutOnAFilesystemThatCannotKeepOwners(t *testing.T) {
 	}
 }
 
+func TestAStayingContinuationSaysWhenItWouldEndOnEachOtherNode(t *testing.T) {
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	est := moveEstimate{declined: []string{"node3: no room for its output (40.0 GiB)"}, Nodes: []nodeEstimate{
+		{Node: "home", known: true, start: now, finish: now.Add(2 * time.Hour)},
+		{Node: "node2", known: true, start: now.Add(time.Hour), finish: now.Add(115 * time.Minute)},
+		{Node: "node4"},
+	}}
+	if got, want := stayedReasons(est, "home", now), "node3: no room for its output (40.0 GiB); node2: it would end there in about 1h55m, here in about 2h00m; node4: when it could start there is not known"; got != want {
+		t.Fatalf("got  %q\nwant %q", got, want)
+	}
+	est = moveEstimate{Nodes: []nodeEstimate{
+		{Node: "home", Unavailable: "owner_use"},
+		{Node: "node2", known: true, start: now.Add(3 * time.Hour), finish: now.Add(5 * time.Hour), TransferSeconds: 600},
+	}}
+	if got, want := stayedReasons(est, "home", now), "node2: it would start there in about 3h00m"; got != want {
+		t.Fatalf("got  %q\nwant %q", got, want)
+	}
+	if got, want := stayedReasons(moveEstimate{Nodes: []nodeEstimate{{Node: "home", known: true, finish: now.Add(time.Hour)}}}, "home", now), "no live executor on another node matches its executor labels"; got != want {
+		t.Fatalf("got  %q\nwant %q", got, want)
+	}
+}
+
 func TestBestMoveNeedsAGain(t *testing.T) {
 	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 	node := func(name string, after time.Duration, known bool) nodeEstimate {
@@ -871,6 +893,55 @@ func TestAHoldForLandingOrInputsIsNotLostToAHoldBeginningAfterTheWorkWouldEnd(t 
 	}
 }
 
+func TestAContinuationKeptOnItsOutputsNodeSaysWhyAnotherNodeWasNotTaken(t *testing.T) {
+	store := landingFixture(t)
+	ctx := context.Background()
+	first := reserveOn(t, store, "executor")
+	if first == nil {
+		t.Fatal("train not placed on node")
+	}
+	runID := first.RunID
+	if err := store.RecordRunOutput(ctx, data.RunOutput{AttemptID: first.Attempt.ID, LeaseID: first.Lease.ID, Epoch: first.Lease.CoordinationEpoch, RunID: runID,
+		StoreID: "a-scratch", ExecutorID: "executor", Root: "D:/kairo", Path: "D:/kairo/outputs/" + runID}); err != nil {
+		t.Fatal(err)
+	}
+	addNode2GPU(t, store)
+	total, free := int64(1<<40), int64(900<<30)
+	if err := store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: "b-scratch", ExecutorID: "exec2", Root: "/srv/kairo-store", Usable: true, TotalBytes: &total, FreeBytes: &free}); err != nil {
+		t.Fatal(err)
+	}
+	serve := persistentStrong(schedulerExecutionSpec("serve"))
+	serve.Scope = ScopePath{Project: "serves", Queue: "q", Task: "serve"}
+	if _, _, err := store.SubmitExecution(ctx, serve); err != nil {
+		t.Fatal(err)
+	}
+	if held := reserveOn(t, store, "exec2"); held == nil {
+		t.Fatal("serve not placed on node2")
+	}
+	suspendWith(t, store, first, "/kairo/output/ckpt/step-100")
+	hog := schedulerExecutionSpec("hog")
+	hog.Scope = ScopePath{Project: "hogs", Queue: "q", Task: "hog"}
+	if _, _, err := store.SubmitExecution(ctx, hog); err != nil {
+		t.Fatal(err)
+	}
+	if held := reserveOn(t, store, "executor"); held == nil {
+		t.Fatal("hog not placed on node")
+	}
+	if err := store.ReconcileProjectTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := reserveOn(t, store, "exec2"); got != nil {
+		t.Fatalf("launched %s", got.Execution.ID)
+	}
+	var continuation string
+	if err := store.db.QueryRow(`SELECT id FROM execution_requests WHERE state='waiting' AND input_continuation_ref='/kairo/output/ckpt/step-100'`).Scan(&continuation); err != nil {
+		t.Fatal(err)
+	}
+	if _, detail := waitOf(t, store, continuation); !strings.Contains(detail, "where its run's output directory (its checkpoint) is (not moved: node2: ") || !strings.Contains(detail, "serves/serve") {
+		t.Fatalf("the wait does not say that node2 is held by the serve: %q", detail)
+	}
+}
+
 func TestAContinuationIsNotMovedToANodeWithoutRoomForItsRunsOutput(t *testing.T) {
 	store := landingFixture(t)
 	ctx := context.Background()
@@ -917,6 +988,9 @@ func TestAContinuationIsNotMovedToANodeWithoutRoomForItsRunsOutput(t *testing.T)
 	var landings int
 	if err := store.db.QueryRow(`SELECT COUNT(*) FROM output_landings WHERE execution_id=$1`, continuation).Scan(&landings); err != nil || landings != 0 {
 		t.Fatalf("a 40 GiB output moved to a node with 10 GiB free: %d landings %v", landings, err)
+	}
+	if _, detail := waitOf(t, store, continuation); !strings.Contains(detail, "where its run's output directory (its checkpoint) is (not moved: node2: no room for its output") {
+		t.Fatalf("the wait does not say why node2 was not moved to: %q", detail)
 	}
 	observe(900 << 30)
 	observeGPU(t, store, "gpu-1")
