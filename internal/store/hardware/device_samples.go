@@ -234,7 +234,7 @@ type ControllerSample struct {
 }
 
 func (s *Store) RecordControllerSamples(ctx context.Context, nodeID string, samples []ControllerSample) ([]string, error) {
-	tx, err := s.beginWrite(ctx)
+	tx, err := dbtx.BeginUnlockedWrite(ctx, s.db)
 	if err != nil {
 		return nil, err
 	}

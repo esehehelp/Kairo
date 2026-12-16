@@ -397,7 +397,7 @@ type AttemptUsage struct {
 }
 
 func (s *Store) RecordAttemptUsage(ctx context.Context, attemptID string, u AttemptUsage) error {
-	result, err := s.exec(ctx, `INSERT INTO attempt_usage(attempt_id,ram_bytes,disk_written_bytes,cpu_millis,observed_at,ram_peak_bytes,cpu_peak_millis,cpu_time_ms,cpu_covered_ms,ram_held_bytes,ram_held_peak_bytes)
+	result, err := s.execUnlocked(ctx, `INSERT INTO attempt_usage(attempt_id,ram_bytes,disk_written_bytes,cpu_millis,observed_at,ram_peak_bytes,cpu_peak_millis,cpu_time_ms,cpu_covered_ms,ram_held_bytes,ram_held_peak_bytes)
 		SELECT id,$1::bigint,$2::bigint,$3::bigint,$4,$1::bigint,GREATEST($3::bigint,$6::bigint),$7::bigint,$8::bigint,$9::bigint,GREATEST($9::bigint,$10::bigint) FROM attempts WHERE id=$5
 		ON CONFLICT(attempt_id) DO UPDATE SET ram_bytes=COALESCE(excluded.ram_bytes,attempt_usage.ram_bytes),
 			disk_written_bytes=COALESCE(excluded.disk_written_bytes,attempt_usage.disk_written_bytes),cpu_millis=COALESCE(excluded.cpu_millis,attempt_usage.cpu_millis),

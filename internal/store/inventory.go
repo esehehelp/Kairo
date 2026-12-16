@@ -43,6 +43,15 @@ func (s *Store) UpsertProvider(ctx context.Context, providerID, nodeID, kind str
 }
 
 func upsertResourceTx(ctx context.Context, tx *sql.Tx, r ResourceInstance, t string) error {
+	var same bool
+	err := tx.QueryRowContext(ctx, `SELECT node_id=$2 AND provider_id=$3 AND kind=$4 AND stable_identity=$5 AND binding_json=$6 AND attributes_json=$7 FROM resource_instances WHERE id=$1`,
+		r.ID, r.NodeID, r.ProviderID, r.Kind, r.StableIdentity, validJSON(r.Binding), validJSON(r.Attributes)).Scan(&same)
+	if err == nil && same {
+		return nil
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
 	result, err := tx.ExecContext(ctx, `INSERT INTO resource_instances(id,node_id,provider_id,kind,stable_identity,binding_json,attributes_json,admin_state,quarantine_reason,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,stable_identity=excluded.stable_identity,binding_json=excluded.binding_json,attributes_json=excluded.attributes_json,updated_at=excluded.updated_at WHERE resource_instances.node_id=excluded.node_id AND resource_instances.provider_id=excluded.provider_id`, r.ID, r.NodeID, r.ProviderID, r.Kind, r.StableIdentity, validJSON(r.Binding), validJSON(r.Attributes), r.AdminState, r.QuarantineReason, t, t)
 	return ownedUpsert(result, err, "resource", r.ID)
 }
@@ -89,18 +98,34 @@ func (s *Store) RecordObservation(ctx context.Context, o Observation) error {
 }
 
 func recordObservationTx(ctx context.Context, tx *sql.Tx, p ThermalPolicy, o Observation) error {
+	if err := observationStateTx(ctx, tx, p, o); err != nil {
+		return err
+	}
+	return observationSeriesTx(ctx, tx, o)
+}
+
+func observationLateTx(ctx context.Context, tx *sql.Tx, o Observation) (bool, error) {
+	var late bool
+	err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT (observed_at)::timestamptz>($2)::timestamptz FROM resource_observations
+		WHERE resource_id=$1 ORDER BY id DESC LIMIT 1),false)`, o.ResourceID, o.ObservedAt).Scan(&late)
+	return late, err
+}
+
+func observationSeriesTx(ctx context.Context, tx *sql.Tx, o Observation) error {
 	if err := recordHistoryTx(ctx, tx, o); err != nil {
 		return err
 	}
-	var late bool
-	if err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT (observed_at)::timestamptz>($2)::timestamptz FROM resource_observations
-		WHERE resource_id=$1 ORDER BY id DESC LIMIT 1),false)`, o.ResourceID, o.ObservedAt).Scan(&late); err != nil {
+	late, err := observationLateTx(ctx, tx, o)
+	if err != nil || late {
 		return err
 	}
-	if late {
-		return nil
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO resource_observations(resource_id,observed_at,valid_until,total_bytes,free_bytes,utilization,temperature_c,evidence_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, o.ResourceID, o.ObservedAt, o.ValidUntil, o.TotalBytes, o.FreeBytes, o.Utilization, o.TemperatureC, validJSON(o.Evidence)); err != nil {
+	_, err = tx.ExecContext(ctx, `INSERT INTO resource_observations(resource_id,observed_at,valid_until,total_bytes,free_bytes,utilization,temperature_c,evidence_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, o.ResourceID, o.ObservedAt, o.ValidUntil, o.TotalBytes, o.FreeBytes, o.Utilization, o.TemperatureC, validJSON(o.Evidence))
+	return err
+}
+
+func observationStateTx(ctx context.Context, tx *sql.Tx, p ThermalPolicy, o Observation) error {
+	late, err := observationLateTx(ctx, tx, o)
+	if err != nil || late {
 		return err
 	}
 	if err := diskHealthTx(ctx, tx, o); err != nil {
@@ -112,17 +137,67 @@ func recordObservationTx(ctx context.Context, tx *sql.Tx, p ThermalPolicy, o Obs
 	return diskThermalTx(ctx, tx, p, o)
 }
 
+type observationSeries struct {
+	node         string
+	undeclared   []string
+	observations []Observation
+}
+
 func (s *Store) ApplyObservationBatch(ctx context.Context, providerID string, resources []ResourceInstance, observations []Observation, claims []ExternalClaim) error {
-	tx, err := s.beginWrite(ctx)
+	series, err := s.applyObservationState(ctx, providerID, resources, observations, claims)
+	if err != nil {
+		return err
+	}
+	tx, err := s.beginUnlockedWrite(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if err = recordUndeclaredGPUsTx(ctx, tx, providerID, series.node, series.undeclared, now()); err != nil {
+		return err
+	}
+	for _, o := range series.observations {
+		if err = observationSeriesTx(ctx, tx, o); err != nil {
+			return err
+		}
+		if o.Device != nil {
+			if err = recordDeviceSampleTx(ctx, tx, o.ResourceID, o.ObservedAt, o.ValidUntil, *o.Device); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Store) applyObservationState(ctx context.Context, providerID string, resources []ResourceInstance, observations []Observation, claims []ExternalClaim) (observationSeries, error) {
+	read, err := dbtx.BeginReadCommitted(ctx, s.db)
+	if err != nil {
+		return observationSeries{}, err
+	}
+	series, err := applyObservationStateTx(ctx, read, s.thermalPolicy(), providerID, resources, observations, claims)
+	read.Rollback()
+	if err == nil || !dbtx.ReadOnlyRefused(err) {
+		return series, err
+	}
+	tx, err := s.beginWrite(ctx)
+	if err != nil {
+		return observationSeries{}, err
+	}
+	defer tx.Rollback()
+	if series, err = applyObservationStateTx(ctx, tx, s.thermalPolicy(), providerID, resources, observations, claims); err != nil {
+		return series, err
+	}
+	return series, tx.Commit()
+}
+
+func applyObservationStateTx(ctx context.Context, tx *sql.Tx, p ThermalPolicy, providerID string, resources []ResourceInstance, observations []Observation, claims []ExternalClaim) (observationSeries, error) {
+	var series observationSeries
+	var err error
 	var providerNode, providerKind string
 	if err = tx.QueryRowContext(ctx, `SELECT node_id,kind FROM resource_providers WHERE id=$1`, providerID).Scan(&providerNode, &providerKind); errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("%w: provider %s", ErrNotFound, providerID)
+		return series, fmt.Errorf("%w: provider %s", ErrNotFound, providerID)
 	} else if err != nil {
-		return err
+		return series, err
 	}
 	owned := map[string]bool{}
 	ownedByProvider := func(resourceID string) error {
@@ -147,13 +222,13 @@ func (s *Store) ApplyObservationBatch(ctx context.Context, providerID string, re
 	var undeclaredUUIDs []string
 	for _, resource := range resources {
 		if resource.ID == "" || resource.NodeID == "" || resource.ProviderID == "" || resource.Kind == "" || resource.StableIdentity == "" {
-			return errors.New("resource identity fields are required")
+			return series, errors.New("resource identity fields are required")
 		}
 		if resource.ProviderID != providerID {
-			return fmt.Errorf("resource %s belongs to provider %s, not observation provider %s", resource.ID, resource.ProviderID, providerID)
+			return series, fmt.Errorf("resource %s belongs to provider %s, not observation provider %s", resource.ID, resource.ProviderID, providerID)
 		}
 		if resource.NodeID != providerNode {
-			return fmt.Errorf("%w: resource %s reported for node %s by a provider of node %s", ErrOwnershipConflict, resource.ID, resource.NodeID, providerNode)
+			return series, fmt.Errorf("%w: resource %s reported for node %s by a provider of node %s", ErrOwnershipConflict, resource.ID, resource.NodeID, providerNode)
 		}
 		if resource.AdminState == "" {
 			resource.AdminState = "enabled"
@@ -161,7 +236,7 @@ func (s *Store) ApplyObservationBatch(ctx context.Context, providerID string, re
 		if resource.Kind == "gpu" {
 			stored, register, err := registerGPUTx(ctx, tx, resource, providerNode, t)
 			if err != nil {
-				return err
+				return series, err
 			}
 			if !register {
 				undeclared[resource.ID] = true
@@ -174,16 +249,14 @@ func (s *Store) ApplyObservationBatch(ctx context.Context, providerID string, re
 			}
 		}
 		if err = upsertResourceTx(ctx, tx, resource, t); err != nil {
-			return err
+			return series, err
 		}
 		owned[resource.ID] = true
 	}
-	if err = recordUndeclaredGPUsTx(ctx, tx, providerID, providerNode, undeclaredUUIDs, t); err != nil {
-		return err
-	}
+	series.node, series.undeclared = providerNode, undeclaredUUIDs
 	for _, observation := range observations {
 		if observation.ResourceID == "" || observation.ObservedAt == "" || observation.ValidUntil == "" {
-			return errors.New("resource_id, observed_at, and valid_until are required")
+			return series, errors.New("resource_id, observed_at, and valid_until are required")
 		}
 		if undeclared[observation.ResourceID] {
 			continue
@@ -192,16 +265,12 @@ func (s *Store) ApplyObservationBatch(ctx context.Context, providerID string, re
 			observation.ResourceID = stored
 		}
 		if err = ownedByProvider(observation.ResourceID); err != nil {
-			return err
+			return series, err
 		}
-		if err = recordObservationTx(ctx, tx, s.thermalPolicy(), observation); err != nil {
-			return err
+		if err = observationStateTx(ctx, tx, p, observation); err != nil {
+			return series, err
 		}
-		if observation.Device != nil {
-			if err = recordDeviceSampleTx(ctx, tx, observation.ResourceID, observation.ObservedAt, observation.ValidUntil, *observation.Device); err != nil {
-				return err
-			}
-		}
+		series.observations = append(series.observations, observation)
 	}
 	if providerKind == "filesystem" {
 		reported := []string{}
@@ -213,8 +282,8 @@ func (s *Store) ApplyObservationBatch(ctx context.Context, providerID string, re
 		for _, observation := range observations {
 			reported = append(reported, observation.ResourceID)
 		}
-		if err = settleReportedDisksTx(ctx, tx, s.thermalPolicy(), providerID, reported, t); err != nil {
-			return err
+		if err = settleReportedDisksTx(ctx, tx, p, providerID, reported, t); err != nil {
+			return series, err
 		}
 	}
 	seen := map[string]bool{}
@@ -223,7 +292,7 @@ func (s *Store) ApplyObservationBatch(ctx context.Context, providerID string, re
 			claim.ID = id.New("clm")
 		}
 		if claim.ResourceID == "" || claim.ClaimKind == "" {
-			return errors.New("claim resource and kind are required")
+			return series, errors.New("claim resource and kind are required")
 		}
 		if undeclared[claim.ResourceID] {
 			continue
@@ -233,14 +302,14 @@ func (s *Store) ApplyObservationBatch(ctx context.Context, providerID string, re
 			claim.ResourceID = stored
 		}
 		if err = ownedByProvider(claim.ResourceID); err != nil {
-			return err
+			return series, err
 		}
 		if claim.ClaimKind == "unattributed_activity" {
 			var elsewhere int
 			if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM resource_instances self JOIN resource_instances sib ON sib.kind='gpu' AND sib.stable_identity=self.stable_identity AND sib.id<>self.id
 				JOIN lease_items li ON li.resource_id=sib.id JOIN leases l ON l.id=li.lease_id
 				WHERE self.id=$1 AND self.kind='gpu' AND l.state IN('reserved','prepared','active','revocation_requested')`, claim.ResourceID).Scan(&elsewhere); err != nil {
-				return err
+				return series, err
 			}
 			if elsewhere > 0 {
 				continue
@@ -249,7 +318,7 @@ func (s *Store) ApplyObservationBatch(ctx context.Context, providerID string, re
 				var live bool
 				if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM lease_items li JOIN leases l ON l.id=li.lease_id
 					WHERE li.resource_id=$1 AND l.state IN('active','revocation_requested'))`, claim.ResourceID).Scan(&live); err != nil {
-					return err
+					return series, err
 				}
 				if live {
 					continue
@@ -259,7 +328,7 @@ func (s *Store) ApplyObservationBatch(ctx context.Context, providerID string, re
 		if claim.ClaimKind == "external_process" && claim.ProcessIdentity != nil {
 			var holders bool
 			if holders, err = leaseHoldersProcessTx(ctx, tx, claim); err != nil {
-				return err
+				return series, err
 			}
 			if holders {
 				continue
@@ -278,10 +347,10 @@ func (s *Store) ApplyObservationBatch(ctx context.Context, providerID string, re
 			cleared_at=NULL WHERE external_claims.resource_id=excluded.resource_id`,
 			claim.ID, claim.ResourceID, claim.ClaimKind, claim.ProcessIdentity, validJSON(claim.Evidence), claim.FirstObservedAt, claim.LastObservedAt)
 		if err != nil {
-			return err
+			return series, err
 		}
 		if n, err := result.RowsAffected(); err != nil {
-			return err
+			return series, err
 		} else if n == 0 {
 			continue
 		}
@@ -300,7 +369,7 @@ func (s *Store) ApplyObservationBatch(ctx context.Context, providerID string, re
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT c.id,c.resource_id,c.claim_kind,c.last_observed_at FROM external_claims c JOIN resource_instances r ON r.id=c.resource_id WHERE r.provider_id=$1 AND c.cleared_at IS NULL`, providerID)
 	if err != nil {
-		return err
+		return series, err
 	}
 	type active struct{ id, resource, kind, last string }
 	var activeClaims []active
@@ -308,7 +377,7 @@ func (s *Store) ApplyObservationBatch(ctx context.Context, providerID string, re
 		var c active
 		if err := rows.Scan(&c.id, &c.resource, &c.kind, &c.last); err != nil {
 			rows.Close()
-			return err
+			return series, err
 		}
 		activeClaims = append(activeClaims, c)
 	}
@@ -320,11 +389,11 @@ func (s *Store) ApplyObservationBatch(ctx context.Context, providerID string, re
 		}
 		if observed[claim.resource] && !seen[claim.id] {
 			if _, err := tx.ExecContext(ctx, `UPDATE external_claims SET cleared_at=$1 WHERE id=$2 AND cleared_at IS NULL`, t, claim.id); err != nil {
-				return err
+				return series, err
 			}
 		}
 	}
-	return tx.Commit()
+	return series, nil
 }
 
 type settledDisk struct {
@@ -333,6 +402,16 @@ type settledDisk struct {
 }
 
 func settleReportedDisksTx(ctx context.Context, tx *sql.Tx, p ThermalPolicy, providerID string, reported []string, t string) error {
+	var returning, retiring bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM resource_instances WHERE provider_id=$1 AND kind='disk' AND admin_state='retired' AND id=ANY($2::text[])),
+		EXISTS(SELECT 1 FROM resource_instances r WHERE r.provider_id=$1 AND r.kind='disk' AND r.admin_state='enabled' AND NOT (r.id=ANY($2::text[]))
+			AND NOT EXISTS(SELECT 1 FROM lease_items li JOIN leases l ON l.id=li.lease_id WHERE li.resource_id=r.id AND l.state IN `+liveLeaseStates+`))`,
+		providerID, reported).Scan(&returning, &retiring); err != nil {
+		return err
+	}
+	if !returning && !retiring {
+		return nil
+	}
 	var returned, retired []settledDisk
 	err := eachRow(ctx, tx, `UPDATE resource_instances SET admin_state='enabled',updated_at=$1
 		WHERE provider_id=$2 AND kind='disk' AND admin_state='retired' AND id=ANY($3::text[]) RETURNING id,node_id,stable_identity`,
