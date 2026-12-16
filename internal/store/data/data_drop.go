@@ -96,10 +96,16 @@ func (s *Store) DropData(ctx context.Context, req DropRequest, actor string) ([]
 		switch {
 		case x.before:
 			o.Dropped = true
-		case x.Kind != ObjectImport && x.Kind != ObjectOutput:
+		case x.Kind != ObjectImport && x.Kind != ObjectOutput && x.Kind != ObjectRunSnapshot:
 			o.Refused = "a " + x.Kind + ", not data a run left or that was imported"
 		case x.lifecycle != LifecycleDurable || x.state != "packed":
 			o.Refused = x.lifecycle + " data " + x.state + ", not packed durable data"
+		case x.Kind == ObjectRunSnapshot:
+			why, err := snapshotKeptForTx(ctx, tx, o.ObjectID)
+			if err != nil {
+				return nil, err
+			}
+			o.Refused = why
 		}
 		if o.Refused == "" && !o.Dropped {
 			why, err := PinnedSourceTx(ctx, tx, o.ObjectID)
@@ -142,6 +148,34 @@ func (s *Store) DropData(ctx context.Context, req DropRequest, actor string) ([]
 		return out, nil
 	}
 	return out, tx.Commit()
+}
+
+func snapshotKeptForTx(ctx context.Context, tx *sql.Tx, objectID string) (string, error) {
+	var run string
+	var seq sql.NullInt64
+	var checkpoint bool
+	if err := tx.QueryRowContext(ctx, `SELECT snapshot_run(source_id),snapshot_seq(source_id),checkpoint_command_id IS NOT NULL FROM data_objects WHERE id=$1`, objectID).Scan(&run, &seq, &checkpoint); err != nil {
+		return "", err
+	}
+	if checkpoint {
+		return "a checkpoint's run snapshot: a rerun from that checkpoint starts from it", nil
+	}
+	ended, err := RunEndedTx(ctx, tx, run)
+	if err != nil {
+		return "", err
+	}
+	if !ended {
+		return "a run snapshot of run " + run + ", which has not ended", nil
+	}
+	var later int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM data_objects WHERE kind='run-snapshot' AND snapshot_run(source_id)=$1 AND snapshot_seq(source_id)>$2
+		AND state IN('packing','packed') AND dropped_at IS NULL`, run, seq.Int64).Scan(&later); err != nil {
+		return "", err
+	}
+	if later > 0 {
+		return fmt.Sprintf("a run snapshot %d later run snapshot(s) of run %s build on", later, run), nil
+	}
+	return "", nil
 }
 
 const sourceWaitsForCopySQL = `(d.source_state='kept' AND (d.kind IN('output','scratch') OR d.kind='import' AND d.delete_source)

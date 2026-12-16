@@ -205,3 +205,103 @@ func TestDataIsNotDroppedOnACopyOnAStoreNoLongerDeclared(t *testing.T) {
 		t.Fatalf("not dropped on a copy as declared: %+v", got)
 	}
 }
+
+func TestARunSnapshotIsDroppedOnlyOnceItsRunEndedAndNoCheckpointOrLaterSnapshotNeedsIt(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	addTestDisk(t, store, "node", "/")
+	ctx := context.Background()
+	declareTestStore(t, store,
+		machine.Store{ID: "f-volatile", Class: machine.StoreVolatile, Node: "node", Executor: "executor", Root: "/var/kairo", Filesystem: "/"},
+	)
+	if _, err := store.ApplyProject(ctx, projectSpec(t, `schema_version = 1
+[project]
+name = "kinf"
+[[tasks]]
+name = "fetch"
+queue = "q"
+depends_on = []
+policy = "RunToCompletion@v1"
+[tasks.execution]
+schema_version = 2
+argv = ["fetch-weights"]
+cwd = "/work"
+[tasks.execution.executor]
+labels = { environment = "wsl2" }
+`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReconcileProjectTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fetch := authorizeNext(t, store)
+	epoch := fetch.Lease.CoordinationEpoch
+	if err := store.ActivateLaunch(ctx, fetch.Attempt.ID, fetch.Lease.ID, epoch, fetch.AuthorizationToken, 100, "launcher:100"); err != nil {
+		t.Fatal(err)
+	}
+	list := "w.bin\t4\t" + strings.Repeat("ab", 32) + "\t1\n"
+	snapshot := func(n string) string {
+		t.Helper()
+		id := "obj_snap" + n
+		insertPacked(t, store, id, "executor", "f-volatile", "/var/kairo", strings.Repeat("cd", 32))
+		if _, err := store.testExec(`UPDATE data_objects SET kind='run-snapshot',source_id=$1,name=$2,project_scope_id=$3,lifecycle='durable',source_state='kept',manifest=$4 WHERE id=$5`,
+			fetch.RunID+"~"+n, "run-snapshots/"+fetch.RunID+"~"+n, fetch.Execution.ProjectScopeID, list, id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	first, second := snapshot("1"), snapshot("2")
+	commandID := "cmd_drop_ckpt"
+	if _, err := store.testExec(`INSERT INTO commands(id,execution_id,attempt_id,lease_id,coordination_epoch,kind,origin,reason,state,created_at,updated_at)
+		VALUES($1,$2,$3,$4,$5,'checkpoint','operator_checkpoint','test','checkpointed','2026-12-16T00:00:00Z','2026-12-16T00:00:00Z')`,
+		commandID, fetch.Execution.ID, fetch.Attempt.ID, fetch.Lease.ID, epoch); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`UPDATE data_objects SET checkpoint_command_id=$1 WHERE id=$2`, commandID, second); err != nil {
+		t.Fatal(err)
+	}
+	refused := func(objects ...string) map[string]string {
+		t.Helper()
+		got, err := store.DropData(ctx, data.DropRequest{Project: "kinf", Objects: objects}, "tester")
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]string{}
+		for _, o := range got {
+			out[o.ObjectID] = o.Refused
+		}
+		return out
+	}
+	if why := refused(first)[first]; !strings.Contains(why, "has not ended") {
+		t.Fatalf("a snapshot of a running run: %q", why)
+	}
+	if err := store.RecordTerminal(ctx, fetch.Attempt.ID, fetch.Lease.ID, epoch, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	refreshSchedulerGPU(t, store)
+	if err := store.FinalizeQuiescence(ctx, fetch.Attempt.ID, fetch.Lease.ID, epoch); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReconcileProjectTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	why := refused(first, second)
+	if !strings.Contains(why[first], "1 later run snapshot(s)") || !strings.Contains(why[second], "checkpoint") {
+		t.Fatalf("refusals %q", why)
+	}
+	if _, err := store.testExec(`UPDATE data_objects SET state='abandoned' WHERE id=$1`, second); err != nil {
+		t.Fatal(err)
+	}
+	if why := refused(first)[first]; why != "" {
+		t.Fatalf("the only snapshot of an ended run refused: %q", why)
+	}
+	got, err := store.DropData(ctx, data.DropRequest{Project: "kinf", Objects: []string{first}, Reason: "a periodic snapshot of a regenerable fetch", Confirm: true}, "tester")
+	if err != nil || len(got) != 1 || !got[0].Dropped {
+		t.Fatalf("drop %+v %v", got, err)
+	}
+	var lifecycle string
+	var dropped bool
+	if err := store.db.QueryRowContext(ctx, `SELECT lifecycle,dropped_at IS NOT NULL FROM data_objects WHERE id=$1`, first).Scan(&lifecycle, &dropped); err != nil || lifecycle != data.LifecycleTemporal || !dropped {
+		t.Fatalf("dropped snapshot %s %v %v", lifecycle, dropped, err)
+	}
+}
