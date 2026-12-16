@@ -220,6 +220,10 @@ func (c *Client) SettleCheckpointRemoval(ctx context.Context, settled store.Remo
 	return done(ctx, c, agentops.SettleRemoval, agentops.SettleRemovalRequest{Settled: settled})
 }
 
+func (c *Client) AbandonCopy(ctx context.Context, executorID, objectID, storeID string) error {
+	return done(ctx, c, agentops.AbandonCopy, agentops.ObjectStoreRequest{ExecutorID: executorID, ObjectID: objectID, StoreID: storeID})
+}
+
 func (c *Client) RecordDescribed(ctx context.Context, executorID, objectID, storeID string) error {
 	return done(ctx, c, agentops.RecordDescribed, agentops.ObjectStoreRequest{ExecutorID: executorID, ObjectID: objectID, StoreID: storeID})
 }

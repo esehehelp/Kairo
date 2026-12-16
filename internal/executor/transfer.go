@@ -77,6 +77,11 @@ func (e *storeWorker) copyDue(ctx context.Context) {
 				e.checkSupersession(ctx, s, o)
 				continue
 			}
+			if o.Abandon {
+				tried[key] = true
+				e.abandonCopy(ctx, s, o)
+				continue
+			}
 			if !o.DescribeOnly {
 				if next == nil {
 					next = &orders[i]
@@ -121,6 +126,63 @@ func (e *storeWorker) copyDue(ctx context.Context) {
 }
 
 const descriptionSuffix = ".object.json"
+
+func (e *storeWorker) abandonCopy(ctx context.Context, s servedStore, o store.CopyOrder) {
+	if _, isLocal := s.fs.(localStoreFS); !isLocal {
+		return
+	}
+	if !validScratchID(o.ObjectID) || !machine.ValidMonth(o.Month) {
+		e.copyProblem(o.ObjectID, "copy not abandoned", fmt.Errorf("%w: object %q, month %q", errOutsideRoot, o.ObjectID, o.Month))
+		return
+	}
+	root := filepath.Clean(s.decl.Root)
+	r, err := openDirPath(root, false)
+	if err != nil {
+		e.copyProblem(o.ObjectID, "copy not abandoned", err)
+		return
+	}
+	defer r.Close()
+	dir, err := openMade(r, objectsDirName, o.Month)
+	if err != nil {
+		e.copyProblem(o.ObjectID, "copy not abandoned", err)
+		return
+	}
+	defer dir.Close()
+	packName := o.ObjectID + packSuffix
+	listName := packName + manifestSuffix
+	dirPath := filepath.Join(root, objectsDirName, o.Month)
+	pack, packErr := dir.Lstat(packName)
+	list, listErr := dir.Lstat(listName)
+	if packErr == nil && listErr == nil && pack.Mode().IsRegular() && list.Mode().IsRegular() {
+		made := store.CopyMade{ObjectID: o.ObjectID, StoreID: o.StoreID, ExecutorID: e.ID, Path: filepath.Join(dirPath, packName), ManifestPath: filepath.Join(dirPath, listName)}
+		made, err = verifyCopy(dir, dirPath, packName, listName, o, made, false)
+		if err == nil {
+			if err = e.Store.RecordCopy(ctx, made); err != nil {
+				e.copyProblem(o.ObjectID, "copy found made, not recorded", err)
+				return
+			}
+			e.copyProblem(o.ObjectID, "", nil)
+			e.Logger.Info("copy whose source is gone found made: recorded", "object_id", o.ObjectID, "store_id", o.StoreID)
+			return
+		}
+		if !errors.Is(err, errCopyMismatch) {
+			e.copyProblem(o.ObjectID, "copy not abandoned", err)
+			return
+		}
+	}
+	for _, name := range []string{packName + partialSuffix, listName + partialSuffix} {
+		if err := dir.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			e.copyProblem(o.ObjectID, "copy not abandoned", err)
+			return
+		}
+	}
+	if err := e.Store.AbandonCopy(ctx, e.ID, o.ObjectID, o.StoreID); err != nil {
+		e.copyProblem(o.ObjectID, "copy not abandoned", err)
+		return
+	}
+	e.copyProblem(o.ObjectID, "", nil)
+	e.Logger.Info("copy whose source is gone abandoned", "object_id", o.ObjectID, "store_id", o.StoreID)
+}
 
 func (e *storeWorker) shedCopy(ctx context.Context, s servedStore, o store.CopyOrder) {
 	if _, isLocal := s.fs.(localStoreFS); !isLocal {

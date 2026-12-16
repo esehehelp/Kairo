@@ -39,9 +39,16 @@ func TestThePackOfAnImportWhoseDirectoryWentIsDeletedOnceCopiedAndHoldsTheRemova
 	store := importFixture(t)
 	removableImp(t, store)
 	ctx := context.Background()
-	importProjectObject(t, store, "obj_gone", "")
+	importProjectObject(t, store, "obj_gone", "delete_source=TRUE")
 	if err := store.InputGone(ctx, "win-exec", "obj_gone", "D:/data/obj_gone"); err != nil {
 		t.Fatal(err)
+	}
+	if err := store.SettleDeletion(ctx, data.ObjectDeletion{ObjectID: "obj_gone", ExecutorID: "win-exec", State: data.SourceKept}); err == nil {
+		t.Fatal("the pack of a gone import, not copied yet, recorded removed")
+	}
+	var recorded bool
+	if err := store.db.QueryRow(`SELECT pack_path IS NOT NULL FROM data_objects WHERE id='obj_gone'`).Scan(&recorded); err != nil || !recorded {
+		t.Fatalf("its pack, the only data, no longer recorded: %v", err)
 	}
 	if _, err := store.RemoveProject(ctx, RemoveProjectRequest{Project: "imp", Actor: "tester"}); !errors.Is(err, ErrProjectRemovalRefused) || !strings.Contains(err.Error(), "obj_gone has its pack on its node still") {
 		t.Fatalf("removed with the pack of an import whose directory went on its node: %v", err)
@@ -106,6 +113,8 @@ func TestAStoreIdIsNotDeclaredOnAnotherNodeWhileTheDataOfTheNodeThatHadItIsLeft(
 		t.Fatal(err)
 	}
 	importProjectObject(t, store, "obj_left", `source_state='present'`)
+	importProjectObject(t, store, "obj_owned", `source_state='kept'`)
+	importProjectObject(t, store, "obj_managed", `kind='output',source_state='kept'`)
 	moved := machine.Spec{Stores: []machine.Store{
 		{ID: "d-scratch", Class: machine.StoreVolatile, Node: "other", Executor: "other-exec", Root: "D:/kairo", Filesystem: "D:"},
 		{ID: "e-durable", Class: machine.StoreDurable, Node: "node", Executor: "win-exec", Root: "E:/kairo", Filesystem: "D:"},
@@ -114,6 +123,12 @@ func TestAStoreIdIsNotDeclaredOnAnotherNodeWhileTheDataOfTheNodeThatHadItIsLeft(
 		t.Fatalf("a store id moved to another node with a pack of the node that had it left: %v", err)
 	}
 	if _, err := store.testExec(`UPDATE data_objects SET source_state='deleted' WHERE id='obj_left'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ApplyMachines(ctx, moved, true); !errors.Is(err, ErrMachineConflict) || !strings.Contains(err.Error(), "d-scratch (data on it is recorded for node node)") {
+		t.Fatalf("a store id moved to another node with a kept output of the node that had it left: %v", err)
+	}
+	if _, err := store.testExec(`UPDATE data_objects SET source_state='deleted' WHERE id='obj_managed'`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.ApplyMachinesForced(ctx, moved, true, true); err != nil {
@@ -134,7 +149,20 @@ func TestACopyWhoseSourceStoreIsNoLongerDeclaredIsDroppedAndNoneIsScheduled(t *t
 	if _, err := store.RemoveProject(ctx, RemoveProjectRequest{Project: "imp", Actor: "tester"}); !errors.Is(err, ErrProjectRemovalRefused) || !strings.Contains(err.Error(), "obj_orphan is being copied") {
 		t.Fatalf("the copy's refusal before its row is cleared: %v", err)
 	}
-	if _, err := store.CopiesToMake(ctx, "win-exec"); err != nil {
+	orders, err := store.CopiesToMake(ctx, "win-exec")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if i := slices.IndexFunc(orders, func(o data.CopyOrder) bool { return o.ObjectID == "obj_orphan" }); i < 0 || !orders[i].Abandon {
+		t.Fatalf("orders %+v: the copy whose source store went is to be abandoned", orders)
+	}
+	if _, err := store.RemoveProject(ctx, RemoveProjectRequest{Project: "imp", Actor: "tester"}); !errors.Is(err, ErrProjectRemovalRefused) || !strings.Contains(err.Error(), "obj_orphan is being copied") {
+		t.Fatalf("removed before the executor said the copy is abandoned (it may have been made): %v", err)
+	}
+	if err := store.AbandonCopy(ctx, "other-exec", "obj_orphan", "e-durable"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AbandonCopy(ctx, "win-exec", "obj_orphan", "e-durable"); err != nil {
 		t.Fatal(err)
 	}
 	var copies int

@@ -105,7 +105,8 @@ func CheckStoresKeepTheirNodeTx(ctx context.Context, tx *sql.Tx, changes []Store
 		}
 		var nodes []string
 		err := dbtx.EachRow(ctx, tx, `SELECT DISTINCT x.node_id FROM data_objects d JOIN executors x ON x.id=d.executor_id
-			WHERE d.store_id=$1 AND x.node_id<>$2 AND (d.source_state IN('present','deleting','evicting') OR d.pack_path IS NOT NULL AND `+goneImportSQL+`) ORDER BY 1`,
+			WHERE d.store_id=$1 AND x.node_id<>$2 AND (d.source_state IN('present','deleting','evicting')
+				OR d.source_state='kept' AND (d.kind IN('output','scratch') OR d.kind='import' AND d.delete_source) OR d.pack_path IS NOT NULL AND `+goneImportSQL+`) ORDER BY 1`,
 			[]any{c.Store, c.To.Node}, func(rows *sql.Rows) error {
 				var node string
 				if err := rows.Scan(&node); err != nil {

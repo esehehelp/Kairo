@@ -458,6 +458,7 @@ var (
 	RecordPack           = Op[RecordPackRequest, OK]{Name: "record-pack", Observe: Refused}
 	CopiesToMake         = Op[ExecutorRequest, CopiesAnswer]{Name: "copies-to-make", Observe: Empty, Empty: CopiesAnswer{Copies: []store.CopyOrder{}}}
 	RecordDescribed      = Op[ObjectStoreRequest, OK]{Name: "record-described", Observe: Refused}
+	AbandonCopy          = Op[ObjectStoreRequest, OK]{Name: "abandon-copy", Observe: Refused}
 	AbandonPack          = Op[AbandonPackRequest, OK]{Name: "abandon-pack", Observe: Refused}
 	PackProblem          = Op[PackProblemRequest, OK]{Name: "pack-problem", Observe: Allowed}
 	EngineHealth         = Op[EngineHealthRequest, OK]{Name: "engine-health", Observe: Allowed}
@@ -534,7 +535,7 @@ const ServicePathPrefix = "/services/"
 
 var All = []Named{
 	Register, Observations, ReserveNext, EnsurePreemption, AttemptsAbsent, Stores, Declare, StoreObservation, AttemptScratch, ScratchToSettle,
-	SettleScratch, RunOutput, PacksToMake, RecordPack, CopiesToMake, RecordDescribed, AbandonPack, PackProblem, EngineHealth, InPlaceSources,
+	SettleScratch, RunOutput, PacksToMake, RecordPack, CopiesToMake, RecordDescribed, AbandonCopy, AbandonPack, PackProblem, EngineHealth, InPlaceSources,
 	InputGone, InputIsFile, ClaimShed, KeepIdentity, RecordSupersession, RemovalsToMake, SettleRemoval, RawPlaced, RawIdentity, RawSources, RawRead, ObjectSources, ObjectRead, DatabaseChecked, RawRecords, InventoryDurable, AdoptCopies, RecordCopy, FetchesToMake, RecordFetch, RefuseFetch,
 	DeletionsToMake, SettleDeletion, SourcesInUse, EvictionsToMake, SettleEviction, ScrubsToMake, RecordScrub,
 	PackRead, ServiceAuthorize, NetBenches, NetBenchStatus, NetBenchStart, NetBenchPoints, NetBenchKind, NetBenchFinish, NetBenchAuthorize, UnlaunchedLeases, ValidateReservation, MarkLeasePrepared, ReleaseReservation, AuthorizeLaunch,

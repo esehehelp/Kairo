@@ -172,6 +172,17 @@ func (s *Store) SettleDeletion(ctx context.Context, settled ObjectDeletion) erro
 		if !packHere {
 			return tx.Commit()
 		}
+		declared, err := DeclaredStores(ctx, tx)
+		if err != nil {
+			return err
+		}
+		good, err := goodCopyTx(ctx, tx, declared, settled.ObjectID)
+		if err != nil {
+			return err
+		}
+		if !good {
+			return fmt.Errorf("%w: object %s has no good copy on a durable store as declared: the pack left of its gone directory is not to be deleted", dbtx.ErrStaleEpoch, settled.ObjectID)
+		}
 		t := dbtx.Now()
 		if _, err = tx.ExecContext(ctx, `UPDATE data_objects SET pack_path=NULL,updated_at=$1 WHERE id=$2`, t, settled.ObjectID); err != nil {
 			return err

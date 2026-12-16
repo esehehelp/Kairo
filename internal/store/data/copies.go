@@ -40,6 +40,7 @@ type CopyOrder struct {
 	SendList       bool               `json:"send_list,omitempty"`
 	ListOnly       bool               `json:"list_only,omitempty"`
 	CoveredBy      *CoverCheck        `json:"covered_by,omitempty"`
+	Abandon        bool               `json:"abandon,omitempty"`
 }
 
 type CopyMade struct {
@@ -159,6 +160,47 @@ func copyRoomTx(ctx context.Context, tx *sql.Tx, s machine.Store) (int64, error)
 		return unknownRoom, nil
 	}
 	return free - s.ReserveFreeBytes, err
+}
+
+func (s *Store) AbandonCopy(ctx context.Context, executorID, objectID, storeID string) error {
+	tx, err := s.beginWrite(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var sourceStore string
+	var replica bool
+	var projectID *string
+	err = tx.QueryRowContext(ctx, `SELECT d.store_id,EXISTS(SELECT 1 FROM object_copies v WHERE v.object_id=c.object_id AND v.state='verified'),d.project_scope_id
+		FROM object_copies c JOIN data_objects d ON d.id=c.object_id WHERE c.object_id=$1 AND c.store_id=$2 AND c.executor_id=$3 AND c.state='copying' FOR UPDATE OF c`,
+		objectID, storeID, executorID).Scan(&sourceStore, &replica, &projectID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	declared, err := DeclaredStores(ctx, tx)
+	if err != nil {
+		return err
+	}
+	still := replica
+	for _, d := range declared {
+		still = still || d.ID == sourceStore
+	}
+	if still {
+		return fmt.Errorf("%w: the copy of %s to %s can still be made", dbtx.ErrStaleEpoch, objectID, storeID)
+	}
+	if err := checkTransition(recCopy, "copying", noRecord); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM object_copies WHERE object_id=$1 AND store_id=$2 AND executor_id=$3 AND state='copying'`, objectID, storeID, executorID); err != nil {
+		return err
+	}
+	if err = dbtx.AppendEvent(ctx, tx, "copy_abandoned", projectID, "object", objectID, nil, map[string]any{"store_id": storeID, "executor_id": executorID, "source_store_id": sourceStore}); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) CopiesToMake(ctx context.Context, executorID string) ([]CopyOrder, error) {
@@ -310,18 +352,9 @@ func (s *Store) CopiesToMake(ctx context.Context, executorID string) ([]CopyOrde
 			continue
 		}
 		if _, declared := byID[x.sourceStoreID]; !x.replica && !declared {
-			if err := checkTransition(recCopy, "copying", noRecord); err != nil {
-				return nil, err
-			}
-			result, err := tx.ExecContext(ctx, `DELETE FROM object_copies WHERE object_id=$1 AND store_id=$2 AND executor_id=$3 AND state='copying'`, x.order.ObjectID, x.order.StoreID, executorID)
-			if err != nil {
-				return nil, err
-			}
-			if n, _ := result.RowsAffected(); n == 1 {
-				if free, ok := room[x.order.StoreID]; ok && free != unknownRoom {
-					room[x.order.StoreID] += x.order.PackBytes
-				}
-			}
+			o := x.order
+			o.Abandon = true
+			out = append(out, o)
 			continue
 		}
 		o := x.order

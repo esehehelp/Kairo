@@ -190,6 +190,10 @@ func (s *Server) agentOps() []agentOp {
 			func(ctx context.Context, b agentops.ObjectStoreRequest) (agentops.OK, error) {
 				return recorded(s.Store.RecordDescribed(ctx, b.ExecutorID, b.ObjectID, b.StoreID))
 			}),
+		handle(s, agentops.AbandonCopy, byObjectStore,
+			func(ctx context.Context, b agentops.ObjectStoreRequest) (agentops.OK, error) {
+				return recorded(s.Store.AbandonCopy(ctx, b.ExecutorID, b.ObjectID, b.StoreID))
+			}),
 		handle(s, agentops.AbandonPack,
 			func(ctx context.Context, b agentops.AbandonPackRequest) (string, error) {
 				return s.Store.ExecutorNode(ctx, b.ExecutorID)
