@@ -58,6 +58,7 @@ type Store struct {
 	lockDB   *sql.DB
 	policy   SchedulingPolicy
 	lastPass atomic.Int64
+	passTurn chan struct{}
 	polls    pollFailures
 	runs     runHistoryCache
 	perf     perfCache
@@ -116,7 +117,7 @@ func open(dsn string, create bool, tracer pgx.QueryTracer) (*Store, error) {
 	lockDB.SetMaxIdleConns(lockConns)
 	lockDB.SetConnMaxIdleTime(5 * time.Minute)
 	dbtx.SetLockPool(db, lockDB)
-	s := &Store{db: db, lockDB: lockDB, holds: holds, policy: SchedulingPolicy{DiskMinFreeBytes: DefaultDiskMinFreeBytes}}
+	s := &Store{db: db, lockDB: lockDB, holds: holds, passTurn: make(chan struct{}, 1), policy: SchedulingPolicy{DiskMinFreeBytes: DefaultDiskMinFreeBytes}}
 	s.dataStore = data.New(db, dataCallbacks{})
 	s.hardwareStore = hardware.New(db)
 	return s, nil

@@ -164,9 +164,31 @@ func (s *Store) reserveNext(ctx context.Context, executorID string) (*Reservatio
 	if reservation, err := s.deliverGangLease(ctx, executorID); reservation != nil || err != nil {
 		return reservation, err
 	}
-	if since := time.Since(time.Unix(0, s.lastPass.Load())); since < idlePassInterval {
+	gate := s.lastPass.Load()
+	if since := time.Since(time.Unix(0, gate)); since < idlePassInterval {
 		if work, err := s.planWork(ctx, executorID, s.passThrottle <= 0, s.passEvent.Load()); err != nil || !work {
 			return nil, err
+		}
+	}
+	turn := false
+	release := func() {
+		if turn {
+			turn = false
+			<-s.passTurn
+		}
+	}
+	defer release()
+	if s.passTurn != nil {
+		select {
+		case s.passTurn <- struct{}{}:
+			turn = true
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		if passed := s.lastPass.Load(); passed != gate && time.Since(time.Unix(0, passed)) < idlePassInterval {
+			if work, err := s.planWork(ctx, executorID, s.passThrottle <= 0, s.passEvent.Load()); err != nil || !work {
+				return nil, err
+			}
 		}
 	}
 	event, err := s.lastEvent(ctx)
@@ -296,6 +318,7 @@ func (s *Store) reserveNext(ctx context.Context, executorID string) (*Reservatio
 		s.lastPass.Store(started.UnixNano())
 		s.passEvent.Store(event)
 	}
+	release()
 	if gangPlaced {
 		return s.deliverGangLease(ctx, executorID)
 	}
