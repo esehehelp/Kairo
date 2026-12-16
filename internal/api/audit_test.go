@@ -304,6 +304,41 @@ func TestTheOutcomeOfAChangeLongerThanTheAuditWriteTimeIsRecorded(t *testing.T) 
 	}
 }
 
+func TestAChangeWhoseHandlerPanicsIsAuditedAsFailedAndARequestsOwnMethodIsWritten(t *testing.T) {
+	d := newTestDaemon(t, false)
+	ctx := context.Background()
+	s := &Server{Store: d.store}
+	agentPrincipal := Principal{Role: roleAdmin, Name: "claude-test", Kind: store.TokenAgent, OnBehalfOf: "owner"}
+	request := func(method, path string) *http.Request {
+		r := httptest.NewRequest(method, path, nil)
+		for k, v := range agentSays(map[string]string{reasonHeader: "check the audit"}) {
+			r.Header.Set(k, v)
+		}
+		return r.WithContext(context.WithValue(r.Context(), principalKey{}, agentPrincipal))
+	}
+	boom := s.audited("POST /api/boom/{id}", func(http.ResponseWriter, *http.Request) { panic("boom") })
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("the handler's panic was swallowed")
+			}
+		}()
+		boom(httptest.NewRecorder(), request(http.MethodPost, "/api/boom/x"))
+	}()
+	snapshot := s.audited("GET /api/control/snapshot", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	snapshot(httptest.NewRecorder(), request(http.MethodHead, "/api/control/snapshot"))
+	entries, err := d.store.ListAudit(ctx, store.AuditFilter{Since: time.Now().Add(-time.Hour)})
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("audit %+v %v", entries, err)
+	}
+	if panicked := entries[1]; panicked.Route != "/api/boom/{id}" || panicked.Status != http.StatusInternalServerError {
+		t.Fatalf("a change whose handler panicked: %+v", panicked)
+	}
+	if head := entries[0]; head.Method != http.MethodHead || head.Route != "/api/control/snapshot" || head.Status != http.StatusOK {
+		t.Fatalf("a HEAD request on a GET route: %+v", head)
+	}
+}
+
 func TestTheCallersProcessChainIsWrittenWithTheChange(t *testing.T) {
 	d := newTestDaemon(t, false)
 	ctx := context.Background()

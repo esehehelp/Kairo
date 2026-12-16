@@ -362,7 +362,7 @@ func (s *Server) audited(pattern string, next http.HandlerFunc) http.HandlerFunc
 		if p.ByAgent != "" {
 			harness = p.ByAgent
 		}
-		entry := store.AuditEntry{TokenID: p.TokenID, Principal: p.Name, Kind: p.Kind, Method: method, Route: route, Path: strings.ToValidUTF8(r.URL.Path, "\uFFFD"), Caller: p.Caller}
+		entry := store.AuditEntry{TokenID: p.TokenID, Principal: p.Name, Kind: p.Kind, Method: r.Method, Route: route, Path: strings.ToValidUTF8(r.URL.Path, "\uFFFD"), Caller: p.Caller}
 		if entry.Kind == "" {
 			entry.Kind = store.TokenHuman
 		}
@@ -408,14 +408,24 @@ func (s *Server) audited(pattern string, next http.HandlerFunc) http.HandlerFunc
 				return
 			}
 		}
-		next(sw, r)
 		if id != 0 {
-			after, done := auditCtx()
-			defer done()
-			if err := s.Store.FinishAudit(after, id, sw.status); err != nil {
-				logger.Warn("audit entry's outcome not recorded", "id", id, "principal", p.Name, "route", pattern, "status", sw.status, "error", err)
-			}
+			defer func() {
+				status := sw.status
+				failed := recover()
+				if failed != nil {
+					status = http.StatusInternalServerError
+				}
+				after, done := auditCtx()
+				defer done()
+				if err := s.Store.FinishAudit(after, id, status); err != nil {
+					logger.Warn("audit entry's outcome not recorded", "id", id, "principal", p.Name, "route", pattern, "status", status, "error", err)
+				}
+				if failed != nil {
+					panic(failed)
+				}
+			}()
 		}
+		next(sw, r)
 	}
 }
 
