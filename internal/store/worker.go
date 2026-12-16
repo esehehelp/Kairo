@@ -722,6 +722,20 @@ func (s *Store) NodeExecutorIDs(ctx context.Context, nodeID string) ([]string, e
 	return out, err
 }
 
+func (s *Store) NodeLostAttemptIDs(ctx context.Context, nodeID string) ([]string, error) {
+	out := []string{}
+	err := eachRow(ctx, s.db, `SELECT a.id FROM attempts a JOIN executors x ON x.id=a.executor_id WHERE x.node_id=$1 AND a.state='lost' AND a.process_absent_at IS NULL
+		AND EXISTS(SELECT 1 FROM leases l WHERE l.attempt_id=a.id AND l.state='stale') ORDER BY a.id`, []any{nodeID}, func(rows *sql.Rows) error {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		out = append(out, id)
+		return nil
+	})
+	return out, err
+}
+
 func (s *Store) ReregisterExecutor(ctx context.Context, executorID string, adopt []AdoptedAttempt) (int, []string, error) {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {

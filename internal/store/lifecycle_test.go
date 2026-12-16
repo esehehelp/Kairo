@@ -99,8 +99,25 @@ func TestAStaleLeaseWhoseProcessItsExecutorFoundGoneReleasesItself(t *testing.T)
 	setupSchedulerInventory(t, store)
 	ctx := context.Background()
 	launch := startRunningExecution(t, store, "orphaned")
+	lostOn := func(node string) []string {
+		t.Helper()
+		ids, err := store.NodeLostAttemptIDs(ctx, node)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ids
+	}
+	if ids := lostOn("node"); len(ids) != 0 {
+		t.Fatalf("lost attempts of a running execution's node %v", ids)
+	}
 	if stale, _, err := store.ReregisterExecutor(ctx, "executor", nil); err != nil || stale != 1 {
 		t.Fatalf("stale %d %v", stale, err)
+	}
+	if ids := lostOn("node"); len(ids) != 1 || ids[0] != launch.Attempt.ID {
+		t.Fatalf("lost attempts of node %v, want %s", ids, launch.Attempt.ID)
+	}
+	if ids := lostOn("elsewhere"); len(ids) != 0 {
+		t.Fatalf("lost attempts of another node %v", ids)
 	}
 	refreshSchedulerGPU(t, store)
 	if n, err := store.ReconcileSafeStaleLeases(ctx); err != nil || n != 0 {
@@ -111,6 +128,9 @@ func TestAStaleLeaseWhoseProcessItsExecutorFoundGoneReleasesItself(t *testing.T)
 	}
 	if n, err := store.ConfirmAttemptsAbsent(ctx, "executor", []AbsentAttempt{{AttemptID: launch.Attempt.ID, ExecutorID: "executor"}}); err != nil || n != 1 {
 		t.Fatalf("confirmed %d %v", n, err)
+	}
+	if ids := lostOn("node"); len(ids) != 0 {
+		t.Fatalf("lost attempts once told absent %v", ids)
 	}
 	refreshSchedulerGPU(t, store)
 	if n, err := store.ReconcileSafeStaleLeases(ctx); err != nil || n != 1 {

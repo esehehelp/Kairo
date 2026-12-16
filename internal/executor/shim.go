@@ -232,7 +232,7 @@ func AdoptableAndLost(logDir string, executors map[string]bool, logger *slog.Log
 
 var containerKinds = []string{config.KindIncus, config.KindWSLC}
 
-func StopRemoved(ctx context.Context, st Coordinator, logDir string, logger *slog.Logger, records []AttemptRecord, nodeID string, nodeExecutors []string) {
+func StopRemoved(ctx context.Context, st Coordinator, logDir string, logger *slog.Logger, records []AttemptRecord, nodeID string, nodeExecutors, nodeAttempts []string) {
 	stoppers := map[[2]string]*Local{}
 	for _, r := range records {
 		if r.NodeID != "" && r.NodeID != nodeID {
@@ -242,6 +242,16 @@ func StopRemoved(ctx context.Context, st Coordinator, logDir string, logger *slo
 		if !slices.Contains(nodeExecutors, r.ExecutorID) {
 			logger.Warn("attempt record of an executor no longer in this agent's config, which the daemon does not have on this node: left alone", "attempt_id", r.AttemptID, "executor_id", r.ExecutorID)
 			continue
+		}
+		if r.NodeID == "" && !slices.Contains(nodeAttempts, r.AttemptID) {
+			logger.Warn("attempt record of an executor no longer in this agent's config, naming no node, which the daemon does not have as a lost attempt of this node: left alone", "attempt_id", r.AttemptID, "executor_id", r.ExecutorID)
+			continue
+		}
+		if r.Kind != "" {
+			if rt, ok := runtimeFor(r.Kind); !ok || rt == nil || !runtimePresent(r.Kind) {
+				logger.Warn("attempt record of an executor no longer in this agent's config, whose runtime cannot be looked into here: left alone until it can", "attempt_id", r.AttemptID, "executor_id", r.ExecutorID, "kind", r.Kind)
+				continue
+			}
 		}
 		key := [2]string{r.ExecutorID, r.Kind}
 		e := stoppers[key]

@@ -220,7 +220,7 @@ func agentCommand(args []string) error {
 		kinds[e.ID] = e.Kind
 	}
 	absent := executor.ConfirmAbsent(ctx, kinds, lost, logger)
-	var adopted, onNode []string
+	var adopted, onNode, lostHere []string
 	for delay := time.Second; ; delay = min(2*delay, 30*time.Second) {
 		answer, regErr := client.RegisterAdopting(ctx, node, executors, registered, executor.Adopted(records), absent)
 		if regErr != nil && bootstrap != nil {
@@ -234,7 +234,7 @@ func agentCommand(args []string) error {
 				}
 			}
 		}
-		adopted, onNode = answer.Adopted, answer.NodeExecutors
+		adopted, onNode, lostHere = answer.Adopted, answer.NodeExecutors, answer.NodeAttempts
 		if regErr == nil {
 			executor.ForgetAbsent(cfg.LogDirectory, absent)
 			for id, n := range answer.StaleLeases {
@@ -257,7 +257,7 @@ func agentCommand(args []string) error {
 			logger.Warn("attempt record of an executor no longer in this agent's config: not stopped, as this agent only observes", "attempt_id", r.AttemptID, "executor_id", r.ExecutorID)
 		}
 	} else {
-		executor.StopRemoved(ctx, client, cfg.LogDirectory, logger, removed, cfg.Node.ID, onNode)
+		executor.StopRemoved(ctx, client, cfg.LogDirectory, logger, removed, cfg.Node.ID, onNode, lostHere)
 	}
 	if !cfg.ObserveOnly {
 		go (&hostDeclaration{client: client, nodeID: cfg.Node.ID, path: declarationPath(*configPath), logger: logger}).run(ctx)

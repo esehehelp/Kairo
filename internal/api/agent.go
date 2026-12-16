@@ -637,7 +637,11 @@ func (s *Server) agentRegister(ctx context.Context, b agentops.RegisterRequest) 
 	if err != nil {
 		return none, err
 	}
-	return agentops.RegisterAnswer{StaleLeases: stale, Adopted: adopted, NodeExecutors: onNode}, nil
+	lost, err := s.Store.NodeLostAttemptIDs(ctx, b.Node.ID)
+	if err != nil {
+		return none, err
+	}
+	return agentops.RegisterAnswer{StaleLeases: stale, Adopted: adopted, NodeExecutors: onNode, NodeAttempts: lost}, nil
 }
 
 func (s *Server) agentSetLogPaths(ctx context.Context, b agentops.LogPathsRequest) (agentops.OK, error) {

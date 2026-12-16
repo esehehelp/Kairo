@@ -76,6 +76,7 @@ type (
 		StaleLeases   map[string]int `json:"stale_leases"`
 		Adopted       []string       `json:"adopted"`
 		NodeExecutors []string       `json:"node_executors,omitempty"`
+		NodeAttempts  []string       `json:"node_attempts,omitempty"`
 	}
 	ObservationRequest struct {
 		ProviderID   string                   `json:"provider_id"`
