@@ -264,7 +264,11 @@ func TestAnAgentSuspendsARunAndItsContinuationRunsToTheEnd(t *testing.T) {
 	h.until("the continuation's end", a, func() bool {
 		var state string
 		err := h.db.QueryRow(`SELECT state FROM execution_requests WHERE input_continuation_ref IS NOT NULL`).Scan(&state)
-		return err == nil && state == "terminal" && h.attemptIn("running") == nil && len(h.attempts()) == 2
+		if err != nil || state != "terminal" {
+			return false
+		}
+		attempts := h.attempts()
+		return len(attempts) == 2 && attempts[0].State == "quiesced" && attempts[1].State == "quiesced"
 	})
 	for _, at := range h.attempts() {
 		if at.State != "quiesced" || at.ExitCode == nil || at.ID == first.ID && *at.ExitCode != 75 || at.ID != first.ID && *at.ExitCode != 0 {
