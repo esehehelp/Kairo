@@ -187,7 +187,7 @@ fn a_later_process_heartbeats_when_its_rank_is_held_by_an_earlier_one() {
             409,
             json!({"error": "worker rank is already bound to a different or exited process identity", "code": "worker_rank_taken"}),
         ),
-        Exchange::heartbeat(Some(json!({"unit": "rows"}))),
+        Exchange::heartbeat(None),
         Exchange::heartbeat(Some(json!({"unit": "rows"}))),
     ]);
     let session = Attempt::from_vars(daemon.vars()).unwrap().unwrap().start(options());
