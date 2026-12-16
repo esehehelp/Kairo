@@ -323,7 +323,7 @@ func routerSpec(hostname string) string {
 
 const frrRemote = "kairo-quay-io"
 
-func incus(ctx context.Context, args ...string) ([]byte, error) { return run(ctx, "incus", args...) }
+var incus = func(ctx context.Context, args ...string) ([]byte, error) { return run(ctx, "incus", args...) }
 
 func (r incusRouter) state(ctx context.Context) (string, error) {
 	out, err := incus(ctx, "list", "^"+regexp.QuoteMeta(r.name)+"$", "-f", "csv", "-c", "s")
@@ -351,31 +351,12 @@ func (r incusRouter) apply(ctx context.Context, files map[string]string) error {
 	}
 	if state != "" {
 		if spec, _ := incus(ctx, "config", "get", r.name, "user.kairo.spec"); strings.TrimSpace(string(spec)) != routerSpec(r.hostname) {
-			if _, err := incus(ctx, "delete", "--force", r.name); err != nil {
-				return err
-			}
-			state = ""
+			return r.replace(ctx, strings.TrimSpace(string(spec)), state)
 		}
 	}
 	switch {
 	case state == "":
-		if out, _ := incus(ctx, "remote", "list", "-f", "csv"); !strings.Contains("\n"+string(out), "\n"+frrRemote+",") {
-			if _, err := incus(ctx, "remote", "add", frrRemote, "https://quay.io", "--protocol=oci", "--public"); err != nil {
-				return err
-			}
-		}
-		image := frrRemote + ":" + strings.TrimPrefix(FRRRepository, "quay.io/") + "@" + FRRDigest
-		if _, err := incus(ctx, "init", image, r.name, "--quiet", "-c", "security.privileged=true",
-			"-c", "raw.lxc="+routerRawLXC(r.hostname), "-c", "boot.autostart=true"); err != nil {
-			return err
-		}
-		if _, err := incus(ctx, "config", "device", "add", r.name, "eth0", "none"); err != nil {
-			return err
-		}
-		if _, err := incus(ctx, "config", "device", "add", r.name, "frr", "disk", "source="+r.dir, "path=/etc/frr"); err != nil {
-			return err
-		}
-		if _, err := incus(ctx, "config", "set", r.name, "user.kairo.spec", routerSpec(r.hostname)); err != nil {
+		if err := r.create(ctx, r.name); err != nil {
 			return err
 		}
 		_, err = incus(ctx, "start", r.name)
@@ -388,6 +369,58 @@ func (r incusRouter) apply(ctx context.Context, files map[string]string) error {
 		return err
 	}
 	return nil
+}
+
+func (r incusRouter) create(ctx context.Context, name string) error {
+	if out, _ := incus(ctx, "remote", "list", "-f", "csv"); !strings.Contains("\n"+string(out), "\n"+frrRemote+",") {
+		if _, err := incus(ctx, "remote", "add", frrRemote, "https://quay.io", "--protocol=oci", "--public"); err != nil {
+			return err
+		}
+	}
+	image := frrRemote + ":" + strings.TrimPrefix(FRRRepository, "quay.io/") + "@" + FRRDigest
+	if _, err := incus(ctx, "init", image, name, "--quiet", "-c", "security.privileged=true",
+		"-c", "raw.lxc="+routerRawLXC(r.hostname), "-c", "boot.autostart=true"); err != nil {
+		return err
+	}
+	if _, err := incus(ctx, "config", "device", "add", name, "eth0", "none"); err != nil {
+		return err
+	}
+	if _, err := incus(ctx, "config", "device", "add", name, "frr", "disk", "source="+r.dir, "path=/etc/frr"); err != nil {
+		return err
+	}
+	_, err := incus(ctx, "config", "set", name, "user.kairo.spec", routerSpec(r.hostname))
+	return err
+}
+
+func (r incusRouter) replace(ctx context.Context, was, state string) error {
+	if digest, _, _ := strings.Cut(was, " "); digest == FRRDigest {
+		if _, err := incus(ctx, "config", "set", r.name, "raw.lxc", routerRawLXC(r.hostname)); err != nil {
+			return err
+		}
+		if _, err := incus(ctx, "config", "set", r.name, "user.kairo.spec", routerSpec(r.hostname)); err != nil {
+			return err
+		}
+		verb := "restart"
+		if state != "RUNNING" {
+			verb = "start"
+		}
+		_, err := incus(ctx, verb, r.name)
+		return err
+	}
+	next := r.name + "-next"
+	_, _ = incus(ctx, "delete", "--force", next)
+	if err := r.create(ctx, next); err != nil {
+		_, _ = incus(ctx, "delete", "--force", next)
+		return fmt.Errorf("the router for FRR %s is not made, so the running one is kept: %w", FRRDigest, err)
+	}
+	if _, err := incus(ctx, "delete", "--force", r.name); err != nil {
+		return err
+	}
+	if _, err := incus(ctx, "rename", next, r.name); err != nil {
+		return err
+	}
+	_, err := incus(ctx, "start", r.name)
+	return err
 }
 
 func (r incusRouter) remove(ctx context.Context) error {
