@@ -127,8 +127,9 @@ func TestNothingIsKilledForWaitingWorkWhileWorkAheadOfItWouldTakeTheRoom(t *test
 	if len(kills) != 3 {
 		t.Fatalf("past attempts %v", kills)
 	}
+	base := time.Now().UTC()
 	for i, k := range kills {
-		at := time.Now().UTC().Add(-time.Duration(11+i) * time.Minute).Format(time.RFC3339Nano)
+		at := base.Add(-time.Duration(11+i) * time.Minute).Format(time.RFC3339Nano)
 		if _, err := c.store.testExec(`INSERT INTO yield_terminations(attempt_id,execution_id,executor_id,node_id,reason,state,requested_at,terminated_at) VALUES($1,$2,'exec-a','a',$3,'terminated',$4,$4)`,
 			k[0], k[1], roomFor+ahead.ID+" (p4/ahead)", at); err != nil {
 			t.Fatal(err)
