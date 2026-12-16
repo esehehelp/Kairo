@@ -192,6 +192,22 @@ func TestTheNamesTheRunningAttemptsDeclareAreOnTheServiceSegmentOfEachNode(t *te
 	}) {
 		t.Fatalf("alerts: %+v", alerts)
 	}
+	recorded := flows[0]
+	tx, err := c.store.beginWrite(c.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	earlier := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano)
+	if err = c.store.recordServiceFlowsTx(c.ctx, tx, "a", []ServiceFlow{flow}, earlier); err != nil {
+		tx.Rollback()
+		t.Fatal(err)
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if flows, err = c.store.ListServiceFlows(c.ctx, time.Now().Add(-2*time.Hour)); err != nil || len(flows) != 1 || flows[0].Last != recorded.Last || flows[0].First != earlier || flows[0].Packets != 9 {
+		t.Fatalf("a report seen an hour earlier, arriving late: %+v, before %+v: %v", flows, recorded, err)
+	}
 	if err := c.store.RecordFabricLinks(c.ctx, "a", FabricLinksReport{Peers: []FabricPeerSeen{}, ServiceFlows: []ServiceFlow{{VNI: flow.VNI, Src: "not an address", Dst: flow.Dst}, {VNI: 99, Src: flow.Src, Dst: flow.Dst, Port: 1}}}); err != nil {
 		t.Fatalf("a report whose flows are unusable is refused whole: %v", err)
 	}
@@ -228,4 +244,33 @@ func TestTheNamesTheRunningAttemptsDeclareAreOnTheServiceSegmentOfEachNode(t *te
 	if got := sync("b", 1).Names; len(got) != 1 || got["chat.p1.kairo.local"] != nil {
 		t.Fatalf("names once p1's attempt left running: %v", got)
 	}
+	if _, err := c.store.testExec(`INSERT INTO service_flows(vni,src,dst,port,node_id,src_label,dst_label,packets,bytes,first_seen,last_seen)
+		SELECT $1,'10.210.9.'||(n%250),'10.210.8.'||(n/250),9000+n,'a','','',1000+n,1,$2,$2 FROM generate_series(1,1000) n`, flow.VNI, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	if alerts, err = c.store.ControlAlerts(c.ctx); err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(alerts, func(a ControlAlert) bool { return a.Kind == AlertServicePolicy })
+	if i < 0 || !strings.Contains(alerts[i].Message, "1001 flows") {
+		t.Fatalf("the policy alert over 1001 flows: %+v", alerts)
+	}
+	if since, err := time.Parse(time.RFC3339Nano, alerts[i].Since); err != nil || !since.Equal(mustTime(t, earlier).Round(time.Microsecond)) {
+		t.Fatalf("the policy alert since %s, not the first flow's %s (one of the fewest packets, past the first 1000): %v", alerts[i].Since, earlier, err)
+	}
+	if _, err := c.store.testExec(`UPDATE execution_requests SET ports_json='not json' WHERE id=$1`, second.Execution.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.store.SyncFabric(c.ctx, "b", plan, FabricSelf{PublicKey: fabricKey('b'), ListenPort: 51820, Routing: true}); err == nil || !strings.Contains(err.Error(), "the ports of the service") {
+		t.Fatalf("a policy built over ports that cannot be read: %v", err)
+	}
+}
+
+func mustTime(t *testing.T, s string) time.Time {
+	t.Helper()
+	at, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return at
 }

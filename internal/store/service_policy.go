@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"path"
 	"slices"
 	"strings"
@@ -112,7 +113,10 @@ func servicePolicyTx(ctx context.Context, tx *sql.Tx, vni int, nodeID, mode stri
 		if err := rows.Scan(&m.address, &m.project, &m.task, &m.node, &ports); err != nil {
 			return err
 		}
-		m.ports, _ = decodePorts(ports)
+		var err error
+		if m.ports, err = decodePorts(ports); err != nil {
+			return fmt.Errorf("the ports of the service at %s (project %s): %w", m.address, m.project, err)
+		}
 		members = append(members, m)
 		return nil
 	})

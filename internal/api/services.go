@@ -98,10 +98,19 @@ func (s *Server) serviceTransport() (http.RoundTripper, error) {
 			ForceAttemptHTTP2:     false,
 			MaxIdleConnsPerHost:   8,
 			IdleConnTimeout:       90 * time.Second,
+			TLSHandshakeTimeout:   10 * time.Second,
 			ResponseHeaderTimeout: 0,
 		}
 	})
 	return s.serviceRT, s.serviceErr
+}
+
+func escapedServicePath(r *http.Request) string {
+	rest, ok := strings.CutPrefix(r.URL.EscapedPath(), servicesRoute)
+	if parts := strings.SplitN(rest, "/", 4); ok && len(parts) == 4 {
+		return parts[3]
+	}
+	return url.PathEscape(r.PathValue("path"))
 }
 
 func (s *Server) listServices(w http.ResponseWriter, r *http.Request) {
@@ -147,12 +156,15 @@ func (s *Server) serviceProxy(w http.ResponseWriter, r *http.Request) {
 		serviceAuth = r.Header.Get("Authorization")
 	}
 	target := &url.URL{Scheme: "https", Host: endpoint.PackAddr}
-	path := agentops.ServicePathPrefix + endpoint.AttemptID + "/" + strconv.Itoa(endpoint.HostPort) + "/" + r.PathValue("path")
+	out := &url.URL{}
+	if err := executor.SetEscapedPath(out, agentops.ServicePathPrefix+url.PathEscape(endpoint.AttemptID)+"/"+strconv.Itoa(endpoint.HostPort)+"/"+escapedServicePath(r)); err != nil {
+		writeError(w, fmt.Errorf("the path %q: %w", r.URL.EscapedPath(), err))
+		return
+	}
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
-			pr.Out.URL.Path = path
-			pr.Out.URL.RawPath = ""
+			pr.Out.URL.Path, pr.Out.URL.RawPath = out.Path, out.RawPath
 			pr.Out.Header.Del(KairoAuthorizationHeader)
 			pr.Out.Header.Del(executor.ServiceAuthorizationHeader)
 			for name := range pr.Out.Header {

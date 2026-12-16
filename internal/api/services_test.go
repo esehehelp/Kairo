@@ -2,10 +2,17 @@ package api
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"maps"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -31,6 +38,10 @@ func TestAServiceATaskPublishesIsReachedThroughTheDaemon(t *testing.T) {
 		t.Fatal(err)
 	}
 	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/files/") {
+			fmt.Fprint(w, r.URL.EscapedPath())
+			return
+		}
 		body, _ := io.ReadAll(r.Body)
 		fmt.Fprintf(w, "%s %s %s %s auth=%q", r.Method, r.URL.Path, r.URL.RawQuery, body, r.Header.Get("Authorization"))
 	}))
@@ -92,6 +103,9 @@ func TestAServiceATaskPublishesIsReachedThroughTheDaemon(t *testing.T) {
 		if status != http.StatusOK || body != `POST /v1/chat/completions stream=1 {"q":1} auth=""` {
 			t.Fatalf("call %d: %d %s", i, status, body)
 		}
+	}
+	if status, body := call(http.MethodGet, "/api/services/p/serve/8300/files/a%2Fb/c%20d", admin, ""); status != http.StatusOK || body != "/files/a%2Fb/c%20d" {
+		t.Fatalf("an encoded slash through the daemon and the agent: %d %s", status, body)
 	}
 	serviceAuth = "Bearer the-service-key"
 	if status, body := call(http.MethodGet, "/api/services/p/serve/8300/", admin, ""); status != http.StatusOK || body != `GET /   auth="Bearer the-service-key"` {
@@ -270,5 +284,26 @@ func TestAServiceItsTasksDeclareIsReachedAtTheLeastBusyOfTheirRunningAttempts(t 
 	}
 	if status, _, got := call("/api/services/example-app/r0/8080/", map[string]string{KairoAuthorizationHeader: "Bearer kairo_forged", "Authorization": "Bearer " + d.admin}); status != http.StatusUnauthorized {
 		t.Fatalf("a wrong token in %s: %d %s", KairoAuthorizationHeader, status, got)
+	}
+}
+
+func TestTheServiceTransportBoundsATLSHandshake(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "test ca"}, NotBefore: time.Now(), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{ServiceCA: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})}
+	rt, err := s.serviceTransport()
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport, ok := rt.(*http.Transport)
+	if !ok || transport.TLSHandshakeTimeout != 10*time.Second || transport.ResponseHeaderTimeout != 0 || transport.Proxy != nil {
+		t.Fatalf("the service transport: %+v", rt)
 	}
 }

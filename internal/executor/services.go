@@ -6,11 +6,31 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"kairo/internal/agentops"
 )
 
 const ServiceAuthorizationHeader = "Kairo-Service-Authorization"
 
+var serviceProxyTransport = func() http.RoundTripper {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.Proxy = nil
+	return t
+}()
+
+func SetEscapedPath(u *url.URL, escaped string) error {
+	path, err := url.PathUnescape(escaped)
+	if err != nil {
+		return err
+	}
+	u.Path, u.RawPath = path, escaped
+	return nil
+}
+
 func (p *PackServer) serveService(w http.ResponseWriter, r *http.Request, rest string) {
+	if escaped, ok := strings.CutPrefix(r.URL.EscapedPath(), agentops.ServicePathPrefix); ok {
+		rest = escaped
+	}
 	attemptID, after, ok := strings.Cut(rest, "/")
 	if !ok {
 		after = ""
@@ -32,17 +52,22 @@ func (p *PackServer) serveService(w http.ResponseWriter, r *http.Request, rest s
 		to = "127.0.0.1:" + strconv.Itoa(hostPort)
 	}
 	target := &url.URL{Scheme: "http", Host: to}
+	out := &url.URL{}
+	if err := SetEscapedPath(out, "/"+path); err != nil {
+		http.Error(w, "bad path", http.StatusBadRequest)
+		return
+	}
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
-			pr.Out.URL.Path = "/" + path
-			pr.Out.URL.RawPath = ""
+			pr.Out.URL.Path, pr.Out.URL.RawPath = out.Path, out.RawPath
 			pr.Out.Header.Del("Authorization")
 			if v := pr.In.Header.Get(ServiceAuthorizationHeader); v != "" {
 				pr.Out.Header.Set("Authorization", v)
 			}
 			pr.Out.Header.Del(ServiceAuthorizationHeader)
 		},
+		Transport:     serviceProxyTransport,
 		FlushInterval: -1,
 	}
 	proxy.ServeHTTP(w, r)

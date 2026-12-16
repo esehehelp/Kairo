@@ -64,6 +64,13 @@ func defaultRouteVia(gateway, iface string) error {
 	return netlinkRequest(unix.RTM_NEWROUTE, unix.NLM_F_CREATE|unix.NLM_F_REPLACE, routeMessage(ifi.Index, gw))
 }
 
+var (
+	serviceInterfaceWith = interfaceWith
+	serviceNICByName     = net.InterfaceByName
+	serviceAddAddress    = addAddress
+	serviceSetLinkUp     = setLinkUp
+)
+
 func serviceJoin(s *containerService, logs io.Writer) error {
 	want, err := netip.ParsePrefix(s.Address)
 	if err != nil || !want.Addr().Is4() {
@@ -71,7 +78,7 @@ func serviceJoin(s *containerService, logs io.Writer) error {
 	}
 	deadline := time.Now().Add(serviceAddressWait)
 	for {
-		if name, ok := interfaceWith(want.Addr()); ok {
+		if name, ok := serviceInterfaceWith(want.Addr()); ok {
 			fmt.Fprintf(logs, "kairo container: on the service segment at %s (%s)\n", want.Addr(), name)
 			if s.Gateway != "" {
 				var err error
@@ -92,17 +99,16 @@ func serviceJoin(s *containerService, logs io.Writer) error {
 			}
 			return nil
 		}
-		if ifi, err := net.InterfaceByName(serviceNIC); err == nil {
+		if ifi, err := serviceNICByName(serviceNIC); err == nil {
 			if err := os.WriteFile("/proc/sys/net/ipv6/conf/"+serviceNIC+"/disable_ipv6", []byte("1\n"), 0o644); err != nil {
 				fmt.Fprintf(logs, "kairo container: IPv6 left on %s: %v\n", serviceNIC, err)
 			}
-			if err := addAddress(ifi.Index, want); err != nil && !errors.Is(err, unix.EEXIST) {
+			if err := serviceAddAddress(ifi.Index, want); err != nil && !errors.Is(err, unix.EEXIST) {
 				return fmt.Errorf("give %s the address %s: %w", serviceNIC, want, err)
 			}
-			if err := setLinkUp(ifi.Index); err != nil {
+			if err := serviceSetLinkUp(ifi.Index); err != nil {
 				return fmt.Errorf("bring %s up: %w", serviceNIC, err)
 			}
-			continue
 		}
 		if time.Now().After(deadline) {
 			return fmt.Errorf("no NIC with %s on the service segment after %s", want, serviceAddressWait)

@@ -98,10 +98,11 @@ func (s *Store) recordServiceFlowsTx(ctx context.Context, tx *sql.Tx, nodeID str
 			continue
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO service_flows(vni,src,dst,port,node_id,src_label,dst_label,packets,bytes,first_seen,last_seen) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10)
-			ON CONFLICT(vni,src,dst,port) DO UPDATE SET node_id=excluded.node_id,last_seen=excluded.last_seen,
+			ON CONFLICT(vni,src,dst,port) DO UPDATE SET node_id=excluded.node_id,
+				last_seen=CASE WHEN `+sameEnds+` AND service_flows.last_seen::timestamptz>excluded.last_seen::timestamptz THEN service_flows.last_seen ELSE excluded.last_seen END,
 				packets=CASE WHEN `+sameEnds+` THEN service_flows.packets+excluded.packets ELSE excluded.packets END,
 				bytes=CASE WHEN `+sameEnds+` THEN service_flows.bytes+excluded.bytes ELSE excluded.bytes END,
-				first_seen=CASE WHEN `+sameEnds+` THEN service_flows.first_seen ELSE excluded.first_seen END,
+				first_seen=CASE WHEN `+sameEnds+` AND service_flows.first_seen::timestamptz<excluded.first_seen::timestamptz THEN service_flows.first_seen ELSE excluded.first_seen END,
 				src_label=CASE WHEN excluded.src_label<>'' THEN excluded.src_label ELSE service_flows.src_label END,
 				dst_label=CASE WHEN excluded.dst_label<>'' THEN excluded.dst_label ELSE service_flows.dst_label END`,
 			f.VNI, f.Src, f.Dst, f.Port, nodeID, labels[fmt.Sprint(f.VNI, " ", f.Src)], labels[fmt.Sprint(f.VNI, " ", f.Dst)], f.Packets, f.Bytes, t); err != nil {
@@ -153,16 +154,14 @@ func (s *Store) servicePolicyAlert(ctx context.Context) (*ControlAlert, error) {
 	if err != nil || len(flows) == 0 {
 		return nil, err
 	}
-	total := len(flows)
-	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM service_flows WHERE last_seen::timestamptz>=$1::timestamptz`, recent.UTC().Format(time.RFC3339Nano)).Scan(&total); err != nil {
+	var total int
+	var first time.Time
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*),min(first_seen::timestamptz) FROM service_flows WHERE last_seen::timestamptz>=$1::timestamptz`, recent.UTC().Format(time.RFC3339Nano)).Scan(&total, &first); err != nil {
 		return nil, err
 	}
-	since := flows[0].First
+	since := first.UTC().Format(time.RFC3339Nano)
 	var shown []string
 	for i, f := range flows {
-		if f.First < since {
-			since = f.First
-		}
 		if i < 5 {
 			shown = append(shown, fmt.Sprintf("%s -> %s:%d (%d packets)", flowEnd(f.Src, f.SrcLabel), flowEnd(f.Dst, f.DstLabel), f.Port, f.Packets))
 		}
