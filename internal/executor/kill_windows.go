@@ -52,6 +52,11 @@ func deniedChildGone(links, fresh []processLink, l processLink) bool {
 }
 
 func exitedThoughDenied(pid uint32) bool {
+	if h, err := windows.OpenProcess(windows.SYNCHRONIZE, false, pid); err == nil {
+		defer windows.CloseHandle(h)
+		event, err := windows.WaitForSingleObject(h, 0)
+		return err == nil && event == windows.WAIT_OBJECT_0
+	}
 	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
 	if err != nil {
 		return false

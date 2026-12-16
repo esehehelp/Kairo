@@ -335,6 +335,33 @@ func incusState(ctx context.Context, name string) (string, error) {
 
 func (r incusRouter) state(ctx context.Context) (string, error) { return incusState(ctx, r.name) }
 
+const (
+	incusRestartPending = ".kairo-frr-restart"
+	incusImageFailed    = ".kairo-frr-failed"
+)
+
+var (
+	routerReadyWithin = 30 * time.Second
+	routerReadyEvery  = 2 * time.Second
+	routerRetryAfter  = 30 * time.Minute
+)
+
+func (r incusRouter) marker(name string) (string, bool) {
+	body, err := os.ReadFile(filepath.Join(r.dir, name))
+	return strings.TrimSpace(string(body)), err == nil
+}
+
+func (r incusRouter) mark(name, value string) error {
+	p := filepath.Join(r.dir, name)
+	if value == "" {
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	return os.WriteFile(p, []byte(value+"\n"), 0o644)
+}
+
 func (r incusRouter) apply(ctx context.Context, files map[string]string) error {
 	active, err := systemFRRActive(ctx)
 	if err != nil {
@@ -347,88 +374,256 @@ func (r incusRouter) apply(ctx context.Context, files map[string]string) error {
 	if err != nil {
 		return err
 	}
-	return r.converge(ctx, changed)
+	if changed {
+		if err := r.mark(incusRestartPending, "kairo"); err != nil {
+			return err
+		}
+	}
+	return r.converge(ctx)
 }
 
-func (r incusRouter) converge(ctx context.Context, changed bool) error {
-	state, err := r.state(ctx)
+type routerInstance struct {
+	exists, ours           bool
+	state, spec, autostart string
+}
+
+func (r incusRouter) look(ctx context.Context, name string) (routerInstance, error) {
+	state, err := incusState(ctx, name)
+	if err != nil || state == "" {
+		return routerInstance{}, err
+	}
+	i := routerInstance{exists: true, state: state}
+	var owner string
+	for key, into := range map[string]*string{"user.kairo.router": &owner, "user.kairo.spec": &i.spec, "boot.autostart": &i.autostart} {
+		out, err := incus(ctx, "config", "get", name, key)
+		if err != nil {
+			return i, err
+		}
+		*into = strings.TrimSpace(string(out))
+	}
+	i.ours = owner != "" || i.spec != ""
+	return i, nil
+}
+
+func (r incusRouter) converge(ctx context.Context) error {
+	cur, err := r.look(ctx, r.name)
 	if err != nil {
+		return fmt.Errorf("the router is not read, so it is left as it is: %w", err)
+	}
+	old, err := r.look(ctx, r.name+"-old")
+	if err != nil {
+		return fmt.Errorf("the router before the last replacement is not read, so the router is left as it is: %w", err)
+	}
+	if cur.exists && !cur.ours {
+		return fmt.Errorf("an Incus instance %s Kairo did not make is where its router goes: it is left alone", r.name)
+	}
+	if !cur.exists && old.exists && old.ours {
+		if _, err := incus(ctx, "rename", r.name+"-old", r.name); err != nil {
+			return err
+		}
+		cur, old = old, routerInstance{}
+	}
+	want := routerSpec(r.hostname)
+	switch {
+	case !cur.exists:
+		return r.fresh(ctx)
+	case cur.spec == want && old.exists && old.ours:
+		return r.promote(ctx)
+	case cur.spec == want:
+		return r.keep(ctx, cur)
+	}
+	if digest, _, _ := strings.Cut(cur.spec, " "); digest == FRRDigest {
+		return r.reconfigure(ctx, cur.state)
+	}
+	return r.replace(ctx, cur)
+}
+
+func (r incusRouter) fresh(ctx context.Context) error {
+	if err := r.create(ctx, r.name); err != nil {
+		r.dropIfOurs(ctx, r.name)
 		return err
 	}
-	if state == "" {
-		restored, err := r.restoreOld(ctx)
+	if err := r.startReady(ctx, r.name); err != nil {
+		return err
+	}
+	return r.finish(ctx)
+}
+
+func (r incusRouter) keep(ctx context.Context, cur routerInstance) error {
+	_, pending := r.marker(incusRestartPending)
+	switch {
+	case cur.state != "RUNNING":
+		if _, err := incus(ctx, "start", r.name); err != nil {
+			return err
+		}
+	case pending:
+		if _, err := incus(ctx, "restart", r.name); err != nil {
+			return err
+		}
+	}
+	if cur.autostart == "true" && !pending {
+		return r.clearLeftovers(ctx)
+	}
+	return r.finish(ctx)
+}
+
+func (r incusRouter) reconfigure(ctx context.Context, state string) error {
+	if _, err := incus(ctx, "config", "set", r.name, "raw.lxc", routerRawLXC(r.hostname)); err != nil {
+		return err
+	}
+	verb := "restart"
+	if state != "RUNNING" {
+		verb = "start"
+	}
+	if _, err := incus(ctx, verb, r.name); err != nil {
+		return err
+	}
+	if _, err := incus(ctx, "config", "set", r.name, "user.kairo.spec", routerSpec(r.hostname)); err != nil {
+		return err
+	}
+	return r.finish(ctx)
+}
+
+func (r incusRouter) replace(ctx context.Context, cur routerInstance) error {
+	if cur.state != "RUNNING" {
+		if _, err := incus(ctx, "start", r.name); err != nil {
+			return fmt.Errorf("the router before the new image is not started: %w", err)
+		}
+	}
+	if cur.autostart != "true" {
+		if _, err := incus(ctx, "config", "set", r.name, "boot.autostart", "true"); err != nil {
+			return err
+		}
+	}
+	if failed, ok := r.marker(incusImageFailed); ok {
+		digest, at, _ := strings.Cut(failed, " ")
+		if unix, err := strconv.ParseInt(at, 10, 64); err == nil && digest == FRRDigest && time.Since(time.Unix(unix, 0)) < routerRetryAfter {
+			return nil
+		}
+	}
+	next, old := r.name+"-next", r.name+"-old"
+	for _, name := range []string{next, old} {
+		i, err := r.look(ctx, name)
 		if err != nil {
 			return err
 		}
-		if restored {
-			if state, err = r.state(ctx); err != nil {
+		if i.exists && !i.ours {
+			return fmt.Errorf("an Incus instance %s Kairo did not make is where the new router is staged: the running router is kept until it is renamed or removed", name)
+		}
+		if i.exists {
+			if _, err := incus(ctx, "delete", "--force", name); err != nil {
 				return err
 			}
 		}
 	}
-	if state != "" {
-		spec, err := incus(ctx, "config", "get", r.name, "user.kairo.spec")
-		if err != nil {
-			return fmt.Errorf("the router's spec is not read, so it is left as it is: %w", err)
+	if err := r.create(ctx, next); err != nil {
+		r.dropIfOurs(ctx, next)
+		return fmt.Errorf("the router for FRR %s is not made, so the running one is kept: %w", FRRDigest, err)
+	}
+	if _, err := incus(ctx, "config", "set", r.name, "boot.autostart", "false"); err != nil {
+		r.dropIfOurs(ctx, next)
+		return err
+	}
+	if _, err := incus(ctx, "stop", r.name, "--force"); err != nil {
+		_, _ = incus(ctx, "config", "set", r.name, "boot.autostart", "true")
+		r.dropIfOurs(ctx, next)
+		return err
+	}
+	if _, err := incus(ctx, "rename", r.name, old); err != nil {
+		_, _ = incus(ctx, "config", "set", r.name, "boot.autostart", "true")
+		_, _ = incus(ctx, "start", r.name)
+		r.dropIfOurs(ctx, next)
+		return err
+	}
+	if _, err := incus(ctx, "rename", next, r.name); err != nil {
+		return r.rollback(ctx, err)
+	}
+	return r.promote(ctx)
+}
+
+func (r incusRouter) promote(ctx context.Context) error {
+	if err := r.startReady(ctx, r.name); err != nil {
+		return r.rollback(ctx, fmt.Errorf("the router for FRR %s did not start, so the one before it runs again: %w", FRRDigest, err))
+	}
+	return r.finish(ctx)
+}
+
+func (r incusRouter) rollback(ctx context.Context, cause error) error {
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+	defer cancel()
+	_ = r.mark(incusImageFailed, FRRDigest+" "+strconv.FormatInt(time.Now().Unix(), 10))
+	cur, err := r.look(rctx, r.name)
+	if err != nil {
+		return errors.Join(cause, err)
+	}
+	if cur.exists {
+		if !cur.ours {
+			return errors.Join(cause, fmt.Errorf("an Incus instance %s Kairo did not make is where its router goes", r.name))
 		}
-		if strings.TrimSpace(string(spec)) != routerSpec(r.hostname) {
-			return r.replace(ctx, strings.TrimSpace(string(spec)), state)
+		if _, err := incus(rctx, "delete", "--force", r.name); err != nil {
+			return errors.Join(cause, err)
 		}
 	}
-	switch {
-	case state == "":
-		if err := r.create(ctx, r.name, true); err != nil {
-			return err
-		}
-		_, err = incus(ctx, "start", r.name)
-	case state != "RUNNING":
-		_, err = incus(ctx, "start", r.name)
-	case changed:
-		_, err = incus(ctx, "restart", r.name)
+	if _, err := incus(rctx, "rename", r.name+"-old", r.name); err != nil {
+		return errors.Join(cause, err)
 	}
+	errs := []error{cause}
+	if _, err := incus(rctx, "config", "set", r.name, "boot.autostart", "true"); err != nil {
+		errs = append(errs, err)
+	}
+	if _, err := incus(rctx, "start", r.name); err != nil {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+func (r incusRouter) startReady(ctx context.Context, name string) error {
+	state, err := incusState(ctx, name)
 	if err != nil {
 		return err
 	}
-	return r.clearLeftovers(ctx)
-}
-
-func (r incusRouter) instance(ctx context.Context, name string) (exists, ours bool, err error) {
-	state, err := incusState(ctx, name)
-	if err != nil || state == "" {
-		return false, false, err
-	}
-	for _, key := range []string{"user.kairo.router", "user.kairo.spec"} {
-		out, err := incus(ctx, "config", "get", name, key)
-		if err != nil {
-			return true, false, err
-		}
-		if strings.TrimSpace(string(out)) != "" {
-			return true, true, nil
+	if state != "RUNNING" {
+		if _, err := incus(ctx, "start", name); err != nil {
+			return err
 		}
 	}
-	return true, false, nil
+	deadline := time.Now().Add(routerReadyWithin)
+	for {
+		_, err := incus(ctx, "exec", name, "--", "vtysh", "-c", "show bgp summary")
+		if err == nil {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("its FRR did not answer within %s: %w", routerReadyWithin, err)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(routerReadyEvery):
+		}
+	}
 }
 
-func (r incusRouter) restoreOld(ctx context.Context) (bool, error) {
-	old := r.name + "-old"
-	exists, ours, err := r.instance(ctx, old)
-	if err != nil || !exists || !ours {
-		return false, err
+func (r incusRouter) finish(ctx context.Context) error {
+	if _, err := incus(ctx, "config", "set", r.name, "boot.autostart", "true"); err != nil {
+		return err
 	}
-	if _, err := incus(ctx, "rename", old, r.name); err != nil {
-		return false, err
+	if err := r.clearLeftovers(ctx); err != nil {
+		return err
 	}
-	_, err = incus(ctx, "config", "set", r.name, "boot.autostart", "true")
-	return true, err
+	if err := r.mark(incusImageFailed, ""); err != nil {
+		return err
+	}
+	return r.mark(incusRestartPending, "")
 }
 
 func (r incusRouter) clearLeftovers(ctx context.Context) error {
 	for _, name := range []string{r.name + "-next", r.name + "-old"} {
-		exists, ours, err := r.instance(ctx, name)
+		i, err := r.look(ctx, name)
 		if err != nil {
 			return err
 		}
-		if exists && ours {
+		if i.exists && i.ours {
 			if _, err := incus(ctx, "delete", "--force", name); err != nil {
 				return err
 			}
@@ -437,7 +632,13 @@ func (r incusRouter) clearLeftovers(ctx context.Context) error {
 	return nil
 }
 
-func (r incusRouter) create(ctx context.Context, name string, autostart bool) error {
+func (r incusRouter) dropIfOurs(ctx context.Context, name string) {
+	if i, err := r.look(ctx, name); err == nil && i.exists && i.ours {
+		_, _ = incus(ctx, "delete", "--force", name)
+	}
+}
+
+func (r incusRouter) create(ctx context.Context, name string) error {
 	if out, _ := incus(ctx, "remote", "list", "-f", "csv"); !strings.Contains("\n"+string(out), "\n"+frrRemote+",") {
 		if _, err := incus(ctx, "remote", "add", frrRemote, "https://quay.io", "--protocol=oci", "--public"); err != nil {
 			return err
@@ -445,7 +646,7 @@ func (r incusRouter) create(ctx context.Context, name string, autostart bool) er
 	}
 	image := frrRemote + ":" + strings.TrimPrefix(FRRRepository, "quay.io/") + "@" + FRRDigest
 	if _, err := incus(ctx, "init", image, name, "--quiet", "-c", "security.privileged=true",
-		"-c", "raw.lxc="+routerRawLXC(r.hostname), "-c", "boot.autostart="+strconv.FormatBool(autostart), "-c", "user.kairo.router=true"); err != nil {
+		"-c", "raw.lxc="+routerRawLXC(r.hostname), "-c", "boot.autostart=false", "-c", "user.kairo.router=true"); err != nil {
 		return err
 	}
 	if _, err := incus(ctx, "config", "device", "add", name, "eth0", "none"); err != nil {
@@ -455,86 +656,6 @@ func (r incusRouter) create(ctx context.Context, name string, autostart bool) er
 		return err
 	}
 	_, err := incus(ctx, "config", "set", name, "user.kairo.spec", routerSpec(r.hostname))
-	return err
-}
-
-func (r incusRouter) replace(ctx context.Context, was, state string) error {
-	if digest, _, _ := strings.Cut(was, " "); digest == FRRDigest {
-		if _, err := incus(ctx, "config", "set", r.name, "raw.lxc", routerRawLXC(r.hostname)); err != nil {
-			return err
-		}
-		verb := "restart"
-		if state != "RUNNING" {
-			verb = "start"
-		}
-		if _, err := incus(ctx, verb, r.name); err != nil {
-			return err
-		}
-		_, err := incus(ctx, "config", "set", r.name, "user.kairo.spec", routerSpec(r.hostname))
-		return err
-	}
-	next, old := r.name+"-next", r.name+"-old"
-	for _, name := range []string{next, old} {
-		exists, ours, err := r.instance(ctx, name)
-		if err != nil {
-			return err
-		}
-		if exists && !ours {
-			return fmt.Errorf("an Incus instance %s Kairo did not make is where the new router is staged: the running router is kept until it is renamed or removed", name)
-		}
-		if exists {
-			if _, err := incus(ctx, "delete", "--force", name); err != nil {
-				return err
-			}
-		}
-	}
-	if err := r.create(ctx, next, false); err != nil {
-		_, _ = incus(ctx, "delete", "--force", next)
-		return fmt.Errorf("the router for FRR %s is not made, so the running one is kept: %w", FRRDigest, err)
-	}
-	running := state == "RUNNING"
-	back := func(cause error) error {
-		errs := []error{cause}
-		if _, err := incus(ctx, "rename", old, r.name); err != nil {
-			errs = append(errs, err)
-		}
-		if _, err := incus(ctx, "config", "set", r.name, "boot.autostart", "true"); err != nil {
-			errs = append(errs, err)
-		}
-		if running {
-			if _, err := incus(ctx, "start", r.name); err != nil {
-				errs = append(errs, err)
-			}
-		}
-		return errors.Join(errs...)
-	}
-	if _, err := incus(ctx, "config", "set", r.name, "boot.autostart", "false"); err != nil {
-		return err
-	}
-	if running {
-		if _, err := incus(ctx, "stop", r.name, "--force"); err != nil {
-			_, _ = incus(ctx, "config", "set", r.name, "boot.autostart", "true")
-			return err
-		}
-	}
-	if _, err := incus(ctx, "rename", r.name, old); err != nil {
-		_, _ = incus(ctx, "config", "set", r.name, "boot.autostart", "true")
-		if running {
-			_, _ = incus(ctx, "start", r.name)
-		}
-		return err
-	}
-	if _, err := incus(ctx, "rename", next, r.name); err != nil {
-		return back(err)
-	}
-	if _, err := incus(ctx, "start", r.name); err != nil {
-		_, _ = incus(ctx, "delete", "--force", r.name)
-		return back(fmt.Errorf("the router for FRR %s did not start, so the one before it runs again: %w", FRRDigest, err))
-	}
-	if _, err := incus(ctx, "config", "set", r.name, "boot.autostart", "true"); err != nil {
-		return err
-	}
-	_, err := incus(ctx, "delete", "--force", old)
 	return err
 }
 
