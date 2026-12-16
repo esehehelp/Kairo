@@ -122,7 +122,7 @@ fn a_tls12_only_server_is_refused_for_good() {
 
 #[test]
 fn a_refused_connection_is_transient() {
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let err = heartbeat(&format!("https://127.0.0.1:{port}"), Some(CA)).unwrap_err();
+    let port = std::net::TcpListener::bind("127.0.0.2:0").unwrap().local_addr().unwrap().port();
+    let err = heartbeat(&format!("https://127.0.0.2:{port}"), Some(CA)).unwrap_err();
     assert_eq!(err.kind, ErrorKind::Transient, "{err:?}");
 }
