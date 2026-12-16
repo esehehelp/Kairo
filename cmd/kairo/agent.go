@@ -158,7 +158,7 @@ func agentCommand(args []string) error {
 		fab.Routing, fab.NodeID, fab.Names, fab.RouterName = cfg.Fabric.FabricRouting(), cfg.Node.ID, cfg.Fabric.Names, prefix+"frr"
 		fab.AttemptPrefix = prefix + "att-"
 		fab.Metered = cfg.Fabric.Metered
-		fab.Reach = apiReach(ctx, cfg.AttemptAPIURL)
+		fab.Reach = apiReach(ctx, cfg.ServerURL)
 		executor.TransferObserved = fab.Received
 		if err := fab.Restore(ctx); err != nil {
 			logger.Warn("fabric not restored", "error", err)
@@ -279,7 +279,7 @@ func agentCommand(args []string) error {
 		exec := executor.NewLocal(configured.ID, client, cfg.LogDirectory, logger)
 		exec.PackClient = packClient
 		running = append(running, exec)
-		exec.APIURL = cfg.AttemptAPIURL
+		exec.APIURL = cfg.ServerURL
 		exec.APICA = apiCA
 		exec.NodeID = cfg.Node.ID
 		exec.Kind = configured.Kind
@@ -306,13 +306,6 @@ func agentCommand(args []string) error {
 			if err := executor.SetImageCacheDays(ctx, configured.ImageCache()); err != nil {
 				logger.Warn("incus image cache expiry not set", "executor", configured.ID, "error", err)
 			}
-		}
-		if u, err := url.Parse(cfg.AttemptAPIURL); err == nil && fab != nil && fabric.HostOnFabric() && fab.OnFabric(u.Hostname()) {
-			port := u.Port()
-			if port == "" {
-				port = "443"
-			}
-			exec.APIProxy = net.JoinHostPort(u.Hostname(), port)
 		}
 		exec.Adopt(records, adopted)
 		exec.StopLost(lost, absent)

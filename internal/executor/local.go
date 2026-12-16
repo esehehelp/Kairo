@@ -47,7 +47,6 @@ type Local struct {
 	engineWaited        bool
 	Segments            func(ctx context.Context, seg store.FabricSegment) (string, error)
 	ServesNames         func(address string) bool
-	APIProxy            string
 	Secrets             map[string]string
 
 	HFTokenFile string

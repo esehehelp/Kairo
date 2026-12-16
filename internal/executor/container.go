@@ -58,7 +58,6 @@ type containerSpec struct {
 	Runtime      string               `json:"runtime,omitempty"`
 	Gang         *containerGang       `json:"gang,omitempty"`
 	Service      *containerService    `json:"service,omitempty"`
-	APIProxy     string               `json:"api_proxy,omitempty"`
 	Pool         string               `json:"pool,omitempty"`
 	Unowned      []string             `json:"unowned,omitempty"`
 }
@@ -293,9 +292,6 @@ func (e *Local) containerCommand(launch *store.Launch, opts containerOptions) (*
 	spec.Runtime = opts.runtime
 	if opts.runtime == "incus" {
 		spec.Pool = e.incusPool()
-	}
-	if e.APIProxy != "" && opts.runtime == "incus" && (launch.Service == nil || launch.Service.API == "") {
-		spec.APIProxy = e.APIProxy
 	}
 	if g := launch.Gang; g != nil {
 		if e.Segments == nil || g.VNI == 0 {

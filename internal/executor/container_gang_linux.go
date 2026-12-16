@@ -277,36 +277,3 @@ func netlinkRequest(kind uint16, flags uint16, body []byte) error {
 		}
 	}
 }
-
-func apiOnLoopback(hostPort, ready string, limit time.Duration) error {
-	host, _, err := net.SplitHostPort(hostPort)
-	if err != nil {
-		return err
-	}
-	a, err := netip.ParseAddr(host)
-	if err != nil || !a.Is4() {
-		return fmt.Errorf("%q is no IPv4 address", host)
-	}
-	lo, err := net.InterfaceByName("lo")
-	if err != nil {
-		return err
-	}
-	if err := addAddress(lo.Index, netip.PrefixFrom(a, 32)); err != nil && !errors.Is(err, unix.EEXIST) {
-		return err
-	}
-	if err := setLinkUp(lo.Index); err != nil {
-		return err
-	}
-	if err := os.WriteFile(ready, []byte(hostPort+"\n"), 0o644); err != nil {
-		return err
-	}
-	for deadline := time.Now().Add(limit); ; time.Sleep(200 * time.Millisecond) {
-		if c, err := net.DialTimeout("tcp", hostPort, time.Second); err == nil {
-			c.Close()
-			return nil
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("no proxy at %s after %s", hostPort, limit)
-		}
-	}
-}

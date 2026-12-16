@@ -228,9 +228,6 @@ func runInstance(ctx context.Context, spec containerSpec, logf func(string, ...a
 	if _, err := incusCommand(ctx, nil, "start", spec.Instance); err != nil {
 		return shimNotStarted, err
 	}
-	if spec.APIProxy != "" {
-		go addAPIProxy(ctx, spec, logf)
-	}
 	warned, failures := false, 0
 	for {
 		st, err := instanceState(ctx, spec.Instance)
@@ -719,11 +716,6 @@ func containerInit(specPath string) int {
 	if !waitForNetwork("/sys/class/net", "/proc/net/route", "/proc/net/ipv6_route", networkWait) {
 		fmt.Fprintln(stderr, "kairo container: no default route after", networkWait, "(starting without one)")
 	}
-	if spec.APIProxy != "" {
-		if err := apiOnLoopback(spec.APIProxy, filepath.Join(containerRoot, "run", apiReadyFile), apiProxyWait); err != nil {
-			fmt.Fprintln(stderr, "kairo container: the daemon's API through the host:", err)
-		}
-	}
 	sigs := make(chan os.Signal, 8)
 	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP, syscall.SIGPWR)
 	gangIface := ""
@@ -1162,23 +1154,3 @@ const (
 	containerSweepInterval = 10 * time.Minute
 	containerSweepTimeout  = 5 * time.Minute
 )
-
-const apiProxyWait = time.Minute
-
-const apiReadyFile = "api-address"
-
-func addAPIProxy(ctx context.Context, spec containerSpec, logf func(string, ...any)) {
-	for deadline := time.Now().Add(apiProxyWait); ; time.Sleep(200 * time.Millisecond) {
-		if _, err := os.Stat(filepath.Join(spec.RunDir, apiReadyFile)); err == nil {
-			break
-		}
-		if time.Now().After(deadline) || ctx.Err() != nil {
-			logf("the init did not put %s on lo in %s: no API proxy", spec.APIProxy, apiProxyWait)
-			return
-		}
-	}
-	if _, err := incusCommand(ctx, nil, "config", "device", "add", spec.Instance, "kairo-api", "proxy",
-		"bind=instance", "listen=tcp:"+spec.APIProxy, "connect=tcp:"+spec.APIProxy); err != nil {
-		logf("the API proxy of %s: %v", spec.Instance, err)
-	}
-}

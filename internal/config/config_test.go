@@ -77,7 +77,7 @@ func TestAgentRefusesPlainHTTPUnlessAsked(t *testing.T) {
 	}{
 		{"https", `server_url = "https://192.0.2.12:7474"`, ""},
 		{"http refused", `server_url = "http://192.0.2.12:7474"`, "plain HTTP"},
-		{"http attempt url refused", "server_url = \"https://192.0.2.12:7474\"\nattempt_api_url = \"http://192.0.2.12:7474\"", "plain HTTP"},
+		{"attempt url gone", "server_url = \"https://192.0.2.12:7474\"\nattempt_api_url = \"https://10.200.0.4:7474\"", "unknown agent config field: attempt_api_url"},
 		{"http allowed explicitly", "server_url = \"http://127.0.0.1:7474\"\ninsecure_http = true", ""},
 		{"not a url", `server_url = "192.0.2.12:7474"`, "not an http(s) URL"},
 	} {

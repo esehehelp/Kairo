@@ -502,7 +502,6 @@ const DefaultLogMinFreeMiB = 1024
 type Agent struct {
 	ServerURL                  string            `toml:"server_url"`
 	Token                      string            `toml:"token"`
-	AttemptAPIURL              string            `toml:"attempt_api_url"`
 	CAFile                     string            `toml:"ca_file"`
 	InsecureHTTP               bool              `toml:"insecure_http"`
 	LogDirectory               string            `toml:"log_directory"`
@@ -610,13 +609,8 @@ func LoadAgent(path string) (Agent, error) {
 	if a.ServerURL == "" || a.Token == "" {
 		return a, errors.New("server_url and token are required")
 	}
-	if a.AttemptAPIURL == "" {
-		a.AttemptAPIURL = a.ServerURL
-	}
-	for _, u := range []string{a.ServerURL, a.AttemptAPIURL} {
-		if err = checkNodeURL(u, a.InsecureHTTP); err != nil {
-			return a, err
-		}
+	if err = checkNodeURL(a.ServerURL, a.InsecureHTTP); err != nil {
+		return a, err
 	}
 	if a.Fabric.Enabled {
 		if a.Fabric.Interface == "" {
