@@ -145,7 +145,7 @@ func ReadFirst(ctx context.Context, db *sql.DB, run func(*sql.Tx) error) error {
 			_, err = tx.ExecContext(ctx, `SELECT 1`)
 		}
 		_ = tx.Rollback()
-		if err == nil || ctx.Err() != nil {
+		if err == nil || !refusedReading(err) {
 			return err
 		}
 	}
@@ -158,6 +158,11 @@ func ReadFirst(ctx context.Context, db *sql.DB, run func(*sql.Tx) error) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+func refusedReading(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && (pgErr.Code == "25006" || pgErr.Code == "25P02")
 }
 
 func LockClause(ctx context.Context, tx *sql.Tx, clause string) (string, error) {

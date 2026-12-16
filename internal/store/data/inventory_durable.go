@@ -48,12 +48,16 @@ func checkInventoryStoreTx(ctx context.Context, tx *sql.Tx, executorID, storeID,
 }
 
 func (s *Store) InventoryDurable(ctx context.Context, l DurableListing) (DurableInventory, error) {
-	var out DurableInventory
-	err := dbtx.ReadFirst(ctx, s.db, func(tx *sql.Tx) (err error) {
-		out, err = s.inventoryDurableTx(ctx, tx, l)
-		return err
-	})
-	return out, err
+	tx, err := s.beginWrite(ctx)
+	if err != nil {
+		return DurableInventory{Unknown: []string{}}, err
+	}
+	defer tx.Rollback()
+	out, err := s.inventoryDurableTx(ctx, tx, l)
+	if err != nil {
+		return out, err
+	}
+	return out, tx.Commit()
 }
 
 func (s *Store) inventoryDurableTx(ctx context.Context, tx *sql.Tx, l DurableListing) (DurableInventory, error) {

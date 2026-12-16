@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"kairo/internal/loader"
 	"kairo/internal/store/dbtx"
@@ -73,6 +74,12 @@ func (s *Store) recordAttemptStreamsTx(ctx context.Context, tx *sql.Tx, attemptI
 	for _, d := range decls {
 		declared[d.Name] = true
 	}
+	if write {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1,hashtext($2))`, streamReportLock, attemptID); err != nil {
+			return false, err
+		}
+	}
+	streams = slices.SortedFunc(slices.Values(streams), func(a, b AttemptStream) int { return strings.Compare(a.Stream, b.Stream) })
 	at := dbtx.Now()
 	for _, st := range streams {
 		if !declared[st.Stream] {
@@ -99,6 +106,9 @@ func (s *Store) recordAttemptStreamsTx(ctx context.Context, tx *sql.Tx, attemptI
 			_ = json.Unmarshal([]byte(prev), &before)
 		}
 		was, now := SourceEpochs(before), SourceEpochs(st.Status)
+		if behind(now, was) {
+			continue
+		}
 		for _, source := range slices.Sorted(maps.Keys(now)) {
 			epoch := now[source]
 			if epoch < 1 || epoch <= was[source] {
@@ -120,6 +130,17 @@ func (s *Store) recordAttemptStreamsTx(ctx context.Context, tx *sql.Tx, attemptI
 		}
 	}
 	return rises, nil
+}
+
+const streamReportLock = 140
+
+func behind(now, was map[string]int64) bool {
+	for source, epoch := range now {
+		if e, ok := was[source]; ok && epoch < e {
+			return true
+		}
+	}
+	return false
 }
 
 func SourceEpochs(st loader.Status) map[string]int64 {

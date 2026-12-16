@@ -154,12 +154,18 @@ func checkFabricSelf(self FabricSelf) error {
 
 func (s *Store) SyncFabric(ctx context.Context, nodeID string, plan FabricPlan, self FabricSelf) (FabricView, error) {
 	var out FabricView
+	reported := now()
 	err := dbtx.ReadFirst(ctx, s.db, func(tx *sql.Tx) (err error) {
 		out, err = s.syncFabricTx(ctx, tx, nodeID, plan, self)
 		return err
 	})
 	if err == nil {
-		_, err = s.execUnlocked(ctx, `UPDATE fabric_nodes SET egress_reported_at=$2 WHERE node_id=$1`, nodeID, now())
+		ready, problem := false, ""
+		if self.Egress != nil {
+			ready, problem = self.Egress.Ready, self.Egress.Problem
+		}
+		_, err = s.execUnlocked(ctx, `UPDATE fabric_nodes SET egress_reported_at=$2 WHERE node_id=$1 AND egress=$3 AND egress_ready=$4 AND egress_problem IS NOT DISTINCT FROM NULLIF($5,'')
+			AND (egress_reported_at IS NULL OR egress_reported_at::timestamptz<$2::text::timestamptz)`, nodeID, reported, self.Egress != nil, ready, problem)
 	}
 	return out, err
 }
