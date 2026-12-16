@@ -70,6 +70,24 @@ type harness struct {
 	admin string
 	node  string
 	gpu   *stubGPU
+	log   *harnessLog
+}
+
+type harnessLog struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *harnessLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *harnessLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
 }
 
 func harnessDir(t *testing.T) string {
@@ -128,7 +146,13 @@ func newHarness(t *testing.T) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &harness{t: t, ctx: ctx, st: st, db: db, srv: srv, admin: admin, node: node, gpu: &stubGPU{}}
+	h := &harness{t: t, ctx: ctx, st: st, db: db, srv: srv, admin: admin, node: node, gpu: &stubGPU{}, log: &harnessLog{}}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the harness agents' log:\n%s", h.log.String())
+		}
+	})
+	return h
 }
 
 type agent struct {
@@ -138,7 +162,7 @@ type agent struct {
 
 func (h *harness) startAgent(logDir string, enabled bool) *agent {
 	h.t.Helper()
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	logger := slog.New(slog.NewTextHandler(h.log, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	client := agentclient.New(h.srv.URL, h.node, nil)
 	attrs, _ := json.Marshal(map[string]string{"environment": "harness"})
 	executors := []store.Executor{{ID: "e", NodeID: "n", Kind: "local", Attributes: attrs, Enabled: enabled}}
@@ -352,6 +376,9 @@ func TestAFencedAgentsExitedAttemptIsSettledByTheAgentReplacingIt(t *testing.T) 
 }
 
 func TestAnAgentStartedWithItsExecutorDisabledStopsWhatItRan(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a Windows host-process attempt left by an agent that restarted is found only through its job object's name, which may be gone (#128 U3); Windows executors run wslc")
+	}
 	h := newHarness(t)
 	logDir := harnessDir(t)
 	a := h.startAgent(logDir, true)
