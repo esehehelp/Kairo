@@ -99,3 +99,148 @@ func TestARunThatExitedOnANodeRetiredBeforeItsAgentSettledItContinues(t *testing
 		t.Fatalf("the run suspended on the retired node has %d continuations: %v", continuations, err)
 	}
 }
+
+func TestARetireSettlesTheExitedRunsOfItsOwnNodeOnce(t *testing.T) {
+	store := landingFixture(t)
+	ctx := context.Background()
+	train := reserveOn(t, store, "executor")
+	if train == nil {
+		t.Fatal("train not placed on node")
+	}
+	other := schedulerExecutionSpec("other")
+	other.Scope = ScopePath{Project: "others", Queue: "q", Task: "other"}
+	if _, _, err := store.SubmitExecution(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	addNode2GPU(t, store)
+	elsewhere := reserveOn(t, store, "exec2")
+	if elsewhere == nil {
+		t.Fatal("other not placed on node2")
+	}
+	for _, l := range []*Launch{train, elsewhere} {
+		if err := store.ActivateLaunch(ctx, l.Attempt.ID, l.Lease.ID, l.Lease.CoordinationEpoch, l.AuthorizationToken, 100, "launcher:100"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.RecordTerminal(ctx, elsewhere.Attempt.ID, elsewhere.Lease.ID, elsewhere.Lease.CoordinationEpoch, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	var project string
+	if err := store.db.QueryRow(`SELECT project_scope_id FROM execution_requests WHERE id=$1`, train.Execution.ID).Scan(&project); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PauseScope(ctx, project, "op", "pause-before-retire"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReconcilePauseOperations(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	var commandID string
+	if err := store.db.QueryRow(`SELECT id FROM commands WHERE attempt_id=$1 ORDER BY created_at DESC LIMIT 1`, train.Attempt.ID).Scan(&commandID); err != nil {
+		t.Fatal(err)
+	}
+	epoch := train.Lease.CoordinationEpoch
+	for _, phase := range []string{"accepted", "checkpointing"} {
+		if err := store.AckCommand(ctx, train.Attempt.ID, train.Lease.ID, epoch, commandID, phase, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.AckCommand(ctx, train.Attempt.ID, train.Lease.ID, epoch, commandID, "checkpointed", json.RawMessage(`{"continuation_ref":"/kairo/output/ckpt/once"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RecordTerminal(ctx, train.Attempt.ID, train.Lease.ID, epoch, 75, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.testExec(`UPDATE executors SET last_seen_at=$1`, time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	settled := func() (events, continuations int) {
+		t.Helper()
+		if err := store.db.QueryRow(`SELECT (SELECT COUNT(*) FROM coordination_events WHERE event_type IN('attempt_quiesced','lease_released','stale_lease_reconciled') AND aggregate_id IN($1,$2)),
+			(SELECT COUNT(*) FROM execution_requests WHERE input_continuation_ref='/kairo/output/ckpt/once')`, train.Attempt.ID, train.Lease.ID).Scan(&events, &continuations); err != nil {
+			t.Fatal(err)
+		}
+		return events, continuations
+	}
+	for i := range 2 {
+		if _, err := store.RetireNode(ctx, "node", "me", "gone"); err != nil {
+			t.Fatalf("retire %d: %v", i, err)
+		}
+		for range 2 {
+			if err := store.ReconcileProjectTasks(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if events, continuations := settled(); events != 2 || continuations != 1 {
+			t.Fatalf("after retire %d: %d settling events, %d continuations; want 2 and 1", i, events, continuations)
+		}
+	}
+	var attempt, lease, target string
+	var live int
+	if err := store.db.QueryRow(`SELECT a.state,l.state,(SELECT state FROM pause_targets WHERE attempt_id=a.id),(SELECT COUNT(*) FROM attempt_processes WHERE attempt_id=a.id AND exited_at IS NULL)
+		FROM attempts a JOIN leases l ON l.attempt_id=a.id WHERE a.id=$1`, train.Attempt.ID).Scan(&attempt, &lease, &target, &live); err != nil {
+		t.Fatal(err)
+	}
+	if attempt != "quiesced" || lease != "released" || target != "quiesced" || live != 0 {
+		t.Fatalf("the run on the retired node: attempt %s, lease %s, pause target %s, %d processes live", attempt, lease, target, live)
+	}
+	if err := store.db.QueryRow(`SELECT a.state,l.state FROM attempts a JOIN leases l ON l.attempt_id=a.id WHERE a.id=$1`, elsewhere.Attempt.ID).Scan(&attempt, &lease); err != nil || attempt != "exited" || lease != "releasing" {
+		t.Fatalf("an exited run on another node, after the retire: attempt %s, lease %s: %v", attempt, lease, err)
+	}
+}
+
+func TestAnAgentReplacingAFencedOneSettlesWhatItsPredecessorLeftExited(t *testing.T) {
+	store := landingFixture(t)
+	ctx := context.Background()
+	launch := reserveOn(t, store, "executor")
+	if launch == nil {
+		t.Fatal("train not placed on node")
+	}
+	epoch := launch.Lease.CoordinationEpoch
+	if err := store.ActivateLaunch(ctx, launch.Attempt.ID, launch.Lease.ID, epoch, launch.AuthorizationToken, 100, "launcher:100"); err != nil {
+		t.Fatal(err)
+	}
+	commandID, err := store.EnqueueSuspend(ctx, launch.Attempt.ID, "scope_pause", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, phase := range []string{"accepted", "checkpointing"} {
+		if err = store.AckCommand(ctx, launch.Attempt.ID, launch.Lease.ID, epoch, commandID, phase, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = store.AckCommand(ctx, launch.Attempt.ID, launch.Lease.ID, epoch, commandID, "checkpointed", json.RawMessage(`{"continuation_ref":"/kairo/output/ckpt/fenced"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err = store.RecordTerminal(ctx, launch.Attempt.ID, launch.Lease.ID, epoch, 75, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.testExec(`UPDATE executors SET last_seen_at=$1`, time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.FenceNode(ctx, "node", "me", "agent gone"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = store.ReregisterExecutor(ctx, "executor", nil); err != nil {
+		t.Fatal(err)
+	}
+	candidates, err := store.ListQuiescenceCandidates(ctx, "executor")
+	if err != nil || len(candidates) != 1 || candidates[0].Attempt.ID != launch.Attempt.ID {
+		t.Fatalf("the new agent's quiescence candidates %+v %v", candidates, err)
+	}
+	c := candidates[0]
+	if err = store.FinalizeQuiescence(ctx, c.Attempt.ID, c.Lease.ID, c.Lease.CoordinationEpoch); err == nil {
+		t.Fatal("settled without a GPU observation after the exit")
+	}
+	observeGPU(t, store, "gpu-0")
+	if err = store.FinalizeQuiescence(ctx, c.Attempt.ID, c.Lease.ID, c.Lease.CoordinationEpoch); err != nil {
+		t.Fatalf("the new agent settling its predecessor's exited attempt: %v", err)
+	}
+	if err = store.ReconcileProjectTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var continuations int
+	if err = store.db.QueryRow(`SELECT COUNT(*) FROM execution_requests WHERE input_continuation_ref='/kairo/output/ckpt/fenced'`).Scan(&continuations); err != nil || continuations != 1 {
+		t.Fatalf("the run suspended before its agent was fenced has %d continuations: %v", continuations, err)
+	}
+}
