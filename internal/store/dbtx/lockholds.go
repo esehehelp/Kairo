@@ -39,12 +39,13 @@ type held struct {
 }
 
 type LockHolds struct {
-	mu      sync.Mutex
-	held    map[*pgx.Conn]held
-	stats   map[string]*LockHold
-	started time.Time
-	now     func() time.Time
-	onSlow  func(SlowStatement)
+	mu        sync.Mutex
+	held      map[*pgx.Conn]held
+	stats     map[string]*LockHold
+	started   time.Time
+	now       func() time.Time
+	onSlow    func(SlowStatement)
+	slowAfter time.Duration
 }
 
 type SlowStatement struct {
@@ -54,7 +55,7 @@ type SlowStatement struct {
 	Error  string
 }
 
-var SlowStatementAfter = 2 * time.Second
+const SlowStatementAfter = 2 * time.Second
 
 const slowStatementShown = 300
 
@@ -72,8 +73,14 @@ func (h *LockHolds) SetOnSlow(f func(SlowStatement)) {
 	h.mu.Unlock()
 }
 
+func (h *LockHolds) SetSlowAfter(d time.Duration) {
+	h.mu.Lock()
+	h.slowAfter = d
+	h.mu.Unlock()
+}
+
 func NewLockHolds() *LockHolds {
-	return &LockHolds{held: map[*pgx.Conn]held{}, stats: map[string]*LockHold{}, started: time.Now(), now: time.Now}
+	return &LockHolds{held: map[*pgx.Conn]held{}, stats: map[string]*LockHold{}, started: time.Now(), now: time.Now, slowAfter: SlowStatementAfter}
 }
 
 func isLock(sql string) bool { return sql == LockStatement || sql == UnboundedLockStatement }
@@ -97,10 +104,10 @@ func (h *LockHolds) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pg
 
 func (h *LockHolds) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
 	if s, ok := ctx.Value(slowKey{}).(slowStart); ok {
-		if took := h.now().Sub(s.at); took >= SlowStatementAfter {
-			h.mu.Lock()
-			f := h.onSlow
-			h.mu.Unlock()
+		h.mu.Lock()
+		f, after := h.onSlow, h.slowAfter
+		h.mu.Unlock()
+		if took := h.now().Sub(s.at); took >= after {
 			if f != nil {
 				sql := strings.Join(strings.Fields(s.sql), " ")
 				if len(sql) > slowStatementShown {
@@ -166,8 +173,8 @@ func (h *LockHolds) Take() ([]LockHold, time.Duration) {
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].Total > out[j].Total || out[i].Total == out[j].Total && out[i].Holder < out[j].Holder
 	})
-	window := h.now().Sub(h.started)
-	h.stats, h.started = map[string]*LockHold{}, h.now()
+	window := at.Sub(h.started)
+	h.stats, h.started = map[string]*LockHold{}, at
 	return out, window
 }
 

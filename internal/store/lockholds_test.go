@@ -150,9 +150,7 @@ func TestAHoldSpanningTwoWindowsIsCountedInEach(t *testing.T) {
 
 func TestAStatementUnderTheWriterLockIsCappedAndASlowOneIsNamed(t *testing.T) {
 	store := openCoordinationStore(t)
-	previous := dbtx.SlowStatementAfter
-	dbtx.SlowStatementAfter = 50 * time.Millisecond
-	t.Cleanup(func() { dbtx.SlowStatementAfter = previous })
+	store.holds.SetSlowAfter(50 * time.Millisecond)
 	var slow []dbtx.SlowStatement
 	store.OnSlowLockedStatement(func(s dbtx.SlowStatement) { slow = append(slow, s) })
 	ctx := dbtx.WithHolder(context.Background(), "a slow writer")

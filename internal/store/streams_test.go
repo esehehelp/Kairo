@@ -303,7 +303,8 @@ func TestATaskIsLaunchedWithItsStreams(t *testing.T) {
 	}
 
 	addTestDisk(t, store, "node", "D:")
-	declareTestStore(t, store, machine.Store{ID: "vol", Class: machine.StoreVolatile, Node: "node", Executor: "ctr", Root: "D:/kairo-vol", Filesystem: "D:"})
+	declareTestStore(t, store, machine.Store{ID: "vol", Class: machine.StoreVolatile, Node: "node", Executor: "ctr", Root: "D:/kairo-vol", Filesystem: "D:"},
+		machine.Store{ID: "node-scratch", Class: machine.StoreVolatile, Node: "node", Root: "/scratch-node/kairo", Filesystem: "/scratch-node"})
 	if err := store.RawPlaced(ctx, "ctr", "vol", "D:/kairo-vol", f); err != nil {
 		t.Fatal(err)
 	}
@@ -363,7 +364,8 @@ func TestATaskIsLaunchedWithItsStreams(t *testing.T) {
 		t.Fatal(err)
 	}
 	addTestDisk(t, store, "node", "E:")
-	declareTestStore(t, store, machine.Store{ID: "vol", Class: machine.StoreVolatile, Node: "node", Executor: "ctr", Root: "E:/_kairo-vol", Filesystem: "E:", MovedFrom: "D:/kairo-vol"})
+	declareTestStore(t, store, machine.Store{ID: "vol", Class: machine.StoreVolatile, Node: "node", Executor: "ctr", Root: "E:/_kairo-vol", Filesystem: "E:", MovedFrom: "D:/kairo-vol"},
+		machine.Store{ID: "node-scratch", Class: machine.StoreVolatile, Node: "node", Root: "/scratch-node/kairo", Filesystem: "/scratch-node"})
 	if err := store.RawPlaced(ctx, "ctr", "vol", "D:/kairo-vol", f); err != nil {
 		t.Fatalf("placed where a store being moved is: %v", err)
 	}

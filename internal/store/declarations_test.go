@@ -89,18 +89,18 @@ func TestANodesDeclarationLeavesWhatOtherNodesHoldAlone(t *testing.T) {
 	}
 }
 
-func TestARefusedDeclarationIsAppliedOnceTheWorkHasEnded(t *testing.T) {
+func TestALeasedGPULeavesOnceItsWorkHasEndedAndTakesNoNewWorkMeanwhile(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
 	ctx := context.Background()
 	leaseGPU0(t, store)
-	result := declareSelf(t, store, "node", machine.Declaration{})
-	if result.Applied || !strings.Contains(result.Problem, "GPU-0") || !strings.Contains(result.Problem, "work in progress") {
+	result := declareSelf(t, store, "node", machine.Declaration{Host: &machine.Host{ID: "box", MaxSlowdown: 0.1}})
+	if result.Applied || !strings.Contains(result.Problem, "waiting for the work on GPU-0 (leased)") || len(result.HostChanges) != 1 || len(result.Changes) != 0 {
 		t.Fatalf("let a leased GPU go: %+v", result)
 	}
 	machines, d := declarationOf(t, store, "node")
-	if len(machines.GPUs) != 1 || d.Problem != result.Problem || d.AppliedHash != "" {
-		t.Fatalf("refused: %+v %+v", machines.GPUs, d)
+	if len(machines.GPUs) != 1 || machines.GPUs[0].LeavingAt == "" || len(machines.Hosts) != 1 || d.Problem != result.Problem || d.AppliedHash == "" {
+		t.Fatalf("leaving: %+v %+v %+v", machines.GPUs, machines.Hosts, d)
 	}
 	outcomes, err := store.ApplyPendingDeclarations(ctx)
 	if err != nil || len(outcomes) != 1 || outcomes[0].Applied || outcomes[0].Changed {
@@ -108,6 +108,13 @@ func TestARefusedDeclarationIsAppliedOnceTheWorkHasEnded(t *testing.T) {
 	}
 	if _, err = store.testExec(`UPDATE leases SET state='released',released_at='now'`); err != nil {
 		t.Fatal(err)
+	}
+	refreshSchedulerGPU(t, store)
+	if _, _, err = store.SubmitExecution(ctx, schedulerExecutionSpec("after-leaving")); err != nil {
+		t.Fatal(err)
+	}
+	if reservation, err := store.ReserveNext(ctx, "executor"); err != nil || reservation != nil {
+		t.Fatalf("a leaving GPU leased again: %+v %v", reservation, err)
 	}
 	outcomes, err = store.ApplyPendingDeclarations(ctx)
 	if err != nil || len(outcomes) != 1 || !outcomes[0].Applied || outcomes[0].NodeID != "node" {
@@ -119,6 +126,65 @@ func TestARefusedDeclarationIsAppliedOnceTheWorkHasEnded(t *testing.T) {
 	}
 	if outcomes, err = store.ApplyPendingDeclarations(ctx); err != nil || len(outcomes) != 0 {
 		t.Fatalf("still pending: %+v %v", outcomes, err)
+	}
+}
+
+func TestALeavingGPUDeclaredAgainStaysAndTakesWork(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	ctx := context.Background()
+	leaseGPU0(t, store)
+	if result := declareSelf(t, store, "node", machine.Declaration{}); result.Applied {
+		t.Fatalf("let a leased GPU go: %+v", result)
+	}
+	if result := declareSelf(t, store, "node", machine.Declaration{GPUs: []string{"GPU-0"}}); !result.Applied || result.Problem != "" {
+		t.Fatalf("the GPU declared again: %+v", result)
+	}
+	if machines, _ := declarationOf(t, store, "node"); len(machines.GPUs) != 1 || machines.GPUs[0].LeavingAt != "" {
+		t.Fatalf("still leaving once declared again: %+v", machines.GPUs)
+	}
+	if _, err := store.testExec(`UPDATE leases SET state='released',released_at='now'`); err != nil {
+		t.Fatal(err)
+	}
+	refreshSchedulerGPU(t, store)
+	if _, _, err := store.SubmitExecution(ctx, schedulerExecutionSpec("after-staying")); err != nil {
+		t.Fatal(err)
+	}
+	if reservation, err := store.ReserveNext(ctx, "executor"); err != nil || reservation == nil {
+		t.Fatalf("the GPU declared again takes no work: %+v %v", reservation, err)
+	}
+}
+
+func TestAStoreAReservedLaunchChoseIsNotTakenAway(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	addTestDisk(t, store, "node", "D:")
+	ctx := context.Background()
+	scratch := machine.Store{ID: "d-scratch", Class: machine.StoreVolatile, Root: "D:/kairo", Filesystem: "D:"}
+	other := machine.Store{ID: "d-other", Class: machine.StoreVolatile, Root: "D:/other", Filesystem: "D:"}
+	if result := declareSelf(t, store, "node", machine.Declaration{GPUs: []string{"GPU-0"}, Stores: []machine.Store{scratch, other}}); !result.Applied {
+		t.Fatalf("node declared its stores: %+v", result)
+	}
+	leaseGPU0(t, store)
+	if _, err := store.testExec(`UPDATE leases SET store_id='d-scratch' WHERE state='reserved'`); err != nil {
+		t.Fatal(err)
+	}
+	result := declareSelf(t, store, "node", machine.Declaration{GPUs: []string{"GPU-0"}, Stores: []machine.Store{other}})
+	if result.Applied || !strings.Contains(result.Problem, "d-scratch (used by lease ") {
+		t.Fatalf("the store a reserved launch chose let go: %+v", result)
+	}
+	if machines, _ := declarationOf(t, store, "node"); storeIDs(machines.Stores) != "d-other,d-scratch" {
+		t.Fatalf("stores while a lease holds d-scratch: %s", storeIDs(machines.Stores))
+	}
+	if _, err := store.testExec(`UPDATE leases SET state='released',released_at='now'`); err != nil {
+		t.Fatal(err)
+	}
+	outcomes, err := store.ApplyPendingDeclarations(ctx)
+	if err != nil || len(outcomes) != 1 || !outcomes[0].Applied {
+		t.Fatalf("tried again once the lease ended: %+v %v", outcomes, err)
+	}
+	if machines, _ := declarationOf(t, store, "node"); storeIDs(machines.Stores) != "d-other" {
+		t.Fatalf("stores once the lease ended: %s", storeIDs(machines.Stores))
 	}
 }
 
@@ -363,30 +429,26 @@ func TestTheRetryGoesOnPastANodeThatFails(t *testing.T) {
 func TestARemovedFileWithdrawsADeclarationNeverApplied(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
+	addOtherNode(t, store)
 	ctx := context.Background()
-	leaseGPU0(t, store)
-	if result := declareSelf(t, store, "node", machine.Declaration{}); result.Applied {
-		t.Fatalf("let a leased GPU go: %+v", result)
+	if result := declareSelf(t, store, "other", machine.Declaration{GPUs: []string{"GPU-0"}}); result.Applied {
+		t.Fatalf("other took node's GPU: %+v", result)
 	}
 	central, err := store.ApplyMachines(ctx, storesSpec(), true)
-	if err != nil || len(central.SelfPending) != 1 || central.SelfPending[0] != "node" {
+	if err != nil || len(central.SelfPending) != 1 || central.SelfPending[0] != "other" {
 		t.Fatalf("the central declaration does not name the declaration waiting: %+v %v", central, err)
 	}
-	result, err := store.WithdrawNode(ctx, "node")
+	result, err := store.WithdrawNode(ctx, "other")
 	if err != nil || !result.Withdrawn {
 		t.Fatalf("withdrawn: %+v %v", result, err)
-	}
-	if _, err = store.testExec(`UPDATE leases SET state='released',released_at='now'`); err != nil {
-		t.Fatal(err)
 	}
 	if outcomes, err := store.ApplyPendingDeclarations(ctx); err != nil || len(outcomes) != 0 {
 		t.Fatalf("a withdrawn declaration tried again: %+v %v", outcomes, err)
 	}
-	machines, d := declarationOf(t, store, "node")
-	if len(machines.GPUs) != 1 || d.NodeID != "" {
-		t.Fatalf("after withdrawing: %+v %+v", machines.GPUs, d)
+	if _, d := declarationOf(t, store, "other"); d.NodeID != "" {
+		t.Fatalf("after withdrawing: %+v", d)
 	}
-	if result, err = store.WithdrawNode(ctx, "node"); err != nil || result.Withdrawn || result.ReadError != "" {
+	if result, err = store.WithdrawNode(ctx, "other"); err != nil || result.Withdrawn || result.ReadError != "" {
 		t.Fatalf("withdrawing nothing: %+v %v", result, err)
 	}
 }

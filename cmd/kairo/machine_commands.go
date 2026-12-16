@@ -211,7 +211,11 @@ func formatMachines(m store.Machines) string {
 	w := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "NODE\tGPU\tSTATE")
 	for _, gpu := range m.GPUs {
-		fmt.Fprintf(w, "%s\t%s\t%s\n", gpu.NodeID, gpu.UUID, gpu.State)
+		state := gpu.State
+		if gpu.LeavingAt != "" {
+			state += ", leaving (nothing new is placed on it)"
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\n", gpu.NodeID, gpu.UUID, state)
 	}
 	w.Flush()
 	if len(m.Undeclared) != 0 {

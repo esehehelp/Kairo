@@ -43,6 +43,7 @@ type DeclaredGPU struct {
 	ResourceID *string `json:"resource_id,omitempty"`
 	State      string  `json:"state"`
 	DeclaredAt string  `json:"declared_at"`
+	LeavingAt  string  `json:"leaving_at,omitempty"`
 }
 
 type UndeclaredGPU struct {
@@ -341,7 +342,7 @@ func (s *Store) ListMachines(ctx context.Context) (Machines, error) {
 	if out.Declarations, err = declarationsOf(ctx, s.db); err != nil {
 		return out, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT d.uuid,d.node_id,d.declared_at,r.id,r.node_id,
+	rows, err := s.db.QueryContext(ctx, `SELECT d.uuid,d.node_id,d.declared_at,COALESCE(d.leaving_at,''),r.id,r.node_id,
 		(SELECT valid_until FROM resource_observations o WHERE o.resource_id=r.id ORDER BY id DESC LIMIT 1)
 		FROM machine_gpus d LEFT JOIN resource_instances r ON r.id=COALESCE(
 			(SELECT own.id FROM resource_instances own WHERE own.kind='gpu' AND own.stable_identity=d.uuid AND own.node_id=d.node_id ORDER BY own.id LIMIT 1),
@@ -355,7 +356,7 @@ func (s *Store) ListMachines(ctx context.Context) (Machines, error) {
 	for rows.Next() {
 		var gpu DeclaredGPU
 		var resourceNode, valid sql.NullString
-		if err = rows.Scan(&gpu.UUID, &gpu.NodeID, &gpu.DeclaredAt, &gpu.ResourceID, &resourceNode, &valid); err != nil {
+		if err = rows.Scan(&gpu.UUID, &gpu.NodeID, &gpu.DeclaredAt, &gpu.LeavingAt, &gpu.ResourceID, &resourceNode, &valid); err != nil {
 			rows.Close()
 			return out, err
 		}
@@ -485,7 +486,7 @@ func recordUndeclaredGPUsTx(ctx context.Context, tx *sql.Tx, providerID, nodeID 
 	return nil
 }
 
-const declaredGPUFilter = `EXISTS(SELECT 1 FROM machine_gpus d WHERE d.uuid=ri.stable_identity AND d.node_id=ri.node_id)`
+const declaredGPUFilter = `EXISTS(SELECT 1 FROM machine_gpus d WHERE d.uuid=ri.stable_identity AND d.node_id=ri.node_id AND d.leaving_at IS NULL)`
 
 func sameDevice(x string) string {
 	return `(SELECT sib.id FROM resource_instances sib JOIN resource_instances self ON self.id=` + x + ` AND self.kind='gpu' WHERE sib.kind='gpu' AND sib.stable_identity=self.stable_identity UNION SELECT ` + x + `)`

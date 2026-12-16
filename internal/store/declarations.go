@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	"kairo/internal/machine"
 	"kairo/internal/store/data"
@@ -203,47 +205,117 @@ func reconcileDeclarationTx(ctx context.Context, tx *sql.Tx, nodeID string, dryR
 	if err := json.Unmarshal([]byte(body.String), &d); err != nil {
 		return false, MachineApplyResult{}, "", fmt.Errorf("stored declaration of node %s: %w", nodeID, err)
 	}
-	result, problem, err := applyDeclarationTx(ctx, tx, nodeID, d, dryRun)
+	result, problem, leaving, err := applyDeclarationTx(ctx, tx, nodeID, d, dryRun, t)
 	if err != nil || dryRun {
 		return err == nil && problem == "", result, problem, err
 	}
-	if problem == "" {
+	switch {
+	case problem == "":
 		_, err = tx.ExecContext(ctx, `UPDATE node_declarations SET applied_hash=declaration_hash,applied_at=$2,problem=NULL,checked_at=$2 WHERE node_id=$1`, nodeID, t)
-	} else {
+	case leaving:
+		_, err = tx.ExecContext(ctx, `UPDATE node_declarations SET applied_hash=declaration_hash,applied_at=$3,problem=$2,checked_at=$3 WHERE node_id=$1`, nodeID, problem, t)
+	default:
 		_, err = tx.ExecContext(ctx, `UPDATE node_declarations SET problem=$2,checked_at=$3 WHERE node_id=$1`, nodeID, problem, t)
 	}
 	return err == nil && problem == "", result, problem, err
 }
 
-func applyDeclarationTx(ctx context.Context, tx *sql.Tx, nodeID string, d machine.Declaration, dryRun bool) (MachineApplyResult, string, error) {
+func applyDeclarationTx(ctx context.Context, tx *sql.Tx, nodeID string, d machine.Declaration, dryRun bool, t string) (MachineApplyResult, string, bool, error) {
 	refused := MachineApplyResult{Changes: []MachineChange{}, DryRun: dryRun}
 	current, err := currentSpecTx(ctx, tx)
 	if err != nil {
-		return refused, "", err
+		return refused, "", false, err
 	}
 	if err = current.HeldElsewhere(nodeID, d); err != nil {
-		return refused, err.Error(), nil
-	}
-	merged, err := current.WithPart(nodeID, d)
-	if err != nil {
-		return refused, err.Error(), nil
-	}
-	if err = merged.Validate(); err != nil {
-		return refused, err.Error(), nil
+		return refused, err.Error(), false, nil
 	}
 	letGo := map[string]bool{}
 	for _, id := range d.LetGo {
 		letGo[id] = true
 	}
-	result, _, err := applyMachinesTx(ctx, tx, merged, map[string]bool{nodeID: true}, letGo, dryRun, false)
-	var writing machineWriteError
-	switch {
-	case err == nil:
-		return result, "", nil
-	case errors.As(err, &writing) || dbtx.Infrastructure(err):
-		return refused, "", err
+	scope := map[string]bool{nodeID: true}
+	apply := func(d machine.Declaration) (MachineApplyResult, error, error) {
+		merged, err := current.WithPart(nodeID, d)
+		if err == nil {
+			err = merged.Validate()
+		}
+		if err != nil {
+			return refused, err, nil
+		}
+		result, _, err := applyMachinesTx(ctx, tx, merged, scope, letGo, dryRun, false)
+		var writing machineWriteError
+		switch {
+		case err == nil:
+			return result, nil, nil
+		case errors.As(err, &writing) || dbtx.Infrastructure(err):
+			return refused, nil, err
+		}
+		return refused, err, nil
 	}
-	return refused, err.Error(), nil
+	result, refusal, err := apply(d)
+	if err != nil {
+		return refused, "", false, err
+	}
+	if refusal == nil {
+		return result, "", false, markLeavingTx(ctx, tx, nodeID, d.GPUs, nil, dryRun, t)
+	}
+	if !errors.Is(refusal, ErrMachineConflict) {
+		return refused, refusal.Error(), false, nil
+	}
+	held, gpus, waiting, err := heldByWorkTx(ctx, tx, current, nodeID, d)
+	if err != nil || len(waiting) == 0 {
+		return refused, refusal.Error(), false, err
+	}
+	result, partialRefusal, err := apply(held)
+	if err != nil {
+		return refused, "", false, err
+	}
+	if partialRefusal != nil {
+		return refused, refusal.Error(), false, nil
+	}
+	if err = markLeavingTx(ctx, tx, nodeID, d.GPUs, gpus, dryRun, t); err != nil {
+		return refused, "", false, err
+	}
+	return result, fmt.Sprintf("waiting for the work on %s to end: nothing new is placed on them, and they go once it has", strings.Join(waiting, "; ")), true, nil
+}
+
+func heldByWorkTx(ctx context.Context, tx *sql.Tx, current machine.Spec, nodeID string, d machine.Declaration) (machine.Declaration, []string, []string, error) {
+	was, err := current.Part(nodeID)
+	if err != nil {
+		return d, nil, nil, nil
+	}
+	held := machine.Declaration{GPUs: slices.Clone(d.GPUs), Host: d.Host, Stores: d.Stores, LetGo: d.LetGo}
+	var gpus, waiting []string
+	for _, uuid := range was.GPUs {
+		if slices.Contains(d.GPUs, uuid) {
+			continue
+		}
+		var leased int
+		if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM resource_instances r JOIN lease_items li ON li.resource_id=r.id JOIN leases l ON l.id=li.lease_id
+			WHERE r.kind='gpu' AND r.stable_identity=$1 AND r.node_id=$2 AND l.state IN`+dbtx.LiveLeaseStates, uuid, nodeID).Scan(&leased); err != nil {
+			return d, nil, nil, err
+		}
+		if leased != 0 {
+			held.GPUs = append(held.GPUs, uuid)
+			gpus = append(gpus, uuid)
+			waiting = append(waiting, uuid+" (leased)")
+		}
+	}
+	return held, gpus, waiting, nil
+}
+
+func markLeavingTx(ctx context.Context, tx *sql.Tx, nodeID string, declared, leaving []string, dryRun bool, t string) error {
+	if dryRun {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE machine_gpus SET leaving_at=NULL WHERE node_id=$1 AND uuid=ANY($2::text[]) AND leaving_at IS NOT NULL`, nodeID, append([]string{}, declared...)); err != nil {
+		return err
+	}
+	if len(leaving) == 0 {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE machine_gpus SET leaving_at=$3 WHERE node_id=$1 AND uuid=ANY($2::text[]) AND leaving_at IS NULL`, nodeID, leaving, t)
+	return err
 }
 
 func currentSpecTx(ctx context.Context, q queryer) (machine.Spec, error) {

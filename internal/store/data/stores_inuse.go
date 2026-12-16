@@ -72,26 +72,38 @@ func CheckStoresLetGoTx(ctx context.Context, tx *sql.Tx, changes []StoreChange, 
 	return nil
 }
 
+func VolatileLetGo(c StoreChange) bool { return volatileLetGo(c) }
+
+func StoreUsersTx(ctx context.Context, tx *sql.Tx, storeID string) ([]string, error) {
+	var users []string
+	err := dbtx.EachRow(ctx, tx, `SELECT 'attempt '||k.attempt_id FROM attempt_scratch k JOIN attempts a ON a.id=k.attempt_id
+		WHERE k.store_id=$1 AND k.state='active' AND a.state NOT IN('quiesced','lost')
+		UNION ALL
+		SELECT 'run '||o.run_id FROM run_outputs o JOIN attempts a ON a.id=o.last_attempt_id
+		WHERE o.store_id=$1 AND o.state='active' AND a.state NOT IN('quiesced','lost')
+		UNION ALL
+		SELECT 'lease '||l.id FROM leases l WHERE l.store_id=$1 AND l.state IN`+dbtx.LiveLeaseStates+`
+		AND NOT EXISTS(SELECT 1 FROM attempt_scratch k WHERE k.attempt_id=l.attempt_id AND k.store_id=$1 AND k.state='active')
+		ORDER BY 1`, []any{storeID}, func(rows *sql.Rows) error {
+		var who string
+		if err := rows.Scan(&who); err != nil {
+			return err
+		}
+		users = append(users, who)
+		return nil
+	})
+	return users, err
+}
+
+func NamedUpTo(users []string) string { return namedUpTo(users) }
+
 func CheckStoresInUseTx(ctx context.Context, tx *sql.Tx, changes []StoreChange, _ []machine.Store) error {
 	var busy []string
 	for _, c := range changes {
 		if !volatileLetGo(c) {
 			continue
 		}
-		var users []string
-		err := dbtx.EachRow(ctx, tx, `SELECT 'attempt '||k.attempt_id FROM attempt_scratch k JOIN attempts a ON a.id=k.attempt_id
-			WHERE k.store_id=$1 AND k.state='active' AND a.state NOT IN('quiesced','lost')
-			UNION ALL
-			SELECT 'run '||o.run_id FROM run_outputs o JOIN attempts a ON a.id=o.last_attempt_id
-			WHERE o.store_id=$1 AND o.state='active' AND a.state NOT IN('quiesced','lost')
-			ORDER BY 1`, []any{c.Store}, func(rows *sql.Rows) error {
-			var who string
-			if err := rows.Scan(&who); err != nil {
-				return err
-			}
-			users = append(users, who)
-			return nil
-		})
+		users, err := StoreUsersTx(ctx, tx, c.Store)
 		if err != nil {
 			return err
 		}
