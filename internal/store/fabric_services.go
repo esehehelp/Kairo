@@ -110,6 +110,10 @@ func serviceSegmentTx(ctx context.Context, tx *sql.Tx, segmentPrefix, nodeID str
 	case err != nil:
 		return nil, err
 	}
+	var member bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM fabric_segment_members WHERE vni=$1 AND node_id=$2)`, seg.VNI, nodeID).Scan(&member); err != nil || member {
+		return seg, err
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO fabric_segment_members(vni,node_id) VALUES($1,$2) ON CONFLICT DO NOTHING`, seg.VNI, nodeID); err != nil {
 		return nil, err
 	}

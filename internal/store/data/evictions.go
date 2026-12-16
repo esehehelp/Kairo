@@ -54,11 +54,16 @@ func later(a, b string) bool {
 }
 
 func (s *Store) EvictionsToMake(ctx context.Context, executorID string, rawWanted map[string]int64) ([]EvictionOrder, error) {
-	tx, err := s.beginWrite(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
+	var out []EvictionOrder
+	err := dbtx.ReadFirst(ctx, s.db, func(tx *sql.Tx) (err error) {
+		out, err = s.evictionsToMakeTx(ctx, tx, executorID, rawWanted)
+		return err
+	})
+	return out, err
+}
+
+func (s *Store) evictionsToMakeTx(ctx context.Context, tx *sql.Tx, executorID string, rawWanted map[string]int64) ([]EvictionOrder, error) {
+	var err error
 	me, err := ExecutorInfoTx(ctx, tx, executorID)
 	if err != nil {
 		return nil, err
@@ -214,7 +219,7 @@ func (s *Store) EvictionsToMake(ctx context.Context, executorID string, rawWante
 			out = append(out, o)
 		}
 	}
-	return out, tx.Commit()
+	return out, nil
 }
 
 func evictablesTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, nodeID string, d machine.Store, candidates []EvictionOrder) ([]bool, error) {

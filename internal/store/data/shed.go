@@ -127,11 +127,10 @@ func shedOrdersTx(ctx context.Context, tx *sql.Tx, me executorInfo, executorID s
 var ErrShedRefused = errors.New("copy not to be shed")
 
 func (s *Store) ClaimShed(ctx context.Context, executorID, objectID, storeID string) error {
-	tx, err := s.beginWrite(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
+	return dbtx.ReadFirst(ctx, s.db, func(tx *sql.Tx) error { return s.claimShedTx(ctx, tx, executorID, objectID, storeID) })
+}
+func (s *Store) claimShedTx(ctx context.Context, tx *sql.Tx, executorID, objectID, storeID string) error {
+	var err error
 	me, err := ExecutorInfoTx(ctx, tx, executorID)
 	if err != nil {
 		return err
@@ -196,5 +195,5 @@ func (s *Store) ClaimShed(ctx context.Context, executorID, objectID, storeID str
 	if err = dbtx.AppendEvent(ctx, tx, "copy_shed", projectID, "object", objectID, nil, map[string]any{"store_id": storeID, "executor_id": executorID, "other_hosts": count, "dropped": dropped}); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return nil
 }

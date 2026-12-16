@@ -144,6 +144,10 @@ func (s *Store) DeletionsToMake(ctx context.Context, executorID string) ([]Delet
 	if len(packOnly) == 0 {
 		return out, nil
 	}
+	var unrecorded bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM data_objects WHERE id=ANY($1::text[]) AND pack_deletion_ordered_at IS NULL)`, packOnly).Scan(&unrecorded); err != nil || !unrecorded {
+		return out, err
+	}
 	if err = tx.Rollback(); err != nil {
 		return nil, err
 	}

@@ -208,11 +208,16 @@ func (s *Store) AbandonCopy(ctx context.Context, executorID, objectID, storeID, 
 }
 
 func (s *Store) CopiesToMake(ctx context.Context, executorID string) ([]CopyOrder, error) {
-	tx, err := s.beginWrite(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
+	var out []CopyOrder
+	err := dbtx.ReadFirst(ctx, s.db, func(tx *sql.Tx) (err error) {
+		out, err = s.copiesToMakeTx(ctx, tx, executorID)
+		return err
+	})
+	return out, err
+}
+
+func (s *Store) copiesToMakeTx(ctx context.Context, tx *sql.Tx, executorID string) ([]CopyOrder, error) {
+	var err error
 	me, err := ExecutorInfoTx(ctx, tx, executorID)
 	if err != nil {
 		return nil, err
@@ -456,7 +461,7 @@ func (s *Store) CopiesToMake(ctx context.Context, executorID string) ([]CopyOrde
 		return nil, err
 	}
 	out = append(out, lists...)
-	return out, tx.Commit()
+	return out, nil
 }
 
 func (s *Store) AuthorizePackRead(ctx context.Context, nodeID, objectID, token string) (PackRead, error) {

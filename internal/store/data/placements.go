@@ -659,11 +659,16 @@ func (s *Store) DataPlacement(ctx context.Context, objectID, node string) (Place
 }
 
 func (s *Store) FetchesToMake(ctx context.Context, executorID string) ([]FetchOrder, error) {
-	tx, err := s.beginWrite(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
+	var out []FetchOrder
+	err := dbtx.ReadFirst(ctx, s.db, func(tx *sql.Tx) (err error) {
+		out, err = s.fetchesToMakeTx(ctx, tx, executorID)
+		return err
+	})
+	return out, err
+}
+
+func (s *Store) fetchesToMakeTx(ctx context.Context, tx *sql.Tx, executorID string) ([]FetchOrder, error) {
+	var err error
 	me, err := ExecutorInfoTx(ctx, tx, executorID)
 	if err != nil {
 		return nil, err
@@ -781,7 +786,7 @@ func (s *Store) FetchesToMake(ctx context.Context, executorID string) ([]FetchOr
 		landings[i].LeaveFree = leave[d.ID]
 	}
 	out = append(out, landings...)
-	return out, tx.Commit()
+	return out, nil
 }
 
 func (s *Store) RecordFetch(ctx context.Context, made FetchMade) error {

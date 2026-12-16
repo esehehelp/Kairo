@@ -48,17 +48,22 @@ func checkInventoryStoreTx(ctx context.Context, tx *sql.Tx, executorID, storeID,
 }
 
 func (s *Store) InventoryDurable(ctx context.Context, l DurableListing) (DurableInventory, error) {
+	var out DurableInventory
+	err := dbtx.ReadFirst(ctx, s.db, func(tx *sql.Tx) (err error) {
+		out, err = s.inventoryDurableTx(ctx, tx, l)
+		return err
+	})
+	return out, err
+}
+
+func (s *Store) inventoryDurableTx(ctx context.Context, tx *sql.Tx, l DurableListing) (DurableInventory, error) {
 	out := DurableInventory{Unknown: []string{}}
 	for id, month := range l.Copies {
 		if !machine.ScratchIDValid(id) || !machine.ValidMonth(month) {
 			return out, fmt.Errorf("listing of %s: %q in %q is not an object's copy", l.StoreID, id, month)
 		}
 	}
-	tx, err := s.beginWrite(ctx)
-	if err != nil {
-		return out, err
-	}
-	defer tx.Rollback()
+	var err error
 	if err = checkInventoryStoreTx(ctx, tx, l.ExecutorID, l.StoreID, l.Root); err != nil {
 		return out, err
 	}
@@ -125,7 +130,7 @@ func (s *Store) InventoryDurable(ctx context.Context, l DurableListing) (Durable
 	if _, err = tx.ExecContext(ctx, `UPDATE store_observations SET listed_at=$1,listed_copies=$2 WHERE store_id=$3`, l.ListedAt, len(l.Copies), l.StoreID); err != nil {
 		return out, err
 	}
-	return out, tx.Commit()
+	return out, nil
 }
 
 type AdoptedCopy struct {

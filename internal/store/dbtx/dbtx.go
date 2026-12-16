@@ -138,6 +138,36 @@ func BeginReadCommitted(ctx context.Context, db *sql.DB) (*sql.Tx, error) {
 	return db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 }
 
+func ReadFirst(ctx context.Context, db *sql.DB, run func(*sql.Tx) error) error {
+	if tx, err := BeginRead(ctx, db); err == nil {
+		err = run(tx)
+		if err == nil {
+			_, err = tx.ExecContext(ctx, `SELECT 1`)
+		}
+		_ = tx.Rollback()
+		if err == nil || ctx.Err() != nil {
+			return err
+		}
+	}
+	tx, err := BeginWrite(ctx, db)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = run(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func LockClause(ctx context.Context, tx *sql.Tx, clause string) (string, error) {
+	var readOnly string
+	if err := tx.QueryRowContext(ctx, `SELECT current_setting('transaction_read_only')`).Scan(&readOnly); err != nil || readOnly == "on" {
+		return "", err
+	}
+	return clause, nil
+}
+
 func UniqueViolation(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"

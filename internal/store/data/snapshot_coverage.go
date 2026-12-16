@@ -175,11 +175,15 @@ func dropEmptySnapshotsTx(ctx context.Context, tx *sql.Tx, executorID string) er
 		packBytes int64
 	}
 	var found []empty
-	err := dbtx.EachRow(ctx, tx, `SELECT s.id,s.project_scope_id,COALESCE(s.pack_bytes,0) FROM data_objects s
+	lock, err := dbtx.LockClause(ctx, tx, ` FOR UPDATE OF s SKIP LOCKED`)
+	if err != nil {
+		return err
+	}
+	err = dbtx.EachRow(ctx, tx, `SELECT s.id,s.project_scope_id,COALESCE(s.pack_bytes,0) FROM data_objects s
 		WHERE s.executor_id=$1 AND s.kind='run-snapshot' AND s.state='packed' AND s.lifecycle='durable' AND s.dropped_at IS NULL AND s.files=0
 		AND NOT (s.present_listed AND `+keptCheckpoint("s")+`)
 		AND NOT EXISTS(SELECT 1 FROM object_placements p WHERE p.object_id=s.id AND p.state='fetching')
-		ORDER BY s.id LIMIT $2 FOR UPDATE OF s SKIP LOCKED`, []any{executorID, coverageBatch}, func(rows *sql.Rows) error {
+		ORDER BY s.id LIMIT $2`+lock, []any{executorID, coverageBatch}, func(rows *sql.Rows) error {
 		var e empty
 		if err := rows.Scan(&e.objectID, &e.projectID, &e.packBytes); err != nil {
 			return err

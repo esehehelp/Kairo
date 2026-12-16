@@ -18,14 +18,18 @@ func dropSupersededPersistentTx(ctx context.Context, tx *sql.Tx, executorID stri
 		task      string
 	}
 	var found []superseded
-	err := dbtx.EachRow(ctx, tx, `SELECT d.id,d.project_scope_id,COALESCE(d.pack_bytes,0),d.manifest IS NOT NULL,e.task_scope_id FROM data_objects d
+	lock, err := dbtx.LockClause(ctx, tx, ` FOR UPDATE OF d SKIP LOCKED`)
+	if err != nil {
+		return err
+	}
+	err = dbtx.EachRow(ctx, tx, `SELECT d.id,d.project_scope_id,COALESCE(d.pack_bytes,0),d.manifest IS NOT NULL,e.task_scope_id FROM data_objects d
 		JOIN execution_requests e ON e.id=d.source_id
 		WHERE d.executor_id=$1 AND d.kind='output' AND d.state='packed' AND d.lifecycle='durable' AND d.dropped_at IS NULL
 		AND e.persistent AND NOT e.durable_outputs AND e.task_scope_id IS NOT NULL
 		AND EXISTS(SELECT 1 FROM data_objects n JOIN execution_requests ne ON ne.id=n.source_id
 			WHERE ne.task_scope_id=e.task_scope_id AND n.kind='output' AND n.state='packed' AND n.lifecycle='durable' AND n.dropped_at IS NULL
 			AND (n.packed_at::timestamptz>d.packed_at::timestamptz OR n.packed_at=d.packed_at AND n.id>d.id))
-		ORDER BY d.packed_at,d.id LIMIT $2 FOR UPDATE OF d SKIP LOCKED`, []any{executorID, supersededBatch}, func(rows *sql.Rows) error {
+		ORDER BY d.packed_at,d.id LIMIT $2`+lock, []any{executorID, supersededBatch}, func(rows *sql.Rows) error {
 		var x superseded
 		if err := rows.Scan(&x.objectID, &x.projectID, &x.packBytes, &x.listed, &x.task); err != nil {
 			return err

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"kairo/internal/store/dbtx"
 	"math"
 	"net"
 	"net/netip"
@@ -152,6 +153,18 @@ func checkFabricSelf(self FabricSelf) error {
 }
 
 func (s *Store) SyncFabric(ctx context.Context, nodeID string, plan FabricPlan, self FabricSelf) (FabricView, error) {
+	var out FabricView
+	err := dbtx.ReadFirst(ctx, s.db, func(tx *sql.Tx) (err error) {
+		out, err = s.syncFabricTx(ctx, tx, nodeID, plan, self)
+		return err
+	})
+	if err == nil {
+		_, err = s.execUnlocked(ctx, `UPDATE fabric_nodes SET egress_reported_at=$2 WHERE node_id=$1`, nodeID, now())
+	}
+	return out, err
+}
+
+func (s *Store) syncFabricTx(ctx context.Context, tx *sql.Tx, nodeID string, plan FabricPlan, self FabricSelf) (FabricView, error) {
 	plan = plan.withDefaults()
 	prefix := plan.Prefix
 	p, err := ParseFabricPrefix(prefix)
@@ -169,11 +182,6 @@ func (s *Store) SyncFabric(ctx context.Context, nodeID string, plan FabricPlan, 
 	if err != nil {
 		return FabricView{}, err
 	}
-	tx, err := s.beginWrite(ctx)
-	if err != nil {
-		return FabricView{}, err
-	}
-	defer tx.Rollback()
 	var exists bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM nodes WHERE id=$1)`, nodeID).Scan(&exists); err != nil {
 		return FabricView{}, err
@@ -212,20 +220,34 @@ func (s *Store) SyncFabric(ctx context.Context, nodeID string, plan FabricPlan, 
 				return FabricView{}, err
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE fabric_nodes SET public_key=$1,listen_port=$2,endpoints_json=$3,probe_port=$6,relay_from=$7,relay_to=$8,routing=$9,metered=$10,reflexive_json=$11,updated_at=$4 WHERE node_id=$5
-			AND (public_key IS DISTINCT FROM $1 OR listen_port IS DISTINCT FROM $2 OR endpoints_json<>$3 OR probe_port IS DISTINCT FROM $6
-			OR relay_from IS DISTINCT FROM $7 OR relay_to IS DISTINCT FROM $8 OR routing<>$9 OR metered<>$10 OR reflexive_json<>$11)`,
-			self.PublicKey, self.ListenPort, string(endpoints), t, nodeID, nullablePort(self.ProbePort), nullablePort(self.RelayFrom), nullablePort(self.RelayTo), self.Routing, self.Metered, string(reflexive)); err != nil {
+		var changed bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM fabric_nodes WHERE node_id=$5
+			AND (public_key IS DISTINCT FROM $1 OR listen_port IS DISTINCT FROM $2 OR endpoints_json<>$3 OR probe_port IS DISTINCT FROM $4
+			OR relay_from IS DISTINCT FROM $6 OR relay_to IS DISTINCT FROM $7 OR routing<>$8 OR metered<>$9 OR reflexive_json<>$10))`,
+			self.PublicKey, self.ListenPort, string(endpoints), nullablePort(self.ProbePort), nodeID, nullablePort(self.RelayFrom), nullablePort(self.RelayTo), self.Routing, self.Metered, string(reflexive)).Scan(&changed); err != nil {
 			return FabricView{}, err
+		}
+		if changed {
+			if _, err := tx.ExecContext(ctx, `UPDATE fabric_nodes SET public_key=$1,listen_port=$2,endpoints_json=$3,probe_port=$6,relay_from=$7,relay_to=$8,routing=$9,metered=$10,reflexive_json=$11,updated_at=$4 WHERE node_id=$5`,
+				self.PublicKey, self.ListenPort, string(endpoints), t, nodeID, nullablePort(self.ProbePort), nullablePort(self.RelayFrom), nullablePort(self.RelayTo), self.Routing, self.Metered, string(reflexive)); err != nil {
+				return FabricView{}, err
+			}
 		}
 	}
 	egressReady, egressProblem := false, ""
 	if self.Egress != nil {
 		egressReady, egressProblem = self.Egress.Ready, self.Egress.Problem
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE fabric_nodes SET egress=$2,egress_ready=$3,egress_problem=NULLIF($4,''),egress_reported_at=$5 WHERE node_id=$1`,
-		nodeID, self.Egress != nil, egressReady, egressProblem, t); err != nil {
+	var egressChanged bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM fabric_nodes WHERE node_id=$1 AND (egress IS DISTINCT FROM $2 OR egress_ready IS DISTINCT FROM $3 OR egress_problem IS DISTINCT FROM NULLIF($4,'')))`,
+		nodeID, self.Egress != nil, egressReady, egressProblem).Scan(&egressChanged); err != nil {
 		return FabricView{}, err
+	}
+	if egressChanged {
+		if _, err := tx.ExecContext(ctx, `UPDATE fabric_nodes SET egress=$2,egress_ready=$3,egress_problem=NULLIF($4,''),egress_reported_at=$5 WHERE node_id=$1`,
+			nodeID, self.Egress != nil, egressReady, egressProblem, t); err != nil {
+			return FabricView{}, err
+		}
 	}
 	view := FabricView{Address: address, Prefix: p.String(), Peers: []FabricNode{}, Stun: plan.Stun}
 	err = eachRow(ctx, tx, `SELECT f.node_id,f.address,f.public_key,f.listen_port,f.endpoints_json,f.probe_port,f.updated_at,f.reflexive_json FROM fabric_nodes f JOIN nodes n ON n.id=f.node_id
@@ -312,7 +334,7 @@ func (s *Store) SyncFabric(ctx context.Context, nodeID string, plan FabricPlan, 
 			return FabricView{}, err
 		}
 	}
-	return view, tx.Commit()
+	return view, nil
 }
 
 const observedFresh = 10 * time.Minute

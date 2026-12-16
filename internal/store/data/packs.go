@@ -95,11 +95,16 @@ func RunEndedTx(ctx context.Context, q dbtx.Queryer, runID string) (bool, error)
 }
 
 func (s *Store) PacksToMake(ctx context.Context, executorID string) ([]PackOrder, error) {
-	tx, err := s.beginWrite(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
+	var out []PackOrder
+	err := dbtx.ReadFirst(ctx, s.db, func(tx *sql.Tx) (err error) {
+		out, err = s.packsToMakeTx(ctx, tx, executorID)
+		return err
+	})
+	return out, err
+}
+
+func (s *Store) packsToMakeTx(ctx context.Context, tx *sql.Tx, executorID string) ([]PackOrder, error) {
+	var err error
 	declared, err := DeclaredStores(ctx, tx)
 	if err != nil {
 		return nil, err
@@ -294,7 +299,7 @@ func (s *Store) PacksToMake(ctx context.Context, executorID string) ([]PackOrder
 		}
 		out[i].LeaveFree = PackLeaveFree(d)
 	}
-	return out, tx.Commit()
+	return out, nil
 }
 
 func (s *Store) RecordPack(ctx context.Context, made PackMade) error {

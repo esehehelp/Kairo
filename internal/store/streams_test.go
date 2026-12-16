@@ -89,10 +89,14 @@ func TestATaskIsLaunchedWithItsStreams(t *testing.T) {
 		}
 		return st
 	}
+	store.WriterLockHolds()
 	for _, st := range []loader.Status{reading(0, 0), reading(1, 0), reading(1, 1), reading(2, 1), reading(2, 2)} {
 		if err := store.RecordAttemptStreams(ctx, launch.Attempt.ID, []data.AttemptStream{{Stream: "mix-1", Status: st}}); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if holds, _ := store.WriterLockHolds(); len(holds) != 1 || holds[0].Count != 2 {
+		t.Fatalf("writer lock taken %+v for five reports of which two reach a new epoch", holds)
 	}
 	events, err := store.ListEvents(ctx, EventFilter{Limit: 10000})
 	if err != nil {

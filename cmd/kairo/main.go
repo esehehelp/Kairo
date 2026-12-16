@@ -519,8 +519,8 @@ func serve(args []string) error {
 			}
 			logger.Info("writer lock held", "share", total.Seconds()/window.Seconds(), "window_seconds", window.Seconds())
 			for i, h := range holds {
-				if i == 5 {
-					break
+				if i >= 5 && float64(h.Count) < window.Seconds() {
+					continue
 				}
 				logger.Info("writer lock held by", "holder", h.Holder, "count", h.Count, "seconds", h.Total.Seconds(), "max_seconds", h.Max.Seconds(), "share", h.Total.Seconds()/window.Seconds())
 			}
