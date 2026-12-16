@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDeliveredSecretsAreWrittenOnlyToATmpfsAndRemoved(t *testing.T) {
@@ -172,11 +173,11 @@ func TestTheSecretsTmpfsIsMountedWithoutSwapWhenItCanBe(t *testing.T) {
 	}{
 		{"mounted without swap", noswap, true, true, true, true, secretsMountPlan{}},
 		{"swap off", mounts, false, false, true, true, secretsMountPlan{}},
-		{"may be swapped, in use", mounts, true, true, true, true, secretsMountPlan{warn: "they are on a tmpfs that may be swapped out; one without swap is mounted for them once no attempt holds secrets there"}},
-		{"may be swapped, unused", mounts, true, false, true, true, secretsMountPlan{mount: true, unmount: true}},
+		{"may be swapped, in use", mounts[:1], true, true, true, true, secretsMountPlan{warn: "they are on a tmpfs that may be swapped out; one without swap is mounted for them once no attempt holds secrets there"}},
+		{"may be swapped, unused", mounts, true, false, true, true, secretsMountPlan{warn: "something other than a tmpfs without swap is mounted for them; it is left as it is"}},
 		{"no own mount", mounts[:1], true, false, true, true, secretsMountPlan{mount: true}},
 		{"not root", mounts[:1], true, false, false, true, secretsMountPlan{warn: "they are on a tmpfs that may be swapped out, and this agent cannot mount one without swap (it is not root in the host's mount namespace)"}},
-		{"old kernel", mounts, true, false, true, false, secretsMountPlan{warn: "they are on a tmpfs that may be swapped out: this kernel mounts none without swap (noswap needs Linux 6.4)"}},
+		{"old kernel", mounts[:1], true, false, true, false, secretsMountPlan{warn: "they are on a tmpfs that may be swapped out: this kernel mounts none without swap (noswap needs Linux 6.4)"}},
 	} {
 		if got := planSecretsMount(c.mounts, root, c.swap, c.inUse, c.mayMount, c.hasNoswap); got != c.want {
 			t.Fatalf("%s: %+v, want %+v", c.name, got, c.want)
@@ -186,6 +187,9 @@ func TestTheSecretsTmpfsIsMountedWithoutSwapWhenItCanBe(t *testing.T) {
 		if kernelHasNoswap(release) != want {
 			t.Fatalf("%s: noswap %v", release, !want)
 		}
+	}
+	if !swapMayBeOn(nil, errors.New("not read")) || swapMayBeOn([]byte("Filename\tType\tSize\tUsed\tPriority\n"), nil) {
+		t.Fatal("swap not read taken as off, or none read as on")
 	}
 	if swapActive("Filename\tType\tSize\tUsed\tPriority\n") || !swapActive("Filename\tType\tSize\tUsed\tPriority\n/dev/dm-0 partition 8388604 0 -2\n") {
 		t.Fatal("swaps read wrong")
@@ -205,5 +209,75 @@ func TestTheSecretsTmpfsIsMountedWithoutSwapWhenItCanBe(t *testing.T) {
 	}
 	if used, err := secretsInUse(dir); err != nil || !used {
 		t.Fatalf("an attempt's secrets: %v %v", used, err)
+	}
+}
+
+func TestADeliveryWaitsForTheSecretsMountToChange(t *testing.T) {
+	var seen []string
+	secretsUnderTest(t)
+	mounted := false
+	secretsOnTmpfs = func(*os.File) error {
+		if mounted {
+			seen = append(seen, "after")
+		} else {
+			seen = append(seen, "before")
+		}
+		return nil
+	}
+	checked, release := make(chan struct{}), make(chan struct{})
+	saved := secretsMountChecked
+	t.Cleanup(func() { secretsMountChecked = saved })
+	secretsMountChecked = func() {
+		close(checked)
+		<-release
+	}
+	changed := make(chan struct{})
+	go func() {
+		defer close(changed)
+		changeSecretsMount(func(inUse bool, err error) {
+			if err != nil || inUse {
+				t.Errorf("in use %v %v", inUse, err)
+			}
+			mounted = true
+		})
+	}()
+	<-checked
+	delivered := make(chan error, 1)
+	go func() {
+		_, err := deliverSecrets("ex1", "att_1", json.RawMessage(`{"container":true,"delivered_secrets":["s"]}`), map[string]map[string][]byte{"s": {"key": []byte("v")}})
+		delivered <- err
+	}()
+	select {
+	case err := <-delivered:
+		t.Fatalf("delivered while the mount was being changed: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(release)
+	<-changed
+	if err := <-delivered; err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != 1 || seen[0] != "after" {
+		t.Fatalf("delivery checked its directory %v the mount changed", seen)
+	}
+}
+
+func TestSecretsWithAMountUnderThemAreNotRemoved(t *testing.T) {
+	secretsUnderTest(t)
+	selector := json.RawMessage(`{"container":true,"delivered_secrets":["s"]}`)
+	if _, err := deliverSecrets("ex1", "att_1", selector, map[string]map[string][]byte{"s": {"key": []byte("v")}}); err != nil {
+		t.Fatal(err)
+	}
+	saved := mountsUnderFn
+	t.Cleanup(func() { mountsUnderFn = saved })
+	mountsUnderFn = func(dir string) ([]string, error) { return []string{dir + "/s/bound"}, nil }
+	if err := removeAttemptSecrets("ex1", "att_1"); err == nil || !strings.Contains(err.Error(), "is mounted there") {
+		t.Fatalf("secrets with a mount under them removed: %v", err)
+	}
+	if _, err := deliverSecrets("ex1", "att_1", selector, map[string]map[string][]byte{"s": {"key": []byte("v")}}); err == nil {
+		t.Fatal("a leftover with a mount under it removed to deliver again")
+	}
+	if body, err := os.ReadFile(filepath.Join(secretsRoot, "ex1", "att_1", "s", "key")); err != nil || string(body) != "v" {
+		t.Fatalf("what is under a mount: %q %v", body, err)
 	}
 }

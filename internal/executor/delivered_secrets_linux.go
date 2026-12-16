@@ -1,11 +1,12 @@
 package executor
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
-	"sync"
+	"strings"
 
 	"golang.org/x/sys/unix"
 )
@@ -39,70 +40,97 @@ func secretsDirOwned(f *os.File) error {
 	return nil
 }
 
-var secretsMount struct {
-	sync.Mutex
-	warned map[string]bool
-}
+var secretsWarned = map[string]bool{}
 
 func ensureSecretsMount(logger *slog.Logger) {
-	secretsMount.Lock()
-	defer secretsMount.Unlock()
-	warn := func(key, msg string, args ...any) {
-		if secretsMount.warned == nil {
-			secretsMount.warned = map[string]bool{}
+	changeSecretsMount(func(inUse bool, inUseErr error) {
+		warn := func(key, msg string, args ...any) {
+			if !secretsWarned[key] {
+				secretsWarned[key] = true
+				logger.Warn(msg, args...)
+			}
 		}
-		if !secretsMount.warned[key] {
-			secretsMount.warned[key] = true
-			logger.Warn(msg, args...)
+		swaps, err := os.ReadFile("/proc/swaps")
+		if err != nil {
+			warn("swaps", "delivered secrets: whether swap is on not read; their tmpfs is mounted without swap all the same", "error", err)
 		}
-	}
-	swaps, _ := os.ReadFile("/proc/swaps")
-	swapOn := swapActive(string(swaps))
-	info, err := os.ReadFile("/proc/self/mountinfo")
-	if err != nil {
-		warn("mountinfo", "delivered secrets: mounts not read; their tmpfs is not checked for swap", "error", err)
-		return
-	}
-	inUse, err := secretsInUse(secretsRoot)
-	if err != nil {
-		warn("in-use", "delivered secrets: their directory not read", "error", err)
-		return
-	}
-	self, _ := os.Readlink("/proc/self/ns/mnt")
-	init, _ := os.Readlink("/proc/1/ns/mnt")
-	var uname unix.Utsname
-	_ = unix.Uname(&uname)
-	plan := planSecretsMount(parseMountinfo(string(info)), secretsRoot, swapOn, inUse, self != "" && self == init && os.Geteuid() == 0, kernelHasNoswap(unix.ByteSliceToString(uname.Release[:])))
-	if plan.warn != "" {
-		warn(plan.warn, "delivered secrets: "+plan.warn, "root", secretsRoot)
-	}
-	if !plan.mount {
-		return
-	}
-	if plan.unmount {
-		if err := unix.Unmount(secretsRoot, 0); err != nil {
-			warn("unmount", "delivered secrets: their tmpfs, which may be swapped out, not unmounted to mount it again without swap", "root", secretsRoot, "error", err)
+		swapOn := swapMayBeOn(swaps, err)
+		info, err := os.ReadFile("/proc/self/mountinfo")
+		if err != nil {
+			warn("mountinfo", "delivered secrets: mounts not read; their tmpfs is not checked for swap", "error", err)
 			return
 		}
-	}
-	if err := os.MkdirAll(filepath.Dir(secretsRoot), 0o755); err != nil {
-		warn("mkdir", "delivered secrets: their directory not made", "error", err)
-		return
-	}
-	if err := os.MkdirAll(secretsRoot, 0o700); err != nil {
-		warn("mkdir", "delivered secrets: their directory not made", "error", err)
-		return
-	}
-	if err := unix.Mount("tmpfs", secretsRoot, "tmpfs", unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, "mode=0700,noswap"); err != nil {
-		warn("mount", "delivered secrets: a tmpfs without swap not mounted for them; they are written to a tmpfs that may be swapped out", "root", secretsRoot, "error", err)
-		return
-	}
-	after, err := os.ReadFile("/proc/self/mountinfo")
-	if err == nil {
-		if m, ok := mountAt(parseMountinfo(string(after)), secretsRoot); ok && m.fstype == "tmpfs" && m.has("noswap") {
-			logger.Info("delivered secrets: a tmpfs without swap mounted for them", "root", secretsRoot)
+		if inUseErr != nil {
+			warn("in-use", "delivered secrets: their directory not read", "error", inUseErr)
 			return
 		}
+		self, _ := os.Readlink("/proc/self/ns/mnt")
+		host, _ := os.Readlink("/proc/1/ns/mnt")
+		var uname unix.Utsname
+		_ = unix.Uname(&uname)
+		plan := planSecretsMount(parseMountinfo(string(info)), secretsRoot, swapOn, inUse, self != "" && self == host && os.Geteuid() == 0, kernelHasNoswap(unix.ByteSliceToString(uname.Release[:])))
+		if plan.warn != "" {
+			warn(plan.warn, "delivered secrets: "+plan.warn, "root", secretsRoot)
+		}
+		if !plan.mount {
+			return
+		}
+		fd, err := openRootOwnedDir(secretsRoot)
+		if err != nil {
+			warn("verify", "delivered secrets: a tmpfs without swap not mounted for them, as the way to their directory is not root's own directories", "root", secretsRoot, "error", err)
+			return
+		}
+		defer unix.Close(fd)
+		if err := unix.Mount("tmpfs", fmt.Sprintf("/proc/self/fd/%d", fd), "tmpfs", unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, "mode=0700,noswap"); err != nil {
+			warn("mount", "delivered secrets: a tmpfs without swap not mounted for them; they are written to a tmpfs that may be swapped out", "root", secretsRoot, "error", err)
+			return
+		}
+		if after, err := os.ReadFile("/proc/self/mountinfo"); err == nil {
+			if m, ok := mountAt(parseMountinfo(string(after)), secretsRoot); ok && m.fstype == "tmpfs" && m.has("noswap") {
+				logger.Info("delivered secrets: a tmpfs without swap mounted for them", "root", secretsRoot)
+				return
+			}
+		}
+		warn("verify-mount", "delivered secrets: their tmpfs mounted, but noswap not found among its options", "root", secretsRoot)
+	})
+}
+
+func openRootOwnedDir(path string) (int, error) {
+	fd, err := unix.Open("/", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return -1, err
 	}
-	warn("verify", "delivered secrets: their tmpfs mounted, but noswap not found among its options", "root", secretsRoot)
+	parts := strings.Split(strings.Trim(filepath.Clean(path), "/"), "/")
+	at := ""
+	for i, part := range parts {
+		at += "/" + part
+		open := func() (int, error) {
+			return unix.Openat(fd, part, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		}
+		next, err := open()
+		if errors.Is(err, unix.ENOENT) && i > 0 {
+			mode := uint32(0o755)
+			if i == len(parts)-1 {
+				mode = 0o700
+			}
+			if err = unix.Mkdirat(fd, part, mode); err == nil || errors.Is(err, unix.EEXIST) {
+				next, err = open()
+			}
+		}
+		unix.Close(fd)
+		if err != nil {
+			return -1, fmt.Errorf("%s: %w", at, err)
+		}
+		var st unix.Stat_t
+		if err = unix.Fstat(next, &st); err != nil {
+			unix.Close(next)
+			return -1, fmt.Errorf("%s: %w", at, err)
+		}
+		if st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Uid != 0 {
+			unix.Close(next)
+			return -1, fmt.Errorf("%s is not a directory of root's", at)
+		}
+		fd = next
+	}
+	return fd, nil
 }

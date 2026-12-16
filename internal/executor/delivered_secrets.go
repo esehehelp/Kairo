@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"kairo/internal/store/selectors"
 )
@@ -31,9 +32,35 @@ func attemptSecretsDir(executorID, attemptID string) string {
 	return filepath.Join(dir, attemptID)
 }
 
+var secretsLock sync.RWMutex
+
+var secretsMountChecked = func() {}
+
+func changeSecretsMount(change func(inUse bool, err error)) {
+	secretsLock.Lock()
+	defer secretsLock.Unlock()
+	inUse, err := secretsInUse(secretsRoot)
+	secretsMountChecked()
+	change(inUse, err)
+}
+
 func removeAttemptSecrets(executorID, attemptID string) error {
-	if attemptSecretsDir(executorID, attemptID) == "" {
+	secretsLock.RLock()
+	defer secretsLock.RUnlock()
+	return removeAttemptSecretsLocked(executorID, attemptID)
+}
+
+func removeAttemptSecretsLocked(executorID, attemptID string) error {
+	path := attemptSecretsDir(executorID, attemptID)
+	if path == "" {
 		return nil
+	}
+	mounted, err := mountsUnderFn(path)
+	if err != nil {
+		return fmt.Errorf("secrets of attempt %s not removed: %w", attemptID, err)
+	}
+	if len(mounted) > 0 {
+		return fmt.Errorf("secrets of attempt %s not removed: %s is mounted there", attemptID, strings.Join(mounted, ", "))
 	}
 	dir, err := openDirPath(executorSecretsDir(executorID), false)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -68,6 +95,8 @@ func deliverSecrets(executorID, attemptID string, selector json.RawMessage, deli
 	if len(names) == 0 {
 		return nil, nil
 	}
+	secretsLock.RLock()
+	defer secretsLock.RUnlock()
 	if secretsRoot == "" {
 		return nil, errors.New("secrets the daemon delivers are written to a tmpfs, which only a Linux container executor has here")
 	}
@@ -85,7 +114,7 @@ func deliverSecrets(executorID, attemptID string, selector json.RawMessage, deli
 		return nil, err
 	}
 	defer parent.Close()
-	if err = removeAttemptSecrets(executorID, attemptID); err != nil {
+	if err = removeAttemptSecretsLocked(executorID, attemptID); err != nil {
 		return nil, err
 	}
 	if err = parent.Mkdir(attemptID, 0o700); err != nil {
@@ -94,7 +123,7 @@ func deliverSecrets(executorID, attemptID string, selector json.RawMessage, deli
 	defer func() {
 		if err != nil {
 			mounts = nil
-			if cleanup := removeAttemptSecrets(executorID, attemptID); cleanup != nil {
+			if cleanup := removeAttemptSecretsLocked(executorID, attemptID); cleanup != nil {
 				err = errors.Join(err, cleanup)
 			}
 		}

@@ -68,6 +68,10 @@ func swapActive(swaps string) bool {
 	return lines > 1
 }
 
+func swapMayBeOn(swaps []byte, err error) bool {
+	return err != nil || swapActive(string(swaps))
+}
+
 func secretsInUse(root string) (bool, error) {
 	executors, err := os.ReadDir(root)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -89,15 +93,17 @@ func secretsInUse(root string) (bool, error) {
 }
 
 type secretsMountPlan struct {
-	mount, unmount bool
-	warn           string
+	mount bool
+	warn  string
 }
 
 func planSecretsMount(mounts []mountEntry, root string, swapOn, inUse, mayMount, noswap bool) secretsMountPlan {
 	m, own := mountAt(mounts, root)
 	switch {
-	case own && m.fstype == "tmpfs" && m.has("noswap"), own && m.fstype != "tmpfs", !swapOn:
+	case own && m.fstype == "tmpfs" && m.has("noswap"), !swapOn:
 		return secretsMountPlan{}
+	case own:
+		return secretsMountPlan{warn: "something other than a tmpfs without swap is mounted for them; it is left as it is"}
 	case !mayMount:
 		return secretsMountPlan{warn: "they are on a tmpfs that may be swapped out, and this agent cannot mount one without swap (it is not root in the host's mount namespace)"}
 	case !noswap:
@@ -105,7 +111,7 @@ func planSecretsMount(mounts []mountEntry, root string, swapOn, inUse, mayMount,
 	case inUse:
 		return secretsMountPlan{warn: "they are on a tmpfs that may be swapped out; one without swap is mounted for them once no attempt holds secrets there"}
 	}
-	return secretsMountPlan{mount: true, unmount: own}
+	return secretsMountPlan{mount: true}
 }
 
 func kernelHasNoswap(release string) bool {
