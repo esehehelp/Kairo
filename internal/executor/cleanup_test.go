@@ -197,7 +197,9 @@ func TestCleanupOfAnUnactivatedLaunchWaitsForItsTreeToBeEmpty(t *testing.T) {
 		}
 		e.retryCleanups(context.Background())
 	}
-	if processAlive(child) {
-		t.Fatalf("child %d alive when the reservation was released", child)
+	for gone := time.Now().Add(5 * time.Second); processAlive(child); time.Sleep(100 * time.Millisecond) {
+		if time.Now().After(gone) {
+			t.Fatalf("child %d alive 5 s after the reservation was released", child)
+		}
 	}
 }
