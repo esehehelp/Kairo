@@ -181,8 +181,9 @@ func (c *Client) NodeStores(ctx context.Context, nodeID string) ([]machine.Store
 	return out.Stores, err
 }
 
-func (c *Client) RecordStoreObservation(ctx context.Context, obs store.StoreObservation) error {
-	return done(ctx, c, agentops.StoreObservation, agentops.StoreObservationRequest{Observation: obs})
+func (c *Client) ObserveStore(ctx context.Context, obs store.StoreObservation) ([]string, error) {
+	out, err := do(ctx, c, agentops.StoreObservation, agentops.StoreObservationRequest{Observation: obs})
+	return out.RemovePacks, err
 }
 
 func (c *Client) RecordAttemptScratch(ctx context.Context, scratch store.AttemptScratch) error {

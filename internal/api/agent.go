@@ -133,8 +133,9 @@ func (s *Server) agentOps() []agentOp {
 			func(ctx context.Context, b agentops.StoreObservationRequest) (string, error) {
 				return s.Store.StoreNode(ctx, b.Observation.StoreID)
 			},
-			func(ctx context.Context, b agentops.StoreObservationRequest) (agentops.OK, error) {
-				return recorded(s.Store.RecordStoreObservation(ctx, b.Observation))
+			func(ctx context.Context, b agentops.StoreObservationRequest) (agentops.StoreObservationAnswer, error) {
+				remove, err := s.Store.ObserveStore(ctx, b.Observation)
+				return agentops.StoreObservationAnswer{OK: true, RemovePacks: remove}, err
 			}),
 		handle(s, agentops.AttemptScratch,
 			func(ctx context.Context, b agentops.AttemptScratchRequest) (string, error) {

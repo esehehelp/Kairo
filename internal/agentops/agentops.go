@@ -187,6 +187,10 @@ type (
 	StoreObservationRequest struct {
 		Observation store.StoreObservation `json:"observation"`
 	}
+	StoreObservationAnswer struct {
+		OK          bool     `json:"ok"`
+		RemovePacks []string `json:"remove_packs,omitempty"`
+	}
 	AttemptScratchRequest struct {
 		Scratch store.AttemptScratch `json:"scratch"`
 	}
@@ -455,7 +459,7 @@ var (
 	AttemptsAbsent       = Op[AttemptsAbsentRequest, OK]{Name: "attempts-absent", Observe: Refused}
 	Stores               = Op[NodeRequest, StoresAnswer]{Name: "stores", Observe: Empty, Empty: StoresAnswer{Stores: []machine.Store{}}}
 	Declare              = Op[DeclareRequest, store.DeclareResult]{Name: "declare", Observe: Refused}
-	StoreObservation     = Op[StoreObservationRequest, OK]{Name: "store-observation", Observe: Allowed}
+	StoreObservation     = Op[StoreObservationRequest, StoreObservationAnswer]{Name: "store-observation", Observe: Allowed}
 	AttemptScratch       = Op[AttemptScratchRequest, OK]{Name: "attempt-scratch", Observe: Refused}
 	ScratchToSettle      = Op[ExecutorRequest, ScratchAnswer]{Name: "scratch-to-settle", Observe: Empty, Empty: ScratchAnswer{Scratch: []store.ScratchSettlement{}}}
 	SettleScratch        = Op[SettleScratchRequest, OK]{Name: "settle-scratch", Observe: Refused}

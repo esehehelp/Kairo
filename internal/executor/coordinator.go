@@ -34,7 +34,7 @@ type Coordinator interface {
 	RecordAttemptUsage(ctx context.Context, attemptID string, u store.AttemptUsage) error
 	RecordAttemptStreams(ctx context.Context, attemptID string, streams []store.AttemptStream) error
 	NodeStores(ctx context.Context, nodeID string) ([]machine.Store, error)
-	RecordStoreObservation(ctx context.Context, obs store.StoreObservation) error
+	ObserveStore(ctx context.Context, obs store.StoreObservation) ([]string, error)
 	RecordAttemptScratch(ctx context.Context, scratch store.AttemptScratch) error
 	ScratchToSettle(ctx context.Context, executorID string) ([]store.ScratchSettlement, error)
 	SettleScratch(ctx context.Context, settled store.ScratchSettled) error

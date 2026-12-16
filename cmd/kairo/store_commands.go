@@ -77,6 +77,12 @@ func formatStores(stores []store.StoreStatus) string {
 		}
 	}
 	for _, s := range stores {
+		if s.UnrecordedPacks > 0 {
+			fmt.Fprintf(&b, "%s: %d pack(s) in packs/ that no record needs (%s): those whose objects' records say they are done are removed; the rest are left for an operator\n",
+				s.ID, s.UnrecordedPacks, formatSize(s.UnrecordedPackBytes))
+		}
+	}
+	for _, s := range stores {
 		if len(s.Kept) == 0 {
 			continue
 		}

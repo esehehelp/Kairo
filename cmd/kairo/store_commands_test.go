@@ -17,7 +17,7 @@ func TestStoreStatusPrintsStoresAndKeptScratch(t *testing.T) {
 		{Store: machine.Store{ID: "e-durable", Class: "durable", Node: "win", Root: "E:/kairo", Filesystem: "E:"}, State: "unusable", Problem: &problem, Kept: []store.KeptScratch{},
 			CopyBytes: 6 << 30, Copies: 3, Damaged: []store.DamagedCopy{{ObjectID: "obj_9", Path: "E:/kairo/objects/202611/obj_9.tar.zst", Problem: "read back as 9 bytes", CheckedAt: since}}},
 		{Store: machine.Store{ID: "pool", Class: "volatile", Node: "host-a", Root: "/srv/kairo", Filesystem: "/"}, State: "ready",
-			TemperatureC: &warm, TotalBytes: gib(300), FreeBytes: gib(100), ScratchActiveBytes: 2 << 30, ScratchKeptBytes: 1 << 30, OutputBytes: 3 << 30, Outputs: 2, ExternalBytes: gib(194),
+			TemperatureC: &warm, TotalBytes: gib(300), FreeBytes: gib(100), ScratchActiveBytes: 2 << 30, ScratchKeptBytes: 1 << 30, OutputBytes: 3 << 30, Outputs: 2, ExternalBytes: gib(194), UnrecordedPacks: 2, UnrecordedPackBytes: 3 << 30,
 			Kept:    []store.KeptScratch{{AttemptID: "att_1", ExecutionID: "exe_1", Task: "neo/train/run", Path: "/srv/kairo/scratch/att_1", Bytes: gib(1), KeptAt: &kept, Reason: &reason}},
 			Missing: []store.KeptScratch{{AttemptID: "att_2", ExecutionID: "exe_2", Task: "neo/train/gone", Path: "/srv/kairo/scratch/att_2", MissingAt: &since}}},
 		{Store: machine.Store{ID: "wsl", Class: "volatile", Node: "win", Executor: "wsl-exec", Root: "/var/tmp/kairo", Filesystem: "D:", Containers: true}, State: "unknown", EngineBytes: 5 << 30, Kept: []store.KeptScratch{}},
@@ -46,6 +46,7 @@ func TestStoreStatusPrintsStoresAndKeptScratch(t *testing.T) {
 		"att_1    neo/train/run  1 GiB  2026-11-03T01:02:03Z  exit 1  /srv/kairo/scratch/att_1",
 		"missing scratch on pool (no longer found under the root; Kairo did not delete it):",
 		"att_2    neo/train/gone  2026-11-03T04:05:06Z  /srv/kairo/scratch/att_2",
+		"pool: 2 pack(s) in packs/ that no record needs (3 GiB)",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q in:\n%s", want, out)

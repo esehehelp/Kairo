@@ -36,10 +36,11 @@ func otherFilesystem() string {
 
 type fakeStores struct {
 	Coordinator
-	mu       sync.Mutex
-	stores   []machine.Store
-	err      error
-	observed []store.StoreObservation
+	mu          sync.Mutex
+	stores      []machine.Store
+	err         error
+	observed    []store.StoreObservation
+	removePacks []string
 }
 
 func (f *fakeStores) NodeStores(context.Context, string) ([]machine.Store, error) {
@@ -48,11 +49,11 @@ func (f *fakeStores) NodeStores(context.Context, string) ([]machine.Store, error
 	return append([]machine.Store(nil), f.stores...), f.err
 }
 
-func (f *fakeStores) RecordStoreObservation(_ context.Context, obs store.StoreObservation) error {
+func (f *fakeStores) ObserveStore(_ context.Context, obs store.StoreObservation) ([]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.observed = append(f.observed, obs)
-	return nil
+	return f.removePacks, nil
 }
 
 func storesExecutor(t *testing.T, st Coordinator, logs *bytes.Buffer) *Local {

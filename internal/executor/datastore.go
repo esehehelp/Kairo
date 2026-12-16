@@ -2,8 +2,13 @@ package executor
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"kairo/internal/config"
@@ -127,9 +132,12 @@ func (e *storeWorker) reportStores() {
 		defer cancel()
 		for _, s := range stores {
 			obs := e.observeStore(ctx, s)
-			if err := e.Store.RecordStoreObservation(ctx, obs); err != nil {
+			remove, err := e.Store.ObserveStore(ctx, obs)
+			if err != nil {
 				e.Logger.Warn("store observation not recorded", "executor_id", e.ID, "store_id", s.decl.ID, "error", err)
+				continue
 			}
+			e.removeLeftoverPacks(s, remove)
 		}
 	}()
 }
@@ -190,7 +198,43 @@ func (e *storeWorker) scanStore(ctx context.Context, s servedStore, obs *store.S
 		obs.Problem = "outputs: " + err.Error()
 	}
 	e.scanCaches(ctx, s, obs)
+	scanPacks(s, obs)
 	obs.ScanSeconds = time.Since(started).Seconds()
+}
+
+func scanPacks(s servedStore, obs *store.StoreObservation) {
+	if _, isLocal := s.fs.(localStoreFS); !isLocal {
+		return
+	}
+	entries, err := os.ReadDir(filepath.Join(filepath.Clean(s.decl.Root), packsDirName))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	obs.Packs = map[string]int64{}
+	for _, entry := range entries {
+		id, _, ok := strings.Cut(entry.Name(), packSuffix)
+		if !ok || !validScratchID(id) || !entry.Type().IsRegular() {
+			continue
+		}
+		if info, err := entry.Info(); err == nil {
+			obs.Packs[id] += info.Size()
+		}
+	}
+	obs.PacksScanned = true
+}
+
+func (e *storeWorker) removeLeftoverPacks(s servedStore, ids []string) {
+	if _, isLocal := s.fs.(localStoreFS); !isLocal {
+		return
+	}
+	for _, id := range ids {
+		pack := id + packSuffix
+		if err := removePackFiles(s.fs, s.decl.Root, id, pack, pack+manifestSuffix, pack+partialSuffix, pack+manifestSuffix+partialSuffix); err != nil {
+			e.Logger.Warn("pack its object's records no longer need not removed", "store_id", s.decl.ID, "object_id", id, "error", err)
+			continue
+		}
+		e.Logger.Info("pack its object's records no longer need removed", "store_id", s.decl.ID, "object_id", id)
+	}
 }
 
 func (e *storeWorker) scratchSize(ctx context.Context, s servedStore, id string) (int64, bool) {
