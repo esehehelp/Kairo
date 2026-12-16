@@ -78,6 +78,7 @@ func (h *hostDeclaration) once(ctx context.Context, now time.Time) {
 	if hash == h.sent && now.Sub(h.sentAt) < declarationSendEvery || hash != h.sent && now.Sub(h.seenAt) < declarationSettled {
 		return
 	}
+	previous := h.sent
 	var result store.DeclareResult
 	var err error
 	if present {
@@ -102,7 +103,7 @@ func (h *hostDeclaration) once(ctx context.Context, now time.Time) {
 		h.logger.Warn("host declaration not read: the daemon keeps what this node declared before", "file", h.path, "error", result.ReadError)
 	case result.Problem != "" && said != h.said:
 		h.logger.Warn("host declaration not applied yet: the daemon applies it once nothing stands in its way", "file", h.path, "problem", result.Problem)
-	case result.Applied && (changes > 0 || said != h.said):
+	case present && result.Applied && (changes > 0 || said != h.said || hash != previous):
 		h.logger.Info("host declaration applied", "file", h.path, "gpus", len(result.Changes), "host", len(result.HostChanges), "stores", len(result.StoreChanges))
 	}
 	h.sent, h.sentAt, h.said = hash, now, said
@@ -158,6 +159,14 @@ func machineCheck(args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	result, err := agentclient.New(cfg.ServerURL, cfg.Token, tlsConfig).Declare(ctx, cfg.Node.ID, &d, machine.DeclarationHash(body), "", true)
+	if err != nil && cfg.Fabric.BootstrapURL != "" && ctx.Err() == nil {
+		var bootstrapErr error
+		if result, bootstrapErr = agentclient.New(cfg.Fabric.BootstrapURL, cfg.Token, tlsConfig).Declare(ctx, cfg.Node.ID, &d, machine.DeclarationHash(body), "", true); bootstrapErr == nil {
+			err = nil
+		} else {
+			err = fmt.Errorf("%w (and at the fabric's bootstrap address: %v)", err, bootstrapErr)
+		}
+	}
 	if err != nil {
 		return err
 	}

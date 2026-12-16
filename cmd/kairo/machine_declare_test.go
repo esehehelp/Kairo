@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -154,5 +157,62 @@ func TestMachineShowNamesWhyAHostsDeclarationWaits(t *testing.T) {
 func TestMachineCheckFailsWhenTheDeclarationWouldNotBeApplied(t *testing.T) {
 	if got := formatCheck("host.toml", "n", store.DeclareResult{Problem: "GPU-0 is leased"}); !strings.Contains(got, "would not be applied yet: GPU-0 is leased") {
 		t.Fatalf("check of a refused declaration: %s", got)
+	}
+}
+
+func TestTheFirstApplicationOfAHostFileIsLoggedAfterItWasMissing(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), machine.DeclarationFile)
+	var logged strings.Builder
+	fake := &fakeDeclarer{}
+	h := &hostDeclaration{client: fake, nodeID: "n", path: path, logger: slog.New(slog.NewTextHandler(&logged, nil))}
+	at := time.Now()
+	h.once(ctx, at)
+	h.once(ctx, at.Add(declarationReadEvery))
+	if len(fake.calls) != 1 || !fake.calls[0].withdraw || logged.Len() != 0 {
+		t.Fatalf("a missing file: %+v %q", fake.calls, logged.String())
+	}
+	if err := os.WriteFile(path, []byte("gpus = []\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fake.result = store.DeclareResult{Applied: true}
+	h.once(ctx, at.Add(2*declarationReadEvery))
+	h.once(ctx, at.Add(3*declarationReadEvery))
+	if len(fake.calls) != 2 || !strings.Contains(logged.String(), "host declaration applied") {
+		t.Fatalf("the file's first application is not logged: %+v %q", fake.calls, logged.String())
+	}
+}
+
+func TestMachineCheckTriesTheBootstrapAddressWhenTheServerIsNotReached(t *testing.T) {
+	var asked map[string]any
+	server := fakeAPI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/agent/declare" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewDecoder(r.Body).Decode(&asked)
+		writeJSONResponse(w, http.StatusOK, store.DeclareResult{Applied: true, MachineApplyResult: store.MachineApplyResult{DryRun: true}})
+	}))
+	defer server.Close()
+	kind := map[string]string{"windows": "wslc"}[runtime.GOOS]
+	if kind == "" {
+		kind = "incus"
+	}
+	dir := t.TempDir()
+	agent := fmt.Sprintf("server_url = \"http://127.0.0.2:1\"\ninsecure_http = true\ntoken = %q\n[node]\nid = \"n\"\nname = \"n\"\n[[executors]]\nid = \"n-x\"\nkind = %q\n[fabric]\nenabled = true\nbootstrap_url = %q\n", testToken, kind, server.URL)
+	if err := os.WriteFile(filepath.Join(dir, "agent.toml"), []byte(agent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, machine.DeclarationFile), []byte("gpus = []\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := captureStdout(t, func() error {
+		return run([]string{"machine", "check", "--agent-config", filepath.Join(dir, "agent.toml")})
+	})
+	if err != nil || !strings.Contains(out, "would apply: no changes") {
+		t.Fatalf("check through the bootstrap address: %q %v", out, err)
+	}
+	if asked["node_id"] != "n" || asked["dry_run"] != true {
+		t.Fatalf("asked: %+v", asked)
 	}
 }
