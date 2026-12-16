@@ -286,22 +286,25 @@ labels = { environment = "wsl2" }
 		t.Fatal(err)
 	}
 	why := refused(first, second)
-	if !strings.Contains(why[first], "1 later run snapshot(s)") || !strings.Contains(why[second], "checkpoint") {
+	if !strings.Contains(why[first], "1 later run snapshot(s) of run "+fetch.RunID+" build on it") || !strings.Contains(why[second], "checkpoint") {
 		t.Fatalf("refusals %q", why)
 	}
-	if _, err := store.testExec(`UPDATE data_objects SET state='abandoned' WHERE id=$1`, second); err != nil {
+	if _, err := store.testExec(`INSERT INTO checkpoint_removals(command_id,run_id,store_id,executor_id,path,state,created_at,updated_at)
+		VALUES($1,$2,'f-volatile','executor','/var/kairo/outputs/x','removed','2026-12-16T00:00:00Z','2026-12-16T00:00:00Z')`, commandID, fetch.RunID); err != nil {
 		t.Fatal(err)
 	}
-	if why := refused(first)[first]; why != "" {
-		t.Fatalf("the only snapshot of an ended run refused: %q", why)
+	if why := refused(first, second); why[first] != "" || why[second] != "" {
+		t.Fatalf("a whole ended run whose checkpoint was removed, in one request: %q", why)
 	}
-	got, err := store.DropData(ctx, data.DropRequest{Project: "kinf", Objects: []string{first}, Reason: "a periodic snapshot of a regenerable fetch", Confirm: true}, "tester")
-	if err != nil || len(got) != 1 || !got[0].Dropped {
+	got, err := store.DropData(ctx, data.DropRequest{Project: "kinf", Objects: []string{first, second}, Reason: "a regenerable fetch's snapshots", Confirm: true}, "tester")
+	if err != nil || len(got) != 2 || got[0].ObjectID != first || !got[0].Dropped || !got[1].Dropped {
 		t.Fatalf("drop %+v %v", got, err)
 	}
-	var lifecycle string
-	var dropped bool
-	if err := store.db.QueryRowContext(ctx, `SELECT lifecycle,dropped_at IS NOT NULL FROM data_objects WHERE id=$1`, first).Scan(&lifecycle, &dropped); err != nil || lifecycle != data.LifecycleTemporal || !dropped {
-		t.Fatalf("dropped snapshot %s %v %v", lifecycle, dropped, err)
+	for _, id := range []string{first, second} {
+		var lifecycle string
+		var dropped bool
+		if err := store.db.QueryRowContext(ctx, `SELECT lifecycle,dropped_at IS NOT NULL FROM data_objects WHERE id=$1`, id).Scan(&lifecycle, &dropped); err != nil || lifecycle != data.LifecycleTemporal || !dropped {
+			t.Fatalf("dropped snapshot %s: %s %v %v", id, lifecycle, dropped, err)
+		}
 	}
 }

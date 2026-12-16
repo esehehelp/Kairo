@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"kairo/internal/machine"
@@ -91,7 +92,9 @@ func (s *Store) DropData(ctx context.Context, req DropRequest, actor string) ([]
 	}
 	t := dbtx.Now()
 	out := make([]DroppedObject, 0, len(rows))
-	for _, x := range rows {
+	dropping := []string{}
+	for i := len(rows) - 1; i >= 0; i-- {
+		x := rows[i]
 		o := x.DroppedObject
 		switch {
 		case x.before:
@@ -101,7 +104,7 @@ func (s *Store) DropData(ctx context.Context, req DropRequest, actor string) ([]
 		case x.lifecycle != LifecycleDurable || x.state != "packed":
 			o.Refused = x.lifecycle + " data " + x.state + ", not packed durable data"
 		case x.Kind == ObjectRunSnapshot:
-			why, err := snapshotKeptForTx(ctx, tx, o.ObjectID)
+			why, err := snapshotKeptForTx(ctx, tx, o.ObjectID, dropping)
 			if err != nil {
 				return nil, err
 			}
@@ -142,19 +145,23 @@ func (s *Store) DropData(ctx context.Context, req DropRequest, actor string) ([]
 			}
 			o.Dropped = true
 		}
+		if o.Refused == "" && !x.before {
+			dropping = append(dropping, o.ObjectID)
+		}
 		out = append(out, o)
 	}
+	slices.Reverse(out)
 	if !req.Confirm {
 		return out, nil
 	}
 	return out, tx.Commit()
 }
 
-func snapshotKeptForTx(ctx context.Context, tx *sql.Tx, objectID string) (string, error) {
+func snapshotKeptForTx(ctx context.Context, tx *sql.Tx, objectID string, dropping []string) (string, error) {
 	var run string
 	var seq sql.NullInt64
 	var checkpoint bool
-	if err := tx.QueryRowContext(ctx, `SELECT snapshot_run(source_id),snapshot_seq(source_id),checkpoint_command_id IS NOT NULL FROM data_objects WHERE id=$1`, objectID).Scan(&run, &seq, &checkpoint); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT snapshot_run(d.source_id),snapshot_seq(d.source_id),`+keptCheckpoint("d")+` FROM data_objects d WHERE d.id=$1`, objectID).Scan(&run, &seq, &checkpoint); err != nil {
 		return "", err
 	}
 	if checkpoint {
@@ -169,11 +176,11 @@ func snapshotKeptForTx(ctx context.Context, tx *sql.Tx, objectID string) (string
 	}
 	var later int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM data_objects WHERE kind='run-snapshot' AND snapshot_run(source_id)=$1 AND snapshot_seq(source_id)>$2
-		AND state IN('packing','packed') AND dropped_at IS NULL`, run, seq.Int64).Scan(&later); err != nil {
+		AND state IN('packing','packed') AND dropped_at IS NULL AND NOT id=ANY(COALESCE($3::text[],'{}'))`, run, seq.Int64, dropping).Scan(&later); err != nil {
 		return "", err
 	}
 	if later > 0 {
-		return fmt.Sprintf("a run snapshot %d later run snapshot(s) of run %s build on", later, run), nil
+		return fmt.Sprintf("%d later run snapshot(s) of run %s build on it", later, run), nil
 	}
 	return "", nil
 }
