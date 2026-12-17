@@ -150,17 +150,25 @@ func CopyTargetsTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store
 const unknownRoom = int64(1) << 62
 
 func copyRoomTx(ctx context.Context, tx *sql.Tx, s machine.Store) (int64, error) {
-	var free int64
-	err := tx.QueryRowContext(ctx, `SELECT o.free_bytes
+	var usable bool
+	var free sql.NullInt64
+	err := tx.QueryRowContext(ctx, `SELECT o.usable,CASE WHEN o.usable AND o.free_bytes IS NOT NULL THEN o.free_bytes
 		- (SELECT COALESCE(SUM(d.pack_bytes),0)::bigint FROM object_copies c JOIN data_objects d ON d.id=c.object_id
 		   WHERE c.store_id=o.store_id AND (c.state='copying' OR c.state='verified' AND c.verified_at::timestamptz>o.observed_at::timestamptz))
 		+ (SELECT COALESCE(SUM(d.pack_bytes),0)::bigint FROM coordination_events e JOIN data_objects d ON d.id=e.aggregate_id
-		   WHERE e.event_type='copy_shed' AND e.payload_json::jsonb->>'store_id'=o.store_id AND e.created_at::timestamptz>o.observed_at::timestamptz)
-		FROM store_observations o WHERE o.store_id=$1 AND o.usable AND o.free_bytes IS NOT NULL`, s.ID).Scan(&free)
-	if errors.Is(err, sql.ErrNoRows) {
+		   WHERE e.event_type='copy_shed' AND e.payload_json::jsonb->>'store_id'=o.store_id AND e.created_at::timestamptz>o.observed_at::timestamptz) END
+		FROM store_observations o WHERE o.store_id=$1`, s.ID).Scan(&usable, &free)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return unknownRoom, nil
+	case err != nil:
+		return 0, err
+	case !usable:
+		return 0, nil
+	case !free.Valid:
 		return unknownRoom, nil
 	}
-	return free - s.ReserveFreeBytes, err
+	return free.Int64 - s.ReserveFreeBytes, nil
 }
 
 func (s *Store) AbandonCopy(ctx context.Context, executorID, objectID, storeID, reserved string) error {

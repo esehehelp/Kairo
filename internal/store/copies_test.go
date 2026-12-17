@@ -196,6 +196,33 @@ func TestCopiesGoToTheFirstDurableStoreWithRoom(t *testing.T) {
 	}
 }
 
+func TestACopyGoesNowhereItsStoreSaysItCannotBeUsed(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	addTestDisk(t, store, "node", "D:")
+	ctx := context.Background()
+	if err := store.UpsertExecutor(ctx, Executor{ID: "durable-exec", NodeID: "node", Kind: "windows", Attributes: json.RawMessage(`{"environment":"windows"}`), Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	declareTestStore(t, store,
+		machine.Store{ID: "c-durable", Class: machine.StoreDurable, Node: "node", Executor: "durable-exec", Root: "C:/_kairo-durable", Filesystem: "D:"},
+		machine.Store{ID: "e-durable", Class: machine.StoreDurable, Node: "node", Executor: "durable-exec", Root: "E:/kairo", Filesystem: "D:"},
+		machine.Store{ID: "d-scratch", Class: machine.StoreVolatile, Node: "node", Executor: "durable-exec", Root: "D:/kairo", Filesystem: "D:"},
+	)
+	insertPacked(t, store, "obj_a", "executor", "d-scratch", "D:/kairo", strings.Repeat("aa", 32))
+	free, total := int64(0), int64(10000)
+	if err := store.RecordStoreObservation(ctx, data.StoreObservation{StoreID: "c-durable", ExecutorID: "durable-exec", Root: "C:/_kairo-durable", Usable: false, Problem: "not mounted", FreeBytes: &free, TotalBytes: &total}); err != nil {
+		t.Fatal(err)
+	}
+	orders, err := store.CopiesToMake(ctx, "durable-exec")
+	if err != nil || len(orders) != 1 {
+		t.Fatalf("orders %+v %v", orders, err)
+	}
+	if orders[0].StoreID != "e-durable" {
+		t.Fatalf("the copy goes to %s, want e-durable: c-durable said it cannot be used", orders[0].StoreID)
+	}
+}
+
 func TestDurableCopiesAreDescribed(t *testing.T) {
 	store := openCoordinationStore(t)
 	setupSchedulerInventory(t, store)
