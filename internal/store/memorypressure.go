@@ -76,7 +76,7 @@ func (s *Store) ReconcileMemoryPressure(ctx context.Context) (int, error) {
 		}
 		reason := fmt.Sprintf("node %s has had less RAM available than the %s kept free since %s (%s now); this attempt holds %s",
 			n.node, formatBytes(n.floor), n.since.Local().Format("15:04:05"), formatBytes(n.free), formatBytes(held))
-		if err := s.giveWay(ctx, attemptID, OriginMemoryPressure, reason); err != nil {
+		if err := s.giveWay(ctx, attemptID, OriginMemoryPressure, reason, ""); err != nil {
 			if errors.Is(err, ErrNotFound) {
 				continue
 			}

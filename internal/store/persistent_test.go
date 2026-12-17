@@ -83,7 +83,7 @@ func TestAPersistentTaskStartsAgainWheneverItEnds(t *testing.T) {
 	if !first.Execution.Persistent {
 		t.Fatalf("the execution is not persistent: %+v", first.Execution)
 	}
-	if err := store.killPersistent(ctx, first.Attempt.ID, first.Execution.ID, "test"); err != nil {
+	if err := store.killPersistent(ctx, first.Attempt.ID, first.Execution.ID, "", "test", ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.MarkQuarantineTerminated(ctx, first.Attempt.ID); err != nil {
@@ -242,7 +242,7 @@ func TestPersistentRestartDelayGrows(t *testing.T) {
 	}
 	persistentExecutions(t, store)
 	launch := startNextPersistent(t, store)
-	if err := store.killPersistent(ctx, launch.Attempt.ID, launch.Execution.ID, "test"); err != nil {
+	if err := store.killPersistent(ctx, launch.Attempt.ID, launch.Execution.ID, "", "test", ""); err != nil {
 		t.Fatal(err)
 	}
 	endPersistent(t, store, launch, 143)
@@ -251,7 +251,7 @@ func TestPersistentRestartDelayGrows(t *testing.T) {
 	}
 	persistentExecutions(t, store)
 	launch = startNextPersistent(t, store)
-	if err := store.killPersistent(ctx, launch.Attempt.ID, launch.Execution.ID, roomFor+"exe_waiter (p/w)"); err != nil {
+	if err := store.killPersistent(ctx, launch.Attempt.ID, launch.Execution.ID, yieldForRoom, roomFor+"exe_waiter (p/w)", ""); err != nil {
 		t.Fatal(err)
 	}
 	endPersistent(t, store, launch, 143)
@@ -350,7 +350,7 @@ func TestAPersistentTaskStartsAgainInTheSourceItRanIn(t *testing.T) {
 	if _, err := store.testExec(`UPDATE execution_requests SET source_snapshot_id=$1,image_ref=$2 WHERE id=$3`, rerunIn, testImagePin, first.Execution.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.killPersistent(ctx, first.Attempt.ID, first.Execution.ID, "test"); err != nil {
+	if err := store.killPersistent(ctx, first.Attempt.ID, first.Execution.ID, "", "test", ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.MarkQuarantineTerminated(ctx, first.Attempt.ID); err != nil {

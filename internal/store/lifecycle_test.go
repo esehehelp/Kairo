@@ -77,7 +77,7 @@ func TestAPersistentTaskKilledByKairoIsStartedAgainEvenIfItsAttemptSaysRAMExceed
 	}
 	persistentExecutions(t, store)
 	launch := startNextPersistent(t, store)
-	if err := store.killPersistent(ctx, launch.Attempt.ID, launch.Execution.ID, "test"); err != nil {
+	if err := store.killPersistent(ctx, launch.Attempt.ID, launch.Execution.ID, "", "test", ""); err != nil {
 		t.Fatal(err)
 	}
 	epoch := launch.Lease.CoordinationEpoch

@@ -56,7 +56,7 @@ func stopPersistentExecutionTx(ctx context.Context, tx *sql.Tx, executionID, rea
 		return err
 	}
 	for _, r := range attempts {
-		if _, err := requestYieldTerminationTx(ctx, tx, r.attempt, executionID, r.executor, r.node, reason); err != nil {
+		if _, err := requestYieldTerminationTx(ctx, tx, r.attempt, executionID, r.executor, r.node, yieldForStop, reason); err != nil {
 			return err
 		}
 	}

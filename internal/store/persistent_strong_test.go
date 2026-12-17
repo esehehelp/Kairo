@@ -46,7 +46,7 @@ func TestAStrongPersistentTaskRestartsAndRefusesExternalDependents(t *testing.T)
 	if !first.Execution.Persistent || !first.Execution.PersistentStrong {
 		t.Fatalf("execution flags: %+v", first.Execution)
 	}
-	if err := store.killPersistent(ctx, first.Attempt.ID, first.Execution.ID, "test"); err != nil {
+	if err := store.killPersistent(ctx, first.Attempt.ID, first.Execution.ID, "", "test", ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.MarkQuarantineTerminated(ctx, first.Attempt.ID); err != nil {

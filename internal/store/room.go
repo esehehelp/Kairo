@@ -72,7 +72,7 @@ func (s *Store) EnsureRoom(ctx context.Context, executorID string) ([]string, er
 			if l.attemptID == "" {
 				continue
 			}
-			asked, err := requestYieldTerminationTx(ctx, tx, v.attemptID, v.executionID, v.executorID, v.nodeID, reason)
+			asked, err := requestYieldTerminationTx(ctx, tx, v.attemptID, v.executionID, v.executorID, v.nodeID, yieldForRoom, reason)
 			if err != nil {
 				return false, err
 			}

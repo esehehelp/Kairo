@@ -36,7 +36,7 @@ func TestATaskSaysWhoStoppedItsAttempt(t *testing.T) {
 	}
 	persistentExecutions(t, store)
 	first := startNextPersistent(t, store)
-	if err := store.killPersistent(ctx, first.Attempt.ID, first.Execution.ID, roomFor+"exe_waiting (p/train)"); err != nil {
+	if err := store.killPersistent(ctx, first.Attempt.ID, first.Execution.ID, yieldForRoom, roomFor+"exe_waiting (p/train)", ""); err != nil {
 		t.Fatal(err)
 	}
 	detail, err := store.GetTaskDetail(ctx, "infer", "serve")

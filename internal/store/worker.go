@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -369,6 +370,10 @@ func (s *Store) AckCommand(ctx context.Context, attemptID, leaseID string, epoch
 }
 
 func (s *Store) EnqueueSuspend(ctx context.Context, attemptID, origin, reason string) (string, error) {
+	return s.enqueueSuspend(ctx, attemptID, origin, reason, "")
+}
+
+func (s *Store) enqueueSuspend(ctx context.Context, attemptID, origin, reason, claimID string) (string, error) {
 	if origin != "scope_pause" && origin != "yield" && origin != "node_quarantine" && origin != ClaimOwnerUse && origin != OriginMemoryPressure {
 		return "", errors.New("invalid suspend origin")
 	}
@@ -389,6 +394,11 @@ func (s *Store) EnqueueSuspend(ctx context.Context, attemptID, origin, reason st
 	}
 	if leaseState != "active" && leaseState != "releasing" {
 		return "", fmt.Errorf("lease is not suspendable from state %s", leaseState)
+	}
+	if claimID != "" {
+		if holds, err := ownerClaimHoldsTx(ctx, tx, claimID); err != nil || !holds {
+			return "", cmp.Or(err, ErrNotFound)
+		}
 	}
 	var existing string
 	if err = tx.QueryRowContext(ctx, `SELECT id FROM commands WHERE attempt_id=$1 AND kind='suspend' AND state!='rejected' LIMIT 1`, attemptID).Scan(&existing); err == nil {

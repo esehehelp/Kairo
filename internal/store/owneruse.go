@@ -45,6 +45,7 @@ func (s *Store) UseNodeAsOwner(ctx context.Context, node string, req OwnerUseReq
 		if !until.After(time.Now()) {
 			return nil, fmt.Errorf("%w: until %s has passed", ErrOwnerUseRefused, req.Until)
 		}
+		req.Until = until.UTC().Format(time.RFC3339Nano)
 	}
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
@@ -131,7 +132,17 @@ const manualOwnerYieldableAttempt = `l.state='active' AND a.state='running' AND 
 	AND NOT EXISTS(SELECT 1 FROM commands c WHERE c.attempt_id=a.id AND c.kind='suspend' AND c.state<>'rejected')
 	AND NOT EXISTS(SELECT 1 FROM yield_terminations y WHERE y.attempt_id=a.id)`
 
-func (s *Store) giveWay(ctx context.Context, attemptID, origin, reason string) error {
+func ownerClaimHoldsTx(ctx context.Context, tx *sql.Tx, claimID string) (bool, error) {
+	t := time.Now().UTC()
+	var holds bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM external_claims WHERE id=$1 AND claim_kind=$2 AND cleared_at IS NULL AND CASE WHEN starts_with(id,$3)
+		THEN COALESCE(evidence_json::jsonb->>'until','')='' OR (evidence_json::jsonb->>'until')::timestamptz>=$4::timestamptz
+		ELSE last_observed_at::timestamptz>=$5::timestamptz END)`,
+		claimID, ClaimOwnerUse, manualOwnerPrefix, t.Format(time.RFC3339Nano), t.Add(-ownerUseNow).Format(time.RFC3339Nano)).Scan(&holds)
+	return holds, err
+}
+
+func (s *Store) giveWay(ctx context.Context, attemptID, origin, reason, claimID string) error {
 	var persistent bool
 	var executionID string
 	if err := s.db.QueryRowContext(ctx, `SELECT e.persistent,e.id FROM attempts a JOIN execution_requests e ON e.id=a.execution_id WHERE a.id=$1`, attemptID).Scan(&persistent, &executionID); err != nil {
@@ -141,9 +152,9 @@ func (s *Store) giveWay(ctx context.Context, attemptID, origin, reason string) e
 		return err
 	}
 	if persistent {
-		return s.killPersistent(ctx, attemptID, executionID, reason)
+		return s.killPersistent(ctx, attemptID, executionID, origin, reason, claimID)
 	}
-	_, err := s.EnqueueSuspend(ctx, attemptID, origin, reason)
+	_, err := s.enqueueSuspend(ctx, attemptID, origin, reason, claimID)
 	return err
 }
 
@@ -253,7 +264,7 @@ func (s *Store) ReconcileOwnerUse(ctx context.Context) (int, error) {
 			}
 			seen[attemptID] = true
 			reason := fmt.Sprintf("its owner uses %s %s on node %s", u.kind, u.resource, u.node)
-			if err := s.giveWay(ctx, attemptID, ClaimOwnerUse, reason); err != nil {
+			if err := s.giveWay(ctx, attemptID, ClaimOwnerUse, reason, u.id); err != nil {
 				if errors.Is(err, ErrNotFound) {
 					continue
 				}

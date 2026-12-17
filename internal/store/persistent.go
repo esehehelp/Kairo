@@ -1,8 +1,10 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -29,8 +31,14 @@ const (
 	persistentMaxDelay   = 30 * time.Minute
 )
 
-func requestYieldTerminationTx(ctx context.Context, tx *sql.Tx, attemptID, executionID, executorID, nodeID, reason string) (bool, error) {
-	res, err := tx.ExecContext(ctx, `INSERT INTO yield_terminations(attempt_id,execution_id,executor_id,node_id,reason,state,requested_at) VALUES($1,$2,$3,$4,$5,'pending',$6) ON CONFLICT(attempt_id) DO NOTHING`, attemptID, executionID, executorID, nodeID, reason, now())
+const (
+	yieldForRoom  = "room"
+	yieldForPause = "pause"
+	yieldForStop  = "stop"
+)
+
+func requestYieldTerminationTx(ctx context.Context, tx *sql.Tx, attemptID, executionID, executorID, nodeID, cause, reason string) (bool, error) {
+	res, err := tx.ExecContext(ctx, `INSERT INTO yield_terminations(attempt_id,execution_id,executor_id,node_id,reason,state,requested_at,cause) VALUES($1,$2,$3,$4,$5,'pending',$6,$7) ON CONFLICT(attempt_id) DO NOTHING`, attemptID, executionID, executorID, nodeID, reason, now(), cause)
 	if err != nil {
 		return false, err
 	}
@@ -41,20 +49,31 @@ func requestYieldTerminationTx(ctx context.Context, tx *sql.Tx, attemptID, execu
 	if err != nil {
 		return false, err
 	}
-	return true, appendCoordinationEventTx(ctx, tx, "yield_termination_requested", &projectID, "attempt", attemptID, nil, map[string]any{"execution_id": executionID, "executor_id": executorID, "node_id": nodeID, "reason": reason})
+	return true, appendCoordinationEventTx(ctx, tx, "yield_termination_requested", &projectID, "attempt", attemptID, nil, map[string]any{"execution_id": executionID, "executor_id": executorID, "node_id": nodeID, "reason": reason, "cause": cause})
 }
 
-func (s *Store) killPersistent(ctx context.Context, attemptID, executionID, reason string) error {
+func (s *Store) killPersistent(ctx context.Context, attemptID, executionID, cause, reason, claimID string) error {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	var executorID, nodeID string
-	if err := tx.QueryRowContext(ctx, `SELECT a.executor_id,x.node_id FROM attempts a JOIN executors x ON x.id=a.executor_id WHERE a.id=$1`, attemptID).Scan(&executorID, &nodeID); err != nil {
+	var running bool
+	err = tx.QueryRowContext(ctx, `SELECT a.executor_id,x.node_id,a.state='running' AND EXISTS(SELECT 1 FROM leases l WHERE l.attempt_id=a.id AND l.state='active')
+		FROM attempts a JOIN executors x ON x.id=a.executor_id WHERE a.id=$1 FOR UPDATE OF a`, attemptID).Scan(&executorID, &nodeID, &running)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && !running {
+		return ErrNotFound
+	}
+	if err != nil {
 		return err
 	}
-	if _, err := requestYieldTerminationTx(ctx, tx, attemptID, executionID, executorID, nodeID, reason); err != nil {
+	if claimID != "" {
+		if holds, err := ownerClaimHoldsTx(ctx, tx, claimID); err != nil || !holds {
+			return cmp.Or(err, ErrNotFound)
+		}
+	}
+	if _, err := requestYieldTerminationTx(ctx, tx, attemptID, executionID, executorID, nodeID, cause, reason); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -103,7 +122,7 @@ func planPersistentTask(ctx context.Context, tx *sql.Tx, task orchestrationTaskR
 func persistentRestartDelayTx(ctx context.Context, tx *sql.Tx, taskScopeID string) (time.Duration, time.Time, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT COALESCE(a.started_at,''),COALESCE(e.terminal_at,''),
 		a.id IS NOT NULL AND (EXISTS(SELECT 1 FROM yield_terminations y WHERE y.attempt_id=a.id) OR EXISTS(SELECT 1 FROM quarantine_terminations q WHERE q.attempt_id=a.id)),
-		a.id IS NOT NULL AND EXISTS(SELECT 1 FROM yield_terminations y WHERE y.attempt_id=a.id AND y.reason LIKE '`+roomFor+`%')
+		COALESCE((SELECT y.cause FROM yield_terminations y WHERE y.attempt_id=a.id),'')
 		FROM orchestration_task_executions te JOIN execution_requests e ON e.id=te.execution_id LEFT JOIN attempts a ON a.execution_id=e.id
 		WHERE te.task_scope_id=$1 AND e.state='terminal' ORDER BY te.execution_ordinal DESC LIMIT 12`, taskScopeID)
 	if err != nil {
@@ -113,9 +132,9 @@ func persistentRestartDelayTx(ctx context.Context, tx *sql.Tx, taskScopeID strin
 	var latest time.Time
 	short, killedSoon := 0, 0
 	for first := true; rows.Next(); first = false {
-		var started, ended string
-		var killed, forRoom bool
-		if err := rows.Scan(&started, &ended, &killed, &forRoom); err != nil {
+		var started, ended, cause string
+		var killed bool
+		if err := rows.Scan(&started, &ended, &killed, &cause); err != nil {
 			return 0, time.Time{}, err
 		}
 		end, _ := time.Parse(time.RFC3339Nano, ended)
@@ -124,8 +143,12 @@ func persistentRestartDelayTx(ctx context.Context, tx *sql.Tx, taskScopeID strin
 		}
 		start, err := time.Parse(time.RFC3339Nano, started)
 		ranLong := err == nil && end.Sub(start) >= persistentShortRun
-		if forRoom && !ranLong && short == 0 {
+		if cause == yieldForRoom && !ranLong && short == 0 {
 			killedSoon++
+			continue
+		}
+		if cause == OriginMemoryPressure && !ranLong && killedSoon == 0 {
+			short++
 			continue
 		}
 		if killed || ranLong || killedSoon > 0 {

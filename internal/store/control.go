@@ -208,7 +208,7 @@ func (s *Store) reconcilePauseTarget(ctx context.Context, operation PauseOperati
 			return s.forceStopTarget(ctx, operation, target, facts, update)
 		}
 		if facts.persistent {
-			if err := s.killPersistent(ctx, *facts.attemptID, target.ExecutionID, "scope "+operation.ScopeID+" paused"); err != nil {
+			if err := s.killPersistent(ctx, *facts.attemptID, target.ExecutionID, yieldForPause, "scope "+operation.ScopeID+" paused", ""); err != nil && !errors.Is(err, ErrNotFound) {
 				return err
 			}
 			update.State = "quiescing"
