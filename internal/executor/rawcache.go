@@ -1,6 +1,7 @@
 package executor
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -44,6 +45,7 @@ type rawCache struct {
 	fetch   *loader.Fetcher
 	again   time.Duration
 
+	viewing  sync.Mutex
 	mu       sync.Mutex
 	flights  map[string]*rawFlight
 	reserved int64
@@ -200,6 +202,14 @@ func (e *storeWorker) rawCacheFor(s servedStore) (*rawCache, error) {
 		return c, nil
 	}
 	e.mu.Unlock()
+	e.rawInit.Lock()
+	defer e.rawInit.Unlock()
+	e.mu.Lock()
+	if c, ok := e.raws[s.decl.ID]; ok && c.root == s.decl.Root {
+		e.mu.Unlock()
+		return c, nil
+	}
+	e.mu.Unlock()
 	dir := filepath.Join(s.decl.Root, rawDirName)
 	for _, d := range []string{dir, filepath.Join(dir, ".partial"), filepath.Join(dir, ".attempts"), filepath.Join(dir, rawAnswersDir), filepath.Join(dir, "views")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
@@ -238,10 +248,6 @@ func (e *storeWorker) rawCacheFor(s servedStore) (*rawCache, error) {
 	c.restoreViews()
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if old, ok := e.raws[decl.ID]; ok && old.root == decl.Root {
-		c.close()
-		return old, nil
-	}
 	if e.raws == nil {
 		e.raws = map[string]*rawCache{}
 	}
@@ -304,7 +310,14 @@ func (c *rawCache) attach(launch *store.Launch, asFiles bool) (string, string, e
 	for _, s := range launch.Streams {
 		for _, src := range s.Spec.Sources {
 			for _, f := range src.Files {
-				w := wants[f.URL]
+				w, seen := wants[f.URL]
+				if seen {
+					merged, ok := mergeDeclared(w.File, f)
+					if !ok {
+						return "", "", fmt.Errorf("%s is declared twice with different pins (sha256 %q and %q)", f.URL, cmp.Or(w.File.SHA256, w.File.PublishedSHA256), cmp.Or(f.SHA256, f.PublishedSHA256))
+					}
+					f = merged
+				}
 				w.File = f
 				w.Readings = append(w.Readings, rawWantReading{Format: src.Format, Field: src.Field})
 				wants[f.URL] = w
@@ -336,6 +349,30 @@ func (c *rawCache) attach(launch *store.Launch, asFiles bool) (string, string, e
 }
 
 const rawRequestsSuffix = ".requests"
+
+func mergeDeclared(a, b loader.File) (loader.File, bool) {
+	out := a
+	pick := func(x *string, y string) bool {
+		if *x == "" {
+			*x = y
+		}
+		return y == "" || *x == y
+	}
+	ok := pick(&out.SHA256, b.SHA256) && pick(&out.PublishedSHA256, b.PublishedSHA256)
+	if out.Size == 0 {
+		out.Size = b.Size
+	}
+	ok = ok && (b.Size == 0 || out.Size == b.Size)
+	if out.PublishedSize == nil {
+		out.PublishedSize = b.PublishedSize
+	}
+	ok = ok && (b.PublishedSize == nil || *out.PublishedSize == *b.PublishedSize)
+	if out.ChunkBytes == 0 {
+		out.ChunkBytes, out.Chunks = b.ChunkBytes, b.Chunks
+	}
+	ok = ok && (b.ChunkBytes == 0 || out.ChunkBytes == b.ChunkBytes && equalStrings(out.Chunks, b.Chunks))
+	return out, ok
+}
 
 func (c *rawCache) watchRequests(v *rawView) {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -421,6 +458,8 @@ func (c *rawCache) publishAnswer(v *rawView, id string, body []byte) error {
 var requestIDName = regexp.MustCompile(`^[0-9a-f]{16,64}$`)
 
 func (c *rawCache) openView(id string, wants map[string]rawWant) error {
+	c.viewing.Lock()
+	defer c.viewing.Unlock()
 	c.mu.Lock()
 	if _, ok := c.views[id]; ok {
 		c.mu.Unlock()
@@ -649,7 +688,8 @@ func (c *rawCache) handOver(ctx context.Context, v *rawView, want rawWant) (int,
 		return http.StatusServiceUnavailable, answer
 	}
 	if want.File.Identified() && sha256Name.MatchString(want.File.SHA256) {
-		if info, err := os.Stat(filepath.Join(v.dir, want.File.SHA256)); err == nil && info.Mode().IsRegular() && info.Size() == want.File.Size {
+		link := filepath.Join(v.dir, want.File.SHA256)
+		if info, err := os.Stat(link); err == nil && info.Mode().IsRegular() && info.Size() == want.File.Size && linkedTo(link, filepath.Join(c.dir, want.File.SHA256), true) {
 			if err := sameAsDeclared(want.File, want.File); err != nil {
 				return fail(err)
 			}
@@ -673,9 +713,14 @@ func (c *rawCache) handOver(ctx context.Context, v *rawView, want rawWant) (int,
 			release()
 			return http.StatusOK, loader.EnsureAnswer{File: identity, Fallback: true}
 		}
-		link := filepath.Join(v.dir, identity.SHA256)
+		link, held := filepath.Join(v.dir, identity.SHA256), filepath.Join(c.dir, identity.SHA256)
 		rawLinks.Lock()
-		err = os.Link(filepath.Join(c.dir, identity.SHA256), link)
+		err = os.Link(held, link)
+		if errors.Is(err, os.ErrExist) && !linkedTo(link, held, false) {
+			if err = os.Remove(link); err == nil {
+				err = os.Link(held, link)
+			}
+		}
 		rawLinks.Unlock()
 		release()
 		if errors.Is(err, os.ErrNotExist) && again == 0 {
@@ -690,6 +735,18 @@ func (c *rawCache) handOver(ctx context.Context, v *rawView, want rawWant) (int,
 		}
 		return http.StatusOK, loader.EnsureAnswer{File: identity, Name: identity.SHA256}
 	}
+}
+
+func linkedTo(link, kept string, keptGone bool) bool {
+	a, err := os.Stat(link)
+	if err != nil {
+		return false
+	}
+	b, err := os.Stat(kept)
+	if err != nil {
+		return keptGone && errors.Is(err, os.ErrNotExist)
+	}
+	return os.SameFile(a, b)
 }
 
 func sameAsDeclared(identity, declared loader.File) error {
@@ -749,7 +806,11 @@ func (c *rawCache) ready(ctx context.Context, declared loader.File) (loader.File
 			release()
 			return c.ready(ctx, declared)
 		}
-		return f.identity, f.kept, release, f.err
+		identity := f.identity
+		if f.err == nil {
+			identity.Name = declared.Name
+		}
+		return identity, f.kept, release, f.err
 	case <-ctx.Done():
 		release()
 		return loader.File{}, false, func() {}, ctx.Err()

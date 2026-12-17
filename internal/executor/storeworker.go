@@ -27,7 +27,8 @@ type storeWorker struct {
 
 	cacheSized map[string]cacheSize
 
-	raws map[string]*rawCache
+	raws    map[string]*rawCache
+	rawInit sync.Mutex
 
 	packs           round
 	copies          round
