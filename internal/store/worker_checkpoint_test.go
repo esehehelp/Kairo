@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -30,11 +31,12 @@ func TestARunThatRanToItsEndGoesOnFromItsLastCheckpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	first, second := testSnapshot(t, store, "a"), testSnapshot(t, store, "b")
+	seed := "9"
 	apply := func(snapshot string) {
 		t.Helper()
 		body := "schema_version = 1\n[project]\nname = \"sumire\"\n[sources.code]\npaths = [\"src\"]\n[images.py]\nref = \"python:3.12\"\n" +
 			"[raws.corpus]\nurls = [\"https://example.org/corpus/part-0.jsonl.zst\"]\n" +
-			"[streams.mix-1]\nsources = [ { raw = \"corpus\", format = \"jsonl.zst\", field = \"text\" } ]\nshuffle = { seed = 9, block = 64 }\n" +
+			"[streams.mix-1]\nsources = [ { raw = \"corpus\", format = \"jsonl.zst\", field = \"text\" } ]\nshuffle = { seed = " + seed + ", block = 64 }\n" +
 			"[[tasks]]\nname = \"train\"\nqueue = \"q\"\ndepends_on = []\npolicy = \"RunToCompletion@v1\"\n[tasks.execution]\nschema_version = 2\nargv = [\"python\", \"-m\", \"train\"]\nsource = \"code\"\nimage = \"py\"\nstreams = [\"mix-1\"]\ncheckpointable = true\n" +
 			"[tasks.execution.executor]\nlabels = { environment = \"wsl2\" }\n" +
 			"[[tasks]]\nname = \"eval\"\nqueue = \"q\"\ndepends_on = [\"train\"]\npolicy = \"RunToCompletion@v1\"\n[tasks.execution]\nschema_version = 2\nargv = [\"python\", \"-V\"]\ncwd = \"/\"\n" +
@@ -98,7 +100,23 @@ func TestARunThatRanToItsEndGoesOnFromItsLastCheckpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if _, err := store.testExec(`UPDATE orchestration_tasks SET execution_template_json=replace(execution_template_json,'"seed":9','"seed":10') WHERE name='train'`); err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.RerunTaskWith(ctx, "sumire", "train", "tester", "", RerunOptions{FromCheckpoint: "latest"})
+	refused := err != nil && strings.Contains(err.Error(), "read it as declared otherwise")
+	if task := projectTasks(t, store, "sumire")["train"]; !refused && !(task.State == "blocked" && strings.Contains(string(task.Result), "read it as declared otherwise")) {
+		t.Fatalf("a rerun from a checkpoint of a stream its task now declares otherwise: %v, train %s %s", err, task.State, task.Result)
+	}
+	if _, err := store.testExec(`UPDATE orchestration_tasks SET execution_template_json=replace(execution_template_json,'"seed":10','"seed":9'),state='succeeded' WHERE name='train'`); err != nil {
+		t.Fatal(err)
+	}
+	seed = "10"
 	apply(second)
+	var template string
+	if err := store.db.QueryRow(`SELECT execution_template_json FROM orchestration_tasks WHERE name='train'`).Scan(&template); err != nil || !strings.Contains(template, `"seed":9`) {
+		t.Fatalf("a stream declared anew in the project, for a task declared as before: %s %v", template, err)
+	}
 	out, err := store.RerunTaskWith(ctx, "sumire", "train", "tester", "", RerunOptions{FromCheckpoint: "latest", Source: "current"})
 	if err != nil || out.FromCheckpoint == nil || out.FromCheckpoint.CommandID != asked.ID || out.SourceSnapshot != second {
 		t.Fatalf("rerun %+v %v", out, err)

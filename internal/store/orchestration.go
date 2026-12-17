@@ -1070,11 +1070,20 @@ func planTaskExecutionDecision(ctx context.Context, tx *sql.Tx, task orchestrati
 	}
 	stages := ""
 	if len(spec.Streams) > 0 && spec.InputCheckpointCommand != "" {
-		kept, err := checkpointStreamOrdersTx(ctx, tx, spec.InputCheckpointCommand)
+		read, err := checkpointStreamsTx(ctx, tx, spec.InputCheckpointCommand)
 		if err != nil {
 			return plannedOrchestrationDecision{}, err
 		}
+		kept := map[string]int{}
+		for name, d := range read {
+			kept[name] = max(d.Order, loader.FileOrder)
+		}
 		spec.Streams = streamsInOrder(spec.Streams, kept)
+		for _, d := range spec.Streams {
+			if was, ok := read[d.Name]; ok && !orchestration.SameReading(was, d) {
+				return plannedOrchestrationDecision{}, unrunnableTask{fmt.Sprintf("stream %s goes on from checkpoint %s, whose run read it as declared otherwise (its sources, files, weights, shuffle, epochs and stages are to be the same): declare it as it was, or run the task afresh", d.Name, spec.InputCheckpointCommand)}
+			}
+		}
 		var snapshot, streamSnapshot, image sql.NullString
 		if err := tx.QueryRowContext(ctx, `SELECT e.source_snapshot_id,e.stream_snapshot_id,e.image_ref FROM commands c JOIN execution_requests e ON e.id=c.execution_id WHERE c.id=$1`,
 			spec.InputCheckpointCommand).Scan(&snapshot, &streamSnapshot, &image); err != nil {
@@ -1279,23 +1288,23 @@ func planStreamStartsTx(ctx context.Context, tx *sql.Tx, spec *ExecutionSpec, st
 	return stages, nil
 }
 
-func checkpointStreamOrdersTx(ctx context.Context, tx *sql.Tx, commandID string) (map[string]int, error) {
+func checkpointStreamsTx(ctx context.Context, tx *sql.Tx, commandID string) (map[string]orchestration.StreamDecl, error) {
 	var body sql.NullString
 	if err := tx.QueryRowContext(ctx, `SELECT e.streams_json FROM commands c JOIN execution_requests e ON e.id=c.execution_id WHERE c.id=$1`, commandID).Scan(&body); err != nil {
 		return nil, err
 	}
-	kept := map[string]int{}
+	read := map[string]orchestration.StreamDecl{}
 	if !body.Valid {
-		return kept, nil
+		return read, nil
 	}
 	var decls []orchestration.StreamDecl
 	if err := json.Unmarshal([]byte(body.String), &decls); err != nil {
 		return nil, fmt.Errorf("streams of the execution checkpoint %s is of: %w", commandID, err)
 	}
 	for _, d := range decls {
-		kept[d.Name] = max(d.Order, loader.FileOrder)
+		read[d.Name] = d
 	}
-	return kept, nil
+	return read, nil
 }
 
 func taskExecutionSpec(scope ScopePath, template orchestration.Execution, clientRequestID string, continuation *string) (ExecutionSpec, error) {
