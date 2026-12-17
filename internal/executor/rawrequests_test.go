@@ -81,10 +81,16 @@ func TestARawRequestIsAnsweredWithoutFollowingLinksPlantedBesideIt(t *testing.T)
 			t.Fatal(err)
 		}
 	}
-	if err := os.Symlink(asked, filepath.Join(requests, linked+".req")); err != nil {
+	if err := os.Symlink(asked, filepath.Join(requests, linked+".link")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(requests, plain+".req"), []byte(`{"url":"https://raw.invalid/elsewhere"}`), 0o666); err != nil {
+	if err := os.Rename(filepath.Join(requests, linked+".link"), filepath.Join(requests, linked+".req")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(requests, plain+".tmp"), []byte(`{"url":"https://raw.invalid/elsewhere"}`), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(requests, plain+".tmp"), filepath.Join(requests, plain+".req")); err != nil {
 		t.Fatal(err)
 	}
 	if a := awaitFileAnswer(t, filepath.Join(requests, plain+".resp")); a.Status != http.StatusForbidden {
