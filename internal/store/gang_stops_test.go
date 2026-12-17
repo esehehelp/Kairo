@@ -137,3 +137,36 @@ func TestEveryGangCheckpointRequestReachesEveryRankOnce(t *testing.T) {
 		t.Fatalf("an operator's checkpoint of every rank asked again: rank 0 %d, rank 1 %d", a, b)
 	}
 }
+
+func TestGangRanksEachAskingOnTheirOwnCheckpointOnceEach(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupGangInventory(t, store)
+	gangProject(t, store, true)
+	ctx := context.Background()
+	rank0, rank1 := launchGang(t, store)
+	ask := func(r gangRankLaunch) string {
+		t.Helper()
+		l := r.launch
+		asked, err := store.RequestCheckpoint(ctx, l.Attempt.ID, l.Lease.ID, l.Lease.CoordinationEpoch, "step-100")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return asked.ID
+	}
+	c0, c1 := ask(rank0), ask(rank1)
+	publishGangPart(t, store, rank0, 0, c0, "step-100")
+	for range 2 {
+		if err := store.ReconcileGangs(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	publishGangPart(t, store, rank1, 1, c1, "step-100")
+	for range 2 {
+		if err := store.ReconcileGangs(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if a, b := len(checkpointCommands(t, store, rank0)), len(checkpointCommands(t, store, rank1)); a != 1 || b != 1 {
+		t.Fatalf("each rank asked on its own: rank 0 asked %d times, rank 1 %d", a, b)
+	}
+}

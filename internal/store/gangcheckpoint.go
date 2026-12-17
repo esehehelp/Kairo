@@ -277,7 +277,8 @@ const gangCheckpointTargets = `SELECT 1 FROM gang_placement_leases tl
 	JOIN leases tle ON tle.id=tl.lease_id AND tle.state='active' JOIN attempts ta ON ta.id=tle.attempt_id AND ta.state='running'
 	JOIN execution_requests te ON te.id=tl.execution_id AND te.checkpointable
 	WHERE tl.placement_id=gpl.placement_id AND ta.id<>c.attempt_id AND NOT EXISTS(SELECT 1 FROM commands tc WHERE tc.attempt_id=ta.id AND (
-		(tc.kind='checkpoint' AND (tc.fanned_from=c.id OR tc.state IN('pending','accepted','checkpointing') OR tc.created_at::timestamptz>=c.created_at::timestamptz))
+		(tc.kind='checkpoint' AND (tc.fanned_from=c.id OR tc.state IN('pending','accepted','checkpointing') OR tc.created_at::timestamptz>=c.created_at::timestamptz
+			OR tc.fanned_from IS NULL AND tc.created_at::timestamptz>=c.created_at::timestamptz-interval '1 minute'))
 		OR (tc.kind='suspend' AND tc.state!='rejected')))`
 
 const gangCheckpointWindow = time.Hour
@@ -320,7 +321,8 @@ func (s *Store) propagateGangCheckpoints(ctx context.Context) error {
 			JOIN execution_requests te ON te.id=tl.execution_id AND te.checkpointable
 			JOIN commands c ON c.id=$1
 			WHERE tl.placement_id=$2 AND ta.id<>c.attempt_id AND NOT EXISTS(SELECT 1 FROM commands tc WHERE tc.attempt_id=ta.id AND (
-				(tc.kind='checkpoint' AND (tc.fanned_from=c.id OR tc.state IN('pending','accepted','checkpointing') OR tc.created_at::timestamptz>=c.created_at::timestamptz))
+				(tc.kind='checkpoint' AND (tc.fanned_from=c.id OR tc.state IN('pending','accepted','checkpointing') OR tc.created_at::timestamptz>=c.created_at::timestamptz
+			OR tc.fanned_from IS NULL AND tc.created_at::timestamptz>=c.created_at::timestamptz-interval '1 minute'))
 				OR (tc.kind='suspend' AND tc.state!='rejected')))`,
 			[]any{src.id, src.placement}, func(rows *sql.Rows) error {
 				var t target
