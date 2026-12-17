@@ -29,7 +29,19 @@ const (
 )
 
 type shimExit struct {
-	ExitCode int `json:"exit_code"`
+	ExitCode int    `json:"exit_code"`
+	Signal   string `json:"signal,omitempty"`
+}
+
+func signalExit(sig syscall.Signal) shimExit {
+	return shimExit{ExitCode: 128 + int(sig), Signal: signalName(sig)}
+}
+
+func processExit(state *os.ProcessState) shimExit {
+	if ws, ok := state.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+		return signalExit(ws.Signal())
+	}
+	return shimExit{ExitCode: state.ExitCode()}
 }
 
 func runShim(args []string) {
@@ -81,7 +93,7 @@ func shim(args []string, goAhead io.Reader) int {
 		return writeShimExit(exitFile, shimNotStarted)
 	}
 	_ = cmd.Wait()
-	return writeShimExit(exitFile, cmd.ProcessState.ExitCode())
+	return writeShimEnd(exitFile, processExit(cmd.ProcessState))
 }
 
 const exitLimit = 4096
@@ -89,23 +101,27 @@ const exitLimit = 4096
 var exitWriteFor = 10 * time.Minute
 
 func writeShimExit(path string, code int) int {
+	return writeShimEnd(path, shimExit{ExitCode: code})
+}
+
+func writeShimEnd(path string, end shimExit) int {
 	deadline := time.Now().Add(exitWriteFor)
 	for wait := 100 * time.Millisecond; ; wait = min(2*wait, 10*time.Second) {
-		err := writeExitOnce(path, code)
+		err := writeExitOnce(path, end)
 		if err == nil {
-			return code
+			return end.ExitCode
 		}
 		if !time.Now().Before(deadline) {
 			fmt.Fprintln(os.Stderr, "kairo shim: exit not written, given up:", err)
-			return code
+			return end.ExitCode
 		}
 		fmt.Fprintln(os.Stderr, "kairo shim: exit not written yet, tried again:", err)
 		time.Sleep(wait)
 	}
 }
 
-func writeExitOnce(path string, code int) error {
-	body, _ := json.Marshal(shimExit{ExitCode: code})
+func writeExitOnce(path string, end shimExit) error {
+	body, _ := json.Marshal(end)
 	tmp := path + ".tmp"
 	_ = os.Remove(tmp)
 	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
@@ -178,15 +194,29 @@ func readExit(logDir, attemptID string) (int, bool) {
 }
 
 func readExitFile(path string) (int, bool) {
+	e, ok := readExitRecord(path)
+	return e.ExitCode, ok
+}
+
+func readExitRecord(path string) (shimExit, bool) {
 	body, err := readRegular(path, exitLimit)
 	if err != nil {
-		return 0, false
+		return shimExit{}, false
 	}
 	var e shimExit
 	if json.Unmarshal(body, &e) != nil {
-		return 0, false
+		return shimExit{}, false
 	}
-	return e.ExitCode, true
+	return e, true
+}
+
+func (e *Local) exitSignal(attemptID string, exit int) string {
+	for _, path := range []string{exitPath(e.LogDir, attemptID), filepath.Join(e.containerDir(attemptID), "run", "exit")} {
+		if end, ok := readExitRecord(path); ok && end.Signal != "" && end.ExitCode == exit {
+			return end.Signal
+		}
+	}
+	return ""
 }
 
 func AdoptableAttempts(logDir string, executors map[string]bool, logger *slog.Logger) []AttemptRecord {

@@ -1075,6 +1075,9 @@ func (e *Local) finishAttempt(r AttemptRecord, exit int, closeLogs func()) {
 			e.Logger.Warn("the attempt used more RAM than it declared", "attempt_id", r.AttemptID, "detail", why)
 		}
 	}
+	if signal == "" && exit != 0 {
+		signal = e.exitSignal(r.AttemptID, exit)
+	}
 	e.mu.Lock()
 	delete(e.running, r.AttemptID)
 	e.mu.Unlock()

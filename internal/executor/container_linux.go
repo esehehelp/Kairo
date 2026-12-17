@@ -769,20 +769,20 @@ func containerInit(specPath string) int {
 	}
 	oomBefore := cgroupOOMs(cgroup)
 	loaders, env, err := startLoaders(spec, env, stderr)
-	finish := func(code int) int {
+	finish := func(end shimExit) int {
 		stopLoaders(loaders)
 		endTheRest()
-		return writeShimExit(containerExitIn, code)
+		return writeShimEnd(containerExitIn, end)
 	}
 	if err != nil {
 		fmt.Fprintln(stderr, "kairo container:", err)
-		return finish(shimNotStarted)
+		return finish(shimExit{ExitCode: shimNotStarted})
 	}
 	cmd := &exec.Cmd{Path: argv0, Args: spec.Argv, Dir: spec.CWD, Env: env, Stdout: stdout, Stderr: stderr,
 		SysProcAttr: &syscall.SysProcAttr{Setpgid: true, Credential: attemptCredential()}}
 	if err := cmd.Start(); err != nil {
 		fmt.Fprintln(stderr, "kairo container: start:", err)
-		return finish(shimNotStarted)
+		return finish(shimExit{ExitCode: shimNotStarted})
 	}
 	ramDone, ramWatched := make(chan struct{}), make(chan struct{})
 	go func() {
@@ -815,7 +815,10 @@ func containerInit(specPath string) int {
 		markRAMExceeded(containerRunDir, why)
 		fmt.Fprintln(stderr, "kairo container:", why)
 	}
-	return finish(exit)
+	if sig != 0 {
+		return finish(signalExit(sig))
+	}
+	return finish(shimExit{ExitCode: exit})
 }
 
 func watchRAM(cgroup, runDir string, logs io.Writer, done <-chan struct{}) {
