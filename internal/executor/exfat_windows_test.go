@@ -36,7 +36,7 @@ func TestACopyRenamedOnExFATIsVerified(t *testing.T) {
 		t.Fatal(err)
 	}
 	o := store.CopyOrder{ObjectID: "obj_x", PackBytes: int64(len(pack)), PackSHA256: hash(pack), ManifestSHA256: hash(list)}
-	made, err := verifyCopy(dir, dirPath, packName, listName, o, store.CopyMade{}, true)
+	made, err := verifyCopy(dir, dirPath, packName, listName, o, store.CopyMade{})
 	if err != nil || made.SHA256 != o.PackSHA256 {
 		t.Fatalf("verify: %+v %v", made, err)
 	}

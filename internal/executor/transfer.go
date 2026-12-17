@@ -57,6 +57,9 @@ func (e *storeWorker) copyDue(ctx context.Context) {
 		}
 		var next *store.CopyOrder
 		for i, o := range orders {
+			if ctx.Err() != nil {
+				return
+			}
 			key := o.ObjectID + "/" + o.StoreID
 			s, ok := served[o.StoreID]
 			if tried[key] || !ok || !s.usable || s.decl.Class != machine.StoreDurable || s.decl.Root != o.Root || !e.due(&e.copies, o.ObjectID) {
@@ -151,21 +154,34 @@ func (e *storeWorker) abandonCopy(ctx context.Context, s servedStore, o store.Co
 	packName := o.ObjectID + packSuffix
 	listName := packName + manifestSuffix
 	dirPath := filepath.Join(root, objectsDirName, o.Month)
-	absent := func() (bool, error) {
-		for _, name := range []string{packName, listName} {
-			if _, err := dir.Lstat(name); err == nil {
-				return false, nil
-			} else if !errors.Is(err, fs.ErrNotExist) {
-				return false, err
+	found := func(final string) (string, error) {
+		for _, name := range []string{final, final + partialSuffix} {
+			fi, err := dir.Lstat(name)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
 			}
+			if err != nil {
+				return "", err
+			}
+			if !fi.Mode().IsRegular() {
+				return "", fmt.Errorf("%s is in %s and is not a copy that can be checked: left, and the copy kept recorded", name, dirPath)
+			}
+			return name, nil
 		}
-		return true, nil
+		return "", nil
 	}
-	pack, packErr := dir.Lstat(packName)
-	list, listErr := dir.Lstat(listName)
-	if packErr == nil && listErr == nil && pack.Mode().IsRegular() && list.Mode().IsRegular() {
+	packAt, err := found(packName)
+	var listAt string
+	if err == nil {
+		listAt, err = found(listName)
+	}
+	if err != nil {
+		e.copyProblem(o.ObjectID, "copy not abandoned", err)
+		return
+	}
+	if packAt != "" && listAt != "" {
 		made := store.CopyMade{ObjectID: o.ObjectID, StoreID: o.StoreID, ExecutorID: e.ID, Path: filepath.Join(dirPath, packName), ManifestPath: filepath.Join(dirPath, listName)}
-		made, err = verifyCopy(dir, dirPath, packName, listName, o, made, false)
+		made, err = verifyCopy(dir, dirPath, packAt, listAt, o, made)
 		if err == nil {
 			if err = e.Store.RecordCopy(ctx, made); err != nil {
 				e.copyProblem(o.ObjectID, "copy found made, not recorded", err)
@@ -179,19 +195,23 @@ func (e *storeWorker) abandonCopy(ctx context.Context, s servedStore, o store.Co
 			e.copyProblem(o.ObjectID, "copy not abandoned", err)
 			return
 		}
-	}
-	if gone, err := absent(); !gone {
-		if err == nil {
-			err = fmt.Errorf("%s or %s is in %s and is not a copy that can be checked: left, and the copy kept recorded", packName, listName, dirPath)
-		}
-		e.copyProblem(o.ObjectID, "copy not abandoned", err)
-		return
-	}
-	for _, name := range []string{packName + partialSuffix, listName + partialSuffix} {
-		if err := dir.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := removeNames(dir, packAt, listAt); err != nil {
 			e.copyProblem(o.ObjectID, "copy not abandoned", err)
 			return
 		}
+	}
+	for _, name := range []string{packName, listName} {
+		if _, err := dir.Lstat(name); !errors.Is(err, fs.ErrNotExist) {
+			if err == nil {
+				err = fmt.Errorf("%s is in %s with no file to check it against: left, and the copy kept recorded", name, dirPath)
+			}
+			e.copyProblem(o.ObjectID, "copy not abandoned", err)
+			return
+		}
+	}
+	if err := removeNames(dir, objectNames(o.ObjectID)...); err != nil {
+		e.copyProblem(o.ObjectID, "copy not abandoned", err)
+		return
 	}
 	if err := e.Store.AbandonCopy(ctx, e.ID, o.ObjectID, o.StoreID, o.Reserved); err != nil {
 		e.copyProblem(o.ObjectID, "copy not abandoned", err)
@@ -335,12 +355,26 @@ func removeObjectCopy(root, month, id string) error {
 		return err
 	}
 	defer r.Close()
-	for _, name := range []string{id + packSuffix + descriptionSuffix, id + packSuffix + manifestSuffix, id + packSuffix} {
-		if err := r.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
+	return removeNames(r, objectNames(id)...)
+}
+
+func objectNames(id string) []string {
+	pack := id + packSuffix
+	names := []string{pack + descriptionSuffix, pack + manifestSuffix, pack}
+	for _, name := range names[:3] {
+		names = append(names, name+partialSuffix)
+	}
+	return names
+}
+
+func removeNames(dir *os.Root, names ...string) error {
+	var errs []error
+	for _, name := range names {
+		if err := dir.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, err)
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func describeCopy(s servedStore, o store.CopyOrder) error {
@@ -400,7 +434,7 @@ func (e *storeWorker) copyOne(ctx context.Context, s servedStore, o store.CopyOr
 	made.Path, made.ManifestPath = filepath.Join(dirPath, packName), filepath.Join(dirPath, listName)
 	if fi, err := dir.Lstat(packName); err == nil && fi.Mode().IsRegular() {
 		if fi2, err := dir.Lstat(listName); err == nil && fi2.Mode().IsRegular() {
-			return verifyCopy(dir, dirPath, packName, listName, o, made, false)
+			return verifiedOrRemoved(dir, dirPath, packName, listName, o, made)
 		}
 	}
 	release, err := e.claimRoom(ctx, s, o.PackBytes, 0)
@@ -411,10 +445,18 @@ func (e *storeWorker) copyOne(ctx context.Context, s servedStore, o store.CopyOr
 	if err = e.fetch(ctx, o, served, dir, packName, listName); err != nil {
 		return made, err
 	}
-	return verifyCopy(dir, dirPath, packName+partialSuffix, listName+partialSuffix, o, made, true)
+	return verifiedOrRemoved(dir, dirPath, packName+partialSuffix, listName+partialSuffix, o, made)
 }
 
-func verifyCopy(dir *os.Root, dirPath, packName, listName string, o store.CopyOrder, made store.CopyMade, partial bool) (store.CopyMade, error) {
+func verifiedOrRemoved(dir *os.Root, dirPath, packName, listName string, o store.CopyOrder, made store.CopyMade) (store.CopyMade, error) {
+	made, err := verifyCopy(dir, dirPath, packName, listName, o, made)
+	if errors.Is(err, errCopyMismatch) {
+		err = errors.Join(err, removeNames(dir, packName, listName))
+	}
+	return made, err
+}
+
+func verifyCopy(dir *os.Root, dirPath, packName, listName string, o store.CopyOrder, made store.CopyMade) (store.CopyMade, error) {
 	var err error
 	var listRead, packRead os.FileInfo
 	made.ManifestSHA256, _, listRead, err = hashUncachedFile(dir, listName, filepath.Join(dirPath, listName))
@@ -425,18 +467,16 @@ func verifyCopy(dir *os.Root, dirPath, packName, listName string, o store.CopyOr
 		return made, err
 	}
 	if made.Bytes != o.PackBytes || made.SHA256 != o.PackSHA256 || made.ManifestSHA256 != o.ManifestSHA256 {
-		_ = dir.Remove(packName)
-		_ = dir.Remove(listName)
 		return made, fmt.Errorf("%w: %d bytes, sha256 %s (list %s); the pack has %d bytes, sha256 %s (list %s)",
 			errCopyMismatch, made.Bytes, made.SHA256, made.ManifestSHA256, o.PackBytes, o.PackSHA256, o.ManifestSHA256)
 	}
 	finalPack := strings.TrimSuffix(packName, partialSuffix)
 	finalList := finalPack + manifestSuffix
-	if partial {
-		if err = dir.Rename(listName, finalList); err != nil {
-			return made, err
+	for _, name := range [][2]string{{listName, finalList}, {packName, finalPack}} {
+		if name[0] == name[1] {
+			continue
 		}
-		if err = dir.Rename(packName, finalPack); err != nil {
+		if err = dir.Rename(name[0], name[1]); err != nil {
 			return made, err
 		}
 	}
@@ -582,7 +622,10 @@ func writeFrom(ctx context.Context, dir *os.Root, partial string, open func(stri
 		f.Close()
 		return err
 	}
-	return f.Close()
+	if err = f.Close(); err == nil && size >= 0 && n < limit {
+		err = fmt.Errorf("%s ended at %d of its %d bytes: %w", name, from+n, size, io.ErrUnexpectedEOF)
+	}
+	return err
 }
 
 type ctxReader struct {
@@ -691,7 +734,7 @@ func (e *storeWorker) fetchRemote(ctx context.Context, o store.CopyOrder, name s
 			return nil, 0, fmt.Errorf("fetch %s: range %q, asked from %d", name, resp.Header.Get("Content-Range"), offset)
 		}
 		return body, offset, nil
-	case resp.StatusCode == http.StatusRequestedRangeNotSatisfiable:
+	case resp.StatusCode == http.StatusRequestedRangeNotSatisfiable && offset > 0:
 		body.Close()
 		return e.fetchRemote(ctx, o, name, 0)
 	}
