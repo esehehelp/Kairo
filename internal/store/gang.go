@@ -305,13 +305,18 @@ func gangLaunchGateTx(ctx context.Context, tx *sql.Tx, leaseID string) (*GangLau
 		return nil, ErrGangAborted
 	}
 	var total, prepared, lost int
+	var stopped sql.NullString
 	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*),
 		COUNT(*) FILTER (WHERE l.state IN('prepared','active','releasing')),
-		COUNT(*) FILTER (WHERE l.state IN('released','stale','revocation_requested'))
-		FROM gang_placement_leases gpl JOIN leases l ON l.id=gpl.lease_id WHERE gpl.placement_id=$1`, gang.PlacementID).Scan(&total, &prepared, &lost); err != nil {
+		COUNT(*) FILTER (WHERE l.state IN('released','stale','revocation_requested')),
+		(SELECT stopped_reason FROM gang_placements WHERE id=$1)
+		FROM gang_placement_leases gpl JOIN leases l ON l.id=gpl.lease_id WHERE gpl.placement_id=$1`, gang.PlacementID).Scan(&total, &prepared, &lost, &stopped); err != nil {
 		return nil, err
 	}
-	if lost != 0 && state == "placed" {
+	if stopped.Valid {
+		return nil, fmt.Errorf("%w: the gang stopped: %s", ErrGangAborted, stopped.String)
+	}
+	if lost != 0 {
 		return nil, ErrGangAborted
 	}
 	if state == "placed" && prepared != total {
@@ -500,19 +505,21 @@ type gangRankState struct {
 	commandState            sql.NullString
 	terminated              bool
 	executionState          string
+	stoppedBy               string
 }
 
 func (s *Store) reconcileLaunchedGangs(ctx context.Context) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT gp.id,gp.gang_id FROM gang_placements gp WHERE gp.state='launched'
-		AND EXISTS(SELECT 1 FROM gang_placement_leases gpl JOIN leases l ON l.id=gpl.lease_id WHERE gpl.placement_id=gp.id AND l.state!='released')`)
+	rows, err := s.db.QueryContext(ctx, `SELECT gp.id,gp.gang_id,COALESCE(gp.stopped_reason,'') FROM gang_placements gp WHERE gp.state='launched'
+		AND EXISTS(SELECT 1 FROM gang_placement_leases gpl JOIN leases l ON l.id=gpl.lease_id JOIN execution_requests e ON e.id=gpl.execution_id
+			WHERE gpl.placement_id=gp.id AND (l.state!='released' OR e.state<>'terminal'))`)
 	if err != nil {
 		return err
 	}
-	type placement struct{ id, gangID string }
+	type placement struct{ id, gangID, stopped string }
 	var live []placement
 	for rows.Next() {
 		var p placement
-		if err = rows.Scan(&p.id, &p.gangID); err != nil {
+		if err = rows.Scan(&p.id, &p.gangID, &p.stopped); err != nil {
 			rows.Close()
 			return err
 		}
@@ -526,28 +533,49 @@ func (s *Store) reconcileLaunchedGangs(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		stopped := ""
-		var origin, reason string
+		var origin, reason, ranStopped string
 		for _, r := range ranks {
 			if r.command.Valid && origin == "" {
 				origin, reason = r.command.String, fmt.Sprintf("gang rank %d: %s", r.rank, r.commandReason.String)
 			}
-			if stopped != "" {
-				continue
-			}
 			published := r.commandState.String == "checkpointed"
+			ended := r.attemptState.String == "exited" || r.attemptState.String == "quiesced"
+			why := ""
 			switch {
 			case !r.attemptID.Valid:
-				if r.leaseState == "released" || r.leaseState == "stale" || r.leaseState == "revocation_requested" {
-					stopped = fmt.Sprintf("rank %d lost its lease before launch", r.rank)
-					if err := s.abortUnlaunchedMember(ctx, r, stopped); err != nil {
-						return err
-					}
-				}
 			case r.attemptState.String == "lost":
-				stopped = fmt.Sprintf("rank %d lost its executor", r.rank)
-			case (r.attemptState.String == "exited" || r.attemptState.String == "quiesced") && !published && (!r.exitCode.Valid || r.exitCode.Int64 != 0):
-				stopped = fmt.Sprintf("rank %d stopped (exit %v)", r.rank, nullableInt(r.exitCode))
+				why = fmt.Sprintf("rank %d lost its executor", r.rank)
+			case ended && !published && (!r.exitCode.Valid || r.exitCode.Int64 != 0):
+				why = fmt.Sprintf("rank %d stopped (exit %v)", r.rank, nullableInt(r.exitCode))
+			case ended && !published && r.stoppedBy != "":
+				why = fmt.Sprintf("rank %d was stopped by %s", r.rank, r.stoppedBy)
+			}
+			if ranStopped == "" {
+				ranStopped = why
+			}
+		}
+		if ranStopped == "" && p.stopped != "" && !strings.HasSuffix(p.stopped, unlaunchedLoss) {
+			ranStopped = p.stopped
+		}
+		stopped := ranStopped
+		for _, r := range ranks {
+			if r.attemptID.Valid || (r.leaseState != "released" && r.leaseState != "stale" && r.leaseState != "revocation_requested") {
+				continue
+			}
+			cause, why := "launch_aborted", fmt.Sprintf("rank %d %s", r.rank, unlaunchedLoss)
+			if ranStopped != "" {
+				cause, why = "gang_stopped", ranStopped
+			}
+			if err := s.abortUnlaunchedMember(ctx, r, cause, why); err != nil {
+				return err
+			}
+			if stopped == "" {
+				stopped = why
+			}
+		}
+		if stopped != "" {
+			if err := s.markGangStopped(ctx, p.id, stopped); err != nil {
+				return err
 			}
 		}
 		for _, r := range ranks {
@@ -570,7 +598,35 @@ func (s *Store) reconcileLaunchedGangs(ctx context.Context) error {
 	return nil
 }
 
-func (s *Store) abortUnlaunchedMember(ctx context.Context, r gangRankState, reason string) error {
+func (s *Store) markGangStopped(ctx context.Context, placementID, reason string) error {
+	var unmarked bool
+	if err := s.db.QueryRowContext(ctx, `SELECT stopped_reason IS NULL FROM gang_placements WHERE id=$1`, placementID).Scan(&unmarked); err != nil || !unmarked {
+		return err
+	}
+	tx, err := s.beginWrite(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE gang_placements SET stopped_reason=$1,updated_at=$2 WHERE id=$3 AND stopped_reason IS NULL`, reason, now(), placementID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 1 {
+		var gangID, projectID string
+		if err = tx.QueryRowContext(ctx, `SELECT gp.gang_id,e.project_scope_id FROM gang_placements gp JOIN execution_gangs g ON g.id=gp.gang_id JOIN execution_requests e ON e.id=g.leader_execution_id WHERE gp.id=$1`, placementID).Scan(&gangID, &projectID); err != nil {
+			return err
+		}
+		if err = appendCoordinationEventTx(ctx, tx, "gang_stopped", &projectID, "gang", gangID, nil, map[string]any{"placement_id": placementID, "reason": reason}); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+const unlaunchedLoss = "lost its lease before launch"
+
+func (s *Store) abortUnlaunchedMember(ctx context.Context, r gangRankState, cause, reason string) error {
 	if r.executionState != "waiting" {
 		return nil
 	}
@@ -581,7 +637,7 @@ func (s *Store) abortUnlaunchedMember(ctx context.Context, r gangRankState, reas
 	defer tx.Rollback()
 	stamp := now()
 	res, err := tx.ExecContext(ctx, `UPDATE execution_requests SET state='terminal',terminal_cause=$1,terminal_at=$2 WHERE id=$3 AND state='waiting'`,
-		"launch_aborted: "+reason, stamp, r.executionID)
+		cause+": "+reason, stamp, r.executionID)
 	if err != nil {
 		return err
 	}
@@ -590,7 +646,7 @@ func (s *Store) abortUnlaunchedMember(ctx context.Context, r gangRankState, reas
 		if err != nil {
 			return err
 		}
-		if err := appendCoordinationEventTx(ctx, tx, "execution_terminal", &projectID, "execution", r.executionID, nil, map[string]string{"cause": "launch_aborted: " + reason}); err != nil {
+		if err := appendCoordinationEventTx(ctx, tx, "execution_terminal", &projectID, "execution", r.executionID, nil, map[string]string{"cause": cause + ": " + reason}); err != nil {
 			return err
 		}
 	}
@@ -609,7 +665,9 @@ func (s *Store) gangRankStates(ctx context.Context, placementID string) ([]gangR
 		(SELECT c.origin FROM commands c WHERE c.attempt_id=a.id AND c.kind='suspend' AND c.state!='rejected' ORDER BY c.created_at DESC LIMIT 1),
 		(SELECT c.reason FROM commands c WHERE c.attempt_id=a.id AND c.kind='suspend' AND c.state!='rejected' ORDER BY c.created_at DESC LIMIT 1),
 		(SELECT c.state FROM commands c WHERE c.attempt_id=a.id AND c.kind='suspend' AND c.state!='rejected' ORDER BY c.created_at DESC LIMIT 1),
-		EXISTS(SELECT 1 FROM gang_terminations t WHERE t.attempt_id=a.id) OR EXISTS(SELECT 1 FROM quarantine_terminations t WHERE t.attempt_id=a.id) OR EXISTS(SELECT 1 FROM force_stops t WHERE t.attempt_id=a.id)
+		EXISTS(SELECT 1 FROM gang_terminations t WHERE t.attempt_id=a.id) OR EXISTS(SELECT 1 FROM quarantine_terminations t WHERE t.attempt_id=a.id) OR EXISTS(SELECT 1 FROM force_stops t WHERE t.attempt_id=a.id),
+		CASE WHEN EXISTS(SELECT 1 FROM quarantine_terminations t WHERE t.attempt_id=a.id AND `+terminationBeforeExit+`) THEN 'a quarantine of its node'
+			WHEN EXISTS(SELECT 1 FROM force_stops t WHERE t.attempt_id=a.id AND `+terminationBeforeExit+`) THEN 'a force stop' ELSE '' END
 		FROM gang_placement_leases gpl JOIN leases l ON l.id=gpl.lease_id JOIN execution_requests e ON e.id=gpl.execution_id
 		LEFT JOIN attempts a ON a.id=l.attempt_id
 		WHERE gpl.placement_id=$1 ORDER BY gpl.rank`, placementID)
@@ -620,7 +678,7 @@ func (s *Store) gangRankStates(ctx context.Context, placementID string) ([]gangR
 	var out []gangRankState
 	for rows.Next() {
 		var r gangRankState
-		if err = rows.Scan(&r.rank, &r.executionID, &r.executorID, &r.leaseState, &r.attemptID, &r.attemptState, &r.exitCode, &r.checkpointable, &r.executionState, &r.command, &r.commandReason, &r.commandState, &r.terminated); err != nil {
+		if err = rows.Scan(&r.rank, &r.executionID, &r.executorID, &r.leaseState, &r.attemptID, &r.attemptState, &r.exitCode, &r.checkpointable, &r.executionState, &r.command, &r.commandReason, &r.commandState, &r.terminated, &r.stoppedBy); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
