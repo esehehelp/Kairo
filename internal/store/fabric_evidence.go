@@ -144,6 +144,13 @@ func measureRequestsTx(ctx context.Context, tx *sql.Tx, node string) ([]FabricMe
 func saveMeasureRequestsTx(ctx context.Context, tx *sql.Tx, links map[[2]string]bool) error {
 	stale := time.Now().Add(-measureAsked).UTC().Format(time.RFC3339Nano)
 	for l := range links {
+		var fresh bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM fabric_measure_requests WHERE src_node=$1 AND dst_node=$2 AND requested_at::timestamptz>=$3::timestamptz)`, l[0], l[1], stale).Scan(&fresh); err != nil {
+			return err
+		}
+		if fresh {
+			continue
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO fabric_measure_requests(src_node,dst_node,requested_at) VALUES($1,$2,$3)
 			ON CONFLICT(src_node,dst_node) DO UPDATE SET requested_at=excluded.requested_at WHERE fabric_measure_requests.requested_at::timestamptz<$4::timestamptz`,
 			l[0], l[1], now(), stale); err != nil {

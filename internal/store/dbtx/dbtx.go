@@ -162,7 +162,20 @@ func ReadFirst(ctx context.Context, db *sql.DB, run func(*sql.Tx) error) error {
 
 func refusedReading(err error) bool {
 	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && (pgErr.Code == "25006" || pgErr.Code == "25P02")
+	return errors.Is(err, ErrNeedsWriter) || errors.As(err, &pgErr) && (pgErr.Code == "25006" || pgErr.Code == "25P02")
+}
+
+var ErrNeedsWriter = errors.New("a write needs the writer lock")
+
+func Writable(ctx context.Context, tx *sql.Tx) error {
+	var readOnly string
+	if err := tx.QueryRowContext(ctx, `SELECT current_setting('transaction_read_only')`).Scan(&readOnly); err != nil {
+		return err
+	}
+	if readOnly == "on" {
+		return ErrNeedsWriter
+	}
+	return nil
 }
 
 func LockClause(ctx context.Context, tx *sql.Tx, clause string) (string, error) {

@@ -20,6 +20,13 @@ func TestPollsQueuedBehindAPassDoNotEachPlanAgain(t *testing.T) {
 	if got, err := store.ReserveNext(ctx, "executor"); err != nil || got != nil {
 		t.Fatalf("a second execution placed on the one GPU: %+v %v", got, err)
 	}
+	staleWait := func() {
+		t.Helper()
+		if _, err := store.testExec(`UPDATE admission_waits SET detail_json='{"message":"stale"}',updated_at=$1`, time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	staleWait()
 	store.lastPass.Store(0)
 	holder, err := store.beginWrite(dbtx.WithHolder(ctx, "a long pass"))
 	if err != nil {
@@ -86,6 +93,7 @@ func TestPollsQueuedBehindAPassDoNotEachPlanAgain(t *testing.T) {
 	if holds, _ := store.WriterLockHolds(); len(holds) != 0 {
 		t.Fatalf("a poll that gave up waiting for its turn planned: %+v", holds)
 	}
+	staleWait()
 	if got, err := store.ReserveNext(ctx, "executor"); err != nil || got != nil {
 		t.Fatalf("a poll once the turn is free: %+v %v", got, err)
 	}

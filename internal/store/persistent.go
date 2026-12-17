@@ -38,6 +38,10 @@ const (
 )
 
 func requestYieldTerminationTx(ctx context.Context, tx *sql.Tx, attemptID, executionID, executorID, nodeID, cause, reason string) (bool, error) {
+	var asked bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM yield_terminations WHERE attempt_id=$1)`, attemptID).Scan(&asked); err != nil || asked {
+		return false, err
+	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO yield_terminations(attempt_id,execution_id,executor_id,node_id,reason,state,requested_at,cause) VALUES($1,$2,$3,$4,$5,'pending',$6,$7) ON CONFLICT(attempt_id) DO NOTHING`, attemptID, executionID, executorID, nodeID, reason, now(), cause)
 	if err != nil {
 		return false, err

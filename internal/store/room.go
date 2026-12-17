@@ -9,6 +9,7 @@ import (
 
 	"kairo/internal/id"
 	"kairo/internal/store/data"
+	"kairo/internal/store/dbtx"
 )
 
 func (s *Store) EnsureRoomAll(ctx context.Context) ([]string, error) {
@@ -28,11 +29,16 @@ func (s *Store) EnsureRoom(ctx context.Context, executorID string) ([]string, er
 	s.roomEvent.Store(event)
 	history := s.runHistory(ctx)
 	perf := s.nodePerf(ctx)
-	tx, err := s.beginWrite(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
+	var ids []string
+	err = dbtx.ReadFirst(ctx, s.db, func(tx *sql.Tx) error {
+		var err error
+		ids, err = s.makeRoomTx(ctx, tx, executorID, history, perf)
+		return err
+	})
+	return ids, err
+}
+
+func (s *Store) makeRoomTx(ctx context.Context, tx *sql.Tx, executorID string, history *runHistory, perf *nodePerf) ([]string, error) {
 	if executorID != "" {
 		if ok, err := callerMayPlanTx(ctx, tx, executorID); err != nil || !ok {
 			return nil, err
@@ -55,7 +61,6 @@ func (s *Store) EnsureRoom(ctx context.Context, executorID string) ([]string, er
 	candidates = settlePending(m, candidates)
 	p := newPlanner(m, true)
 	var ids []string
-	changed := false
 	err = p.order(candidates, func(c *planCandidate) (bool, error) {
 		placement := p.place(c)
 		if len(placement.victims) == 0 {
@@ -72,25 +77,16 @@ func (s *Store) EnsureRoom(ctx context.Context, executorID string) ([]string, er
 			if l.attemptID == "" {
 				continue
 			}
-			asked, err := requestYieldTerminationTx(ctx, tx, v.attemptID, v.executionID, v.executorID, v.nodeID, yieldForRoom, reason)
-			if err != nil {
+			if _, err := requestYieldTerminationTx(ctx, tx, v.attemptID, v.executionID, v.executorID, v.nodeID, yieldForRoom, reason); err != nil {
 				return false, err
 			}
-			changed = changed || asked
 			ids = append(ids, v.attemptID)
 		}
-		commands, created, err := enqueueYieldSuspendsTx(ctx, tx, c.execution, suspend)
-		changed = changed || created
+		commands, _, err := enqueueYieldSuspendsTx(ctx, tx, c.execution, suspend)
 		ids = append(ids, commands...)
 		return false, err
 	})
-	if err != nil {
-		return nil, err
-	}
-	if !changed {
-		return ids, nil
-	}
-	return ids, tx.Commit()
+	return ids, err
 }
 
 type roomVictim struct {

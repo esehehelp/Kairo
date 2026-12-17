@@ -198,37 +198,52 @@ func (s *Store) reserveNext(ctx context.Context, executorID string) (*Reservatio
 	history := s.runHistory(ctx)
 	perf := s.nodePerf(ctx)
 	started := time.Now()
-	tx, err := s.beginWrite(ctx)
+	var reservation *Reservation
+	var gangPlaced, complete bool
+	err = dbtx.ReadFirst(ctx, s.db, func(tx *sql.Tx) error {
+		var err error
+		reservation, gangPlaced, complete, err = s.reserveTx(ctx, tx, executorID, history, perf)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	if complete {
+		s.lastPass.Store(started.UnixNano())
+		s.passEvent.Store(event)
+	}
+	release()
+	if gangPlaced {
+		return s.deliverGangLease(ctx, executorID)
+	}
+	return reservation, nil
+}
+
+func (s *Store) reserveTx(ctx context.Context, tx *sql.Tx, executorID string, history *runHistory, perf *nodePerf) (reservation *Reservation, gangPlaced, complete bool, err error) {
 	if ok, err := callerMayPlanTx(ctx, tx, executorID); err != nil || !ok {
-		return nil, err
+		return nil, false, false, err
 	}
 	ctx = withRoomsMemo(data.WithPassMemo(ctx))
 	m, err := loadPlanModel(ctx, tx, s.policy, executorID)
 	if err != nil {
-		return nil, err
+		return nil, false, false, err
 	}
 	m.perf = perf
 	m.secretKeyID = s.secretKeyIDOrEmpty()
 	if _, err := resplitWaitingSecretsTx(ctx, tx); err != nil {
-		return nil, err
+		return nil, false, false, err
 	}
 	candidates, err := loadPlanCandidates(ctx, tx, m)
 	if err != nil {
-		return nil, err
+		return nil, false, false, err
 	}
 	if err = loadEstimates(ctx, tx, m, candidates, history); err != nil {
-		return nil, err
+		return nil, false, false, err
 	}
 	candidates = settlePending(m, candidates)
 	p := newPlanner(m, false)
 	caller, _ := m.executor(executorID)
 	waits := map[string]planWait{}
-	var reservation *Reservation
-	gangPlaced := false
 	var reserved []string
 	err = p.order(candidates, func(c *planCandidate) (bool, error) {
 		placement := p.place(c)
@@ -237,8 +252,14 @@ func (s *Store) reserveNext(ctx context.Context, executorID string) (*Reservatio
 		}
 		switch {
 		case placement.terminal != "":
+			if err := dbtx.Writable(ctx, tx); err != nil {
+				return true, err
+			}
 			return false, terminalizeAdmissionTx(ctx, tx, c.execution, placement.terminal)
 		case placement.move != nil:
+			if err := dbtx.Writable(ctx, tx); err != nil {
+				return true, err
+			}
 			mv := placement.move
 			ordered, err := data.OrderOutputMoveTx(ctx, tx, c.execution.ID, c.execution.ProjectScopeID, mv.home, mv.to, mv.estimate)
 			if err != nil {
@@ -249,6 +270,9 @@ func (s *Store) reserveNext(ctx context.Context, executorID string) (*Reservatio
 			}
 			waits[c.execution.ID] = placement.wait
 		case placement.replan != nil:
+			if err := dbtx.Writable(ctx, tx); err != nil {
+				return true, err
+			}
 			if _, err := replanInputsNodeTx(ctx, tx, c, placement.replan); err != nil {
 				return false, err
 			}
@@ -256,6 +280,9 @@ func (s *Store) reserveNext(ctx context.Context, executorID string) (*Reservatio
 		case len(placement.slots) == 0:
 			waits[c.execution.ID] = placement.wait
 		case c.gangID != "":
+			if err := dbtx.Writable(ctx, tx); err != nil {
+				return true, err
+			}
 			for i, slot := range placement.slots {
 				placement.slots[i].executor = m.onNode(slot, caller, c.ranks[i].candidate.selectorJSON)
 			}
@@ -271,6 +298,9 @@ func (s *Store) reserveNext(ctx context.Context, executorID string) (*Reservatio
 			slot := placement.slots[0]
 			waits[c.execution.ID] = planWait{reason: "awaiting_executor", node: slot.fit.node, message: "placed on executor " + slot.executor.id + ", which reserves it when it next polls" + s.polls.note(slot.executor.id)}
 		default:
+			if err := dbtx.Writable(ctx, tx); err != nil {
+				return true, err
+			}
 			fit := placement.slots[0].fit
 			r, failed, writeErr := reserveUnderSavepointTx(ctx, tx, executorID, c.executionCandidate, fit)
 			if writeErr != nil {
@@ -288,41 +318,30 @@ func (s *Store) reserveNext(ctx context.Context, executorID string) (*Reservatio
 		return false, nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, false, false, err
 	}
 	if err = saveMeasureRequestsTx(ctx, tx, p.measure); err != nil {
-		return nil, err
+		return nil, false, false, err
 	}
-	complete := reservation == nil && !gangPlaced
+	complete = reservation == nil && !gangPlaced
 	if err = saveWaitsTx(ctx, tx, waits, complete); err == nil && complete {
 		err = saveNodeAlertsTx(ctx, tx, m)
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, false, err
 	}
 	if reservation != nil {
 		reserved = append(reserved, reservation.Execution.ID)
 	}
 	for _, id := range reserved {
 		if _, err = tx.ExecContext(ctx, `DELETE FROM admission_waits WHERE execution_id=$1`, id); err != nil {
-			return nil, err
+			return nil, false, false, err
 		}
 		if err = endWaitHistoryTx(ctx, tx, id, now()); err != nil {
-			return nil, err
+			return nil, false, false, err
 		}
 	}
-	if err = tx.Commit(); err != nil {
-		return nil, err
-	}
-	if complete {
-		s.lastPass.Store(started.UnixNano())
-		s.passEvent.Store(event)
-	}
-	release()
-	if gangPlaced {
-		return s.deliverGangLease(ctx, executorID)
-	}
-	return reservation, nil
+	return reservation, gangPlaced, complete, nil
 }
 
 const idlePassInterval = 10 * time.Second
