@@ -15,6 +15,7 @@ import (
 )
 
 func TestACheckpointsSnapshotsLandAsTheRunsOutputWasThen(t *testing.T) {
+	mtimeOnly(t)
 	ctx := context.Background()
 	base := t.TempDir()
 	from, to := filepath.Join(base, "from"), filepath.Join(base, "to")
@@ -45,12 +46,14 @@ func TestACheckpointsSnapshotsLandAsTheRunsOutputWasThen(t *testing.T) {
 	}
 	start := time.Now().Add(-4 * time.Hour)
 	at := func(minutes int) time.Time { return start.Add(time.Duration(minutes) * time.Minute) }
+	var last []string
 	pack := func(id string, since time.Time) packResult {
 		t.Helper()
-		res, err := fs.PackSince(ctx, from, kindOutput, "exe_run", id, since)
+		res, err := fs.PackSince(ctx, from, kindOutput, "exe_run", id, since, last)
 		if err != nil {
 			t.Fatal(err)
 		}
+		last = res.present
 		return res
 	}
 	write("ckpt/step-5.pt", "gone by the checkpoint", at(0))

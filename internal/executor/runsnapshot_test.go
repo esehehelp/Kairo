@@ -10,12 +10,22 @@ import (
 	"testing"
 	"time"
 
+	"io/fs"
+
 	"github.com/klauspost/compress/zstd"
 
 	"kairo/internal/store"
 )
 
+func mtimeOnly(t *testing.T) {
+	t.Helper()
+	was := fileChangedAt
+	fileChangedAt = func(_ string, info fs.FileInfo) time.Time { return info.ModTime() }
+	t.Cleanup(func() { fileChangedAt = was })
+}
+
 func TestARunSnapshotHoldsTheFilesChangedSinceThePreviousOne(t *testing.T) {
+	mtimeOnly(t)
 	ctx := context.Background()
 	root := filepath.Join(t.TempDir(), "store")
 	fs := localStoreFS{}
@@ -39,7 +49,7 @@ func TestARunSnapshotHoldsTheFilesChangedSinceThePreviousOne(t *testing.T) {
 	old := time.Now().Add(-3 * time.Hour)
 	write("ckpt/step-100.pt", "old weights", old)
 	write("metrics.jsonl", "{}\n", old)
-	first, err := fs.PackSince(ctx, root, kindOutput, "exe_run", "obj_s1", time.Time{})
+	first, err := fs.PackSince(ctx, root, kindOutput, "exe_run", "obj_s1", time.Time{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +58,7 @@ func TestARunSnapshotHoldsTheFilesChangedSinceThePreviousOne(t *testing.T) {
 	}
 	previous := time.Now().Add(-time.Hour)
 	write("ckpt/step-200.pt", "new weights", time.Now())
-	second, err := fs.PackSince(ctx, root, kindOutput, "exe_run", "obj_s2", previous)
+	second, err := fs.PackSince(ctx, root, kindOutput, "exe_run", "obj_s2", previous, first.present)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,6 +104,7 @@ func packMember(t *testing.T, packPath, name string) (string, bool) {
 }
 
 func TestARunSnapshotListsEverythingTheOutputHeldThen(t *testing.T) {
+	mtimeOnly(t)
 	ctx := context.Background()
 	root := filepath.Join(t.TempDir(), "store")
 	fs := localStoreFS{}
@@ -120,7 +131,7 @@ func TestARunSnapshotListsEverythingTheOutputHeldThen(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "ckpt", "step-200.pt"), []byte("new weights"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	res, err := fs.PackSince(ctx, root, kindOutput, "exe_run", "obj_s2", time.Now().Add(-time.Hour))
+	res, err := fs.PackSince(ctx, root, kindOutput, "exe_run", "obj_s2", time.Now().Add(-time.Hour), []string{"f\tckpt/step-100.pt", "f\tmetrics.jsonl"})
 	if err != nil {
 		t.Fatal(err)
 	}

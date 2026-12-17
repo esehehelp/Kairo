@@ -14,6 +14,7 @@ import (
 )
 
 func TestACheckpointsSnapshotsAreBroughtAsTheOutputWasThen(t *testing.T) {
+	mtimeOnly(t)
 	ctx := context.Background()
 	base := t.TempDir()
 	from, to := filepath.Join(base, "from"), filepath.Join(base, "to")
@@ -42,7 +43,7 @@ func TestACheckpointsSnapshotsAreBroughtAsTheOutputWasThen(t *testing.T) {
 	write("a.txt", "gone by the checkpoint", old)
 	write("b.txt", "first", old)
 	write("d/keep.txt", "kept as it was", old)
-	first, err := fs.PackSince(ctx, from, kindOutput, "exe_run", "obj_s1", time.Time{})
+	first, err := fs.PackSince(ctx, from, kindOutput, "exe_run", "obj_s1", time.Time{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +55,7 @@ func TestACheckpointsSnapshotsAreBroughtAsTheOutputWasThen(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, "empty"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	second, err := fs.PackSince(ctx, from, kindOutput, "exe_run", "obj_s2", time.Now().Add(-time.Hour))
+	second, err := fs.PackSince(ctx, from, kindOutput, "exe_run", "obj_s2", time.Now().Add(-time.Hour), first.present)
 	if err != nil {
 		t.Fatal(err)
 	}

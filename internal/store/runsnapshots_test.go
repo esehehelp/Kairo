@@ -90,7 +90,7 @@ func TestARunningRunsOutputIsSnapshotted(t *testing.T) {
 		t.Fatal(err)
 	}
 	got = snapshots()
-	if len(got) != 1 || got[0].SourceID != launch.RunID+"~2" || got[0].Since != since {
+	if len(got) != 1 || got[0].SourceID != launch.RunID+"~2" || got[0].Since != since || got[0].Previous != first.ObjectID || first.Previous != "" {
 		t.Fatalf("after a checkpoint %+v", got)
 	}
 	if data.RunOfSnapshot(got[0].SourceID) != launch.RunID {

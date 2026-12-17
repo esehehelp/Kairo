@@ -51,6 +51,7 @@ type packResult struct {
 	file                     bool
 	markerRestored           bool
 	presentListed            bool
+	present                  []string
 }
 
 func kindOf(objectKind string) (dirKind, bool) {
@@ -71,8 +72,12 @@ func (localStoreFS) Identify(ctx context.Context, root string, kind dirKind, id,
 	return packKind(ctx, root, kind, id, objectID, true)
 }
 
-func (localStoreFS) PackSince(ctx context.Context, root string, kind dirKind, id, objectID string, since time.Time) (packResult, error) {
-	return packKindOpts(ctx, root, kind, id, objectID, false, packOpts{marker: kind.marker, live: true, since: since, present: true})
+func (localStoreFS) PackSince(ctx context.Context, root string, kind dirKind, id, objectID string, since time.Time, previous []string) (packResult, error) {
+	listed := make(map[string]bool, len(previous))
+	for _, line := range previous {
+		listed[line] = true
+	}
+	return packKindOpts(ctx, root, kind, id, objectID, false, packOpts{marker: kind.marker, live: true, since: since, present: true, previous: listed})
 }
 
 func packKind(ctx context.Context, root string, kind dirKind, id, objectID string, identity bool) (packResult, error) {
@@ -221,6 +226,16 @@ type packOpts struct {
 	live         bool
 	since        time.Time
 	present      bool
+	previous     map[string]bool
+}
+
+var fileChangedAt = changedAt
+
+func (o packOpts) unchanged(srcPath, rel, line string, info fs.FileInfo) bool {
+	if o.since.IsZero() || !o.previous[line] || info.ModTime().After(o.since) {
+		return false
+	}
+	return !fileChangedAt(filepath.Join(srcPath, filepath.FromSlash(rel)), info).After(o.since)
 }
 
 const (
@@ -382,8 +397,9 @@ func writePack(ctx context.Context, src *os.Root, srcPath string, mounts []strin
 					res.skipped++
 					continue
 				}
-				present = append(present, "l\t"+escapeListPath(rel))
-				if !opts.since.IsZero() && !info.ModTime().After(opts.since) {
+				line := "l\t" + escapeListPath(rel)
+				present = append(present, line)
+				if opts.unchanged(srcPath, rel, line, info) {
 					continue
 				}
 				if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeSymlink, Name: rel, Linkname: target, ModTime: info.ModTime(), Format: tar.FormatPAX}); err != nil {
@@ -401,8 +417,8 @@ func writePack(ctx context.Context, src *os.Root, srcPath string, mounts []strin
 				present = append(present, "d\t"+escapeListPath(rel))
 				subdirs = append(subdirs, rel)
 			case info.Mode().IsRegular():
-				if !opts.since.IsZero() && !info.ModTime().After(opts.since) {
-					present = append(present, "f\t"+escapeListPath(rel))
+				if entry := "f\t" + escapeListPath(rel); opts.unchanged(srcPath, rel, entry, info) {
+					present = append(present, entry)
 					continue
 				}
 				var line string
@@ -438,6 +454,7 @@ func writePack(ctx context.Context, src *os.Root, srcPath string, mounts []strin
 	if only != "" && res.files != 1 {
 		return res, fmt.Errorf("%w: %s", errSourceGone, filepath.Join(srcPath, only))
 	}
+	res.present = present
 	if opts.present {
 		line, err := writePresentList(tw, present)
 		if err != nil {
@@ -872,6 +889,9 @@ func (e *storeWorker) packRunSnapshot(ctx context.Context, o store.PackOrder, s 
 			e.packProblem(o.ObjectID, "superseded run snapshot not abandoned", err)
 			return
 		}
+		if err := removePackFiles(s.fs, s.decl.Root, o.ObjectID, snapshotListName(store.RunOfSnapshot(o.SourceID))); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			e.Logger.Warn("file list of a superseded run's last snapshot not removed", "source_id", o.SourceID, "error", err)
+		}
 		e.packProblem(o.ObjectID, "", nil)
 		e.Logger.Info("run snapshot abandoned: its run ended and its output is packed in its place", "object_id", o.ObjectID, "source_id", o.SourceID)
 		return
@@ -889,6 +909,16 @@ func (e *storeWorker) packRunSnapshot(ctx context.Context, o store.PackOrder, s 
 		}
 		since = t
 	}
+	run := store.RunOfSnapshot(o.SourceID)
+	var previous []string
+	if !since.IsZero() {
+		var of string
+		of, previous = readSnapshotList(s.decl.Root, run)
+		if o.Previous == "" || of != o.Previous {
+			e.Logger.Info("run snapshot packed whole: the previous one's file list is not kept here", "object_id", o.ObjectID, "previous", o.Previous, "kept_for", of)
+			since, previous = time.Time{}, nil
+		}
+	}
 	var need int64
 	dir := kindPath(s.fs, s.decl.Root, kindOutput, store.RunOfSnapshot(o.SourceID))
 	if _, local := s.fs.(localStoreFS); local {
@@ -903,9 +933,12 @@ func (e *storeWorker) packRunSnapshot(ctx context.Context, o store.PackOrder, s 
 		return
 	}
 	started := time.Now()
-	res, err := s.fs.PackSince(ctx, s.decl.Root, kindOutput, store.RunOfSnapshot(o.SourceID), o.ObjectID, since)
+	res, err := s.fs.PackSince(ctx, s.decl.Root, kindOutput, run, o.ObjectID, since, previous)
 	release()
 	if err == nil {
+		if kerr := keepSnapshotList(s.decl.Root, run, o.ObjectID, res.present); kerr != nil {
+			e.Logger.Warn("run snapshot's file list not kept: the next is packed whole", "object_id", o.ObjectID, "error", kerr)
+		}
 		err = e.Store.RecordPack(ctx, packMade(e.ID, o, res))
 	}
 	if err != nil {
@@ -915,6 +948,72 @@ func (e *storeWorker) packRunSnapshot(ctx context.Context, o store.PackOrder, s 
 	e.packProblem(o.ObjectID, "", nil)
 	e.Logger.Info("run snapshot packed", "object_id", o.ObjectID, "source_id", o.SourceID, "files", res.files, "content_bytes", res.contentBytes,
 		"pack_bytes", res.packBytes, "changing", res.changing, "seconds", time.Since(started).Seconds())
+}
+
+const snapshotListSuffix = ".snapshot-present.tsv"
+
+func snapshotListName(run string) string { return run + snapshotListSuffix }
+
+func readSnapshotList(root, run string) (string, []string) {
+	if !validScratchID(run) {
+		return "", nil
+	}
+	r, err := openDirPath(filepath.Clean(root), false)
+	if err != nil {
+		return "", nil
+	}
+	defer r.Close()
+	pr, err := openPlainDir(r, packsDirName)
+	if err != nil {
+		return "", nil
+	}
+	defer pr.Close()
+	f, err := pr.OpenFile(snapshotListName(run), os.O_RDONLY|markerOpenFlags, 0)
+	if err != nil {
+		return "", nil
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return "", nil
+	}
+	body, err := io.ReadAll(io.LimitReader(f, maxListBytes+1))
+	if err != nil || len(body) > maxListBytes {
+		return "", nil
+	}
+	lines := strings.Split(strings.TrimSuffix(string(body), "\n"), "\n")
+	of, ok := strings.CutPrefix(lines[0], "object\t")
+	if !ok || !validScratchID(of) {
+		return "", nil
+	}
+	return of, lines[1:]
+}
+
+func keepSnapshotList(root, run, objectID string, present []string) error {
+	if !validScratchID(run) {
+		return fmt.Errorf("%w: run %q", errOutsideRoot, run)
+	}
+	r, err := openDirPath(filepath.Clean(root), false)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	pr, err := openPlainDir(r, packsDirName)
+	if err != nil {
+		return err
+	}
+	defer pr.Close()
+	body := "object\t" + objectID + "\n"
+	for _, line := range present {
+		body += line + "\n"
+	}
+	name := snapshotListName(run)
+	if err := writeRootFile(pr, name+partialSuffix, []byte(body)); err != nil {
+		return err
+	}
+	if err := pr.Rename(name+partialSuffix, name); err != nil {
+		return err
+	}
+	return syncRenamed(pr, name)
 }
 
 func removeUnrecordedPack(s servedStore, objectID string, withList bool) error {

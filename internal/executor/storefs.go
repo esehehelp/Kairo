@@ -50,7 +50,7 @@ type storeFS interface {
 	PackDir(ctx context.Context, root, dir, objectID string) (packResult, error)
 	Identify(ctx context.Context, root string, kind dirKind, id, objectID string) (packResult, error)
 	IdentifyDir(ctx context.Context, root, dir, objectID string) (packResult, error)
-	PackSince(ctx context.Context, root string, kind dirKind, id, objectID string, since time.Time) (packResult, error)
+	PackSince(ctx context.Context, root string, kind dirKind, id, objectID string, since time.Time, previous []string) (packResult, error)
 	Size(ctx context.Context, dir string) (int64, error)
 	ListKind(ctx context.Context, root string, kind dirKind) (ids, unread []string, err error)
 	CreateKind(ctx context.Context, root string, kind dirKind, id string) (string, error)

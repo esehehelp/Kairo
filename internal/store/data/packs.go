@@ -36,6 +36,7 @@ type PackOrder struct {
 	ManifestSHA256 string `json:"manifest_sha256,omitempty"`
 	DropSource     bool   `json:"drop_source,omitempty"`
 	Since          string `json:"since,omitempty"`
+	Previous       string `json:"previous,omitempty"`
 	LeaveFree      int64  `json:"leave_free,omitempty"`
 	Superseded     bool   `json:"superseded,omitempty"`
 }
@@ -222,12 +223,14 @@ func (s *Store) packsToMakeTx(ctx context.Context, tx *sql.Tx, executorID string
 	err = dbtx.EachRow(ctx, tx, `SELECT d.id,d.kind,d.source_id,d.store_id,d.root,d.source_path,x.node_id,
 		CASE WHEN d.kind='output' THEN (SELECT o.bytes FROM run_outputs o WHERE o.run_id=d.source_id AND o.store_id=d.store_id)
 		WHEN d.kind='output-move' THEN (SELECT o.bytes FROM run_outputs o WHERE o.run_id=split_part(d.source_id,'~',1) AND o.store_id=d.store_id)
-		ELSE (SELECT k.bytes FROM attempt_scratch k WHERE k.attempt_id=d.source_id) END,d.lifecycle,COALESCE(d.snapshot_since,''),`+supersededSnapshot("d")+`
+		ELSE (SELECT k.bytes FROM attempt_scratch k WHERE k.attempt_id=d.source_id) END,d.lifecycle,COALESCE(d.snapshot_since,''),`+supersededSnapshot("d")+`,
+		COALESCE((SELECT p.id FROM data_objects p WHERE d.kind='run-snapshot' AND p.kind='run-snapshot' AND p.store_id=d.store_id AND p.id<>d.id
+			AND snapshot_run(p.source_id)=snapshot_run(d.source_id) AND p.created_at::timestamptz=d.snapshot_since::timestamptz ORDER BY p.id LIMIT 1),'')
 		FROM data_objects d JOIN executors x ON x.id=d.executor_id WHERE d.executor_id=$1 AND d.state='packing' ORDER BY d.created_at,d.id`, []any{executorID}, func(rows *sql.Rows) error {
 		var o PackOrder
 		var nodeID, lifecycle string
 		var bytes sql.NullInt64
-		if err := rows.Scan(&o.ObjectID, &o.Kind, &o.SourceID, &o.StoreID, &o.Root, &o.Path, &nodeID, &bytes, &lifecycle, &o.Since, &o.Superseded); err != nil {
+		if err := rows.Scan(&o.ObjectID, &o.Kind, &o.SourceID, &o.StoreID, &o.Root, &o.Path, &nodeID, &bytes, &lifecycle, &o.Since, &o.Superseded, &o.Previous); err != nil {
 			return err
 		}
 		o.Identity = lifecycle == LifecycleTemporal && o.Kind != ObjectOutputMove
