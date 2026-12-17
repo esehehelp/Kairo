@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -179,8 +180,31 @@ func TestATaskIsLaunchedWithItsStreams(t *testing.T) {
 	if err != nil || len(plans) != 1 || plans[0].Records != 1000 || len(plans[0].Sources) != 1 {
 		t.Fatalf("plans %+v %v", plans, err)
 	}
-	if p := plans[0].Sources[0]; p.Source != "corpus" || p.Files != 1 || p.Counted != 1 || p.EpochRecords != 42 || p.Read != 1000 || p.Epochs < 23.8 || p.Epochs > 23.81 {
+	if p := plans[0].Sources[0]; p.Source != "corpus" || p.Files != 1 || p.Counted != 1 || p.EpochRecords != 42 || p.EpochLimit != 1 || p.Read != 42 || p.Epochs != 1 {
 		t.Fatalf("the corpus planned %+v", p)
+	}
+	if r := plans[0].Readable; r == nil || *r != 42 {
+		t.Fatalf("1000 records asked of one epoch of 42: readable %v", r)
+	}
+	republished := v.Manifest
+	republished.Tasks = slices.Clone(v.Manifest.Tasks)
+	for i, task := range republished.Tasks {
+		decls := slices.Clone(task.Execution.StreamDecls)
+		for j, d := range decls {
+			files := map[string][]orchestration.RawFile{}
+			for raw, list := range d.Files {
+				list = slices.Clone(list)
+				for k := range list {
+					list[k].SHA256 = strings.Repeat("f", 64)
+				}
+				files[raw] = list
+			}
+			decls[j].Files = files
+		}
+		republished.Tasks[i].Execution.StreamDecls = decls
+	}
+	if plans, err = store.StreamPlans(ctx, republished); err != nil || len(plans) != 1 || plans[0].Sources[0].Counted != 0 || plans[0].Sources[0].EpochRecords != 0 || plans[0].Readable != nil {
+		t.Fatalf("a file published now with another sha256 than the one counted: %+v %v", plans, err)
 	}
 	wrong := count
 	wrong.Records = 41

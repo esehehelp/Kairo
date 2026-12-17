@@ -116,6 +116,14 @@ func newMixer(weights []int) (*mixer, error) {
 	return m, nil
 }
 
+func MixCounts(weights []int, n int64) ([]int64, error) {
+	m, err := newMixer(weights)
+	if err != nil {
+		return nil, err
+	}
+	return m.before(n), nil
+}
+
 func (m *mixer) source(n int64) int { return m.pattern[n%int64(len(m.pattern))] }
 
 func (m *mixer) before(n int64) []int64 {
