@@ -172,10 +172,7 @@ func (e *Local) Run(ctx context.Context) error {
 }
 
 func (e *Local) tick(ctx context.Context) error {
-	if e.ObservationInterval == 0 {
-		e.ObservationInterval = 5 * time.Second
-	}
-	if !e.observeApart && time.Since(e.lastObservation) >= e.ObservationInterval {
+	if !e.observeApart && time.Since(e.lastObservation) >= e.observationInterval() {
 		e.observeProviders(ctx)
 		e.lastObservation = time.Now()
 	}
@@ -477,7 +474,16 @@ func providerCall[T any](ctx context.Context, e *Local, providerID string, call 
 	token := new(int)
 	done := make(chan result, 1)
 	go func() {
-		value, err := call(callCtx)
+		var value T
+		var err error
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					err = fmt.Errorf("provider %s: the call panicked: %v", providerID, r)
+				}
+			}()
+			value, err = call(callCtx)
+		}()
 		abandonedMu.Lock()
 		if abandonedCalls[providerID] == token {
 			delete(abandonedCalls, providerID)

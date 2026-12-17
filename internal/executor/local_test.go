@@ -223,6 +223,42 @@ func TestHungProviderObservationFailsWithinItsTimeoutAndIsNotRepeated(t *testing
 	}
 }
 
+type panickingProvider struct{ calls atomic.Int32 }
+
+func (p *panickingProvider) ID() string { return "gpu-provider" }
+func (p *panickingProvider) Observe(context.Context) (provider.Snapshot, error) {
+	p.calls.Add(1)
+	panic("the device library failed")
+}
+func (p *panickingProvider) Prepare(context.Context, store.ResourceInstance) error { return nil }
+func (p *panickingProvider) Release(context.Context, store.ResourceInstance) error { return nil }
+
+func TestAProviderThatPanicsFailsItsCallAndLeavesTheAgentRunning(t *testing.T) {
+	ctx := context.Background()
+	st := openProviderStore(t)
+	p := &panickingProvider{}
+	var logs bytes.Buffer
+	executor := NewLocal("e", st, t.TempDir(), slog.New(slog.NewTextHandler(&logs, nil)))
+	executor.ObserveOnly = true
+	executor.ObservationInterval = time.Nanosecond
+	executor.Providers = map[string]provider.Provider{"gpu-provider": p}
+	if err := executor.tick(ctx); err != nil {
+		t.Fatalf("a panicking observation must not fail the tick: %v", err)
+	}
+	if !strings.Contains(logs.String(), "the call panicked") {
+		t.Fatalf("panic not reported as a failed observation: %s", logs.String())
+	}
+	if n := p.calls.Load(); n != 1 {
+		t.Fatalf("observation calls %d, want 1", n)
+	}
+	abandonedMu.Lock()
+	stuck := abandonedCalls["gpu-provider"] != nil
+	abandonedMu.Unlock()
+	if stuck {
+		t.Fatal("a call that panicked is held as one that never returned, which would block the provider's next calls")
+	}
+}
+
 type slowProvider struct {
 	running, most, calls atomic.Int32
 }
