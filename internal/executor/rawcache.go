@@ -201,12 +201,12 @@ func (e *storeWorker) rawCacheFor(s servedStore) (*rawCache, error) {
 	}
 	e.mu.Unlock()
 	dir := filepath.Join(s.decl.Root, rawDirName)
-	for _, d := range []string{dir, filepath.Join(dir, ".partial"), filepath.Join(dir, ".attempts"), filepath.Join(dir, "views")} {
+	for _, d := range []string{dir, filepath.Join(dir, ".partial"), filepath.Join(dir, ".attempts"), filepath.Join(dir, rawAnswersDir), filepath.Join(dir, "views")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return nil, err
 		}
 	}
-	for _, d := range []string{filepath.Join(dir, ".partial"), filepath.Join(dir, ".attempts")} {
+	for _, d := range []string{filepath.Join(dir, ".partial"), filepath.Join(dir, ".attempts"), filepath.Join(dir, rawAnswersDir)} {
 		if err := os.Chmod(d, 0o700); err != nil {
 			return nil, err
 		}
@@ -343,6 +343,13 @@ func (c *rawCache) watchRequests(v *rawView) {
 		<-v.stop
 		cancel()
 	}()
+	if entries, err := os.ReadDir(v.requests); err == nil {
+		for _, entry := range entries {
+			if id, ok := cutSuffix(entry.Name(), ".taken"); ok && requestIDName.MatchString(id) && entry.Type().IsRegular() {
+				go c.answerRequest(ctx, v, id)
+			}
+		}
+	}
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -357,29 +364,58 @@ func (c *rawCache) watchRequests(v *rawView) {
 		}
 		for _, entry := range entries {
 			id, ok := cutSuffix(entry.Name(), ".req")
-			if !ok || !requestIDName.MatchString(id) {
+			if !ok || !requestIDName.MatchString(id) || !entry.Type().IsRegular() {
 				continue
 			}
-			taken := filepath.Join(v.requests, id+".taken")
-			if os.Rename(filepath.Join(v.requests, entry.Name()), taken) != nil {
+			if os.Rename(filepath.Join(v.requests, entry.Name()), filepath.Join(v.requests, id+".taken")) != nil {
 				continue
 			}
-			go func() {
-				body, err := os.ReadFile(taken)
-				_ = os.Remove(taken)
-				status, answer := http.StatusBadRequest, loader.EnsureAnswer{Error: "a request names a file by its URL"}
-				var req loader.EnsureRequest
-				if err == nil && json.Unmarshal(body, &req) == nil && req.URL != "" {
-					status, answer = c.answer(ctx, v, req)
-				}
-				out, _ := json.Marshal(loader.FileAnswer{Status: status, Answer: answer})
-				resp := filepath.Join(v.requests, id+".resp")
-				if err := writeFileAtomic(resp, out); err != nil {
-					c.w.Logger.Warn("raw request not answered", "attempt_id", v.attempt, "error", err)
-				}
-			}()
+			go c.answerRequest(ctx, v, id)
 		}
 	}
+}
+
+func (c *rawCache) answerRequest(ctx context.Context, v *rawView, id string) {
+	taken := filepath.Join(v.requests, id+".taken")
+	body, err := readRegular(taken, rawRequestBytes)
+	status, answer := http.StatusBadRequest, loader.EnsureAnswer{Error: "a request names a file by its URL"}
+	var req loader.EnsureRequest
+	if err == nil && json.Unmarshal(body, &req) == nil && req.URL != "" {
+		status, answer = c.answer(ctx, v, req)
+	}
+	out, _ := json.Marshal(loader.FileAnswer{Status: status, Answer: answer})
+	if err := c.publishAnswer(v, id, out); err != nil {
+		c.w.Logger.Warn("raw request not answered", "attempt_id", v.attempt, "error", err)
+		return
+	}
+	_ = os.Remove(taken)
+}
+
+const (
+	rawAnswersDir   = ".answers"
+	rawRequestBytes = 1 << 16
+)
+
+func (c *rawCache) publishAnswer(v *rawView, id string, body []byte) error {
+	f, err := os.CreateTemp(filepath.Join(c.dir, rawAnswersDir), "answer-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	_, err = f.Write(body)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp, filepath.Join(v.requests, id+".resp"))
+	}
+	if err != nil {
+		os.Remove(tmp)
+	}
+	return err
 }
 
 var requestIDName = regexp.MustCompile(`^[0-9a-f]{16,64}$`)
