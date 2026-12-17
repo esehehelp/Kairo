@@ -117,6 +117,7 @@ func TestCodeSnapshotsAreSentCheckedAndFetched(t *testing.T) {
 		t.Fatalf("list: %d %s", status, raw)
 	}
 	node := d.token(t, "agent", store.RoleNode, "node")
+	d.reserveUsingSource(t, meta.ID)
 	for file, want := range map[string][]byte{"pack": pack, "list": []byte(meta.List)} {
 		req, _ := http.NewRequest(http.MethodGet, d.server.URL+"/api/agent/sources/"+meta.ID+"/"+file, nil)
 		req.Header.Set("Authorization", "Bearer "+node)
@@ -155,6 +156,7 @@ func TestASnapshotSentTwiceAtOnceKeepsTheFilesItRecords(t *testing.T) {
 			}()
 		}
 		wg.Wait()
+		d.reserveUsingSource(t, id)
 		var shown struct {
 			Source store.SourceSnapshot `json:"source"`
 		}
@@ -205,7 +207,7 @@ func TestACodeSnapshotRemovedForAgeIsTakenAgainWhenSentAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusNotFound {
+	if resp.StatusCode != http.StatusNotFound && resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("a removed snapshot's pack left on disk served to an agent: %d", resp.StatusCode)
 	}
 	if again, _, err := d.api.PruneSources(context.Background(), time.Now().Add(time.Hour)); err != nil || len(again) != 0 {
@@ -233,5 +235,59 @@ func TestACodeSnapshotRemovedForAgeIsTakenAgainWhenSentAgain(t *testing.T) {
 	}
 	if got, err := d.store.SourceSnapshotByID(context.Background(), meta.ID); err != nil || got.PrunedAt != "" {
 		t.Fatalf("taken again: pruned at %q %v", got.PrunedAt, err)
+	}
+}
+
+func (d *testDaemon) reserveUsingSource(t *testing.T, id string) *store.Reservation {
+	t.Helper()
+	ctx := context.Background()
+	if err := d.store.UpsertNode(ctx, store.Node{ID: "node", Name: "node", OS: "linux", Architecture: "amd64", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.store.UpsertExecutor(ctx, store.Executor{ID: "executor", NodeID: "node", Kind: "local", Attributes: json.RawMessage(`{}`), Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := d.store.SubmitExecution(ctx, store.ExecutionSpec{ClientRequestID: "uses-" + id, Scope: store.ScopePath{Project: "p"}, Argv: []string{"run"}, CWD: ".",
+		ExecutorSelector: json.RawMessage(`{"labels":{}}`), SourceSnapshot: id}); err != nil {
+		t.Fatal(err)
+	}
+	reservation, err := d.store.ReserveNext(ctx, "executor")
+	if err != nil || reservation == nil {
+		t.Fatalf("reserve: %+v %v", reservation, err)
+	}
+	return reservation
+}
+
+func TestACodeSnapshotIsFetchedOnlyByANodeThatRunsIt(t *testing.T) {
+	d := newTestDaemon(t, false)
+	ctx := context.Background()
+	pack, meta := testSourcePack(t, map[string]string{"src/a.py": "print('a')\n"}, "src/a.py")
+	if status, raw := d.sendSource(t, d.admin, meta, pack); status != http.StatusCreated {
+		t.Fatalf("send: %d %s", status, raw)
+	}
+	if err := d.store.UpsertNode(ctx, store.Node{ID: "elsewhere", Name: "elsewhere", OS: "linux", Architecture: "amd64", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	here, elsewhere := d.token(t, "agent", store.RoleNode, "node"), d.token(t, "agent-elsewhere", store.RoleNode, "elsewhere")
+	fetch := func(token string) (int, string) {
+		t.Helper()
+		status, body := d.call(t, http.MethodGet, "/api/agent/sources/"+meta.ID+"/pack", token, nil)
+		return status, string(body)
+	}
+	if status, body := fetch(here); status != http.StatusForbidden || !strings.Contains(body, "no reservation or attempt on node node runs code snapshot") {
+		t.Fatalf("a snapshot fetched before anything on the node runs it: %d %s", status, body)
+	}
+	reservation := d.reserveUsingSource(t, meta.ID)
+	if status, body := fetch(here); status != http.StatusOK || body != string(pack) {
+		t.Fatalf("the snapshot fetched by the node reserved to run it: %d, %d bytes", status, len(body))
+	}
+	if status, body := fetch(elsewhere); status != http.StatusForbidden || !strings.Contains(body, "on node elsewhere") {
+		t.Fatalf("the snapshot fetched by another node: %d %s", status, body)
+	}
+	if err := d.store.ReleaseReservation(ctx, reservation.Lease.ID, reservation.Lease.CoordinationEpoch, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if status, body := fetch(here); status != http.StatusForbidden {
+		t.Fatalf("the snapshot fetched once its reservation was released: %d %s", status, body)
 	}
 }

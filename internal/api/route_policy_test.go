@@ -22,7 +22,7 @@ func routeExceptions() map[string]routeException {
 		"GET /api/control/snapshot":          {roleAdmin, "the whole control state, read only by admins"},
 		"GET /api/secrets":                   {roleAdmin, "names and projects of secrets, read only by admins"},
 		"POST /api/agent/logs":               {roleNode, "a node appends only the logs of attempts on it (agentLogAppend checks the attempt's node)"},
-		"GET /api/agent/sources/{id}/{file}": {roleNode, "a node reads a source snapshot an attempt launched on it may need"},
+		"GET /api/agent/sources/{id}/{file}": {roleNode, "a node reads a source snapshot only while a reservation or attempt on it runs the snapshot (agentSourceFile checks)"},
 	}
 	for _, method := range []string{"GET", "POST", "PUT", "PATCH", "DELETE"} {
 		out[method+" "+servicesRoute+"{project}/{name}/{port}/{path...}"] = routeException{roleRead, "forwards to a project's own service, scoped by services:<project>, changing no Kairo state"}

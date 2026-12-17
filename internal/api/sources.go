@@ -304,6 +304,14 @@ func (s *Server) agentSourceFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, store.ErrNotFound)
 		return
 	}
+	node := principalOf(r).NodeID
+	if needed, err := s.Store.SourceNeededOnNode(r.Context(), id, node); err != nil || !needed {
+		if err == nil {
+			err = fmt.Errorf("%w: no reservation or attempt on node %s runs code snapshot %s", ErrForbidden, node, id)
+		}
+		writeError(w, err)
+		return
+	}
 	if known, err := s.Store.SourceSnapshotByID(r.Context(), id); err != nil || known.PrunedAt != "" {
 		if err == nil {
 			err = store.ErrNotFound
