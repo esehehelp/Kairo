@@ -267,12 +267,25 @@ func applyGangContinuation(spec *ExecutionSpec, trigger map[string]any) error {
 	return nil
 }
 
+const gangCheckpointSources = `SELECT c.id,gpl.placement_id,c.attempt_id,c.origin,c.reason,gpl.rank,c.created_at FROM gang_placements gp JOIN gang_placement_leases gpl ON gpl.placement_id=gp.id
+	JOIN leases l ON l.id=gpl.lease_id JOIN commands c ON c.attempt_id=l.attempt_id
+	WHERE gp.state='launched' AND gp.stopped_reason IS NULL AND c.kind='checkpoint' AND c.fanned_from IS NULL
+	AND c.state IN('pending','accepted','checkpointing','checkpointed') AND c.created_at::timestamptz>=$1::timestamptz
+	AND EXISTS(` + gangCheckpointTargets + `)`
+
+const gangCheckpointTargets = `SELECT 1 FROM gang_placement_leases tl
+	JOIN leases tle ON tle.id=tl.lease_id AND tle.state='active' JOIN attempts ta ON ta.id=tle.attempt_id AND ta.state='running'
+	JOIN execution_requests te ON te.id=tl.execution_id AND te.checkpointable
+	WHERE tl.placement_id=gpl.placement_id AND ta.id<>c.attempt_id AND NOT EXISTS(SELECT 1 FROM commands tc WHERE tc.attempt_id=ta.id AND (
+		(tc.kind='checkpoint' AND (tc.fanned_from=c.id OR tc.state IN('pending','accepted','checkpointing') OR tc.created_at::timestamptz>=c.created_at::timestamptz))
+		OR (tc.kind='suspend' AND tc.state!='rejected')))`
+
+const gangCheckpointWindow = time.Hour
+
 func (s *Store) propagateGangCheckpoints(ctx context.Context) error {
-	const live = `SELECT gpl.placement_id,c.origin,c.reason,gpl.rank,c.created_at FROM gang_placements gp JOIN gang_placement_leases gpl ON gpl.placement_id=gp.id
-		JOIN leases l ON l.id=gpl.lease_id JOIN commands c ON c.attempt_id=l.attempt_id
-		WHERE gp.state='launched' AND c.kind='checkpoint' AND c.state IN('pending','accepted','checkpointing')`
+	since := time.Now().Add(-gangCheckpointWindow).UTC().Format(time.RFC3339Nano)
 	var found bool
-	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(`+live+`)`).Scan(&found); err != nil || !found {
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(`+gangCheckpointSources+`)`, since).Scan(&found); err != nil || !found {
 		return err
 	}
 	tx, err := s.beginWrite(ctx)
@@ -281,37 +294,35 @@ func (s *Store) propagateGangCheckpoints(ctx context.Context) error {
 	}
 	defer tx.Rollback()
 	type source struct {
-		origin, reason, created string
-		rank                    int
+		id, placement, attempt, origin, reason, created string
+		rank                                            int
 	}
-	sources := map[string]source{}
-	if err := eachRow(ctx, tx, live+` ORDER BY c.created_at`, nil, func(rows *sql.Rows) error {
-		var placement string
+	var sources []source
+	if err := eachRow(ctx, tx, gangCheckpointSources+` ORDER BY c.created_at,c.id`, []any{since}, func(rows *sql.Rows) error {
 		var s source
-		if err := rows.Scan(&placement, &s.origin, &s.reason, &s.rank, &s.created); err != nil {
+		if err := rows.Scan(&s.id, &s.placement, &s.attempt, &s.origin, &s.reason, &s.rank, &s.created); err != nil {
 			return err
 		}
-		if _, ok := sources[placement]; !ok {
-			sources[placement] = s
-		}
+		sources = append(sources, s)
 		return nil
 	}); err != nil {
 		return err
 	}
-	for placement, src := range sources {
+	for _, src := range sources {
 		type target struct {
 			executionID, attemptID, leaseID string
 			epoch                           int64
 			rank                            int
 		}
 		var targets []target
-		if err := eachRow(ctx, tx, `SELECT gpl.execution_id,a.id,l.id,l.coordination_epoch,gpl.rank FROM gang_placement_leases gpl
-			JOIN leases l ON l.id=gpl.lease_id AND l.state='active' JOIN attempts a ON a.id=l.attempt_id AND a.state='running'
-			JOIN execution_requests e ON e.id=gpl.execution_id AND e.checkpointable
-			WHERE gpl.placement_id=$1 AND NOT EXISTS(SELECT 1 FROM commands c WHERE c.attempt_id=a.id AND
-				((c.kind='checkpoint' AND (c.state IN('pending','accepted','checkpointing') OR c.created_at::timestamptz>=$2::timestamptz-interval '1 minute'))
-				OR (c.kind='suspend' AND c.state!='rejected')))`,
-			[]any{placement, src.created}, func(rows *sql.Rows) error {
+		if err := eachRow(ctx, tx, `SELECT tl.execution_id,ta.id,tle.id,tle.coordination_epoch,tl.rank FROM gang_placement_leases tl
+			JOIN leases tle ON tle.id=tl.lease_id AND tle.state='active' JOIN attempts ta ON ta.id=tle.attempt_id AND ta.state='running'
+			JOIN execution_requests te ON te.id=tl.execution_id AND te.checkpointable
+			JOIN commands c ON c.id=$1
+			WHERE tl.placement_id=$2 AND ta.id<>c.attempt_id AND NOT EXISTS(SELECT 1 FROM commands tc WHERE tc.attempt_id=ta.id AND (
+				(tc.kind='checkpoint' AND (tc.fanned_from=c.id OR tc.state IN('pending','accepted','checkpointing') OR tc.created_at::timestamptz>=c.created_at::timestamptz))
+				OR (tc.kind='suspend' AND tc.state!='rejected')))`,
+			[]any{src.id, src.placement}, func(rows *sql.Rows) error {
 				var t target
 				if err := rows.Scan(&t.executionID, &t.attemptID, &t.leaseID, &t.epoch, &t.rank); err != nil {
 					return err
@@ -324,15 +335,15 @@ func (s *Store) propagateGangCheckpoints(ctx context.Context) error {
 		for _, t := range targets {
 			commandID, stamp := id.New("cmd"), now()
 			reason := fmt.Sprintf("gang rank %d: %s", src.rank, src.reason)
-			if _, err := tx.ExecContext(ctx, `INSERT INTO commands(id,execution_id,attempt_id,lease_id,coordination_epoch,kind,origin,reason,state,created_at,updated_at) VALUES($1,$2,$3,$4,$5,'checkpoint',$6,$7,'pending',$8,$9)`,
-				commandID, t.executionID, t.attemptID, t.leaseID, t.epoch, src.origin, reason, stamp, stamp); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO commands(id,execution_id,attempt_id,lease_id,coordination_epoch,kind,origin,reason,state,created_at,updated_at,fanned_from) VALUES($1,$2,$3,$4,$5,'checkpoint',$6,$7,'pending',$8,$9,$10)`,
+				commandID, t.executionID, t.attemptID, t.leaseID, t.epoch, src.origin, reason, stamp, stamp, src.id); err != nil {
 				return err
 			}
 			projectID, err := executionProjectIDTx(ctx, tx, t.executionID)
 			if err != nil {
 				return err
 			}
-			if err := appendCoordinationEventTx(ctx, tx, "checkpoint_requested", &projectID, "command", commandID, &t.epoch, map[string]any{"execution_id": t.executionID, "attempt_id": t.attemptID, "lease_id": t.leaseID, "origin": src.origin, "gang_rank": t.rank}); err != nil {
+			if err := appendCoordinationEventTx(ctx, tx, "checkpoint_requested", &projectID, "command", commandID, &t.epoch, map[string]any{"execution_id": t.executionID, "attempt_id": t.attemptID, "lease_id": t.leaseID, "origin": src.origin, "gang_rank": t.rank, "for_command": src.id}); err != nil {
 				return err
 			}
 		}

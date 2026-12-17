@@ -494,6 +494,7 @@ func (s *Store) CheckpointTask(ctx context.Context, project, name, actor string)
 		return CheckpointResult{}, taskConflict{fmt.Sprintf("task %s/%s/%s has no running attempt to checkpoint", task.project, task.queue, task.name)}
 	}
 	out := CheckpointResult{Task: name, Commands: []string{}}
+	var first sql.NullString
 	for _, t := range targets {
 		if !t.checkpointable {
 			return CheckpointResult{}, taskConflict{fmt.Sprintf("execution %s of %s/%s/%s is not checkpointable", t.executionID, task.project, task.queue, task.name)}
@@ -509,8 +510,11 @@ func (s *Store) CheckpointTask(ctx context.Context, project, name, actor string)
 		}
 		commandID, stamp := id.New("cmd"), now()
 		reason := "checkpoint requested by " + actor
-		if _, err = tx.ExecContext(ctx, `INSERT INTO commands(id,execution_id,attempt_id,lease_id,coordination_epoch,kind,origin,reason,state,created_at,updated_at) VALUES($1,$2,$3,$4,$5,'checkpoint','operator_checkpoint',$6,'pending',$7,$8)`, commandID, t.executionID, t.attemptID, t.leaseID, t.epoch, reason, stamp, stamp); err != nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO commands(id,execution_id,attempt_id,lease_id,coordination_epoch,kind,origin,reason,state,created_at,updated_at,fanned_from) VALUES($1,$2,$3,$4,$5,'checkpoint','operator_checkpoint',$6,'pending',$7,$8,$9)`, commandID, t.executionID, t.attemptID, t.leaseID, t.epoch, reason, stamp, stamp, first); err != nil {
 			return CheckpointResult{}, err
+		}
+		if !first.Valid {
+			first = sql.NullString{String: commandID, Valid: true}
 		}
 		if err = appendCoordinationEventTx(ctx, tx, "checkpoint_requested", &task.projectID, "command", commandID, &t.epoch, map[string]any{"execution_id": t.executionID, "attempt_id": t.attemptID, "lease_id": t.leaseID, "task": name, "actor": actor}); err != nil {
 			return CheckpointResult{}, err
