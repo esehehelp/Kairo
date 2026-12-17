@@ -63,7 +63,7 @@ func restartAfterOOMTx(ctx context.Context, tx *sql.Tx, task orchestrationTaskRo
 	if current.AttemptID != nil {
 		trigger["attempt_id"] = *current.AttemptID
 	}
-	checkpoint, found, err := taskCheckpointTx(ctx, tx, task.taskScopeID, "")
+	checkpoint, found, err := sinceStartCheckpointTx(ctx, tx, task.taskScopeID)
 	if err != nil {
 		return err
 	}

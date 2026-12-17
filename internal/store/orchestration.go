@@ -749,7 +749,7 @@ func planProjectTask(ctx context.Context, tx *sql.Tx, task orchestrationTaskRow)
 				}
 				return nil
 			}
-			checkpoint, found, err := taskCheckpointTx(ctx, tx, task.taskScopeID, "")
+			checkpoint, found, err := sinceStartCheckpointTx(ctx, tx, task.taskScopeID)
 			if err != nil {
 				return err
 			}
@@ -918,7 +918,7 @@ func continueAfterFailureTx(ctx context.Context, tx *sql.Tx, task orchestrationT
 	if why := failureDeclined(policy, current); why != "" {
 		return false, why, nil
 	}
-	checkpoint, found, err := taskCheckpointTx(ctx, tx, task.taskScopeID, "")
+	checkpoint, found, err := sinceStartCheckpointTx(ctx, tx, task.taskScopeID)
 	if err != nil || !found {
 		if declared && err == nil {
 			return false, "no checkpoint was published to go on from", nil
@@ -1002,7 +1002,19 @@ type taskCheckpoint struct {
 	droppedAt, dropReason sql.NullString
 }
 
+const sinceTaskStart = ` AND (te.execution_ordinal>=COALESCE((SELECT max(s.execution_ordinal) FROM orchestration_task_executions s WHERE s.task_scope_id=$1 AND s.reason IN('initial','rerun')),0)
+	OR c.id=(SELECT r.checkpoint_command_id FROM orchestration_task_reruns r WHERE r.task_scope_id=$1
+		AND r.execution_ordinal=(SELECT max(s.execution_ordinal) FROM orchestration_task_executions s WHERE s.task_scope_id=$1 AND s.reason IN('initial','rerun'))))`
+
+func sinceStartCheckpointTx(ctx context.Context, q queryer, taskScopeID string) (taskCheckpoint, bool, error) {
+	return checkpointOfTaskTx(ctx, q, taskScopeID, "", true)
+}
+
 func taskCheckpointTx(ctx context.Context, q queryer, taskScopeID, commandID string) (taskCheckpoint, bool, error) {
+	return checkpointOfTaskTx(ctx, q, taskScopeID, commandID, false)
+}
+
+func checkpointOfTaskTx(ctx context.Context, q queryer, taskScopeID, commandID string, sinceStart bool) (taskCheckpoint, bool, error) {
 	query := `SELECT c.id,c.payload_json::jsonb->>'continuation_ref',x.node_id,c.dropped_at,c.drop_reason FROM commands c
 		JOIN orchestration_task_executions te ON te.execution_id=c.execution_id
 		JOIN attempts a ON a.id=c.attempt_id JOIN executors x ON x.id=a.executor_id
@@ -1013,6 +1025,9 @@ func taskCheckpointTx(ctx context.Context, q queryer, taskScopeID, commandID str
 		args = append(args, commandID)
 	} else {
 		query += ` AND c.dropped_at IS NULL`
+	}
+	if sinceStart {
+		query += sinceTaskStart
 	}
 	query += ` ORDER BY c.updated_at::timestamptz DESC,c.id DESC LIMIT 1`
 	var cp taskCheckpoint
