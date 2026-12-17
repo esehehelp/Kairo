@@ -43,11 +43,19 @@ const DefaultChunkBytes = 4 << 20
 
 var hexSHA256 = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
+func ChunkCount(size, chunkBytes int64) int64 {
+	n := size / chunkBytes
+	if size%chunkBytes != 0 {
+		n++
+	}
+	return n
+}
+
 func (f File) check() error {
 	if f.Name == "" || f.Size < 0 || f.ChunkBytes < 1 || !hexSHA256.MatchString(f.SHA256) {
 		return fmt.Errorf("file %q: a name, a size, a chunk size and a sha256 are needed", f.Name)
 	}
-	if want := (f.Size + f.ChunkBytes - 1) / f.ChunkBytes; int64(len(f.Chunks)) != want {
+	if want := ChunkCount(f.Size, f.ChunkBytes); int64(len(f.Chunks)) != want {
 		return fmt.Errorf("file %s: %d chunk hashes for %d bytes in chunks of %d (%d)", f.Name, len(f.Chunks), f.Size, f.ChunkBytes, want)
 	}
 	for i, c := range f.Chunks {

@@ -387,7 +387,7 @@ func (s *Store) RawPlaced(ctx context.Context, executorID, storeID, root string,
 }
 
 func keepIdentityTx(ctx context.Context, tx *sql.Tx, wants []orchestration.RawFile, f loader.File, attemptID string) error {
-	if f.Size < 0 || f.ChunkBytes < 1 || !sha256Hex.MatchString(f.SHA256) || int64(len(f.Chunks)) != (f.Size+f.ChunkBytes-1)/f.ChunkBytes {
+	if f.Size < 0 || f.ChunkBytes < 1 || !sha256Hex.MatchString(f.SHA256) || int64(len(f.Chunks)) != loader.ChunkCount(f.Size, f.ChunkBytes) {
 		return fmt.Errorf("identity of %s: a size, a sha256 and a hash per chunk", f.URL)
 	}
 	for _, c := range f.Chunks {
