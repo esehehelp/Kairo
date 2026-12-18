@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -261,5 +262,75 @@ func TestAParquetSourceIsStreamedAndResumed(t *testing.T) {
 	from := collect(t, spec, dir, 1, []Position{{Record: 9}})[0]
 	if !reflect.DeepEqual(from, full[9:]) {
 		t.Fatalf("from record 9: %v", from)
+	}
+}
+
+type countingReader struct {
+	r    io.Reader
+	read int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.read += int64(n)
+	return n, err
+}
+
+func TestACSVRowIsNotReadPastTheLongestARecordMayBe(t *testing.T) {
+	f, err := parseFormat("csv", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text bytes.Buffer
+	text.WriteString("n,text\n1,\"")
+	text.Write(bytes.Repeat([]byte("x"), 1<<20))
+	src := &countingReader{r: &text}
+	c := newCSVReader(src, "x.csv", f)
+	c.limit = 1 << 10
+	if _, err := c.next(); !errors.Is(err, errRecordTooLong) {
+		t.Fatalf("a row with an unended quote: %v", err)
+	}
+	if src.read > c.limit+csvReadAhead+(64<<10) {
+		t.Fatalf("%d bytes read for a row past %d", src.read, c.limit)
+	}
+}
+
+func TestAWebDatasetSampleIsNotHeldPastTheLongestARecordMayBe(t *testing.T) {
+	member := func(tw *tar.Writer, name string, size int) {
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(size), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(bytes.Repeat([]byte("v"), size)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var picked bytes.Buffer
+	tw := tar.NewWriter(&picked)
+	member(tw, "s0.json", 10)
+	member(tw, "s0.mp4", 4<<10)
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	w := &webDatasetReader{t: tar.NewReader(&picked), name: "x.tar", field: "json", limit: 1 << 10}
+	if got, err := w.next(); err != nil || len(got) != 10 {
+		t.Fatalf("the json of a sample beside a member longer than a record: %d bytes, %v", len(got), err)
+	}
+
+	var whole bytes.Buffer
+	tw = tar.NewWriter(&whole)
+	for i := range 10 {
+		member(tw, fmt.Sprintf("s0.part%d", i), 600)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	total := int64(whole.Len())
+	src := &countingReader{r: &whole}
+	w = &webDatasetReader{t: tar.NewReader(src), name: "x.tar", limit: 1 << 10}
+	if _, err := w.next(); err == nil {
+		t.Fatal("a sample of 6000 bytes taken as a record of at most 1024")
+	}
+	if src.read >= total/2 {
+		t.Fatalf("%d bytes read before a sample past its limit was refused", src.read)
 	}
 }

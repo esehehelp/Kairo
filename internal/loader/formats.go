@@ -166,7 +166,7 @@ func newRecordReader(r io.Reader, name string, f format) (recordReader, func(), 
 	case FramingCSV, FramingTSV:
 		return newCSVReader(b, name, f), closeFn, nil
 	case FramingWebDataset:
-		return &webDatasetReader{t: tar.NewReader(b), name: name, field: f.field}, closeFn, nil
+		return &webDatasetReader{t: tar.NewReader(b), name: name, field: f.field, limit: maxRecordBytes}, closeFn, nil
 	case FramingParquet, FramingArrow:
 		closeFn()
 		return nil, nil, fmt.Errorf("%s: a %s file is read at random", name, f.framing)
@@ -221,6 +221,8 @@ func CountRecordsAt(r io.ReaderAt, size int64, name, format, field string) (int6
 
 type csvReader struct {
 	r      *csv.Reader
+	bound  *boundedReader
+	limit  int64
 	name   string
 	field  string
 	header []string
@@ -228,18 +230,46 @@ type csvReader struct {
 	row    int64
 }
 
+type boundedReader struct {
+	r          io.Reader
+	read, upTo int64
+}
+
+var errRecordTooLong = errors.New("a record runs longer than a record may be")
+
+const csvReadAhead = 1 << 16
+
+func (b *boundedReader) Read(p []byte) (int, error) {
+	room := b.upTo - b.read
+	if room <= 0 {
+		return 0, errRecordTooLong
+	}
+	if int64(len(p)) > room {
+		p = p[:room]
+	}
+	n, err := b.r.Read(p)
+	b.read += int64(n)
+	return n, err
+}
+
 func newCSVReader(r io.Reader, name string, f format) *csvReader {
-	c := csv.NewReader(r)
+	bound := &boundedReader{r: r}
+	c := csv.NewReader(bound)
 	if f.framing == FramingTSV {
 		c.Comma, c.LazyQuotes = '\t', true
 	}
 	c.ReuseRecord = true
-	return &csvReader{r: c, name: name, field: f.field, column: -1}
+	return &csvReader{r: c, bound: bound, limit: maxRecordBytes, name: name, field: f.field, column: -1}
+}
+
+func (c *csvReader) read() ([]string, error) {
+	c.bound.upTo = c.r.InputOffset() + c.limit + csvReadAhead
+	return c.r.Read()
 }
 
 func (c *csvReader) next() ([]byte, error) {
 	if c.header == nil {
-		header, err := c.r.Read()
+		header, err := c.read()
 		if err == io.EOF {
 			return nil, io.EOF
 		}
@@ -258,7 +288,7 @@ func (c *csvReader) next() ([]byte, error) {
 			}
 		}
 	}
-	row, err := c.r.Read()
+	row, err := c.read()
 	if err != nil {
 		if err != io.EOF {
 			err = fmt.Errorf("%s row %d: %w", c.name, c.row+1, err)
@@ -282,8 +312,8 @@ func (c *csvReader) next() ([]byte, error) {
 		b.Write(value)
 	}
 	b.WriteByte('}')
-	if b.Len() > maxRecordBytes {
-		return nil, fmt.Errorf("%s row %d: more than %d bytes", c.name, c.row, maxRecordBytes)
+	if int64(b.Len()) > c.limit {
+		return nil, fmt.Errorf("%s row %d: more than %d bytes", c.name, c.row, c.limit)
 	}
 	return b.Bytes(), nil
 }
@@ -292,6 +322,7 @@ type webDatasetReader struct {
 	t       *tar.Reader
 	name    string
 	field   string
+	limit   int64
 	pending *sampleMember
 	samples int64
 	ended   bool
@@ -317,14 +348,17 @@ func (w *webDatasetReader) member() (*sampleMember, error) {
 		if h.Typeflag != tar.TypeReg {
 			continue
 		}
-		if h.Size > maxRecordBytes {
-			return nil, fmt.Errorf("%s: member %s: more than %d bytes", w.name, h.Name, maxRecordBytes)
+		key, ext := sampleKey(h.Name)
+		if w.field != "" && ext != w.field {
+			return &sampleMember{key: key, ext: ext}, nil
+		}
+		if h.Size > w.limit {
+			return nil, fmt.Errorf("%s: member %s: more than %d bytes", w.name, h.Name, w.limit)
 		}
 		data, err := io.ReadAll(w.t)
 		if err != nil {
 			return nil, fmt.Errorf("%s: member %s: %w", w.name, h.Name, err)
 		}
-		key, ext := sampleKey(h.Name)
 		return &sampleMember{key: key, ext: ext, data: data}, nil
 	}
 }
@@ -347,6 +381,7 @@ func (w *webDatasetReader) next() ([]byte, error) {
 		first = m
 	}
 	members := []sampleMember{*first}
+	size := int64(len(first.data))
 	for {
 		m, err := w.member()
 		if err == io.EOF {
@@ -359,6 +394,9 @@ func (w *webDatasetReader) next() ([]byte, error) {
 		if m.key != first.key {
 			w.pending = m
 			break
+		}
+		if size += int64(len(m.data)); size > w.limit {
+			return nil, fmt.Errorf("%s sample %s: more than %d bytes", w.name, first.key, w.limit)
 		}
 		members = append(members, *m)
 	}
@@ -376,8 +414,8 @@ func (w *webDatasetReader) next() ([]byte, error) {
 		parts[m.ext] = m.data
 	}
 	out := EncodeSample(parts)
-	if len(out) > maxRecordBytes {
-		return nil, fmt.Errorf("%s sample %s: more than %d bytes", w.name, first.key, maxRecordBytes)
+	if int64(len(out)) > w.limit {
+		return nil, fmt.Errorf("%s sample %s: more than %d bytes", w.name, first.key, w.limit)
 	}
 	return out, nil
 }
