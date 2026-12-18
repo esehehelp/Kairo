@@ -315,19 +315,18 @@ func placementStoresTx(ctx context.Context, q dbtx.Queryer, declared []machine.S
 
 func moveWaitingFetchesTx(ctx context.Context, tx *sql.Tx, me executorInfo, executorID string, declared []machine.Store, byID map[string]machine.Store) error {
 	type waiting struct {
-		objectID, storeID, projectID string
-		bytes                        int64
+		objectID, storeID, root, projectID string
+		bytes                              int64
 	}
 	var fetches []waiting
 	err := dbtx.EachRow(ctx, tx, `SELECT p.object_id,p.store_id,p.root,p.created_at::timestamptz<$2::text::timestamptz,COALESCE(d.project_scope_id,''),`+bringSQL+` FROM object_placements p JOIN data_objects d ON d.id=p.object_id
 		WHERE p.executor_id=$1 AND p.state='fetching' ORDER BY p.created_at,p.object_id`, []any{executorID, time.Now().UTC().Add(-FetchMoveAfter).Format(time.RFC3339Nano)}, func(rows *sql.Rows) error {
 		var w waiting
-		var root string
 		var old bool
-		if err := rows.Scan(&w.objectID, &w.storeID, &root, &old, &w.projectID, &w.bytes); err != nil {
+		if err := rows.Scan(&w.objectID, &w.storeID, &w.root, &old, &w.projectID, &w.bytes); err != nil {
 			return err
 		}
-		if d, ok := byID[w.storeID]; old || ok && (d.MovedFrom != "" || d.Root != root) {
+		if d, ok := byID[w.storeID]; old || ok && (d.MovedFrom != "" || d.Root != w.root) {
 			fetches = append(fetches, w)
 		}
 		return nil
@@ -354,6 +353,24 @@ func moveWaitingFetchesTx(ctx context.Context, tx *sql.Tx, me executorInfo, exec
 	if err != nil {
 		return err
 	}
+	rebase := func(w waiting, d machine.Store) error {
+		if machine.StoreRootKey(w.root) == machine.StoreRootKey(d.Root) {
+			return nil
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE object_placements SET root=$1,path=$2,token_hash=NULL,token_expires_at=NULL,updated_at=$3
+			WHERE object_id=$4 AND store_id=$5 AND executor_id=$6 AND state='fetching' AND root=$7`, d.Root, inputDirOf(d.Root, w.objectID), dbtx.Now(), w.objectID, w.storeID, executorID, w.root)
+		if err != nil {
+			return err
+		}
+		if n, _ := result.RowsAffected(); n == 0 {
+			return nil
+		}
+		var project *string
+		if w.projectID != "" {
+			project = &w.projectID
+		}
+		return dbtx.AppendEvent(ctx, tx, "fetch_moved", project, "object", w.objectID, nil, map[string]any{"from": w.storeID, "to": w.storeID, "from_root": w.root, "to_root": d.Root, "bytes": w.bytes})
+	}
 	for _, w := range fetches {
 		room, err := fetchRoomTx(ctx, tx, mine, w.objectID)
 		if err != nil {
@@ -364,7 +381,12 @@ func moveWaitingFetchesTx(ctx context.Context, tx *sql.Tx, me executorInfo, exec
 				room[id] = free - raws.ToBring(id)
 			}
 		}
-		if _, declaredHere := byID[w.storeID]; declaredHere && room[w.storeID] >= w.bytes {
+		d, declaredHere := byID[w.storeID]
+		moving := declaredHere && d.MovedFrom != ""
+		if declaredHere && !moving && room[w.storeID] >= w.bytes {
+			if err := rebase(w, d); err != nil {
+				return err
+			}
 			continue
 		}
 		var to []machine.Store
@@ -397,20 +419,30 @@ func moveWaitingFetchesTx(ctx context.Context, tx *sql.Tx, me executorInfo, exec
 			}
 			break
 		}
-		if d, ok := byID[w.storeID]; !moved && ok && d.MovedFrom != "" {
+		switch {
+		case moved || !declaredHere:
+		case moving:
 			result, err := tx.ExecContext(ctx, `DELETE FROM object_placements p WHERE p.object_id=$1 AND p.store_id=$2 AND p.executor_id=$3 AND p.state='fetching'
 				AND EXISTS(SELECT 1 FROM object_placements o JOIN executors x ON x.id=o.executor_id WHERE o.object_id=$1 AND o.store_id<>$2 AND x.node_id=$4)`, w.objectID, w.storeID, executorID, me.nodeID)
 			if err != nil {
 				return err
 			}
-			if n, _ := result.RowsAffected(); n == 1 {
-				var project *string
-				if w.projectID != "" {
-					project = &w.projectID
-				}
-				if err = dbtx.AppendEvent(ctx, tx, "fetch_dropped", project, "object", w.objectID, nil, map[string]any{"store_id": w.storeID, "reason": "the store is being moved, and the object is brought to another store of the node"}); err != nil {
+			if n, _ := result.RowsAffected(); n == 0 {
+				if err := rebase(w, d); err != nil {
 					return err
 				}
+				continue
+			}
+			var project *string
+			if w.projectID != "" {
+				project = &w.projectID
+			}
+			if err = dbtx.AppendEvent(ctx, tx, "fetch_dropped", project, "object", w.objectID, nil, map[string]any{"store_id": w.storeID, "reason": "the store is being moved, and the object is brought to another store of the node"}); err != nil {
+				return err
+			}
+		default:
+			if err := rebase(w, d); err != nil {
+				return err
 			}
 		}
 	}
@@ -714,7 +746,7 @@ func (s *Store) fetchesToMakeTx(ctx context.Context, tx *sql.Tx, executorID stri
 	leave := map[string]int64{}
 	for _, x := range rows {
 		d, ok := byID[x.order.StoreID]
-		if !ok || d.Class != machine.StoreVolatile || d.Root != x.order.Root || !me.Serves(d, executorID) {
+		if !ok || d.Class != machine.StoreVolatile || d.MovedFrom != "" || d.Root != x.order.Root || !me.Serves(d, executorID) {
 			continue
 		}
 		if _, ok := leave[d.ID]; !ok {
