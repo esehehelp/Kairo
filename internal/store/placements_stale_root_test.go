@@ -173,3 +173,24 @@ func TestAFetchWhoseRootIsSpelledApartFromItsStoresIsMadeAtTheStoresRoot(t *test
 		t.Fatalf("a fetch whose root is spelled apart from its store's is never handed out: %v (placed %v)", got, f.placed(first))
 	}
 }
+
+func TestAFetchAtTheOldRootOfAStoreBeingMovedIsDroppedOnlyWhenItsAgentAsksAgain(t *testing.T) {
+	f, a := newStaleRootFixture(t)
+	ctx := context.Background()
+	first := f.fetching("first")
+	a.Root, a.Filesystem, a.MovedFrom = "/big/kairo-a", "/big", "/srv/kairo-store"
+	b := machine.Store{ID: "b-new", Class: machine.StoreVolatile, Node: "node2", Root: "/big/kairo-b", Filesystem: "/big"}
+	if _, err := f.store.ApplyMachines(ctx, f.spec(a, b), false); err != nil {
+		t.Fatal(err)
+	}
+	if fetched, err := f.store.FetchData(ctx, data.FetchRequest{Project: "imp", Node: "node2", Objects: []string{first}}); err != nil || len(fetched) != 1 || !fetched[0].Ordered {
+		t.Fatalf("an object on a store being moved is not ordered on another: %+v %v", fetched, err)
+	}
+	if got := f.placed(first); len(got) != 2 || got[0] != "a-only:/srv/kairo-store" {
+		t.Fatalf("a fetch its agent may be making at the old root was dropped before the agent asked again: %v", got)
+	}
+	f.orders()
+	if got := f.placed(first); len(got) != 1 || got[0] != "b-new:/big/kairo-b" {
+		t.Fatalf("a fetch at the old root of a store being moved stays once its agent asked again: %v", got)
+	}
+}

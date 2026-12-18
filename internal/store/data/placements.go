@@ -506,7 +506,7 @@ func orderFetchTx(ctx context.Context, tx *sql.Tx, declared []machine.Store, obj
 		if !moving[d.ID] || d.ID == s.ID {
 			continue
 		}
-		result, err := tx.ExecContext(ctx, `DELETE FROM object_placements p USING executors x WHERE p.object_id=$1 AND p.store_id=$2 AND p.state='fetching' AND x.id=p.executor_id AND x.node_id=$3`, objectID, d.ID, nodeID)
+		result, err := tx.ExecContext(ctx, `DELETE FROM object_placements p USING executors x WHERE p.object_id=$1 AND p.store_id=$2 AND p.root=$3 AND p.state='fetching' AND x.id=p.executor_id AND x.node_id=$4`, objectID, d.ID, d.Root, nodeID)
 		if err != nil {
 			return false, err
 		}
