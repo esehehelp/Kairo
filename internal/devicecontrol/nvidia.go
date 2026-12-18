@@ -131,16 +131,34 @@ func (n *NVIDIA) Apply(ctx context.Context, uuid string, s store.DeviceSettings)
 	n.mu.Lock()
 	caps, known := n.caps[uuid]
 	n.mu.Unlock()
-	var errs []error
+	var first []error
 	if !known {
 		var err error
 		if caps, err = n.Capabilities(ctx, uuid); err != nil {
 			if !s.IsDefault() {
 				return err
 			}
-			errs = append(errs, fmt.Errorf("power limit not reset: %w", err))
+			first = append(first, fmt.Errorf("power limit not reset: %w", err))
 		}
 	}
+	for try := 0; ; try++ {
+		before := n.fans().Resets()
+		errs := n.applyOnce(ctx, uuid, s, caps)
+		if n.fans().Resets() != before && try == 0 {
+			continue
+		}
+		n.mu.Lock()
+		if n.resetsAt == nil {
+			n.resetsAt = map[string]uint64{}
+		}
+		n.resetsAt[uuid] = before
+		n.mu.Unlock()
+		return errors.Join(append(first, errs...)...)
+	}
+}
+
+func (n *NVIDIA) applyOnce(ctx context.Context, uuid string, s store.DeviceSettings, caps store.DeviceCapabilities) []error {
+	var errs []error
 	step := func(reset bool, args ...string) {
 		_, err := n.run(ctx, append([]string{"-i", uuid}, args...)...)
 		if err != nil && !(reset && exitCode(err) == nvidiaNotSupported) {
@@ -186,14 +204,7 @@ func (n *NVIDIA) Apply(ctx context.Context, uuid string, s store.DeviceSettings)
 			}
 		}
 	}
-	resets := n.fans().Resets()
-	n.mu.Lock()
-	if n.resetsAt == nil {
-		n.resetsAt = map[string]uint64{}
-	}
-	n.resetsAt[uuid] = resets
-	n.mu.Unlock()
-	return errors.Join(errs...)
+	return errs
 }
 
 func (n *NVIDIA) Guard(ctx context.Context, uuid string, want store.DeviceSettings) (string, error) {
@@ -205,39 +216,47 @@ func (n *NVIDIA) Guard(ctx context.Context, uuid string, want store.DeviceSettin
 	if !known || !slices.Contains(caps.Settings, store.SettingFanSpeed) || want.FanSpeedPct == nil {
 		return "", nil
 	}
-	var heatErr error
-	if *want.FanSpeedPct < 100 {
-		temp, slowdown, err := n.fans().Heat(uuid)
+	fans := n.fans()
+	temp, slowdown, heatErr := fans.Heat(uuid)
+	if heatErr == nil && *want.FanSpeedPct < 100 {
 		switch {
-		case err != nil:
-			heatErr = err
 		case !raised && temp >= slowdown-fanGuardMargin:
-			if err := n.fans().Set(uuid, 100); err != nil {
+			if err := fans.Set(uuid, 100); err != nil {
 				return "", err
 			}
 			n.setRaised(uuid, true)
 			return fmt.Sprintf("fan raised to 100%% from %d%%: %d °C, %d °C from its slowdown at %d °C", *want.FanSpeedPct, temp, slowdown-temp, slowdown), nil
 		case raised && temp <= slowdown-fanGuardRelease:
-			if err := n.fans().Set(uuid, *want.FanSpeedPct); err != nil {
+			if err := fans.Set(uuid, *want.FanSpeedPct); err != nil {
+				if back := fans.Set(uuid, 100); back != nil {
+					err = errors.Join(err, fmt.Errorf("fan not raised again: %w", back))
+				}
 				return "", err
 			}
 			n.setRaised(uuid, false)
 			return fmt.Sprintf("fan back to %d%%: %d °C", *want.FanSpeedPct, temp), nil
 		}
 	}
-	if applied && n.fans().Resets() != resetsAt {
-		return "", fmt.Errorf("%w: NVML was started again since they were applied, after the GPU was lost", errSettingsLost)
-	}
 	expect := *want.FanSpeedPct
 	if raised {
 		expect = 100
 	}
-	if got, err := n.fans().Targets(uuid); err == nil {
-		for fan, pct := range got {
-			if pct != expect {
-				return "", fmt.Errorf("%w: fan %d is aimed at %d%%, not %d%%", errSettingsLost, fan, pct, expect)
-			}
+	got, unread := fans.Targets(uuid)
+	var off []string
+	for fan, pct := range got {
+		if pct >= 0 && pct != expect {
+			off = append(off, fmt.Sprintf("fan %d is aimed at %d%%", fan, pct))
 		}
+	}
+	if len(off) != 0 {
+		lost := fmt.Errorf("%w: %s, not %d%%", errSettingsLost, strings.Join(off, ", "), expect)
+		if err := fans.Set(uuid, expect); err != nil {
+			return "", errors.Join(lost, fmt.Errorf("fans not aimed again: %w", err))
+		}
+		return "", fmt.Errorf("%w; aimed at %d%% again", lost, expect)
+	}
+	if unread != nil && applied && fans.Resets() != resetsAt {
+		return "", fmt.Errorf("%w: NVML was started again since they were applied, after the GPU was lost", errSettingsLost)
 	}
 	return "", heatErr
 }

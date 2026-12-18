@@ -150,15 +150,13 @@ func (f nvmlFans) Targets(uuid string) ([]int, error) {
 		}
 		var pct uint32
 		if err := lib.check(fmt.Sprintf("nvmlDeviceGetTargetFanSpeed fan %d", fan), lib.targetFan(h, fan, &pct)); err != nil {
+			got = append(got, -1)
 			return err
 		}
 		got = append(got, int(pct))
 		return nil
 	})
-	if err != nil {
-		return nil, err
-	}
-	return got, nil
+	return got, err
 }
 
 func (f nvmlFans) Resets() uint64 {

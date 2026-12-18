@@ -273,9 +273,10 @@ func TestSettingsLostAtEveryPassAreAppliedAgainOnceAMinuteAndThenLessOften(t *te
 	c.Step(ctx)
 	gpus.take()
 	gpus.lost = fmt.Errorf("%w: fan 0 is aimed at 30%%, not 100%%", errSettingsLost)
-	c.Step(ctx)
-	clk.advance(70 * time.Second)
-	c.Step(ctx)
+	for _, step := range []time.Duration{0, 10 * time.Second, time.Minute, 10 * time.Second} {
+		clk.advance(step)
+		c.Step(ctx)
+	}
 	if got := gpus.take(); len(got) != 2 {
 		t.Fatalf("settings lost after an hour without a loss are not applied again as soon as before: %v", got)
 	}
@@ -331,5 +332,105 @@ func TestAFanReportedAppliedBeforeTheCapabilitiesWereReadIsTakenBackWhenThePower
 	c.Step(ctx)
 	if last := lastApplied(daemon, "GPU-1"); last == nil || last.FanSpeedPct != nil || last.PowerLimitW == nil {
 		t.Fatalf("a fan the capabilities read later show out of reach stays reported applied: %+v", last)
+	}
+}
+
+type recordingGuard struct {
+	*fakeActuator
+	order *[]string
+}
+
+func (g *recordingGuard) Apply(ctx context.Context, device string, s store.DeviceSettings) error {
+	*g.order = append(*g.order, "apply "+s.String())
+	return g.fakeActuator.Apply(ctx, device, s)
+}
+
+func (g *recordingGuard) Guard(_ context.Context, _ string, want store.DeviceSettings) (string, error) {
+	*g.order = append(*g.order, "guard "+want.String())
+	return "", nil
+}
+
+func TestSettingsJustAppliedAreGuardedInTheSamePoll(t *testing.T) {
+	var order []string
+	daemon := &fakeDaemon{devices: []store.ControlledDevice{gpu(1, power(250))}}
+	g := &recordingGuard{fakeActuator: &fakeActuator{}, order: &order}
+	clk := &clock{time.Now()}
+	c := newTestController(daemon, g.fakeActuator, &fakeActuator{}, nil, clk)
+	c.Actuators["gpu"] = g
+	ctx := context.Background()
+	c.Step(ctx)
+	order = nil
+	daemon.devices = []store.ControlledDevice{gpu(2, power(200))}
+	clk.advance(time.Second)
+	c.Step(ctx)
+	if !slices.Equal(order, []string{"apply power_limit_w=200W", "guard power_limit_w=200W"}) {
+		t.Fatalf("settings just applied are not guarded in the same poll: %v", order)
+	}
+}
+
+func TestSettingsLostWhileApplyingThemAgainWaitsAreNotReportedApplied(t *testing.T) {
+	daemon := &fakeDaemon{devices: []store.ControlledDevice{gpu(1, power(250))}}
+	gpus := &guardedActuator{fakeActuator: &fakeActuator{}}
+	clk := &clock{time.Now()}
+	c := newTestController(daemon, gpus.fakeActuator, &fakeActuator{}, nil, clk)
+	c.Actuators["gpu"] = gpus
+	ctx := context.Background()
+	c.Step(ctx)
+	lost := fmt.Errorf("%w: fan 0 is aimed at 30%%, not 100%%", errSettingsLost)
+	gpus.lost = lost
+	c.Step(ctx)
+	gpus.lost = nil
+	clk.advance(10 * time.Second)
+	c.Step(ctx)
+	daemon.reports = nil
+	gpus.lost = lost
+	daemon.devices = []store.ControlledDevice{gpu(2, power(250))}
+	clk.advance(10 * time.Second)
+	c.Step(ctx)
+	if last := lastApplied(daemon, "GPU-1"); last != nil {
+		t.Fatalf("settings lost while applying them again waits are reported applied: %+v", last)
+	}
+}
+
+func TestAFanStillLostAtItsFirstRecheckIsLookedForAgainSoon(t *testing.T) {
+	daemon := &fakeDaemon{devices: []store.ControlledDevice{gpu(1, fanAndPower())}}
+	gpus := &fakeActuator{capabilities: &fanReached}
+	clk := &clock{time.Now()}
+	c := newTestController(daemon, gpus, &fakeActuator{}, nil, clk)
+	ctx := context.Background()
+	c.Step(ctx)
+	gpus.capabilities = &fanLost
+	clk.advance(capabilitiesRefresh)
+	c.Step(ctx)
+	clk.advance(fanRecheck)
+	c.Step(ctx)
+	gpus.take()
+	gpus.capabilities = &fanReached
+	clk.advance(2 * fanRecheck)
+	c.Step(ctx)
+	if got := gpus.take(); !slices.Equal(got, []string{"GPU-1 power_limit_w=250W fan_speed_pct=100%"}) {
+		t.Fatalf("a fan back two minutes after its first recheck is set only at the next refresh: %v", got)
+	}
+}
+
+func TestAFanIsReportedAppliedOnlyOnceTheCapabilitiesSayItCanBeSetAndIsThenSetAgain(t *testing.T) {
+	daemon := &fakeDaemon{devices: []store.ControlledDevice{gpu(1, fanAndPower())}}
+	gpus := &fakeActuator{capabilities: &fanReached, capsErr: errors.New("nvidia-smi supported clocks of GPU-1: exit status 15")}
+	clk := &clock{time.Now()}
+	c := newTestController(daemon, gpus, &fakeActuator{}, nil, clk)
+	ctx := context.Background()
+	c.Step(ctx)
+	if last := lastApplied(daemon, "GPU-1"); last == nil || last.FanSpeedPct != nil {
+		t.Fatalf("a fan reported applied before the capabilities were read: %+v", last)
+	}
+	gpus.capsErr = nil
+	gpus.take()
+	clk.advance(retryMax)
+	c.Step(ctx)
+	if got := gpus.take(); len(got) != 1 {
+		t.Fatalf("a fan the capabilities read later show can be set is not set again: %v", got)
+	}
+	if last := lastApplied(daemon, "GPU-1"); last == nil || last.FanSpeedPct == nil {
+		t.Fatalf("a fan set once the capabilities were read is not reported applied: %+v", last)
 	}
 }

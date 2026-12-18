@@ -100,6 +100,7 @@ type device struct {
 	report            *store.DeviceReport
 	lostAt            time.Time
 	lostEvery         time.Duration
+	fanRecheck        time.Duration
 }
 
 func (c *Controller) now() time.Time {
@@ -175,8 +176,8 @@ func (c *Controller) Step(ctx context.Context) {
 	c.sync(ctx, listed)
 	for _, key := range c.keys() {
 		if d := c.devices[key]; d.listed {
-			c.guard(ctx, key, d)
 			c.reconcile(ctx, key, d)
+			c.guard(ctx, key, d)
 		}
 	}
 	c.flush(ctx)
@@ -303,14 +304,17 @@ func (c *Controller) reconcile(ctx context.Context, key deviceKey, d *device) {
 			d.capsAt = c.now().Add(retryMax).Add(-capabilitiesRefresh)
 		} else {
 			turned := d.caps != nil && fanControlled(d.caps) != fanControlled(&caps) ||
-				d.caps == nil && d.inPlace != nil && d.inPlace.FanSpeedPct != nil && !fanControlled(&caps)
+				d.caps == nil && d.inPlace != nil && d.inPlace.FanSpeedPct != nil
 			d.capsAt, d.caps = c.now(), &caps
 			c.pending(key, d).Capabilities = &caps
 			if turned {
 				d.inPlace, d.inPlaceGeneration = nil, nil
-				if !fanControlled(&caps) {
-					d.capsAt = c.now().Add(fanRecheck - capabilitiesRefresh)
-				}
+			}
+			if !fanControlled(&caps) && caps.FanNotControllable != "" {
+				d.fanRecheck = min(max(2*d.fanRecheck, fanRecheck), capabilitiesRefresh)
+				d.capsAt = c.now().Add(d.fanRecheck - capabilitiesRefresh)
+			} else {
+				d.fanRecheck = 0
 			}
 		}
 	}
@@ -358,6 +362,10 @@ func (c *Controller) guard(ctx context.Context, key deviceKey, d *device) {
 }
 
 func (c *Controller) lost(key deviceKey, d *device, err error) {
+	d.inPlaceGeneration = nil
+	if d.report != nil {
+		d.report.Applied, d.report.AppliedGeneration = nil, nil
+	}
 	now := c.now()
 	if again := d.lostAt.Add(d.lostEvery); now.Before(again) {
 		c.logger().Debug("device settings lost again soon after they were applied again; applying them later", "device", key.String(), "error", err, "at", again.Format(time.RFC3339))
@@ -368,10 +376,7 @@ func (c *Controller) lost(key deviceKey, d *device, err error) {
 	}
 	d.lostAt, d.lostEvery = now, min(max(2*d.lostEvery, lostFirst), lostMax)
 	c.logger().Warn("device settings lost; applying them again", "device", key.String(), "error", err)
-	d.inPlace, d.inPlaceGeneration = nil, nil
-	if d.report != nil {
-		d.report.Applied, d.report.AppliedGeneration = nil, nil
-	}
+	d.inPlace = nil
 }
 
 func (c *Controller) reset(ctx context.Context, key deviceKey, d *device, note string, force bool) bool {
@@ -419,7 +424,7 @@ func (c *Controller) failed(key deviceKey, d *device, generation int64, err erro
 func (c *Controller) applied(key deviceKey, d *device, note string) {
 	r := c.pending(key, d)
 	applied := *d.inPlace
-	if d.caps != nil && !fanControlled(d.caps) {
+	if d.caps == nil || !fanControlled(d.caps) {
 		applied.FanSpeedPct = nil
 	}
 	r.Applied, r.AppliedGeneration, r.Note, r.Error = &applied, d.inPlaceGeneration, note, ""
