@@ -2,6 +2,7 @@ package executor
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,9 @@ func TestAnAgentThatIsNotRootMapsItselfToTheAttemptsUserAndAsksForNoRawLXC(t *te
 	root := instanceConfig(containerSpec{}, false)
 	if !strings.Contains(root["raw.lxc"], "tmpfs dev/shm tmpfs") || root["raw.idmap"] != "" {
 		t.Fatalf("a root agent's container: %v", root)
+	}
+	if nested := instanceConfig(containerSpec{Owner: &containerOwner{UID: 960, GID: 960}}, true); nested["security.privileged"] != "false" {
+		t.Fatalf("an agent that is not root, itself in a user namespace, asked for a privileged container: %v", nested)
 	}
 	same := instanceConfig(containerSpec{Owner: &containerOwner{UID: 960, GID: 960}}, false)
 	if same["raw.idmap"] != "both 960 1000" || same["raw.lxc"] != "" || same["security.privileged"] != "false" {
@@ -86,7 +90,9 @@ func TestTheContainersSharedMemoryIsATmpfsWithoutSetuidOrDevices(t *testing.T) {
 		t.Skip("mounting needs root")
 	}
 	dir := filepath.Join(t.TempDir(), "shm")
-	if err := mountShm(dir); err != nil {
+	if err := mountShm(dir); errors.Is(err, unix.EPERM) {
+		t.Skip("root here may not mount:", err)
+	} else if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = unix.Unmount(dir, unix.MNT_DETACH) })

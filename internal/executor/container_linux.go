@@ -195,7 +195,7 @@ func runInstance(ctx context.Context, spec containerSpec, logf func(string, ...a
 	}
 	made()
 	for _, m := range spec.Mounts {
-		if m.Secret && nested {
+		if m.Secret && nested && spec.Owner == nil {
 			if err := chownTree(m.Source, toAttemptUserHere); err != nil {
 				return shimNotStarted, fmt.Errorf("hand secret %s to the container: %w", m.Path, err)
 			}
@@ -265,7 +265,7 @@ func runInstance(ctx context.Context, spec containerSpec, logf func(string, ...a
 
 func instanceConfig(spec containerSpec, nested bool) map[string]string {
 	config := map[string]string{
-		"security.privileged": strconv.FormatBool(nested),
+		"security.privileged": strconv.FormatBool(nested && spec.Owner == nil),
 		"oci.entrypoint":      containerRoot + "/bin/kairo " + containerInitArg + " " + containerSpecIn,
 		"boot.autostart":      "false",
 	}
