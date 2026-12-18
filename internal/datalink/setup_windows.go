@@ -6,13 +6,10 @@ import (
 	"net/netip"
 )
 
-// Supported says whether this system's agent sets up links.
 const Supported = true
 
-const maxInterfaceName = 256
+func prepareInterface(string) error { return nil }
 
-// takeAddress cannot put the address on the interface: a Windows agent does not run as an administrator.
-// It says what an administrator does once (the address stays on the adapter).
 func takeAddress(_ context.Context, iface string, addr netip.Addr, up bool) error {
 	if !up {
 		return errDown

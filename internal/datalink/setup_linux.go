@@ -5,14 +5,12 @@ import (
 	"context"
 	"fmt"
 	"net/netip"
+	"os"
 	"os/exec"
 	"strings"
 )
 
-// Supported says whether this system's agent sets up links.
 const Supported = true
-
-const maxInterfaceName = 15
 
 func ip(ctx context.Context, args ...string) error {
 	var errOut bytes.Buffer
@@ -24,8 +22,23 @@ func ip(ctx context.Context, args ...string) error {
 	return nil
 }
 
-// takeAddress brings the interface up and puts the address on it. The address skips duplicate detection: it is this node's alone
-// by construction, and a tentative address would refuse connections for its first second.
+func prepareInterface(iface string) error {
+	for _, name := range []string{"accept_ra", "autoconf"} {
+		path := "/proc/sys/net/ipv6/conf/" + iface + "/" + name
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(string(b)) == "0" {
+			continue
+		}
+		if err := os.WriteFile(path, []byte("0\n"), 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func takeAddress(ctx context.Context, iface string, addr netip.Addr, up bool) error {
 	if !up {
 		if err := ip(ctx, "link", "set", "dev", iface, "up"); err != nil {

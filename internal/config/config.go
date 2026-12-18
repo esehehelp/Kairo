@@ -701,7 +701,6 @@ func LoadAgent(path string) (Agent, error) {
 	return a, nil
 }
 
-// DataLink is a cable from this host to another node's, for transfers only: the node at the other end and this host's interface.
 type DataLink struct {
 	Peer      string `toml:"peer"`
 	Interface string `toml:"interface"`

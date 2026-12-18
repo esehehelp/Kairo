@@ -16,7 +16,6 @@ import (
 	"kairo/internal/tlsutil"
 )
 
-// A veth pair stands for the cable: one end is node a's interface, the other node b's, and both nodes are this host.
 func TestALinkOverAVethPairCarriesTheTransfer(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("not root: no veth pair can be made (without root: go test -c, then unshare -Urn ./datalink.test -test.run VethPair)")
@@ -35,6 +34,11 @@ func TestALinkOverAVethPairCarriesTheTransfer(t *testing.T) {
 		}
 		if state := k.keep(ctx, iface, Address(node)); state != "ready" {
 			t.Fatalf("%s, a second pass: %s", iface, state)
+		}
+		for _, name := range []string{"accept_ra", "autoconf"} {
+			if b, err := os.ReadFile("/proc/sys/net/ipv6/conf/" + iface + "/" + name); err != nil || strings.TrimSpace(string(b)) != "0" {
+				t.Fatalf("%s: %s is %q (%v), want 0: a router's advertisement over the cable would be taken", iface, name, b, err)
+			}
 		}
 	}
 	deadline := time.Now().Add(10 * time.Second)

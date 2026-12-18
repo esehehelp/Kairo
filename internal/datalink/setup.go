@@ -12,18 +12,15 @@ import (
 
 const setupEvery = 30 * time.Second
 
-// errDown is an interface that is there but not up, where the agent cannot bring it up.
 var errDown = errors.New("the interface is down")
 
-// Keeper keeps this node's address on the interfaces of its links, bringing an interface up when it appears
-// (a USB4 interface exists only while its cable is in).
 type Keeper struct {
 	Node   string
 	Links  []Link
 	Logger *slog.Logger
 
-	// take is replaced in tests.
-	take func(ctx context.Context, iface string, addr netip.Addr, up bool) error
+	prepare func(iface string) error
+	take    func(ctx context.Context, iface string, addr netip.Addr, up bool) error
 
 	said map[string]string
 }
@@ -45,7 +42,6 @@ func (k *Keeper) interfaces() []string {
 	return out
 }
 
-// Once makes one pass over the interfaces. What it finds is logged when it changes.
 func (k *Keeper) Once(ctx context.Context) {
 	if k.said == nil {
 		k.said = map[string]string{}
@@ -71,9 +67,27 @@ func (k *Keeper) Once(ctx context.Context) {
 }
 
 func (k *Keeper) keep(ctx context.Context, name string, addr netip.Addr) string {
-	iface, err := net.InterfaceByName(name)
+	all, err := net.Interfaces()
 	if err != nil {
+		return err.Error()
+	}
+	at := slices.IndexFunc(all, func(i net.Interface) bool { return i.Name == name })
+	if at < 0 {
 		return "absent"
+	}
+	iface := all[at]
+	if _, err := zoneOf(all, name); err != nil {
+		return err.Error()
+	}
+	prepare, take := k.prepare, k.take
+	if prepare == nil {
+		prepare = prepareInterface
+	}
+	if take == nil {
+		take = takeAddress
+	}
+	if err := prepare(name); err != nil {
+		return err.Error()
 	}
 	up := iface.Flags&net.FlagUp != 0
 	has := false
@@ -86,10 +100,6 @@ func (k *Keeper) keep(ctx context.Context, name string, addr netip.Addr) string 
 	}
 	if up && has {
 		return "ready"
-	}
-	take := k.take
-	if take == nil {
-		take = takeAddress
 	}
 	if err := take(ctx, name, addr, up); errors.Is(err, errDown) {
 		return "down"
