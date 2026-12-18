@@ -93,7 +93,6 @@ type device struct {
 	leftTries         int
 	capsAt            time.Time
 	caps              *store.DeviceCapabilities
-	reported          *store.DeviceSettings
 	report            *store.DeviceReport
 }
 
@@ -301,10 +300,7 @@ func (c *Controller) reconcile(ctx context.Context, key deviceKey, d *device) {
 			d.capsAt, d.caps = c.now(), &caps
 			c.pending(key, d).Capabilities = &caps
 			if turned {
-				d.appliedAt = time.Time{}
-			}
-			if d.inPlace != nil {
-				c.reportApplied(key, d, false)
+				d.inPlace, d.inPlaceGeneration = nil, nil
 			}
 		}
 	}
@@ -342,6 +338,9 @@ func (c *Controller) guard(ctx context.Context, key deviceKey, d *device) {
 	}
 	note, err := g.Guard(ctx, key.id, *d.inPlace)
 	switch {
+	case errors.Is(err, errSettingsLost):
+		c.logger().Warn("device settings lost; applying them again", "device", key.String(), "error", err)
+		d.inPlace, d.inPlaceGeneration = nil, nil
 	case err != nil:
 		c.logger().Debug("device not guarded", "device", key.String(), "error", err)
 	case note != "":
@@ -392,21 +391,12 @@ func (c *Controller) failed(key deviceKey, d *device, generation int64, err erro
 }
 
 func (c *Controller) applied(key deviceKey, d *device, note string) {
-	c.reportApplied(key, d, true)
 	r := c.pending(key, d)
-	r.Note, r.Error = note, ""
-}
-
-func (c *Controller) reportApplied(key deviceKey, d *device, always bool) {
 	applied := *d.inPlace
 	if d.caps != nil && !fanControlled(d.caps) {
 		applied.FanSpeedPct = nil
 	}
-	if !always && d.reported != nil && d.reported.Equal(applied) {
-		return
-	}
-	r := c.pending(key, d)
-	r.Applied, r.AppliedGeneration, d.reported = &applied, d.inPlaceGeneration, &applied
+	r.Applied, r.AppliedGeneration, r.Note, r.Error = &applied, d.inPlaceGeneration, note, ""
 }
 
 func fanControlled(caps *store.DeviceCapabilities) bool {

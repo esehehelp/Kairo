@@ -19,6 +19,7 @@ type fakeFans struct {
 	temp     int
 	slowdown int
 	none     error
+	aimed    map[string]int
 }
 
 func (f *fakeFans) Fans(string) (int, int, int, error) {
@@ -30,12 +31,24 @@ func (f *fakeFans) Fans(string) (int, int, int, error) {
 
 func (f *fakeFans) Set(uuid string, pct int) error {
 	f.calls = append(f.calls, "set "+uuid+" "+itoa(pct))
+	if f.aimed == nil {
+		f.aimed = map[string]int{}
+	}
+	f.aimed[uuid] = pct
 	return nil
 }
 
 func (f *fakeFans) Reset(uuid string) error {
 	f.calls = append(f.calls, "reset "+uuid)
+	delete(f.aimed, uuid)
 	return nil
+}
+
+func (f *fakeFans) Target(uuid string) (int, error) {
+	if pct, ok := f.aimed[uuid]; ok {
+		return pct, nil
+	}
+	return 0, nil
 }
 
 func (f *fakeFans) Heat(string) (int, int, error) { return f.temp, f.slowdown, nil }
@@ -123,6 +136,9 @@ func TestAResetReturnsTheDevicesTheControllerLastHeldToTheirDefaults(t *testing.
 }
 
 func TestAGPUsFansAreReachedAgainAfterTheGPUWasReset(t *testing.T) {
+	saved := nvmlReinitEvery
+	nvmlReinitEvery = 0
+	defer func() { nvmlReinitEvery = saved }()
 	inits, shutdowns, lost := 0, 0, true
 	lib := &nvmlLib{
 		init:         func() int32 { inits++; lost = false; return nvmlSuccess },
@@ -156,5 +172,26 @@ func TestAGPUsFansAreReachedAgainAfterTheGPUWasReset(t *testing.T) {
 	lib.numFans = func(uintptr, *uint32) int32 { return 4 }
 	if _, _, _, err := fans.Fans("GPU-1"); err == nil || inits != 2 {
 		t.Fatalf("a refusal that is no lost GPU made NVML start again: %v (inits %d)", err, inits)
+	}
+}
+
+func TestAGPUWhoseFanWasResetUnderItSaysItsSettingsWereLost(t *testing.T) {
+	ctx := context.Background()
+	fans := &fakeFans{}
+	n := &NVIDIA{Command: (&fakeSMI{}).run, Fans: fans}
+	if _, err := n.Capabilities(ctx, "GPU-1"); err != nil {
+		t.Fatal(err)
+	}
+	full := 100
+	want := store.DeviceSettings{FanSpeedPct: &full}
+	if err := n.Apply(ctx, "GPU-1", want); err != nil {
+		t.Fatal(err)
+	}
+	if note, err := n.Guard(ctx, "GPU-1", want); err != nil || note != "" {
+		t.Fatalf("a fan aimed where it was set: %q %v", note, err)
+	}
+	fans.aimed = nil
+	if _, err := n.Guard(ctx, "GPU-1", want); !errors.Is(err, errSettingsLost) {
+		t.Fatalf("a fan the driver took back after a reset: %v", err)
 	}
 }
