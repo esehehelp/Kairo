@@ -29,6 +29,7 @@ import (
 	"kairo/internal/fabric"
 	"kairo/internal/incusproject"
 	"kairo/internal/machine"
+	"kairo/internal/processidentity"
 	"kairo/internal/provider"
 	"kairo/internal/store"
 	"kairo/internal/store/selectors"
@@ -117,6 +118,7 @@ func agentCommand(args []string) error {
 		}
 		incusproject.Name = cfg.IncusProject
 	}
+	processidentity.SetContainerNames(incusproject.Name, executor.ContainerPrefix)
 	var fab *fabric.Manager
 	packAddr := cfg.Packs.Addr
 	var bootstrap *agentclient.Client
@@ -345,7 +347,9 @@ func agentCommand(args []string) error {
 		}
 		if configured.Kind == config.KindIncus {
 			exec.Secrets = cfg.Secrets
-			if err := executor.SetImageCacheDays(ctx, configured.ImageCache()); err != nil {
+			if os.Geteuid() != 0 {
+				logger.Info("incus image cache expiry left to kairo agent setup: an agent that is not root does not set the server's configuration", "executor", configured.ID, "days", configured.ImageCache())
+			} else if err := executor.SetImageCacheDays(ctx, configured.ImageCache()); err != nil {
 				logger.Warn("incus image cache expiry not set", "executor", configured.ID, "error", err)
 			}
 		}

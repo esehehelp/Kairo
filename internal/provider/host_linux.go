@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"kairo/internal/processidentity"
 )
 
 func SessionVMRAM(string) (int64, int64, int64, bool) { return 0, 0, 0, false }
@@ -81,7 +83,7 @@ func readCPUTimesFrom(stat, cgroups string) (cpuTimes, error) {
 	if _, err := os.Stat(filepath.Join(cgroups, "cgroup.controllers")); err != nil {
 		return t, nil
 	}
-	stats, _ := filepath.Glob(filepath.Join(cgroups, "lxc.payload.kairo-*", "cpu.stat"))
+	stats, _ := filepath.Glob(filepath.Join(cgroups, processidentity.ContainerCgroupGlob(), "cpu.stat"))
 	for _, path := range stats {
 		body, err := os.ReadFile(path)
 		if err != nil {

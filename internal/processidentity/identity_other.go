@@ -55,9 +55,15 @@ func ForPID(pid int) (string, error) {
 }
 
 func LineageOf(pid int, identity string) Lineage {
-	return lineage(pid, identity, readProcess, func(pid int) ([]byte, error) {
+	l := lineage(pid, identity, readProcess, func(pid int) ([]byte, error) {
 		return os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
 	})
+	if l.AttemptID == "" {
+		l.AttemptID = attemptFromCgroup(pid, identity, readProcess, func(pid int) ([]byte, error) {
+			return os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", pid))
+		})
+	}
+	return l
 }
 
 func readProcess(pid int) (process, error) {
