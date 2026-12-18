@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"kairo/internal/store"
 )
@@ -19,7 +20,10 @@ type fakeFans struct {
 	temp     int
 	slowdown int
 	none     error
-	aimed    map[string]int
+	aimed    map[string][]int
+	stuck    map[int]bool
+	blind    bool
+	resets   uint64
 }
 
 func (f *fakeFans) Fans(string) (int, int, int, error) {
@@ -32,10 +36,22 @@ func (f *fakeFans) Fans(string) (int, int, int, error) {
 func (f *fakeFans) Set(uuid string, pct int) error {
 	f.calls = append(f.calls, "set "+uuid+" "+itoa(pct))
 	if f.aimed == nil {
-		f.aimed = map[string]int{}
+		f.aimed = map[string][]int{}
 	}
-	f.aimed[uuid] = pct
-	return nil
+	aimed := f.aimed[uuid]
+	if len(aimed) == 0 {
+		aimed = make([]int, 2)
+	}
+	var errs []error
+	for fan := range aimed {
+		if f.stuck[fan] {
+			errs = append(errs, fmt.Errorf("nvmlDeviceSetFanSpeed_v2 fan %d: Unknown Error", fan))
+			continue
+		}
+		aimed[fan] = pct
+	}
+	f.aimed[uuid] = aimed
+	return errors.Join(errs...)
 }
 
 func (f *fakeFans) Reset(uuid string) error {
@@ -44,12 +60,17 @@ func (f *fakeFans) Reset(uuid string) error {
 	return nil
 }
 
-func (f *fakeFans) Target(uuid string) (int, error) {
-	if pct, ok := f.aimed[uuid]; ok {
-		return pct, nil
+func (f *fakeFans) Targets(uuid string) ([]int, error) {
+	if f.blind {
+		return nil, errors.New("NVML cannot read where the GPU's fans are aimed")
 	}
-	return 0, nil
+	if aimed, ok := f.aimed[uuid]; ok {
+		return slices.Clone(aimed), nil
+	}
+	return []int{0, 0}, nil
 }
+
+func (f *fakeFans) Resets() uint64 { return f.resets }
 
 func (f *fakeFans) Heat(string) (int, int, error) { return f.temp, f.slowdown, nil }
 
@@ -169,6 +190,9 @@ func TestAGPUsFansAreReachedAgainAfterTheGPUWasReset(t *testing.T) {
 	if err := fans.Set("GPU-1", 100); err != nil || inits != 2 {
 		t.Fatalf("a fan set after a reset: %v (inits %d)", err, inits)
 	}
+	if lib.restarts() != 2 {
+		t.Fatalf("NVML started again %d times, counted %d", inits, lib.restarts())
+	}
 	lib.numFans = func(uintptr, *uint32) int32 { return 4 }
 	if _, _, _, err := fans.Fans("GPU-1"); err == nil || inits != 2 {
 		t.Fatalf("a refusal that is no lost GPU made NVML start again: %v (inits %d)", err, inits)
@@ -193,5 +217,134 @@ func TestAGPUWhoseFanWasResetUnderItSaysItsSettingsWereLost(t *testing.T) {
 	fans.aimed = nil
 	if _, err := n.Guard(ctx, "GPU-1", want); !errors.Is(err, errSettingsLost) {
 		t.Fatalf("a fan the driver took back after a reset: %v", err)
+	}
+}
+
+func hotGPU(t *testing.T, fans *fakeFans, pct int) (*NVIDIA, store.DeviceSettings) {
+	t.Helper()
+	n := &NVIDIA{Command: (&fakeSMI{}).run, Fans: fans}
+	if _, err := n.Capabilities(context.Background(), "GPU-1"); err != nil {
+		t.Fatal(err)
+	}
+	want := store.DeviceSettings{FanSpeedPct: &pct}
+	if err := n.Apply(context.Background(), "GPU-1", want); err != nil {
+		t.Fatal(err)
+	}
+	return n, want
+}
+
+func TestAFanRaisedOnlyInPartOnAHotGPUIsRaisedAgainNotTakenForLostSettings(t *testing.T) {
+	fans := &fakeFans{temp: 60, slowdown: 90}
+	n, want := hotGPU(t, fans, 50)
+	fans.temp, fans.stuck = 88, map[int]bool{1: true}
+	for i := range 3 {
+		fans.calls = nil
+		note, err := n.Guard(context.Background(), "GPU-1", want)
+		if errors.Is(err, errSettingsLost) {
+			t.Fatalf("pass %d: a fan raised in part on a hot GPU was taken for lost settings, so the controller would set it back to 50%%: %v", i, err)
+		}
+		if !slices.Equal(fans.calls, []string{"set GPU-1 100"}) {
+			t.Fatalf("pass %d: the raise is not tried again: %v (%q %v)", i, fans.calls, note, err)
+		}
+	}
+	fans.stuck = nil
+	if note, err := n.Guard(context.Background(), "GPU-1", want); err != nil || !strings.Contains(note, "raised to 100%") {
+		t.Fatalf("a raise that takes at last: %q %v", note, err)
+	}
+	if note, err := n.Guard(context.Background(), "GPU-1", want); err != nil || note != "" {
+		t.Fatalf("a raised fan aimed at 100%%: %q %v", note, err)
+	}
+}
+
+func TestASecondFanTheDriverTookBackIsSeen(t *testing.T) {
+	fans := &fakeFans{temp: 60, slowdown: 90}
+	n, want := hotGPU(t, fans, 100)
+	fans.aimed["GPU-1"][1] = 30
+	if _, err := n.Guard(context.Background(), "GPU-1", want); !errors.Is(err, errSettingsLost) || !strings.Contains(err.Error(), "fan 1") {
+		t.Fatalf("a second fan back under the driver: %v", err)
+	}
+}
+
+func TestAGPUWhoseFansCannotBeReadIsAppliedAgainAfterNVMLStartedAgain(t *testing.T) {
+	fans := &fakeFans{temp: 60, slowdown: 90, blind: true}
+	n, want := hotGPU(t, fans, 100)
+	if note, err := n.Guard(context.Background(), "GPU-1", want); err != nil || note != "" {
+		t.Fatalf("settings applied after the last start of NVML: %q %v", note, err)
+	}
+	fans.resets++
+	if _, err := n.Guard(context.Background(), "GPU-1", want); !errors.Is(err, errSettingsLost) {
+		t.Fatalf("settings applied before NVML started again after a lost GPU: %v", err)
+	}
+	if err := n.Apply(context.Background(), "GPU-1", want); err != nil {
+		t.Fatal(err)
+	}
+	if note, err := n.Guard(context.Background(), "GPU-1", want); err != nil || note != "" {
+		t.Fatalf("settings applied again: %q %v", note, err)
+	}
+}
+
+func TestARaisedFanGoesBackToTheDriverWhenNoFanSpeedIsAsked(t *testing.T) {
+	fans := &fakeFans{temp: 88, slowdown: 90}
+	n, want := hotGPU(t, fans, 50)
+	if note, err := n.Guard(context.Background(), "GPU-1", want); err != nil || !strings.Contains(note, "raised to 100%") {
+		t.Fatalf("a hot GPU: %q %v", note, err)
+	}
+	fans.calls = nil
+	limit := 250
+	if err := n.Apply(context.Background(), "GPU-1", store.DeviceSettings{PowerLimitW: &limit}); err != nil || !slices.Equal(fans.calls, []string{"reset GPU-1"}) {
+		t.Fatalf("a raised fan with no fan speed asked any more stays under the controller: %v %v", fans.calls, err)
+	}
+	fans.calls = nil
+	if err := n.Apply(context.Background(), "GPU-1", want); err != nil || !slices.Equal(fans.calls, []string{"set GPU-1 050"}) {
+		t.Fatalf("a fan speed asked again after the raise was let go: %v %v", fans.calls, err)
+	}
+}
+
+func TestALostGPUIsSeenInAnyOfSeveralFansErrors(t *testing.T) {
+	refused, lost := &nvmlError{what: "fan 0", code: 4, text: "No permission"}, &nvmlError{what: "fan 1", code: nvmlGPUIsLost, text: "GPU is lost"}
+	if !nvmlLost(errors.Join(refused, lost)) || !nvmlLost(fmt.Errorf("set: %w", errors.Join(nil, refused, lost))) {
+		t.Fatal("a lost GPU behind another fan's refusal is not seen")
+	}
+	if nvmlLost(errors.Join(refused, errors.New("other"))) || nvmlLost(nil) {
+		t.Fatal("a refusal taken for a lost GPU")
+	}
+}
+
+func TestNVMLThatCouldNotStartIsTriedAgainLater(t *testing.T) {
+	saved := nvmlReinitEvery
+	defer func() { nvmlReinitEvery = saved }()
+	up, opens, inits := false, 0, 0
+	l := &nvmlLoader{open: func() (*nvmlLib, error) {
+		opens++
+		return &nvmlLib{
+			init: func() int32 {
+				inits++
+				if up {
+					return nvmlSuccess
+				}
+				return nvmlDriverNotLoaded
+			},
+			handleByUUID: func(string, *uintptr) int32 { return nvmlSuccess },
+			errorString:  func(r int32) string { return fmt.Sprintf("code %d", r) },
+		}, nil
+	}}
+	nvmlReinitEvery = time.Hour
+	if _, err := l.load(); err == nil {
+		t.Fatal("NVML started without its driver")
+	}
+	up = true
+	if _, err := l.load(); err == nil || inits != 1 {
+		t.Fatalf("NVML tried again at once after it could not start: %v (inits %d)", err, inits)
+	}
+	nvmlReinitEvery = 0
+	if lib, err := l.load(); err != nil || lib == nil || opens != 1 || inits != 2 {
+		t.Fatalf("NVML that could not start is not tried again: %v (opens %d, inits %d)", err, opens, inits)
+	}
+	lacking := &nvmlLoader{open: func() (*nvmlLib, error) { opens++; return nil, fmt.Errorf("%w: [nvmlInit_v2]", errNVMLLacks) }}
+	opens = 0
+	lacking.load()
+	lacking.load()
+	if opens != 1 {
+		t.Fatalf("an NVML that lacks what is needed is opened again: %d", opens)
 	}
 }

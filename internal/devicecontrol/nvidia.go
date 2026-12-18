@@ -25,9 +25,10 @@ type NVIDIA struct {
 	Timeout time.Duration
 	Fans    gpuFans
 
-	mu     sync.Mutex
-	caps   map[string]store.DeviceCapabilities
-	raised map[string]bool
+	mu       sync.Mutex
+	caps     map[string]store.DeviceCapabilities
+	raised   map[string]bool
+	resetsAt map[string]uint64
 }
 
 func (n *NVIDIA) fans() gpuFans {
@@ -169,7 +170,7 @@ func (n *NVIDIA) Apply(ctx context.Context, uuid string, s store.DeviceSettings)
 	if slices.Contains(caps.Settings, store.SettingFanSpeed) {
 		n.mu.Lock()
 		raised := n.raised[uuid]
-		if s.IsDefault() {
+		if s.FanSpeedPct == nil {
 			delete(n.raised, uuid)
 			raised = false
 		}
@@ -179,13 +180,19 @@ func (n *NVIDIA) Apply(ctx context.Context, uuid string, s store.DeviceSettings)
 			errs = append(errs, n.fans().Set(uuid, 100))
 		case s.FanSpeedPct != nil:
 			errs = append(errs, n.fans().Set(uuid, *s.FanSpeedPct))
-		case raised:
 		default:
 			if err := n.fans().Reset(uuid); err != nil && !errors.Is(err, errNVMLNotSupported) {
 				errs = append(errs, err)
 			}
 		}
 	}
+	resets := n.fans().Resets()
+	n.mu.Lock()
+	if n.resetsAt == nil {
+		n.resetsAt = map[string]uint64{}
+	}
+	n.resetsAt[uuid] = resets
+	n.mu.Unlock()
 	return errors.Join(errs...)
 }
 
@@ -193,39 +200,46 @@ func (n *NVIDIA) Guard(ctx context.Context, uuid string, want store.DeviceSettin
 	n.mu.Lock()
 	caps, known := n.caps[uuid]
 	raised := n.raised[uuid]
+	resetsAt, applied := n.resetsAt[uuid]
 	n.mu.Unlock()
 	if !known || !slices.Contains(caps.Settings, store.SettingFanSpeed) || want.FanSpeedPct == nil {
 		return "", nil
+	}
+	var heatErr error
+	if *want.FanSpeedPct < 100 {
+		temp, slowdown, err := n.fans().Heat(uuid)
+		switch {
+		case err != nil:
+			heatErr = err
+		case !raised && temp >= slowdown-fanGuardMargin:
+			if err := n.fans().Set(uuid, 100); err != nil {
+				return "", err
+			}
+			n.setRaised(uuid, true)
+			return fmt.Sprintf("fan raised to 100%% from %d%%: %d °C, %d °C from its slowdown at %d °C", *want.FanSpeedPct, temp, slowdown-temp, slowdown), nil
+		case raised && temp <= slowdown-fanGuardRelease:
+			if err := n.fans().Set(uuid, *want.FanSpeedPct); err != nil {
+				return "", err
+			}
+			n.setRaised(uuid, false)
+			return fmt.Sprintf("fan back to %d%%: %d °C", *want.FanSpeedPct, temp), nil
+		}
+	}
+	if applied && n.fans().Resets() != resetsAt {
+		return "", fmt.Errorf("%w: NVML was started again since they were applied, after the GPU was lost", errSettingsLost)
 	}
 	expect := *want.FanSpeedPct
 	if raised {
 		expect = 100
 	}
-	if got, err := n.fans().Target(uuid); err == nil && got != expect {
-		return "", fmt.Errorf("%w: its fan is aimed at %d%%, not %d%%", errSettingsLost, got, expect)
-	}
-	if *want.FanSpeedPct >= 100 {
-		return "", nil
-	}
-	temp, slowdown, err := n.fans().Heat(uuid)
-	if err != nil {
-		return "", err
-	}
-	switch {
-	case !raised && temp >= slowdown-fanGuardMargin:
-		if err := n.fans().Set(uuid, 100); err != nil {
-			return "", err
+	if got, err := n.fans().Targets(uuid); err == nil {
+		for fan, pct := range got {
+			if pct != expect {
+				return "", fmt.Errorf("%w: fan %d is aimed at %d%%, not %d%%", errSettingsLost, fan, pct, expect)
+			}
 		}
-		n.setRaised(uuid, true)
-		return fmt.Sprintf("fan raised to 100%% from %d%%: %d °C, %d °C from its slowdown at %d °C", *want.FanSpeedPct, temp, slowdown-temp, slowdown), nil
-	case raised && temp <= slowdown-fanGuardRelease:
-		if err := n.fans().Set(uuid, *want.FanSpeedPct); err != nil {
-			return "", err
-		}
-		n.setRaised(uuid, false)
-		return fmt.Sprintf("fan back to %d%%: %d °C", *want.FanSpeedPct, temp), nil
 	}
-	return "", nil
+	return "", heatErr
 }
 
 func (n *NVIDIA) setRaised(uuid string, on bool) {

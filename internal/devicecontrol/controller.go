@@ -51,6 +51,10 @@ const (
 	retryMax            = 5 * time.Minute
 	abandonAfter        = 5
 	stopTimeout         = 2 * time.Minute
+	fanRecheck          = time.Minute
+	lostFirst           = time.Minute
+	lostMax             = 30 * time.Minute
+	lostQuiet           = time.Hour
 )
 
 type Controller struct {
@@ -94,6 +98,8 @@ type device struct {
 	capsAt            time.Time
 	caps              *store.DeviceCapabilities
 	report            *store.DeviceReport
+	lostAt            time.Time
+	lostEvery         time.Duration
 }
 
 func (c *Controller) now() time.Time {
@@ -169,8 +175,8 @@ func (c *Controller) Step(ctx context.Context) {
 	c.sync(ctx, listed)
 	for _, key := range c.keys() {
 		if d := c.devices[key]; d.listed {
-			c.reconcile(ctx, key, d)
 			c.guard(ctx, key, d)
+			c.reconcile(ctx, key, d)
 		}
 	}
 	c.flush(ctx)
@@ -296,11 +302,15 @@ func (c *Controller) reconcile(ctx context.Context, key deviceKey, d *device) {
 			c.logger().Warn("cannot read device capabilities", "device", key.String(), "error", err)
 			d.capsAt = c.now().Add(retryMax).Add(-capabilitiesRefresh)
 		} else {
-			turned := d.caps != nil && fanControlled(d.caps) != fanControlled(&caps)
+			turned := d.caps != nil && fanControlled(d.caps) != fanControlled(&caps) ||
+				d.caps == nil && d.inPlace != nil && d.inPlace.FanSpeedPct != nil && !fanControlled(&caps)
 			d.capsAt, d.caps = c.now(), &caps
 			c.pending(key, d).Capabilities = &caps
 			if turned {
 				d.inPlace, d.inPlaceGeneration = nil, nil
+				if !fanControlled(&caps) {
+					d.capsAt = c.now().Add(fanRecheck - capabilitiesRefresh)
+				}
 			}
 		}
 	}
@@ -339,12 +349,28 @@ func (c *Controller) guard(ctx context.Context, key deviceKey, d *device) {
 	note, err := g.Guard(ctx, key.id, *d.inPlace)
 	switch {
 	case errors.Is(err, errSettingsLost):
-		c.logger().Warn("device settings lost; applying them again", "device", key.String(), "error", err)
-		d.inPlace, d.inPlaceGeneration = nil, nil
+		c.lost(key, d, err)
 	case err != nil:
 		c.logger().Debug("device not guarded", "device", key.String(), "error", err)
 	case note != "":
 		c.logger().Warn("device guard: "+note, "device", key.String())
+	}
+}
+
+func (c *Controller) lost(key deviceKey, d *device, err error) {
+	now := c.now()
+	if again := d.lostAt.Add(d.lostEvery); now.Before(again) {
+		c.logger().Debug("device settings lost again soon after they were applied again; applying them later", "device", key.String(), "error", err, "at", again.Format(time.RFC3339))
+		return
+	}
+	if now.Sub(d.lostAt) >= lostQuiet {
+		d.lostEvery = 0
+	}
+	d.lostAt, d.lostEvery = now, min(max(2*d.lostEvery, lostFirst), lostMax)
+	c.logger().Warn("device settings lost; applying them again", "device", key.String(), "error", err)
+	d.inPlace, d.inPlaceGeneration = nil, nil
+	if d.report != nil {
+		d.report.Applied, d.report.AppliedGeneration = nil, nil
 	}
 }
 

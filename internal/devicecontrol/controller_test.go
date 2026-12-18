@@ -72,9 +72,13 @@ type fakeActuator struct {
 	fail         error
 	current      map[string]store.DeviceSettings
 	capabilities *store.DeviceCapabilities
+	capsErr      error
 }
 
 func (a *fakeActuator) Capabilities(context.Context, string) (store.DeviceCapabilities, error) {
+	if a.capsErr != nil {
+		return store.DeviceCapabilities{}, a.capsErr
+	}
 	if a.capabilities != nil {
 		return *a.capabilities, nil
 	}
