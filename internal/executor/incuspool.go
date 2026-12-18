@@ -138,6 +138,13 @@ func (g *incusEngine) checkPool(ctx context.Context, storeID, base string) (stri
 
 func (g *incusEngine) trim(ctx context.Context, name string) error {
 	if g.trimmedByTimer(name) {
+		unit := trimUnit(name)
+		if out, _ := g.sh(ctx, "systemctl", "is-active", unit+".timer"); strings.TrimSpace(string(out)) != "active" {
+			return fmt.Errorf("pool %s's removed volumes give their space back to no one: %s.timer is %s (systemctl enable --now %s.timer)", name, unit, strings.TrimSpace(string(out)), unit)
+		}
+		if out, _ := g.sh(ctx, "systemctl", "is-failed", unit+".service"); strings.TrimSpace(string(out)) == "failed" {
+			return fmt.Errorf("pool %s's free space not given back: %s.service failed when it last ran (journalctl -u %s.service)", name, unit, unit)
+		}
 		return nil
 	}
 	if !g.mayMake() {

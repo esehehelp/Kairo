@@ -15,7 +15,10 @@ func TestHostSetupMakesThePoolItsTrimTimerAndTheSecretsTmpfsAndThenChangesNothin
 	f, g := newFakePoolHost(t, true)
 	root := filepath.Join(t.TempDir(), "store")
 	info := ""
-	h := &hostSetter{engine: g, total: func(string) int64 { return 200e9 }, mountinfo: func() (string, error) { return info, nil }, noswap: true}
+	busy := false
+	h := &hostSetter{engine: g, total: func(string) int64 { return 200e9 }, mountinfo: func() (string, error) { return info, nil }, noswap: true,
+		owner: func(string) (int, int, error) { return 0, 0, nil },
+		inUse: func(string) (bool, error) { return busy, nil }}
 	setup := HostSetup{Stores: []machine.Store{{ID: "v", Class: machine.StoreVolatile, Root: root, Containers: true}}, Incus: true}
 	lines, err := h.setUp(context.Background(), setup)
 	if err != nil {
@@ -66,13 +69,22 @@ func TestHostSetupMakesThePoolItsTrimTimerAndTheSecretsTmpfsAndThenChangesNothin
 		t.Fatalf("a second setup ran\n%s\nand said %q", strings.Join(f.ran, "\n"), lines)
 	}
 
-	f.ran = nil
+	f.ran, busy = nil, true
 	setup.OwnerUID, setup.OwnerGID = 999, 998
+	if _, err = h.setUp(context.Background(), setup); err == nil || !strings.Contains(err.Error(), "holds the secrets of attempts that run") {
+		t.Fatalf("a tmpfs of another owner holding secrets: %v", err)
+	}
+	for _, line := range f.ran {
+		if strings.HasPrefix(line, "umount") {
+			t.Fatalf("a tmpfs holding secrets was unmounted: %q", f.ran)
+		}
+	}
+	f.ran, busy = nil, false
 	if lines, err = h.setUp(context.Background(), setup); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(f.unit(t, "run-kairo-secrets.mount"), "uid=999,gid=998") || f.ran[len(f.ran)-1] != "systemctl enable run-kairo-secrets.mount" ||
-		!strings.Contains(lines[len(lines)-1], "left as it is") {
+	if !strings.Contains(f.unit(t, "run-kairo-secrets.mount"), "uid=999,gid=998") || strings.Join(f.ran[len(f.ran)-2:], ",") != "umount "+secretsRoot+",systemctl start run-kairo-secrets.mount" ||
+		!strings.Contains(lines[len(lines)-1], "mounted again") {
 		t.Fatalf("another owner: ran %q, said %q", f.ran, lines)
 	}
 

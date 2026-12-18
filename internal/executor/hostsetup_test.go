@@ -13,14 +13,25 @@ import (
 )
 
 type fakePoolHost struct {
-	units, mounts string
-	ran           []string
-	pools         map[string]bool
-	mounted       map[string]bool
+	units, mounts  string
+	ran            []string
+	pools          map[string]bool
+	mounted        map[string]bool
+	timer, service string
+}
+
+func (f *fakePoolHost) making() []string {
+	var out []string
+	for _, line := range f.ran {
+		if !strings.HasPrefix(line, "systemctl is-") {
+			out = append(out, line)
+		}
+	}
+	return out
 }
 
 func newFakePoolHost(t *testing.T, privileged bool) (*fakePoolHost, *incusEngine) {
-	f := &fakePoolHost{units: t.TempDir(), mounts: t.TempDir(), pools: map[string]bool{}, mounted: map[string]bool{}}
+	f := &fakePoolHost{units: t.TempDir(), mounts: t.TempDir(), pools: map[string]bool{}, mounted: map[string]bool{}, timer: "active", service: "inactive"}
 	g := &incusEngine{
 		run: func(_ context.Context, args ...string) ([]byte, error) {
 			switch {
@@ -44,7 +55,12 @@ func newFakePoolHost(t *testing.T, privileged bool) (*fakePoolHost, *incusEngine
 				}
 				return []byte("var-lib-kairo-engine-kairo\\x2dv.mount\n"), nil
 			case "systemctl":
-				if args[0] == "enable" && strings.HasSuffix(args[len(args)-1], "x2dv.mount") {
+				switch {
+				case args[0] == "is-active":
+					return []byte(f.timer + "\n"), nil
+				case args[0] == "is-failed":
+					return []byte(f.service + "\n"), nil
+				case args[0] == "enable" && strings.HasSuffix(args[len(args)-1], "x2dv.mount"):
 					f.mounted[filepath.Join(f.mounts, "kairo-v")] = true
 				}
 			case "btrfs":
@@ -122,7 +138,18 @@ func TestAnAgentThatIsNotRootNamesWhatItsPoolLacksAndRunsNothingToMakeIt(t *test
 	}
 	logs.Reset()
 	keep()
-	if e.incusPool() != "kairo-v" || len(f.ran) != 0 || strings.Contains(logs.String(), "level=WARN") {
+	if e.incusPool() != "kairo-v" || len(f.making()) != 0 || strings.Contains(logs.String(), "level=WARN") {
 		t.Fatalf("a pool set up with its timer: pool %q, ran %q\n%s", e.incusPool(), f.ran, logs.String())
+	}
+	f.timer = "inactive"
+	keep()
+	keep()
+	if e.incusPool() != "kairo-v" || strings.Count(logs.String(), "kairo-trim-kairo-v.timer is inactive") != 1 {
+		t.Fatalf("a timer that does not run is not said once:\n%s", logs.String())
+	}
+	f.timer, f.service = "active", "failed"
+	keep()
+	if !strings.Contains(logs.String(), "kairo-trim-kairo-v.service failed when it last ran") || len(f.making()) != 0 {
+		t.Fatalf("a trim that failed is not said, or the agent trimmed: ran %q\n%s", f.ran, logs.String())
 	}
 }

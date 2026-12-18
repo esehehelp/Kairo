@@ -23,6 +23,14 @@ func SetUpHost(ctx context.Context, s HostSetup) ([]string, error) {
 			return string(body), err
 		},
 		noswap: kernelHasNoswap(unix.ByteSliceToString(uname.Release[:])),
+		owner: func(path string) (int, int, error) {
+			var st unix.Stat_t
+			if err := unix.Stat(path, &st); err != nil {
+				return 0, 0, err
+			}
+			return int(st.Uid), int(st.Gid), nil
+		},
+		inUse: secretsInUse,
 	}
 	return h.setUp(ctx, s)
 }

@@ -22,21 +22,28 @@ type hostSetter struct {
 	total     func(path string) int64
 	mountinfo func() (string, error)
 	noswap    bool
+	owner     func(path string) (uid, gid int, err error)
+	inUse     func(path string) (bool, error)
 }
 
-func containersStoreOf(stores []machine.Store) (machine.Store, bool) {
+func containersStoresOf(stores []machine.Store) []machine.Store {
+	var out []machine.Store
 	for _, s := range stores {
 		if s.Containers && s.Class == machine.StoreVolatile && (s.Backend == "" || s.Backend == machine.StoreBackendLocalFS) && s.MovedFrom == "" {
-			return s, true
+			out = append(out, s)
 		}
 	}
-	return machine.Store{}, false
+	return out
 }
 
 func (h *hostSetter) setUp(ctx context.Context, s HostSetup) ([]string, error) {
 	var done []string
 	if s.Incus {
-		if st, ok := containersStoreOf(s.Stores); ok {
+		stores := containersStoresOf(s.Stores)
+		if len(stores) == 0 {
+			done = append(done, "no store of this node holds containers, so it has no pool of its own")
+		}
+		for _, st := range stores {
 			name, made, err := h.engine.makePool(ctx, st.ID, engineBase(st.Root), h.total(st.Root))
 			if err != nil {
 				return done, err
@@ -50,8 +57,6 @@ func (h *hostSetter) setUp(ctx context.Context, s HostSetup) ([]string, error) {
 				return done, err
 			}
 			done = append(done, line)
-		} else {
-			done = append(done, "no store of this node holds containers, so it has no pool of its own")
 		}
 	}
 	line, err := h.secretsMount(ctx, s.OwnerUID, s.OwnerGID)
@@ -137,10 +142,30 @@ func (h *hostSetter) secretsMount(ctx context.Context, uid, gid int) (string, er
 		if _, err := h.engine.sh(ctx, "systemctl", "enable", unit); err != nil {
 			return "", err
 		}
-		if !changed {
-			return fmt.Sprintf("secrets: %s in place", unit), nil
+		haveUID, haveGID, err := h.owner(secretsRoot)
+		if err != nil {
+			return "", err
 		}
-		return fmt.Sprintf("secrets: the tmpfs on %s is left as it is, being in use; %s mounts it from the next boot", secretsRoot, unit), nil
+		if haveUID == uid && haveGID == gid {
+			if !changed {
+				return fmt.Sprintf("secrets: %s in place", unit), nil
+			}
+			return fmt.Sprintf("secrets: the tmpfs on %s is left as it is; %s mounts it from the next boot", secretsRoot, unit), nil
+		}
+		busy, err := h.inUse(secretsRoot)
+		if err != nil {
+			return "", err
+		}
+		if busy {
+			return "", fmt.Errorf("the tmpfs on %s belongs to %d:%d, not %d:%d, and holds the secrets of attempts that run: run kairo agent setup again once none runs", secretsRoot, haveUID, haveGID, uid, gid)
+		}
+		if _, err := h.engine.sh(ctx, "umount", secretsRoot); err != nil {
+			return "", err
+		}
+		if _, err := h.engine.sh(ctx, "systemctl", "start", unit); err != nil {
+			return "", fmt.Errorf("%s not mounted again: %w", unit, err)
+		}
+		return fmt.Sprintf("secrets: the tmpfs on %s mounted again by %s for %d:%d (it was %d:%d's, holding no secrets)", secretsRoot, unit, uid, gid, haveUID, haveGID), nil
 	}
 	if _, err := h.engine.sh(ctx, "systemctl", "enable", "--now", unit); err != nil {
 		return "", fmt.Errorf("%s not mounted: %w", unit, err)

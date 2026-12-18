@@ -575,6 +575,9 @@ func agentSetup(args []string) error {
 	if readError != "" {
 		return fmt.Errorf("%s: %s", path, readError)
 	}
+	if !present && setup.Incus {
+		return fmt.Errorf("%s is missing: the stores of this node, among them the one its containers go on, are not known here, so no pool would be made", path)
+	}
 	if present && d != nil {
 		setup.Stores = d.Stores
 	}
