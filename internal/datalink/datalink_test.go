@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -413,5 +414,38 @@ func TestKeeperTakesTheAddressAndSaysWhatChanged(t *testing.T) {
 	k.Once(context.Background())
 	if !strings.Contains(logged.String(), "interface ready") {
 		t.Fatalf("the interface was not said ready:\n%s", logged.String())
+	}
+}
+
+func TestDialsWhileALinkIsProvenAgainWaitForOneProof(t *testing.T) {
+	f := newFixture(t, "10.200.0.9")
+	f.dial(t)
+	f.now = f.now.Add(proofLasts)
+	got := make(chan string, 8)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			conn, err := f.d.Dial(context.Background(), "tcp", endpoint)
+			if err != nil {
+				got <- err.Error()
+				return
+			}
+			got <- conn.RemoteAddr().String()
+			conn.Close()
+		}()
+	}
+	wg.Wait()
+	close(got)
+	for addr := range got {
+		if addr != f.link.addr {
+			t.Fatalf("a dial while the link was proven again went to %s, not the link's %s", addr, f.link.addr)
+		}
+	}
+	f.link.took(t, 11)
+	time.Sleep(100 * time.Millisecond)
+	if n := f.link.accepted.Load(); n != 11 {
+		t.Fatalf("the link's server took %d connections, want 11 (a proof and a dial, then one proof again and eight dials)", n)
 	}
 }
