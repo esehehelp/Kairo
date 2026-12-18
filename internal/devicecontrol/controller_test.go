@@ -19,6 +19,7 @@ type fakeDaemon struct {
 	mu       sync.Mutex
 	devices  []store.ControlledDevice
 	down     bool
+	deaf     bool
 	reports  []store.DeviceReport
 	register int
 }
@@ -47,7 +48,7 @@ func (f *fakeDaemon) DeviceSettings(context.Context, string) ([]store.Controlled
 func (f *fakeDaemon) ReportDevices(_ context.Context, _ string, reports []store.DeviceReport) ([]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.down {
+	if f.down || f.deaf {
 		return nil, errDown
 	}
 	f.reports = append(f.reports, reports...)

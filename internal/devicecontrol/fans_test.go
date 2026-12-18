@@ -420,12 +420,13 @@ func TestSettingsAppliedWhileNVMLStartedAgainAreAppliedAgainAtOnce(t *testing.T)
 	}
 }
 
-func TestAGPUWhoseFansAreAimedRightIsLeftAloneWhenNVMLStartsAgainForAnother(t *testing.T) {
+func TestAResetThatLeavesTheFansAimedWhereTheyWereIsStillFound(t *testing.T) {
 	fans := &fakeFans{temp: 60, slowdown: 90}
-	n, want := hotGPU(t, fans, 100)
+	n, want := hotGPU(t, fans, 40)
 	fans.resets++
-	if note, err := n.Guard(context.Background(), "GPU-1", want); err != nil || note != "" {
-		t.Fatalf("a GPU whose fans are where they were set is applied again after another GPU had NVML started again: %q %v", note, err)
+	fans.calls = nil
+	if _, err := n.Guard(context.Background(), "GPU-1", want); !errors.Is(err, errSettingsLost) || len(fans.calls) != 0 {
+		t.Fatalf("clocks and power a reset may have taken, with the fans aimed where they were, are taken for in place: %v %v", err, fans.calls)
 	}
 }
 
@@ -476,5 +477,28 @@ func TestALostGPUAskedForFullFansIsFoundWhenItsFansCannotBeRead(t *testing.T) {
 	lost = true
 	if _, err := n.Guard(ctx, "GPU-1", want); !errors.Is(err, errSettingsLost) {
 		t.Fatalf("a lost GPU asked for full fans whose aim cannot be read is not found: %v", err)
+	}
+}
+
+func TestALostGPUWhoseFansCannotBeReadIsRaisedAgainAtOnce(t *testing.T) {
+	ctx := context.Background()
+	fans := &fakeFans{temp: 88, slowdown: 90, blind: true}
+	n, want := hotGPU(t, fans, 40)
+	if note, err := n.Guard(ctx, "GPU-1", want); err != nil || !strings.Contains(note, "raised to 100%") {
+		t.Fatalf("a hot GPU: %q %v", note, err)
+	}
+	fans.aimed["GPU-1"], fans.resets, fans.calls = []int{30, 30}, fans.resets+1, nil
+	_, err := n.Guard(ctx, "GPU-1", want)
+	if !errors.Is(err, errSettingsLost) || !slices.Equal(fans.calls, []string{"set GPU-1 100"}) || !slices.Equal(fans.aimed["GPU-1"], []int{100, 100}) {
+		t.Fatalf("a raised fan a reset took back on a GPU whose fans cannot be read waits for the controller: %v %v %v", err, fans.calls, fans.aimed["GPU-1"])
+	}
+}
+
+func TestAFanAimedBelowFullThatDriftedIsLeftToTheControllerToSet(t *testing.T) {
+	fans := &fakeFans{temp: 60, slowdown: 90}
+	n, want := hotGPU(t, fans, 50)
+	fans.aimed["GPU-1"], fans.calls = []int{30, 30}, nil
+	if _, err := n.Guard(context.Background(), "GPU-1", want); !errors.Is(err, errSettingsLost) || len(fans.calls) != 0 {
+		t.Fatalf("a fan below full that drifted is set by the guard at every pass, past the controller's wait: %v %v", err, fans.calls)
 	}
 }

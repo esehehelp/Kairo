@@ -101,6 +101,8 @@ type device struct {
 	lostAt            time.Time
 	lostEvery         time.Duration
 	fanRecheck        time.Duration
+	attempted         *store.DeviceSettings
+	doubt             bool
 }
 
 func (c *Controller) now() time.Time {
@@ -321,7 +323,7 @@ func (c *Controller) reconcile(ctx context.Context, key deviceKey, d *device) {
 	want, generation := d.desired.Settings, d.desired.Generation
 	due := !want.IsDefault() && c.now().Sub(d.appliedAt) >= reapplyEvery
 	if d.inPlace != nil && d.inPlace.Equal(want) && !due {
-		if d.inPlaceGeneration == nil || *d.inPlaceGeneration != generation {
+		if !d.doubt && (d.inPlaceGeneration == nil || *d.inPlaceGeneration != generation) {
 			d.inPlaceGeneration = &generation
 			c.applied(key, d, "")
 		}
@@ -335,8 +337,8 @@ func (c *Controller) reconcile(ctx context.Context, key deviceKey, d *device) {
 		c.failed(key, d, generation, err)
 		return
 	}
-	again := d.inPlace != nil && d.inPlace.Equal(want) && d.inPlaceGeneration != nil && *d.inPlaceGeneration == generation
-	d.inPlace, d.inPlaceGeneration, d.appliedAt = &want, &generation, c.now()
+	again := d.inPlace != nil && d.inPlace.Equal(want) && d.inPlaceGeneration != nil && *d.inPlaceGeneration == generation && !d.doubt
+	d.inPlace, d.inPlaceGeneration, d.appliedAt, d.doubt = &want, &generation, c.now(), false
 	d.failures, d.retryAt = 0, time.Time{}
 	if again {
 		return
@@ -347,10 +349,14 @@ func (c *Controller) reconcile(ctx context.Context, key deviceKey, d *device) {
 
 func (c *Controller) guard(ctx context.Context, key deviceKey, d *device) {
 	g, ok := c.Actuators[d.kind].(guardian)
-	if !ok || d.inPlace == nil {
+	settings := d.inPlace
+	if settings == nil {
+		settings = d.attempted
+	}
+	if !ok || settings == nil {
 		return
 	}
-	note, err := g.Guard(ctx, key.id, *d.inPlace)
+	note, err := g.Guard(ctx, key.id, *settings)
 	switch {
 	case errors.Is(err, errSettingsLost):
 		c.lost(key, d, err)
@@ -362,10 +368,13 @@ func (c *Controller) guard(ctx context.Context, key deviceKey, d *device) {
 }
 
 func (c *Controller) lost(key deviceKey, d *device, err error) {
-	d.inPlaceGeneration = nil
 	if d.report != nil {
 		d.report.Applied, d.report.AppliedGeneration = nil, nil
 	}
+	if !d.doubt {
+		c.pending(key, d).Error = err.Error()
+	}
+	d.doubt = true
 	now := c.now()
 	if again := d.lostAt.Add(d.lostEvery); now.Before(again) {
 		c.logger().Debug("device settings lost again soon after they were applied again; applying them later", "device", key.String(), "error", err, "at", again.Format(time.RFC3339))
@@ -390,7 +399,7 @@ func (c *Controller) reset(ctx context.Context, key deviceKey, d *device, note s
 		c.failed(key, d, d.desired.Generation, err)
 		return false
 	}
-	d.inPlace, d.inPlaceGeneration = &store.DeviceSettings{}, nil
+	d.inPlace, d.inPlaceGeneration, d.doubt = &store.DeviceSettings{}, nil, false
 	d.failures, d.retryAt = 0, time.Time{}
 	c.logger().Info("device returned to its defaults", "device", key.String(), "reason", note)
 	c.applied(key, d, note)
@@ -402,9 +411,13 @@ func (c *Controller) apply(ctx context.Context, d *device, key deviceKey, s stor
 	if actuator == nil {
 		return fmt.Errorf("this controller cannot change a %q device", d.kind)
 	}
+	d.attempted = &s
 	err := actuator.Apply(ctx, key.id, s)
 	if err != nil {
 		d.inPlace, d.inPlaceGeneration = nil, nil
+		if d.report != nil {
+			d.report.Applied, d.report.AppliedGeneration = nil, nil
+		}
 	}
 	return err
 }

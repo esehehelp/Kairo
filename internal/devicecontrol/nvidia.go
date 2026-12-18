@@ -241,24 +241,29 @@ func (n *NVIDIA) Guard(ctx context.Context, uuid string, want store.DeviceSettin
 	if raised {
 		expect = 100
 	}
-	got, unread := fans.Targets(uuid)
+	got, _ := fans.Targets(uuid)
 	var off []string
 	for fan, pct := range got {
 		if pct >= 0 && pct != expect {
 			off = append(off, fmt.Sprintf("fan %d is aimed at %d%%", fan, pct))
 		}
 	}
-	if len(off) != 0 {
-		lost := fmt.Errorf("%w: %s, not %d%%", errSettingsLost, strings.Join(off, ", "), expect)
-		if err := fans.Set(uuid, expect); err != nil {
-			return "", errors.Join(lost, fmt.Errorf("fans not aimed again: %w", err))
-		}
-		return "", fmt.Errorf("%w; aimed at %d%% again", lost, expect)
+	var lost error
+	switch {
+	case len(off) != 0:
+		lost = fmt.Errorf("%w: %s, not %d%%", errSettingsLost, strings.Join(off, ", "), expect)
+	case applied && fans.Resets() != resetsAt:
+		lost = fmt.Errorf("%w: NVML was started again since they were applied, after a GPU was lost", errSettingsLost)
+	default:
+		return "", heatErr
 	}
-	if unread != nil && applied && fans.Resets() != resetsAt {
-		return "", fmt.Errorf("%w: NVML was started again since they were applied, after the GPU was lost", errSettingsLost)
+	if expect < 100 {
+		return "", lost
 	}
-	return "", heatErr
+	if err := fans.Set(uuid, 100); err != nil {
+		return "", errors.Join(lost, fmt.Errorf("fans not aimed at 100%% again: %w", err))
+	}
+	return "", fmt.Errorf("%w; aimed at 100%% again", lost)
 }
 
 func (n *NVIDIA) setRaised(uuid string, on bool) {

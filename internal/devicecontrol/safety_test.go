@@ -434,3 +434,72 @@ func TestAFanIsReportedAppliedOnlyOnceTheCapabilitiesSayItCanBeSetAndIsThenSetAg
 		t.Fatalf("a fan set once the capabilities were read is not reported applied: %+v", last)
 	}
 }
+
+func TestAGPUWhoseSettingsFailToApplyIsStillGuardedForHeat(t *testing.T) {
+	forty, limit := 40, 250
+	daemon := &fakeDaemon{devices: []store.ControlledDevice{gpu(1, store.DeviceSettings{FanSpeedPct: &forty, PowerLimitW: &limit})}}
+	fans := &fakeFans{temp: 88, slowdown: 90}
+	n := &NVIDIA{Command: (&fakeSMI{fail: map[string]int{"-pl": 15}}).run, Fans: fans}
+	clk := &clock{time.Now()}
+	c := newTestController(daemon, &fakeActuator{}, &fakeActuator{}, nil, clk)
+	c.Actuators["gpu"] = n
+	c.Step(context.Background())
+	if got := fans.aimed["GPU-1"]; !slices.Equal(got, []int{100, 100}) {
+		t.Fatalf("a hot GPU whose power limit cannot be set is left unguarded with its fans at %v", got)
+	}
+}
+
+func TestSettingsFoundLostStayUnreportedUntilTheyAreAppliedAgain(t *testing.T) {
+	daemon := &fakeDaemon{devices: []store.ControlledDevice{gpu(1, power(250))}}
+	gpus := &guardedActuator{fakeActuator: &fakeActuator{}}
+	clk := &clock{time.Now()}
+	c := newTestController(daemon, gpus.fakeActuator, &fakeActuator{}, nil, clk)
+	c.Actuators["gpu"] = gpus
+	ctx := context.Background()
+	lost := fmt.Errorf("%w: fan 0 is aimed at 30%%, not 100%%", errSettingsLost)
+	c.Step(ctx)
+	gpus.lost = lost
+	c.Step(ctx)
+	gpus.lost = nil
+	clk.advance(10 * time.Second)
+	c.Step(ctx)
+	gpus.lost = lost
+	clk.advance(10 * time.Second)
+	c.Step(ctx)
+	daemon.reports = nil
+	gpus.lost = nil
+	for range 3 {
+		clk.advance(10 * time.Second)
+		c.Step(ctx)
+	}
+	if last := lastApplied(daemon, "GPU-1"); last != nil {
+		t.Fatalf("settings found lost are reported applied again without being applied: %+v", last)
+	}
+	gpus.take()
+	clk.advance(reapplyEvery)
+	c.Step(ctx)
+	if got := gpus.take(); len(got) != 1 {
+		t.Fatalf("settings found lost are not applied again at the periodic re-apply: %v", got)
+	}
+	if last := daemon.last(t, "GPU-1"); last.Applied == nil || last.Error != "" {
+		t.Fatalf("settings applied again after a loss are not reported applied: %+v", last)
+	}
+}
+
+func TestAnApplyThatFailsDropsAnAppliedReportNotYetSent(t *testing.T) {
+	daemon := &fakeDaemon{devices: []store.ControlledDevice{gpu(1, power(250))}, deaf: true}
+	gpus := &fakeActuator{}
+	clk := &clock{time.Now()}
+	c := newTestController(daemon, gpus, &fakeActuator{}, nil, clk)
+	ctx := context.Background()
+	c.Step(ctx)
+	gpus.fail = errors.New("nvidia-smi -pl 250: exit status 15")
+	clk.advance(reapplyEvery)
+	c.Step(ctx)
+	daemon.deaf = false
+	clk.advance(time.Second)
+	c.Step(ctx)
+	if last := lastApplied(daemon, "GPU-1"); last != nil {
+		t.Fatalf("an applied report held while the daemon did not take reports is sent after the settings failed to apply again: %+v", last)
+	}
+}
