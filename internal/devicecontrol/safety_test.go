@@ -94,3 +94,44 @@ func TestNVIDIAResetsClocksWithoutCapabilities(t *testing.T) {
 		t.Fatalf("a change without capabilities: %v %v", calls, err)
 	}
 }
+
+func TestAFanTheControllerNoLongerReachesIsNotReportedAsAppliedAndIsSetOnceReachedAgain(t *testing.T) {
+	full := 100
+	settings := power(250)
+	settings.FanSpeedPct = &full
+	daemon := &fakeDaemon{devices: []store.ControlledDevice{gpu(1, settings)}}
+	reached := store.DeviceCapabilities{Settings: []string{store.SettingPowerLimit, store.SettingFanSpeed}}
+	lost := store.DeviceCapabilities{Settings: []string{store.SettingPowerLimit}, FanNotControllable: "nvmlDeviceGetMinMaxFanSpeed: Unknown Error"}
+	gpus := &fakeActuator{capabilities: &reached}
+	clk := &clock{time.Now()}
+	c := newTestController(daemon, gpus, &fakeActuator{}, nil, clk)
+	ctx := context.Background()
+	applied := func() *store.DeviceSettings {
+		for i := len(daemon.reports) - 1; i >= 0; i-- {
+			if r := daemon.reports[i]; r.DeviceID == "GPU-1" && r.Applied != nil {
+				return r.Applied
+			}
+		}
+		return nil
+	}
+	c.Step(ctx)
+	if a := applied(); a == nil || a.FanSpeedPct == nil || *a.FanSpeedPct != 100 {
+		t.Fatalf("applied %+v", a)
+	}
+	gpus.capabilities = &lost
+	clk.advance(capabilitiesRefresh)
+	c.Step(ctx)
+	if a := applied(); a == nil || a.FanSpeedPct != nil {
+		t.Fatalf("a fan the controller no longer reaches is reported as applied: %+v", a)
+	}
+	gpus.take()
+	gpus.capabilities = &reached
+	clk.advance(capabilitiesRefresh)
+	c.Step(ctx)
+	if got := gpus.take(); !slices.ContainsFunc(got, func(call string) bool { return strings.Contains(call, "fan_speed_pct=100%") }) {
+		t.Fatalf("the fan is not set once reached again: %v", got)
+	}
+	if a := applied(); a == nil || a.FanSpeedPct == nil || *a.FanSpeedPct != 100 {
+		t.Fatalf("applied once the fan is reached again: %+v", a)
+	}
+}

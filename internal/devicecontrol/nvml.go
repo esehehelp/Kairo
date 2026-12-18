@@ -8,14 +8,21 @@ import (
 
 const (
 	nvmlSuccess             = 0
+	nvmlUninitialized       = 1
 	nvmlNotSupported        = 3
+	nvmlNotFound            = 6
+	nvmlDriverNotLoaded     = 9
+	nvmlGPUIsLost           = 15
+	nvmlUnknownError        = 999
 	nvmlTemperatureGPU      = 0
 	nvmlThresholdSlowdown   = 1
 	nvmlFunctionNotFoundErr = 13
 )
 
 type nvmlLib struct {
+	mu           sync.Mutex
 	init         func() int32
+	shutdown     func() int32
 	handleByUUID func(string, *uintptr) int32
 	numFans      func(uintptr, *uint32) int32
 	minMaxFan    func(uintptr, *uint32, *uint32) int32
@@ -45,7 +52,7 @@ func loadedNVML() (*nvmlLib, error) {
 		lib := &nvmlLib{}
 		var missing []string
 		for name, fptr := range map[string]any{
-			"nvmlInit_v2": &lib.init, "nvmlDeviceGetHandleByUUID": &lib.handleByUUID, "nvmlDeviceGetNumFans": &lib.numFans,
+			"nvmlInit_v2": &lib.init, "nvmlShutdown": &lib.shutdown, "nvmlDeviceGetHandleByUUID": &lib.handleByUUID, "nvmlDeviceGetNumFans": &lib.numFans,
 			"nvmlDeviceGetMinMaxFanSpeed": &lib.minMaxFan, "nvmlDeviceSetFanSpeed_v2": &lib.setFan, "nvmlDeviceSetDefaultFanSpeed_v2": &lib.setDefault,
 			"nvmlDeviceGetTargetFanSpeed": &lib.targetFan, "nvmlDeviceGetTemperature": &lib.temperature,
 			"nvmlDeviceGetTemperatureThreshold": &lib.threshold, "nvmlErrorString": &lib.errorString,
@@ -72,6 +79,14 @@ func loadedNVML() (*nvmlLib, error) {
 
 var errNVMLNotSupported = errors.New("not supported by the driver")
 
+type nvmlError struct {
+	what string
+	code int32
+	text string
+}
+
+func (e *nvmlError) Error() string { return e.what + ": " + e.text }
+
 func (l *nvmlLib) check(what string, r int32) error {
 	switch r {
 	case nvmlSuccess:
@@ -79,7 +94,49 @@ func (l *nvmlLib) check(what string, r int32) error {
 	case nvmlNotSupported:
 		return fmt.Errorf("%s: %w", what, errNVMLNotSupported)
 	}
-	return fmt.Errorf("%s: %s", what, l.errorString(r))
+	return &nvmlError{what: what, code: r, text: l.errorString(r)}
+}
+
+func nvmlLost(err error) bool {
+	var e *nvmlError
+	if !errors.As(err, &e) {
+		return false
+	}
+	switch e.code {
+	case nvmlUninitialized, nvmlNotFound, nvmlDriverNotLoaded, nvmlGPUIsLost, nvmlUnknownError:
+		return true
+	}
+	return false
+}
+
+func (l *nvmlLib) reinit() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.shutdown != nil {
+		l.shutdown()
+	}
+	if r := l.init(); r != nvmlSuccess {
+		return fmt.Errorf("nvmlInit again: %s", l.errorString(r))
+	}
+	return nil
+}
+
+func (l *nvmlLib) do(uuid string, call func(h uintptr) error) error {
+	run := func() error {
+		h, err := l.device(uuid)
+		if err != nil {
+			return err
+		}
+		return call(h)
+	}
+	err := run()
+	if !nvmlLost(err) {
+		return err
+	}
+	if rerr := l.reinit(); rerr != nil {
+		return errors.Join(err, rerr)
+	}
+	return run()
 }
 
 func (l *nvmlLib) device(uuid string) (uintptr, error) {

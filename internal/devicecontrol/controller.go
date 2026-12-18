@@ -92,6 +92,8 @@ type device struct {
 	failedOf          int64
 	leftTries         int
 	capsAt            time.Time
+	caps              *store.DeviceCapabilities
+	reported          *store.DeviceSettings
 	report            *store.DeviceReport
 }
 
@@ -295,8 +297,15 @@ func (c *Controller) reconcile(ctx context.Context, key deviceKey, d *device) {
 			c.logger().Warn("cannot read device capabilities", "device", key.String(), "error", err)
 			d.capsAt = c.now().Add(retryMax).Add(-capabilitiesRefresh)
 		} else {
-			d.capsAt = c.now()
+			turned := d.caps != nil && fanControlled(d.caps) != fanControlled(&caps)
+			d.capsAt, d.caps = c.now(), &caps
 			c.pending(key, d).Capabilities = &caps
+			if turned {
+				d.appliedAt = time.Time{}
+			}
+			if d.inPlace != nil {
+				c.reportApplied(key, d, false)
+			}
 		}
 	}
 	want, generation := d.desired.Settings, d.desired.Generation
@@ -383,9 +392,25 @@ func (c *Controller) failed(key deviceKey, d *device, generation int64, err erro
 }
 
 func (c *Controller) applied(key deviceKey, d *device, note string) {
+	c.reportApplied(key, d, true)
 	r := c.pending(key, d)
+	r.Note, r.Error = note, ""
+}
+
+func (c *Controller) reportApplied(key deviceKey, d *device, always bool) {
 	applied := *d.inPlace
-	r.Applied, r.AppliedGeneration, r.Note, r.Error = &applied, d.inPlaceGeneration, note, ""
+	if d.caps != nil && !fanControlled(d.caps) {
+		applied.FanSpeedPct = nil
+	}
+	if !always && d.reported != nil && d.reported.Equal(applied) {
+		return
+	}
+	r := c.pending(key, d)
+	r.Applied, r.AppliedGeneration, d.reported = &applied, d.inPlaceGeneration, &applied
+}
+
+func fanControlled(caps *store.DeviceCapabilities) bool {
+	return slices.Contains(caps.Settings, store.SettingFanSpeed)
 }
 
 func (c *Controller) pending(key deviceKey, d *device) *store.DeviceReport {

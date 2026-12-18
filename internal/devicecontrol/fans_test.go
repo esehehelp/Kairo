@@ -121,3 +121,40 @@ func TestAResetReturnsTheDevicesTheControllerLastHeldToTheirDefaults(t *testing.
 		t.Fatalf("reset %v %v", gpu.calls, cpu.calls)
 	}
 }
+
+func TestAGPUsFansAreReachedAgainAfterTheGPUWasReset(t *testing.T) {
+	inits, shutdowns, lost := 0, 0, true
+	lib := &nvmlLib{
+		init:         func() int32 { inits++; lost = false; return nvmlSuccess },
+		shutdown:     func() int32 { shutdowns++; return nvmlSuccess },
+		handleByUUID: func(string, *uintptr) int32 { return nvmlSuccess },
+		numFans: func(_ uintptr, n *uint32) int32 {
+			if lost {
+				return nvmlUnknownError
+			}
+			*n = 2
+			return nvmlSuccess
+		},
+		minMaxFan: func(_ uintptr, low, high *uint32) int32 { *low, *high = 30, 100; return nvmlSuccess },
+		setFan: func(uintptr, uint32, uint32) int32 {
+			if lost {
+				return nvmlUnknownError
+			}
+			return nvmlSuccess
+		},
+		setDefault:  func(uintptr, uint32) int32 { return nvmlSuccess },
+		errorString: func(r int32) string { return fmt.Sprintf("code %d", r) },
+	}
+	fans := nvmlFans{nvml: lib}
+	if count, low, high, err := fans.Fans("GPU-1"); err != nil || count != 2 || low != 30 || high != 100 || inits != 1 || shutdowns != 1 {
+		t.Fatalf("fans after a reset: %d %d %d %v (inits %d, shutdowns %d)", count, low, high, err, inits, shutdowns)
+	}
+	lost = true
+	if err := fans.Set("GPU-1", 100); err != nil || inits != 2 {
+		t.Fatalf("a fan set after a reset: %v (inits %d)", err, inits)
+	}
+	lib.numFans = func(uintptr, *uint32) int32 { return 4 }
+	if _, _, _, err := fans.Fans("GPU-1"); err == nil || inits != 2 {
+		t.Fatalf("a refusal that is no lost GPU made NVML start again: %v (inits %d)", err, inits)
+	}
+}
