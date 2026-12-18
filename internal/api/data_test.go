@@ -103,4 +103,12 @@ func TestTaskOutputAndPlacementOverTheAPI(t *testing.T) {
 	}
 	check("node", "ready", "/store/inputs/obj_train")
 	check("elsewhere", "failed", "")
+
+	code, raw = d.call(t, http.MethodGet, "/api/data/values?project=example-app&simulate_free=100", read, nil)
+	var vals store.DataValuesResult
+	if code != http.StatusOK || json.Unmarshal(raw, &vals) != nil || vals.Policy != store.EvictionPolicyValue {
+		t.Fatalf("data values: %d %s", code, raw)
+	}
+	code, raw = d.call(t, http.MethodGet, "/api/data/values?simulate_free=-1", read, nil)
+	expectError(t, "bad simulate_free", code, raw, http.StatusBadRequest, "bad_request")
 }

@@ -141,7 +141,15 @@ func serve(args []string) error {
 	if err != nil {
 		return err
 	}
-	st.SetDataPolicy(store.DataPolicy{ScrubInterval: scrubEvery, ScrubBytesPerDay: daemonConfig.Data.ScrubBytesPerDay, ConfineFrom: confineFrom, RunSnapshotInterval: runSnapshotEvery, Replicas: daemonConfig.Data.Replicas})
+	evictionPolicy, err := daemonConfig.Data.EvictionMode()
+	if err != nil {
+		return err
+	}
+	evictionHalfLife, err := daemonConfig.Data.EvictionHalfLifeDuration()
+	if err != nil {
+		return err
+	}
+	st.SetDataPolicy(store.DataPolicy{ScrubInterval: scrubEvery, ScrubBytesPerDay: daemonConfig.Data.ScrubBytesPerDay, ConfineFrom: confineFrom, RunSnapshotInterval: runSnapshotEvery, Replicas: daemonConfig.Data.Replicas, EvictionPolicy: evictionPolicy, EvictionHalfLife: evictionHalfLife})
 	st.SetThermalPolicy(store.ThermalPolicy{DiskHotC: daemonConfig.Thermal.DiskHotC, DiskCoolC: daemonConfig.Thermal.DiskCoolC, GPUPowerPct: daemonConfig.Thermal.GPUPowerPct})
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	slowStatements := make(chan dbtx.SlowStatement, 64)

@@ -661,7 +661,7 @@ key_file = "/etc/kairo/pack-key.pem"
 | `GET` | `/api/resources` | `read` |
 | `POST` | `/api/resources/{id}/enable`, `/quarantine`, `/reconcile` | `admin` |
 | `GET`, `POST` | `/api/machines`（マシン宣言） | `read`, `admin` |
-| `GET` | `/api/stores`, `/api/data/objects`（`?project=&kind=&limit=`） | `read` |
+| `GET` | `/api/stores`, `/api/data/objects`（`?project=&kind=&limit=`）, `/api/data/values`（`?store=&project=&simulate_free=`） | `read` |
 | `POST`, `GET` | `/api/sources`（コードスナップショット）、`/api/sources/{id}` | `admin`, `read` |
 | `GET` | `/api/agent/sources/{id}/pack`, `/list` | `node` |
 | `POST` | `/api/data/imports`, `/api/data/fetches`, `/api/data/drops` | `admin` |
@@ -1831,7 +1831,11 @@ CLI オプションの挙動は次のとおりです。
 
 Executor が最後に報告した volatile store の空き容量が目標を下回ると、目標を上回るまでデータがエビクト（evict）されます（エージェント操作 `evictions-to-make`［毎分］、`settle-eviction`。イベント `eviction_ordered`、`evicted`、`eviction_kept`）。目標は、下限（宣言された `reserve_free_bytes`、未宣言の場合は総容量の 1/10）に、そのファイルシステムの書き込みの余裕と、そのストアへ指示済みでまだ取得中の fetch の pack と展開後ツリーのサイズを足したものです（issue #48: fetch は、走っている Attempt が書き込む分を取らず、エビクトで場所を空けます）。不足分の解消計算には、すでに claim 済みのエビクションと、その最終報告以降にエビクトされたバイト数の両方が算入されます。
 
-- **対象と優先順位**: エビクトされるのは再取得または再生成が可能なデータのみです。まず取得済みオブジェクト（brought object: durable コピーから再取得可能）、次に stream 用に置いた raw ファイル（`<root>/raw/<sha256>`。上流から再取得可能。[raw キャッシュ](#raw-キャッシュ)）、次にプロジェクトのキャッシュディレクトリ（そのプロジェクトの Lease がノードに生きていないものだけ。[`cache` ディレクトリ](#cache-ディレクトリ)）、次にその Executor の temporal データ（元の Task で再生成可能）の順に対象となります。14 日使われていないキャッシュは、空きに関係なく対象になります。raw ファイルは、読んでいる Loader があっても消せます（開いているファイルは、名前が消えても読み続けられます）。それぞれの区分内では LRU（最も長く使われていないものから）順で選ばれます。最終使用時刻は「作成または取得された時刻」と「最後に Attempt へ入力として渡された時刻（`data_objects.last_used_at`）」のうち遅い方です。
+- **対象と優先順位**: エビクトされるのは再取得または再生成が可能なデータのみです。既定（`[data] eviction_policy = "value"`）では、現在のデータ配置 $S$ のもとで重み付き依存グラフを構築し、各候補オブジェクト $o$ を削除した場合に増加すると推定される再生成・再転送時間 $\Delta T_{\mathrm{completion}}(o \mid S)$ を容量で割った保存優先度 $V(o \mid S) = \Delta T_{\mathrm{completion}}(o \mid S) / \mathrm{Size}(o)$ が低いものから順に 1 件ずつ $S \leftarrow S \setminus \{o\}$ と更新しながら選択します。
+  - **再計算・転送コスト**: `attempts.inputs_json`・`execution_requests.inputs_json`・`orchestration_tasks` から依存 DAG を構築し、実行履歴の実測時間（異種計算ノードのベンチマーク速度比で補正）と、`fabric_links`・ネットワークベンチマークに基づく転送時間を用いて、現在 $S$ に残っている最も近い祖先またはコピーからの最小再構成時間を算出します（ダイヤモンド依存で共有祖先を二重計上しません）。後続の待機・未実行タスクが依存する共有中間成果物は、削除時に影響する全後続タスクの完了時間増加分を合算して高く評価されます。直近使われていない古い成果物は `[data] eviction_half_life`（既定 `24h`、ストアのワーキングセット幅に合わせて自動調整）で減衰します。
+  - **保護制約**: 待機中・実行中タスクや未終了 Execution が参照するオブジェクト、再現性が確認できなかったオブジェクト（`regeneration_problem` が記録されたオブジェクト・生成元 Task）、再生成に必要な祖先が失われて再生成不能になったオブジェクト、および他にコピーや pack が残っていない durable 配置は保護され、エビクトされません。14 日使われていないプロジェクトキャッシュは空きに関係なく対象になります。
+  - **従来の LRU への切り替え**: `[data] eviction_policy = "lru"` を設定すると、取得済みオブジェクト → raw ファイル → キャッシュ → temporal データの区分内でそれぞれ LRU 順で選択します。
+  - **確認とドライラン**: `kairo data values [--store S] [--project P] [--simulate-free SIZE] [--json]`（`GET /api/data/values`）で、各 volatile ストア上のオブジェクトの保存優先度 $V(o \mid S)$・再構成コスト・保護理由を確認し、`--simulate-free` で逐次エビクション順序を事前試算できます。シミュレータは `sim/retention.py` にあります。
 - **使用中データの保護**: 待機中（pending）または実行中（running）の Task、あるいは未終了の Execution が入力として指定しているオブジェクトは、決してエビクトされません。
 - **claim による排他制御**: 対象はまず claim されます（配置を `evicting`、またはソースを `evicting` に変更）。claim 以降はその場所からのインプレース読み取りや Attempt への受け渡しは行われず、その対象が Kairo の管理対象外となるようなマシン宣言変更も拒否されます。
 - **Executor による削除手順**:

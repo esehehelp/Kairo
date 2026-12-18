@@ -33,6 +33,50 @@ func TestDataListPassesOutputFilters(t *testing.T) {
 	}
 }
 
+func TestDataValuesPrintsScoresAndSimulation(t *testing.T) {
+	f := newContractAPI()
+	vLow := 6.0
+	f.fallback = func(w http.ResponseWriter, r *http.Request) {
+		writeJSONResponse(w, http.StatusOK, store.DataValuesResult{
+			Policy: store.EvictionPolicyValue,
+			Objects: []store.ValueScore{
+				{ObjectID: "obj_leaf", Kind: store.EvictTemporal, StoreID: "s1", NodeID: "n1", Project: "ml", Task: "view", Bytes: 10 << 30, RegenSeconds: 60, DeltaSeconds: 60, ValuePerGiB: &vLow, Evictable: true},
+				{ObjectID: "obj_pin", Kind: store.EvictTemporal, StoreID: "s1", NodeID: "n1", Project: "ml", Task: "embed", Bytes: 10 << 30, Evictable: false, ProtectedReason: "non-reproducible"},
+			},
+			Simulated: []store.ValueScore{
+				{ObjectID: "obj_leaf", Kind: store.EvictTemporal, StoreID: "s1", NodeID: "n1", Project: "ml", Task: "view", Bytes: 10 << 30, RegenSeconds: 60, DeltaSeconds: 60, ValuePerGiB: &vLow, Evictable: true},
+			},
+		})
+	}
+	server := f.serve(t)
+	out, err := captureStdout(t, func() error {
+		return run([]string{"data", "values", "--api", server.URL, "--store", "s1", "--project", "ml", "--simulate-free", "10GiB"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"policy: value", "obj_leaf", "6.00", "protected: non-reproducible", "simulated sequential eviction (1 objects, 10 GiB)"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output lacks %q:\n%s", want, out)
+		}
+	}
+	out, err = captureStdout(t, func() error {
+		return run([]string{"data", "values", "--api", server.URL, "--store", "s1", "--project", "ml", "--simulate-free", "10GiB", "--json"})
+	})
+	if err != nil || !json.Valid([]byte(out)) {
+		t.Fatalf("values --json: %q %v", out, err)
+	}
+	wantReq := "GET /api/data/values?project=ml&simulate_free=10737418240&store=s1"
+	if got := f.seen(); !slices.Equal(got, []string{wantReq, wantReq}) {
+		t.Fatalf("requests: %v", got)
+	}
+	if _, err := captureStdout(t, func() error {
+		return run([]string{"data", "values", "--api", server.URL, "--simulate-free", "bogus"})
+	}); err == nil {
+		t.Fatal("expected error for invalid --simulate-free")
+	}
+}
+
 func TestDataForgetSaysWhatChangesAndConfirms(t *testing.T) {
 	f := newContractAPI()
 	var asked []store.ForgetRequest

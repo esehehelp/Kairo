@@ -290,10 +290,20 @@ func TestDataScrubSettings(t *testing.T) {
 	} else if every, _ := c.Data.ScrubEvery(); every != 0 {
 		t.Fatalf("unset: %v", every)
 	}
-	for _, bad := range []string{"scrub_interval = \"weekly\"\n", "scrub_interval = \"-1h\"\n", "scrub_bytes_per_day = -1\n"} {
+	for _, bad := range []string{"scrub_interval = \"weekly\"\n", "scrub_interval = \"-1h\"\n", "scrub_bytes_per_day = -1\n", "eviction_policy = \"random\"\n", "eviction_half_life = \"-1h\"\n"} {
 		if _, err := Load(writeConfig(t, "[data]\n"+bad+daemonBase)); err == nil || !strings.Contains(err.Error(), "data.") {
 			t.Fatalf("%q: %v", bad, err)
 		}
+	}
+	c, err = Load(writeConfig(t, "[data]\neviction_policy = \"lru\"\neviction_half_life = \"48h\"\n"+daemonBase))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode, err := c.Data.EvictionMode(); err != nil || mode != "lru" {
+		t.Fatalf("eviction_policy: %q %v", mode, err)
+	}
+	if hl, err := c.Data.EvictionHalfLifeDuration(); err != nil || hl != 48*time.Hour {
+		t.Fatalf("eviction_half_life: %v %v", hl, err)
 	}
 }
 

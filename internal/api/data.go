@@ -99,6 +99,25 @@ func (s *Server) listDataObjects(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"objects": objects, "next": more})
 }
 
+func (s *Server) listDataValues(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	filter := store.DataValuesFilter{Store: q.Get("store"), Project: q.Get("project")}
+	if v := q.Get("simulate_free"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n < 0 {
+			writeError(w, errors.New("simulate_free is a non-negative byte count"))
+			return
+		}
+		filter.SimulateFree = n
+	}
+	res, err := s.Store.DataValues(r.Context(), filter)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (s *Server) getDataPlacement(w http.ResponseWriter, r *http.Request) {
 	node := r.URL.Query().Get("node")
 	if node == "" {
