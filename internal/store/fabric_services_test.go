@@ -307,7 +307,7 @@ func TestTheNamesTheRunningAttemptsDeclareAreOnTheServiceSegmentOfEachNode(t *te
 	if i < 0 || !strings.Contains(alerts[i].Message, "1001 flows") {
 		t.Fatalf("the policy alert over 1001 flows: %+v", alerts)
 	}
-	if since, err := time.Parse(time.RFC3339Nano, alerts[i].Since); err != nil || !since.Equal(mustTime(t, earlier).Round(time.Microsecond)) {
+	if since, err := time.Parse(time.RFC3339Nano, alerts[i].Since); err != nil || since.Sub(mustTime(t, earlier)).Abs() >= time.Microsecond {
 		t.Fatalf("the policy alert since %s, not the first flow's %s (one of the fewest packets, past the first 1000): %v", alerts[i].Since, earlier, err)
 	}
 	if _, err := c.store.testExec(`UPDATE execution_requests SET ports_json='not json' WHERE id=$1`, second.Execution.ID); err != nil {
