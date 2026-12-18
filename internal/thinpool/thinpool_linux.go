@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"sync"
 	"syscall"
@@ -20,8 +19,6 @@ const (
 	lvsTimeout = 30 * time.Second
 	lvsFresh   = 45 * time.Second
 )
-
-var unprivileged = func() bool { return os.Geteuid() != 0 }
 
 func reported() ([]Volume, error) {
 	c := hosthealth.Shared()
@@ -54,7 +51,7 @@ func lvs(ctx context.Context, args ...string) ([]byte, error) {
 }
 
 func Read(ctx context.Context, pool string) (Usage, error) {
-	if unprivileged() {
+	if fromHostHealth.Load() {
 		vols, err := reported()
 		if err != nil {
 			return Usage{}, fmt.Errorf("thin pool %s: %w", pool, err)
@@ -69,7 +66,7 @@ func Read(ctx context.Context, pool string) (Usage, error) {
 }
 
 func Volumes(ctx context.Context, pool string) (string, error) {
-	if unprivileged() {
+	if fromHostHealth.Load() {
 		vols, err := reported()
 		if err != nil {
 			return "", fmt.Errorf("thin pool %s's volumes: %w", pool, err)
@@ -88,7 +85,7 @@ func Volumes(ctx context.Context, pool string) (string, error) {
 }
 
 func Health(ctx context.Context, pool string) (string, error) {
-	if unprivileged() {
+	if fromHostHealth.Load() {
 		vols, err := reported()
 		if err != nil {
 			return "", fmt.Errorf("thin pool %s: %w", pool, err)
@@ -129,7 +126,7 @@ func Behind(ctx context.Context, path string) string {
 	}
 	dev := uint64(st.Dev)
 	var pool string
-	if unprivileged() {
+	if fromHostHealth.Load() {
 		vols, err := reported()
 		if err != nil {
 			if known {

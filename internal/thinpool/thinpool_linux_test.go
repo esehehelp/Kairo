@@ -15,9 +15,9 @@ import (
 )
 
 func TestAnAgentThatIsNotRootReadsItsThinPoolsFromHostHealthWhileTheyAreFresh(t *testing.T) {
-	previous, path := unprivileged, hosthealth.Shared().Path
-	t.Cleanup(func() { unprivileged, hosthealth.Shared().Path = previous, path })
-	unprivileged = func() bool { return true }
+	path := hosthealth.Shared().Path
+	t.Cleanup(func() { ReadFromHostHealth(false); hosthealth.Shared().Path = path })
+	ReadFromHostHealth(true)
 	file := filepath.Join(t.TempDir(), "host-health.json")
 	hosthealth.Shared().Path = file
 	write := func(at time.Time, stamp time.Time) {
@@ -56,9 +56,9 @@ func TestAnAgentThatIsNotRootReadsItsThinPoolsFromHostHealthWhileTheyAreFresh(t 
 }
 
 func TestAThinPoolsLapseIsSaidAgainAfterAGoodReading(t *testing.T) {
-	previous, path, logger := unprivileged, hosthealth.Shared().Path, hosthealth.Shared().Logger
-	t.Cleanup(func() { unprivileged, hosthealth.Shared().Path, hosthealth.Shared().Logger = previous, path, logger })
-	unprivileged = func() bool { return true }
+	path, logger := hosthealth.Shared().Path, hosthealth.Shared().Logger
+	t.Cleanup(func() { ReadFromHostHealth(false); hosthealth.Shared().Path, hosthealth.Shared().Logger = path, logger })
+	ReadFromHostHealth(true)
 	var logs bytes.Buffer
 	hosthealth.Shared().Logger = func() *slog.Logger { return slog.New(slog.NewTextHandler(&logs, nil)) }
 	hosthealth.Shared().Forget("lvs ")

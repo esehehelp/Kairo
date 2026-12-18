@@ -4,7 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync/atomic"
 )
+
+var fromHostHealth atomic.Bool
+
+func ReadFromHostHealth(on bool) { fromHostHealth.Store(on) }
 
 type Volume struct {
 	VG, LV, Pool, Size, Data, Metadata, Health, Major, Minor string

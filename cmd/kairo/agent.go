@@ -32,6 +32,7 @@ import (
 	"kairo/internal/provider"
 	"kairo/internal/store"
 	"kairo/internal/store/selectors"
+	"kairo/internal/thinpool"
 	"kairo/internal/tlsutil"
 )
 
@@ -105,6 +106,9 @@ func agentCommand(args []string) error {
 			return err
 		}
 		executor.ContainerPrefix = cfg.ContainerPrefix
+	}
+	if runtime.GOOS == "linux" && os.Geteuid() != 0 {
+		thinpool.ReadFromHostHealth(true)
 	}
 	if cfg.IncusProject != "" {
 		if err := incusproject.Valid(cfg.IncusProject); err != nil {
