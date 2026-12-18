@@ -77,6 +77,44 @@ func TestDataValuesPrintsScoresAndSimulation(t *testing.T) {
 	}
 }
 
+func TestDataRoutesCLIPrintsSummaryAndJSON(t *testing.T) {
+	f := newContractAPI()
+	f.fallback = func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/data/routes" {
+			http.NotFound(w, r)
+			return
+		}
+		writeJSONResponse(w, http.StatusOK, store.DataRoutesResult{
+			CASThresholdBytes:              64 << 20,
+			ReleaseCheckpointWallsOnOutput: true,
+			Summary: []store.RouteLaneSummary{
+				{Lane: store.LaneCheckpointChain, Objects: 2, Bytes: 200 << 20, ReclaimableBytes: 200 << 20, CASObjects: 2, CASBytes: 200 << 20},
+			},
+			Objects: []store.DataRouteEntry{
+				{ObjectID: "obj_snap1", Kind: store.ObjectRunSnapshot, Lifecycle: "durable", StoreID: "e-dur", Project: "ml", Task: "prep", Bytes: 100 << 20, Lane: store.LaneCheckpointChain, StorageFormat: "cas-blob", Action: "reclaim-temporal-snapshot", Reason: "run finished with temporal output", Reclaimable: true},
+			},
+		})
+	}
+	server := f.serve(t)
+	out, err := captureStdout(t, func() error {
+		return run([]string{"data", "routes", "--api", server.URL, "--project", "ml", "--lane", "checkpoint-chain"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"cas_threshold: 64 MiB", "checkpoint-chain", "obj_snap1", "reclaim-temporal-snapshot"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("routes output lacks %q:\n%s", want, out)
+		}
+	}
+	out, err = captureStdout(t, func() error {
+		return run([]string{"data", "routes", "--api", server.URL, "--json"})
+	})
+	if err != nil || !json.Valid([]byte(out)) {
+		t.Fatalf("routes --json: %q %v", out, err)
+	}
+}
+
 func TestDataForgetSaysWhatChangesAndConfirms(t *testing.T) {
 	f := newContractAPI()
 	var asked []store.ForgetRequest

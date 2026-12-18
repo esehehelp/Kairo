@@ -363,3 +363,25 @@ func TestDaemonFabricStunNeedsTwoServers(t *testing.T) {
 		})
 	}
 }
+
+func TestStorageRouterConfigOptions(t *testing.T) {
+	c, err := Load(writeConfig(t, "listen = \"127.0.0.1:7474\"\n"+daemonBase+"[data]\nrelease_checkpoint_walls_on_output = true\ncas_threshold_bytes = 67108864\n"))
+	if err != nil {
+		t.Fatalf("valid daemon router config: %v", err)
+	}
+	if !c.Data.ReleaseCheckpointWallsOnOutput || c.Data.CASThresholdBytes != 64<<20 {
+		t.Fatalf("unexpected data config: %+v", c.Data)
+	}
+	if _, err := Load(writeConfig(t, "listen = \"127.0.0.1:7474\"\n"+daemonBase+"[data]\ncas_threshold_bytes = -1\n")); err == nil {
+		t.Fatal("expected negative daemon cas_threshold_bytes to be rejected")
+	}
+
+	agentBase := "server_url = \"https://192.0.2.12:7474\"\ntoken = \"kairo_node_x\"\n[node]\nid = \"host-a\"\nname = \"host-a\"\n[[executors]]\nid = \"host-a-linux\"\nkind = \"" + testKind + "\"\n"
+	a, err := LoadAgent(writeConfig(t, "cas_threshold_bytes = 16777216\n"+agentBase))
+	if err != nil || a.CASThresholdBytes != 16<<20 {
+		t.Fatalf("valid agent cas_threshold_bytes: %+v %v", a.CASThresholdBytes, err)
+	}
+	if _, err := LoadAgent(writeConfig(t, "cas_threshold_bytes = -5\n"+agentBase)); err == nil {
+		t.Fatal("expected negative agent cas_threshold_bytes to be rejected")
+	}
+}

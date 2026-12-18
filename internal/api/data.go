@@ -118,6 +118,29 @@ func (s *Server) listDataValues(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+func (s *Server) listDataRoutes(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	filter := store.DataRoutesFilter{
+		Store:   q.Get("store"),
+		Project: q.Get("project"),
+		Lane:    q.Get("lane"),
+	}
+	if v := q.Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			writeError(w, errors.New("limit is a non-negative integer"))
+			return
+		}
+		filter.Limit = n
+	}
+	res, err := s.Store.DataRoutes(r.Context(), filter)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (s *Server) getDataPlacement(w http.ResponseWriter, r *http.Request) {
 	node := r.URL.Query().Get("node")
 	if node == "" {

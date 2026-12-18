@@ -1832,10 +1832,23 @@ CLI オプションの挙動は次のとおりです。
 Executor が最後に報告した volatile store の空き容量が目標を下回ると、目標を上回るまでデータがエビクト（evict）されます（エージェント操作 `evictions-to-make`［毎分］、`settle-eviction`。イベント `eviction_ordered`、`evicted`、`eviction_kept`）。目標は、下限（宣言された `reserve_free_bytes`、未宣言の場合は総容量の 1/10）に、そのファイルシステムの書き込みの余裕と、そのストアへ指示済みでまだ取得中の fetch の pack と展開後ツリーのサイズを足したものです（issue #48: fetch は、走っている Attempt が書き込む分を取らず、エビクトで場所を空けます）。不足分の解消計算には、すでに claim 済みのエビクションと、その最終報告以降にエビクトされたバイト数の両方が算入されます。
 
 - **対象と優先順位**: エビクトされるのは再取得または再生成が可能なデータのみです。既定（`[data] eviction_policy = "value"`）では、現在のデータ配置 $S$ のもとで重み付き依存グラフを構築し、各候補オブジェクト $o$ を削除した場合に増加すると推定される再生成・再転送時間 $\Delta T_{\mathrm{completion}}(o \mid S)$ を容量で割った保存優先度 $V(o \mid S) = \Delta T_{\mathrm{completion}}(o \mid S) / \mathrm{Size}(o)$ が低いものから順に 1 件ずつ $S \leftarrow S \setminus \{o\}$ と更新しながら選択します。
-  - **再計算・転送コスト**: `attempts.inputs_json`・`execution_requests.inputs_json`・`orchestration_tasks` から依存 DAG を構築し、実行履歴の実測時間（異種計算ノードのベンチマーク速度比で補正）と、`fabric_links`・ネットワークベンチマークに基づく転送時間を用いて、現在 $S$ に残っている最も近い祖先またはコピーからの最小再構成時間を算出します（ダイヤモンド依存で共有祖先を二重計上しません）。後続の待機・未実行タスクが依存する共有中間成果物は、削除時に影響する全後続タスクの完了時間増加分を合算して高く評価されます。直近使われていない古い成果物は `[data] eviction_half_life`（既定 `24h`、ストアのワーキングセット幅に合わせて自動調整）で減衰します。
+  - **再計算・転送コスト**: `attempts.inputs_json`・`execution_requests.inputs_json`・`orchestration_tasks` から依存 DAG を構築し、実行履歴の実測時間（異種計算ノードのベンチマーク速度比で補正）と、`fabric_links`・ネットワークベンチマークに基づく転送時間を用いて、現在 $S$ に残っている最も近い祖先またはコピーからの最小再構成時間を算出します（ダイヤモンド依存で共有祖先を二重計上しません）。後続の待機・未実行タスクが依存する共有中間成果物は、削除時に影響する全後続タスクの完了時間増加分を合算して高く評価されます。直近使われていない古い成果物は `[data] eviction_half_life`（既定 `2h`、ストアのワーキングセット幅に合わせて自動調整）による指数半減期 $2^{-\mathrm{age}/\tau}$ で減衰します。
   - **保護制約**: 待機中・実行中タスクや未終了 Execution が参照するオブジェクト、再現性が確認できなかったオブジェクト（`regeneration_problem` が記録されたオブジェクト・生成元 Task）、再生成に必要な祖先が失われて再生成不能になったオブジェクト、および他にコピーや pack が残っていない durable 配置は保護され、エビクトされません。14 日使われていないプロジェクトキャッシュは空きに関係なく対象になります。
   - **従来の LRU への切り替え**: `[data] eviction_policy = "lru"` を設定すると、取得済みオブジェクト → raw ファイル → キャッシュ → temporal データの区分内でそれぞれ LRU 順で選択します。
   - **確認とドライラン**: `kairo data values [--store S] [--project P] [--simulate-free SIZE] [--json]`（`GET /api/data/values`）で、各 volatile ストア上のオブジェクトの保存優先度 $V(o \mid S)$・再構成コスト・保護理由を確認し、`--simulate-free` で逐次エビクション順序を事前試算できます。シミュレータは `sim/retention.py` にあります。
+
+##### 2 段ストレージルーターと Durable CAS（Storage Router & CAS）
+
+durable store の容量増加に対し、保存・再計算方針を決める Layer 1（保持・再計算ルーター）と、物理格納形式を決める Layer 2（CAS 物理表現ルーター）の 2 段構成で扱います。
+
+- **Layer 1（保持レーン分類とスナップショット回収）**:
+  - `kairo data routes [--project P] [--store S] [--lane L] [--action A] [--limit N] [--json]`（`GET /api/data/routes`）で、全オブジェクトを `compute-backed`（再計算可能）・`checkpoint-chain`（チェックポイント連鎖／ラン途中スナップショット）・`durable-retained`（外部 import や再生成不能な成果物など永続保持）に分類し、回収可能なスナップショットや Layer 2 形式（`inline-tar` / `cas-blob`）を可視化します。
+  - `temporal` な最終出力が pack 済みの Run に残された durable `run-snapshot` は自動的に回収対象となります。また、デーモン設定で `[data] release_checkpoint_walls_on_output = true`（既定 `false`）を有効にすると、Task が `succeeded` となり検証済み durable 出力が揃った段階で、その Run 途中のチェックポイント壁スナップショットも解放対象に含めます。
+- **Layer 2（大容量ファイル CAS 重複排除と既圧縮スキップ）**:
+  - エージェント設定の `cas_threshold_bytes`（既定 `67108864` = 64 MiB、`0` で無効。デーモン側 `[data] cas_threshold_bytes` はルーター分類・試算用）以上の通常ファイルを、durable store コピー完了後に自動でコンテンツアドレスド blob（`<root>/blobs/<sha256[:2]>/<sha256>.(zst|raw)`）へ抽出し、オブジェクト側は軽量マニフェスト（`<id>.cas.json`）と小ファイル用 `<id>.inline.tar.zst` に置き換えます。既定閾値未満の小オブジェクトは従来どおり単一の `<id>.tar.zst` のまま保持します。
+  - 先頭マジックバイトから既圧縮データ（zstd / gzip / DEFLATE 圧縮 ZIP / xz / bzip2 / 7z / Parquet / PNG / JPEG / LZ4）を判定して `.raw` として無再圧縮格納します（無圧縮 `ZIP_STORED` 形式の PyTorch `.pt` は既圧縮と誤判定せず `.zst` 圧縮します）。
+  - ローカル展開・ノード間 HTTPS 取得（`PackServer` の `/packs/<id>.cas.json` とオブジェクト認可付き `/blobs/<sha>?object=<id>`）・レプリカコピー・リードバック検査（scrub）・`kairo store catalogue` はすべて透過的に CAS 形式に対応します。
+  - 参照されなくなった blob は定期 scrub 時および `kairo store compact [--threshold SIZE] [--dry-run] [--gc] [--gc-grace DUR] [--json] ROOT` のマーク＆スイープ GC で安全に回収されます。既存の `.tar.zst` コピーも `kairo store compact ROOT` で後から CAS へ変換できます。
 - **使用中データの保護**: 待機中（pending）または実行中（running）の Task、あるいは未終了の Execution が入力として指定しているオブジェクトは、決してエビクトされません。
 - **claim による排他制御**: 対象はまず claim されます（配置を `evicting`、またはソースを `evicting` に変更）。claim 以降はその場所からのインプレース読み取りや Attempt への受け渡しは行われず、その対象が Kairo の管理対象外となるようなマシン宣言変更も拒否されます。
 - **Executor による削除手順**:
@@ -2714,7 +2727,7 @@ interval_minutes = 60                        # 既定 60
 
 ### Durable Store からの環境再構築
 
-Kairo が保持するデータはすべて durable store 上に残ります。各コピーは `<root>/objects/<YYYYMM>/<object id>.tar.zst`（tar + zstd）として保存されており、同じ場所にファイル一覧（`.files.tsv`）とメタデータ記述（`.object.json`: 所有者や内容の説明。`kairo store catalogue ROOT` で確認可能）が置かれているため、Kairo なしでも読み取れます。
+Kairo が保持するデータはすべて durable store 上に残ります。各コピーは `<root>/objects/<YYYYMM>/<object id>.tar.zst`（tar + zstd）、または CAS 変換済みの場合は `<object id>.cas.json`＋`<object id>.inline.tar.zst`＋`<root>/blobs/<sha256[:2]>/<sha256>.(zst|raw)` として保存されており、同じ場所にファイル一覧（`.files.tsv`）とメタデータ記述（`.object.json`: 所有者や内容の説明。`kairo store catalogue ROOT` で確認可能）が置かれているため、Kairo なしでも読み取れます。
 
 Kairo 自身のコントロールプレーンもこの中に含まれています（[自己バックアップ](#自己バックアップ)を参照）。対象となるのはプロジェクト `kairo` の最新の `kairo-control-<time>.tar`（DB と設定）と、すべての `kairo-sources-<time>.tar`（コードスナップショット。それより前の `kairo-control-<time>.tar` には、その時点のすべてが入っています）です。（この機能が組み込まれる前は、`control-backup` キューの Task が `kairo-<time>.dump` と `daemon-srv-kairo-<time>.tar.gz` を書き出しており、`kairo-control-<time>` という名前のインポートにはこれらに加えて各ノードの `/srv/kairo`、各ホストの `/etc/kairo`、および Windows ホストの設定ディレクトリが収められていました。）
 

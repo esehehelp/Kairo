@@ -51,7 +51,7 @@ func servedDurable(me executorInfo, executorID string, declared []machine.Store)
 	return ids, roots
 }
 
-func dropOutlivedSnapshotsTx(ctx context.Context, tx *sql.Tx, me executorInfo, executorID string, declared []machine.Store) error {
+func dropOutlivedSnapshotsTx(ctx context.Context, tx *sql.Tx, me executorInfo, executorID string, declared []machine.Store, releaseWalls bool) error {
 	ids, roots := servedDurable(me, executorID, declared)
 	if len(ids) == 0 {
 		return nil
@@ -60,21 +60,36 @@ func dropOutlivedSnapshotsTx(ctx context.Context, tx *sql.Tx, me executorInfo, e
 		run       string
 		projectID sql.NullString
 		packBytes int64
+		temporal  bool
 	}
 	found := map[string]outlived{}
 	var objects []string
-	err := dbtx.EachRow(ctx, tx, `SELECT s.id,snapshot_run(s.source_id),s.project_scope_id,COALESCE(s.pack_bytes,0) FROM data_objects s
-		WHERE s.kind='run-snapshot' AND s.state='packed' AND s.lifecycle='durable' AND s.dropped_at IS NULL
-		AND EXISTS(SELECT 1 FROM data_objects o
+	wallClause := ` AND ` + snapshotWall("snapshot_run(s.source_id)", "snapshot_seq(s.source_id)") + ` IS NULL`
+	if releaseWalls {
+		wallClause = ` AND (` + snapshotWall("snapshot_run(s.source_id)", "snapshot_seq(s.source_id)") + ` IS NULL
+			OR EXISTS(SELECT 1 FROM orchestration_task_executions ote JOIN orchestration_tasks t ON t.task_scope_id=ote.task_scope_id
+				WHERE ote.execution_id=snapshot_run(s.source_id) AND t.state='succeeded'))`
+	}
+	err := dbtx.EachRow(ctx, tx, `SELECT s.id,snapshot_run(s.source_id),s.project_scope_id,COALESCE(s.pack_bytes,0),
+		NOT EXISTS(SELECT 1 FROM data_objects o
 			JOIN object_copies co ON co.object_id=o.id AND co.state='verified' AND co.check_problem IS NULL
 			JOIN unnest($1::text[],$2::text[]) AS st(store_id,root) ON st.store_id=co.store_id AND st.root=co.root
 			WHERE o.kind='output' AND o.source_id=snapshot_run(s.source_id) AND o.state='packed' AND o.lifecycle='durable' AND o.dropped_at IS NULL)
-		AND `+snapshotWall("snapshot_run(s.source_id)", "snapshot_seq(s.source_id)")+` IS NULL
+		FROM data_objects s
+		WHERE s.kind='run-snapshot' AND s.state='packed' AND s.lifecycle='durable' AND s.dropped_at IS NULL
+		AND (
+			EXISTS(SELECT 1 FROM data_objects o
+				JOIN object_copies co ON co.object_id=o.id AND co.state='verified' AND co.check_problem IS NULL
+				JOIN unnest($1::text[],$2::text[]) AS st(store_id,root) ON st.store_id=co.store_id AND st.root=co.root
+				WHERE o.kind='output' AND o.source_id=snapshot_run(s.source_id) AND o.state='packed' AND o.lifecycle='durable' AND o.dropped_at IS NULL)
+			OR EXISTS(SELECT 1 FROM data_objects o
+				WHERE o.kind='output' AND o.source_id=snapshot_run(s.source_id) AND o.state='packed' AND o.lifecycle='temporal' AND o.dropped_at IS NULL)
+		)`+wallClause+`
 		AND NOT EXISTS(SELECT 1 FROM object_placements p WHERE p.object_id=s.id AND p.state='fetching')
 		ORDER BY s.id LIMIT $3 FOR UPDATE OF s SKIP LOCKED`, []any{ids, roots, coverageBatch}, func(rows *sql.Rows) error {
 		var id string
 		var x outlived
-		if err := rows.Scan(&id, &x.run, &x.projectID, &x.packBytes); err != nil {
+		if err := rows.Scan(&id, &x.run, &x.projectID, &x.packBytes, &x.temporal); err != nil {
 			return err
 		}
 		found[id] = x
@@ -98,7 +113,11 @@ func dropOutlivedSnapshotsTx(ctx context.Context, tx *sql.Tx, me executorInfo, e
 			continue
 		}
 		x := found[id]
-		if err = dropSnapshotTx(ctx, tx, id, x.projectID, x.packBytes, "its run's output is copied ("+x.run+")", t); err != nil {
+		reason := "its run's output is copied (" + x.run + ")"
+		if x.temporal {
+			reason = "its run's temporal output is packed (" + x.run + ")"
+		}
+		if err = dropSnapshotTx(ctx, tx, id, x.projectID, x.packBytes, reason, t); err != nil {
 			return err
 		}
 	}

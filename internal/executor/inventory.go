@@ -173,8 +173,9 @@ func listDurableCopies(ctx context.Context, root string) (map[string]string, err
 			return nil, err
 		}
 		for name := range names {
-			id, ok := strings.CutSuffix(name, packSuffix)
-			if ok && machine.ScratchIDValid(id) && names[name+manifestSuffix] {
+			if id, ok := strings.CutSuffix(name, packSuffix); ok && machine.ScratchIDValid(id) && names[name+manifestSuffix] {
+				out[id] = m.Name()
+			} else if id, ok := strings.CutSuffix(name, casSuffix); ok && machine.ScratchIDValid(id) && names[id+packSuffix+manifestSuffix] {
 				out[id] = m.Name()
 			}
 		}
@@ -185,6 +186,10 @@ func listDurableCopies(ctx context.Context, root string) (map[string]string, err
 func checkFound(root, month, id string, desc store.ObjectDescription) error {
 	if !machine.ValidMonth(month) || !machine.ScratchIDValid(id) {
 		return fmt.Errorf("%w: object %q, month %q", errOutsideRoot, id, month)
+	}
+	if hasCASCopy(root, month, id) {
+		_, _, err := verifyCASCopy(root, month, id, desc.ManifestSHA256)
+		return err
 	}
 	dirPath := filepath.Join(root, "objects", month)
 	dir, err := openDirPath(dirPath, false)

@@ -594,8 +594,19 @@ func (e *storeWorker) scrubDue(ctx context.Context) {
 			continue
 		}
 		e.roundProblem(&e.scrubs, o.ObjectID, "", nil)
-		if result.Problem != "" || result.SHA256 != o.PackSHA256 || result.Bytes != o.PackBytes || result.ManifestSHA256 != o.ManifestSHA256 {
+		if result.Problem != "" || (!result.CASVerified && (result.SHA256 != o.PackSHA256 || result.Bytes != o.PackBytes)) || result.ManifestSHA256 != o.ManifestSHA256 {
 			e.Logger.Warn("copy damaged", "object_id", o.ObjectID, "store_id", o.StoreID, "problem", result.Problem, "sha256", result.SHA256, "bytes", result.Bytes)
+		}
+	}
+	for _, s := range served {
+		if !s.usable || s.decl.Class != machine.StoreDurable {
+			continue
+		}
+		if _, isLocal := s.fs.(localStoreFS); !isLocal {
+			continue
+		}
+		if gc, err := GCBlobs(ctx, s.decl.Root, defaultCASGCGrace); err == nil && gc.DeletedBlobs > 0 {
+			e.Logger.Info("unreferenced CAS blobs removed", "store_id", s.decl.ID, "deleted_blobs", gc.DeletedBlobs, "reclaimed_bytes", gc.ReclaimedBytes, "live_blobs", gc.LiveBlobs)
 		}
 	}
 }
@@ -625,6 +636,16 @@ func readBack(root string, o store.ScrubOrder) (store.ScrubResult, bool) {
 	defer dir.Close()
 	dirPath := filepath.Join(root, objectsDirName, o.Month)
 	packName := o.ObjectID + packSuffix
+	if hasCASCopy(root, o.Month, o.ObjectID) {
+		msha, storedBytes, err := verifyCASCopy(root, o.Month, o.ObjectID, o.ManifestSHA256)
+		result.ManifestSHA256 = msha
+		result.Bytes = storedBytes
+		result.CASVerified = true
+		if err != nil {
+			result.Problem = "its cas copy: " + err.Error()
+		}
+		return result, true
+	}
 	if result.ManifestSHA256, _, err = hashUncached(dir, packName+manifestSuffix, filepath.Join(dirPath, packName+manifestSuffix)); err != nil {
 		result.Problem = "its file list: " + err.Error()
 		return result, true

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -8,7 +9,9 @@ import (
 	"path/filepath"
 	"strings"
 	"text/tabwriter"
+	"time"
 
+	"kairo/internal/executor"
 	"kairo/internal/store"
 )
 
@@ -176,22 +179,35 @@ func storeCatalogue(args []string) error {
 		for _, e := range entries {
 			have[e.Name()] = true
 		}
+		seen := map[string]bool{}
 		for _, e := range entries {
 			name := e.Name()
-			if !strings.HasSuffix(name, ".tar.zst") {
+			var descName string
+			switch {
+			case strings.HasSuffix(name, ".inline.tar.zst"):
+				continue
+			case strings.HasSuffix(name, ".tar.zst"):
+				descName = name + ".object.json"
+			case strings.HasSuffix(name, ".cas.json"):
+				descName = strings.TrimSuffix(name, ".cas.json") + ".tar.zst.object.json"
+			default:
 				continue
 			}
-			if !have[name+".object.json"] {
+			if seen[descName] {
+				continue
+			}
+			seen[descName] = true
+			if !have[descName] {
 				undescribed++
 				continue
 			}
-			body, err := os.ReadFile(filepath.Join(dir, name+".object.json"))
+			body, err := os.ReadFile(filepath.Join(dir, descName))
 			if err != nil {
 				return err
 			}
 			var d store.ObjectDescription
 			if err = json.Unmarshal(body, &d); err != nil {
-				return fmt.Errorf("%s: %w", filepath.Join(dir, name+".object.json"), err)
+				return fmt.Errorf("%s: %w", filepath.Join(dir, descName), err)
 			}
 			out = append(out, d)
 		}
@@ -223,4 +239,54 @@ func storeCatalogue(args []string) error {
 	}
 	fmt.Printf("%d described, %d without a description (made before descriptions, or not described yet)\n", len(out), undescribed)
 	return nil
+}
+
+func storeCompact(args []string) error {
+	fs := newFlags("store compact")
+	thresholdStr := fs.String("threshold", "64MiB", "minimum file size routed into CAS blobs (e.g. 64MiB, 16MiB, 1MiB)")
+	dryRun := fs.Bool("dry-run", false, "report what would be routed into CAS without modifying files")
+	gc := fs.Bool("gc", true, "remove unreferenced CAS blobs older than --gc-grace after compaction")
+	gcGrace := fs.Duration("gc-grace", 10*time.Minute, "minimum age before an unreferenced CAS blob is deleted")
+	asJSON := fs.Bool("json", false, "print the compaction summary as JSON")
+	positional, err := parseFlags(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(positional) != 1 {
+		return usageError("store compact takes the durable store's root directory")
+	}
+	threshold, err := parseByteSize(*thresholdStr)
+	if err != nil {
+		return usageError("--threshold %q: %v", *thresholdStr, err)
+	}
+	res, err := executor.CompactDurableStore(context.Background(), positional[0], threshold, *dryRun, *gc, *gcGrace)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		body, err := json.MarshalIndent(res, "", "  ")
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Println(string(body))
+		return err
+	}
+	fmt.Print(formatStoreCompact(res))
+	return nil
+}
+
+func formatStoreCompact(res executor.CompactStoreResult) string {
+	var b strings.Builder
+	mode := "compacted"
+	if res.DryRun {
+		mode = "dry-run"
+	}
+	fmt.Fprintf(&b, "store compact (%s): %s (threshold %s)\n", mode, res.Root, formatSize(res.ThresholdBytes))
+	fmt.Fprintf(&b, "  objects: scanned=%d compacted=%d already_cas=%d below_threshold=%d\n", res.ScannedObjects, res.Compacted, res.AlreadyCAS, res.BelowThreshold)
+	fmt.Fprintf(&b, "  blobs:   created=%d reused=%d (zstd=%d, raw_precompressed=%d)\n", res.BlobsCreated, res.BlobsReused, res.ZstdBlobs, res.RawBlobs)
+	fmt.Fprintf(&b, "  bytes:   before=%s after=%s saved=%s\n", formatSize(res.BeforeBytes), formatSize(res.AfterBytes), formatSize(res.SavedBytes))
+	if res.GC.LiveBlobs > 0 || res.GC.DeletedBlobs > 0 {
+		fmt.Fprintf(&b, "  gc:      live=%d deleted=%d reclaimed=%s\n", res.GC.LiveBlobs, res.GC.DeletedBlobs, formatSize(res.GC.ReclaimedBytes))
+	}
+	return b.String()
 }
