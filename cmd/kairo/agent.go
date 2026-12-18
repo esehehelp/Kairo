@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -40,6 +41,9 @@ var _ interface {
 } = (*agentclient.Client)(nil)
 
 func agentCommand(args []string) error {
+	if len(args) > 0 && args[0] == "setup" {
+		return agentSetup(args[1:])
+	}
 	fs := newFlags("agent")
 	configPath := fs.String("config", "", "agent TOML configuration")
 	positional, err := parseFlags(fs, leafArgs(args))
@@ -534,4 +538,49 @@ func servePacksOnFabric(ctx context.Context, fab *fabric.Manager, server *http.S
 		case <-time.After(5 * time.Second):
 		}
 	}
+}
+
+func agentSetup(args []string) error {
+	fs := newFlags("agent setup")
+	configPath := fs.String("config", "", "agent TOML configuration")
+	owner := fs.String("user", "root", "the user the agent runs as, who owns the tmpfs of its delivered secrets")
+	positional, err := parseFlags(fs, leafArgs(args))
+	if err != nil {
+		return err
+	}
+	if *configPath == "" || len(positional) != 0 {
+		return usageError("agent setup requires --config AGENT.toml and no arguments")
+	}
+	cfg, err := config.LoadAgent(*configPath)
+	if err != nil {
+		return fmt.Errorf("load agent config: %w", err)
+	}
+	u, err := user.Lookup(*owner)
+	if err != nil {
+		return err
+	}
+	uid, uidErr := strconv.Atoi(u.Uid)
+	gid, gidErr := strconv.Atoi(u.Gid)
+	if uidErr != nil || gidErr != nil {
+		return fmt.Errorf("user %s: uid %q and gid %q are not numbers", *owner, u.Uid, u.Gid)
+	}
+	setup := executor.HostSetup{OwnerUID: uid, OwnerGID: gid}
+	for _, e := range cfg.Executors {
+		if e.Kind == config.KindIncus && (e.Enabled == nil || *e.Enabled) {
+			setup.Incus = true
+		}
+	}
+	path := declarationPath(*configPath)
+	_, d, readError, present := readDeclaration(path, cfg.Node.ID)
+	if readError != "" {
+		return fmt.Errorf("%s: %s", path, readError)
+	}
+	if present && d != nil {
+		setup.Stores = d.Stores
+	}
+	lines, err := executor.SetUpHost(context.Background(), setup)
+	for _, line := range lines {
+		fmt.Println(line)
+	}
+	return err
 }

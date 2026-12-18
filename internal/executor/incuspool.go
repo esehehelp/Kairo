@@ -20,15 +20,59 @@ const (
 var incusPoolChars = regexp.MustCompile(`[^A-Za-z0-9-]+`)
 
 type incusEngine struct {
-	run     func(ctx context.Context, args ...string) ([]byte, error)
-	sh      func(ctx context.Context, name string, args ...string) ([]byte, error)
-	mounted func(dir string) bool
-	units   string
-	mounts  string
-	at      time.Time
-	trimmed time.Time
+	run        func(ctx context.Context, args ...string) ([]byte, error)
+	sh         func(ctx context.Context, name string, args ...string) ([]byte, error)
+	mounted    func(dir string) bool
+	privileged func() bool
+	units      string
+	mounts     string
+	at         time.Time
+	trimmed    time.Time
+	pool       string
+	problem    string
+}
+
+type poolNotSetUp struct {
 	pool    string
-	problem string
+	missing []string
+}
+
+func (e *poolNotSetUp) Error() string {
+	return fmt.Sprintf("pool %s is not set up (%s): kairo agent setup makes it, run once as root", e.pool, strings.Join(e.missing, "; "))
+}
+
+func (g *incusEngine) mayMake() bool { return g.privileged == nil || g.privileged() }
+
+func trimUnit(pool string) string { return "kairo-trim-" + pool }
+
+func trimUnits(pool, dir string) (service, timer string) {
+	service = fmt.Sprintf(`[Unit]
+Description=Kairo's incus pool %s gives back the space of the volumes removed from it
+RequiresMountsFor=%s
+
+[Service]
+Type=oneshot
+ExecStart=btrfs subvolume sync %s
+ExecStart=fstrim %s
+`, pool, dir, dir, dir)
+	timer = fmt.Sprintf(`[Unit]
+Description=Kairo's incus pool %s gives back the space of the volumes removed from it, every %s
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=%s
+
+[Install]
+WantedBy=timers.target
+`, pool, systemdSpan(incusTrimEvery), systemdSpan(incusTrimEvery))
+	return service, timer
+}
+
+func systemdSpan(d time.Duration) string { return fmt.Sprintf("%dmin", int(d.Minutes())) }
+
+func (g *incusEngine) trimmedByTimer(pool string) bool {
+	_, err := os.Stat(filepath.Join(g.units, trimUnit(pool)+".timer"))
+	return err == nil
 }
 
 func incusPoolName(storeID string) string {
@@ -53,6 +97,66 @@ WantedBy=incus.service
 }
 
 func (g *incusEngine) keep(ctx context.Context, storeID, base string, total int64) (string, string, error) {
+	if !g.mayMake() {
+		name, err := g.checkPool(ctx, storeID, base)
+		if err != nil {
+			return "", "", err
+		}
+		return name, "", g.trim(ctx, name)
+	}
+	name, done, err := g.makePool(ctx, storeID, base, total)
+	if err != nil {
+		return "", "", err
+	}
+	return name, done, g.trim(ctx, name)
+}
+
+func (g *incusEngine) checkPool(ctx context.Context, storeID, base string) (string, error) {
+	name := incusPoolName(storeID)
+	image := filepath.Join(base, incusImageName)
+	dir := filepath.Join(g.mounts, name)
+	var missing []string
+	if _, err := os.Lstat(image); err != nil {
+		missing = append(missing, "its file "+image)
+	}
+	if !g.mounted(dir) {
+		missing = append(missing, "its file mounted on "+dir)
+	} else if _, err := os.Stat(filepath.Join(dir, "pool")); err != nil {
+		missing = append(missing, "its volume "+filepath.Join(dir, "pool"))
+	}
+	if _, err := g.run(ctx, "query", "/1.0/storage-pools/"+name); err != nil {
+		if !strings.Contains(strings.ToLower(err.Error()), "not found") {
+			return "", fmt.Errorf("pool %s: %w", name, err)
+		}
+		missing = append(missing, "incus's storage pool "+name)
+	}
+	if len(missing) != 0 {
+		return "", &poolNotSetUp{pool: name, missing: missing}
+	}
+	return name, nil
+}
+
+func (g *incusEngine) trim(ctx context.Context, name string) error {
+	if g.trimmedByTimer(name) {
+		return nil
+	}
+	if !g.mayMake() {
+		return fmt.Errorf("pool %s's removed volumes give their space back to no one: kairo agent setup puts a timer for it, run once as root", name)
+	}
+	dir := filepath.Join(g.mounts, name)
+	if g.trimmed.IsZero() || time.Since(g.trimmed) >= incusTrimEvery {
+		g.trimmed = time.Now()
+		if _, err := g.sh(ctx, "btrfs", "subvolume", "sync", dir); err != nil {
+			return fmt.Errorf("pool %s's removed volumes not waited for: %w", name, err)
+		}
+		if _, err := g.sh(ctx, "fstrim", dir); err != nil {
+			return fmt.Errorf("pool %s's free space not given back: %w", name, err)
+		}
+	}
+	return nil
+}
+
+func (g *incusEngine) makePool(ctx context.Context, storeID, base string, total int64) (string, string, error) {
 	name := incusPoolName(storeID)
 	image := filepath.Join(base, incusImageName)
 	dir := filepath.Join(g.mounts, name)
@@ -126,15 +230,6 @@ func (g *incusEngine) keep(ctx context.Context, storeID, base string, total int6
 		}
 		done = append(done, fmt.Sprintf("its containers' pool %s made on %s", name, volume))
 	}
-	if g.trimmed.IsZero() || time.Since(g.trimmed) >= incusTrimEvery {
-		g.trimmed = time.Now()
-		if _, err := g.sh(ctx, "btrfs", "subvolume", "sync", dir); err != nil {
-			return name, strings.Join(done, "; "), fmt.Errorf("pool %s's removed volumes not waited for: %w", name, err)
-		}
-		if _, err := g.sh(ctx, "fstrim", dir); err != nil {
-			return name, strings.Join(done, "; "), fmt.Errorf("pool %s's free space not given back: %w", name, err)
-		}
-	}
 	return name, strings.Join(done, "; "), nil
 }
 
@@ -161,23 +256,34 @@ func (e *Local) keepIncusEngine(ctx context.Context) {
 		total = t
 	}
 	pool, done, err := g.keep(ctx, s.decl.ID, engineBase(s.decl.Root), total)
+	if done != "" {
+		e.Logger.Info("container engine: "+done, "executor_id", e.ID, "store_id", s.decl.ID)
+	}
 	if err != nil && pool != "" {
-		e.Logger.Warn("container engine: its pool kept with a problem", "executor_id", e.ID, "store_id", s.decl.ID, "error", err)
-		err = nil
+		if err.Error() != g.problem {
+			e.Logger.Warn("container engine: its pool kept with a problem", "executor_id", e.ID, "store_id", s.decl.ID, "error", err)
+		}
+		g.problem = err.Error()
+		e.setIncusPool(g, pool)
+		return
 	}
 	if err != nil {
 		g.at = time.Now().Add(engineRetryAfter - engineCheckInterval)
 		if err.Error() != g.problem {
-			e.Logger.Warn("container engine: its pool on its store not made; containers go on the default profile's pool", "executor_id", e.ID, "store_id", s.decl.ID, "error", err)
+			var unset *poolNotSetUp
+			if errors.As(err, &unset) {
+				for _, m := range unset.missing {
+					e.Logger.Warn("container engine: its pool on its store is not set up, so containers go on the default profile's pool; kairo agent setup makes it, run once as root", "executor_id", e.ID, "store_id", s.decl.ID, "pool", unset.pool, "missing", m)
+				}
+			} else {
+				e.Logger.Warn("container engine: its pool on its store not made; containers go on the default profile's pool", "executor_id", e.ID, "store_id", s.decl.ID, "error", err)
+			}
 		}
 		g.problem = err.Error()
 		e.setIncusPool(g, "")
 		return
 	}
 	g.problem = ""
-	if done != "" {
-		e.Logger.Info("container engine: "+done, "executor_id", e.ID, "store_id", s.decl.ID)
-	}
 	e.setIncusPool(g, pool)
 }
 
