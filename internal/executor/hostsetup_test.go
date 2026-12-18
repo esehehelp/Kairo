@@ -188,3 +188,78 @@ func TestARootAgentWhosePoolsTimerDoesNotRunTrimsItselfAndSaysWhy(t *testing.T) 
 		t.Fatalf("a root agent whose timer does not run: pool %q, ran %q\n%s", e.incusPool(), f.ran, logs.String())
 	}
 }
+
+func TestSetupForAnAgentThatIsNotRootPutsHostHealthInAServiceRunningACopyRootOwns(t *testing.T) {
+	previous := secretsRoot
+	t.Cleanup(func() { secretsRoot = previous })
+	secretsRoot = "/run/kairo/secrets"
+	f, g := newFakePoolHost(t, true)
+	lib := t.TempDir()
+	self := filepath.Join(t.TempDir(), "kairo")
+	if err := os.WriteFile(self, []byte("build one"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h := &hostSetter{engine: g, total: func(string) int64 { return 0 }, noswap: true,
+		mountinfo: func() (string, error) {
+			return "36 25 0:32 / /run/kairo/secrets rw,relatime shared:5 - tmpfs tmpfs rw,mode=700\n", nil
+		},
+		owner: func(string) (int, int, error) { return 999, 998, nil },
+		inUse: func(string) (bool, error) { return false, nil },
+		lock:  func(bool) (func(), error) { return func() {}, nil },
+		lib:   lib, self: func() (string, error) { return self, nil }}
+	setup := HostSetup{OwnerUID: 999, OwnerGID: 998}
+	lines, err := h.setUp(context.Background(), setup)
+	if err != nil {
+		t.Fatalf("%v %q", err, lines)
+	}
+	exe := filepath.Join(lib, "kairo")
+	if body, err := os.ReadFile(exe); err != nil || string(body) != "build one" {
+		t.Fatalf("the copy %q %v", body, err)
+	}
+	unit := f.unit(t, "kairo-host-health.service")
+	for _, want := range []string{"ExecStart=" + exe + " host-health\n", "RuntimeDirectory=kairo-host-health\n", "ProtectSystem=strict\n", "PrivateNetwork=yes\n", "NoNewPrivileges=yes\n", "Restart=always\n", "Before=kairo-agent.service\n"} {
+		if !strings.Contains(unit, want) {
+			t.Fatalf("%q not in the unit:\n%s", want, unit)
+		}
+	}
+	tail := strings.Join(f.ran[len(f.ran)-3:], ",")
+	if tail != "systemctl daemon-reload,systemctl enable --now kairo-host-health.service,systemctl restart kairo-host-health.service" ||
+		!strings.Contains(lines[len(lines)-1], "a copy root owns") {
+		t.Fatalf("ran %q, said %q", f.ran, lines)
+	}
+
+	f.ran = nil
+	if lines, err = h.setUp(context.Background(), setup); err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range f.ran {
+		if strings.Contains(line, "restart") || line == "systemctl daemon-reload" {
+			t.Fatalf("a second setup restarted or reloaded: %q", f.ran)
+		}
+	}
+	if !strings.Contains(lines[len(lines)-1], "in place") {
+		t.Fatalf("a second setup said %q", lines)
+	}
+
+	if err := os.WriteFile(self, []byte("build two"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.ran = nil
+	if _, err = h.setUp(context.Background(), setup); err != nil {
+		t.Fatal(err)
+	}
+	if body, _ := os.ReadFile(exe); string(body) != "build two" || f.ran[len(f.ran)-1] != "systemctl restart kairo-host-health.service" {
+		t.Fatalf("a new build not copied and restarted: %q, ran %q", body, f.ran)
+	}
+
+	f.ran = nil
+	h.owner = func(string) (int, int, error) { return 0, 0, nil }
+	if lines, err = h.setUp(context.Background(), HostSetup{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range append(f.ran, lines...) {
+		if strings.Contains(line, "host-health") {
+			t.Fatalf("host-health set up for a root agent: ran %q, said %q", f.ran, lines)
+		}
+	}
+}

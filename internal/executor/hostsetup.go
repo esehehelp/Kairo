@@ -1,6 +1,7 @@
 package executor
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -25,6 +26,8 @@ type hostSetter struct {
 	owner     func(path string) (uid, gid int, err error)
 	inUse     func(path string) (bool, error)
 	lock      func(exclusive bool) (func(), error)
+	lib       string
+	self      func() (string, error)
 }
 
 func containersStoresOf(stores []machine.Store) []machine.Store {
@@ -64,7 +67,103 @@ func (h *hostSetter) setUp(ctx context.Context, s HostSetup) ([]string, error) {
 	if err != nil {
 		return done, err
 	}
-	return append(done, line), nil
+	done = append(done, line)
+	if s.OwnerUID != 0 {
+		line, err := h.hostHealth(ctx)
+		if err != nil {
+			return done, err
+		}
+		done = append(done, line)
+	}
+	return done, nil
+}
+
+func hostHealthUnit(exe string) string {
+	return fmt.Sprintf(`[Unit]
+Description=Kairo's host health: what root reads of this host for an agent that is not root
+Before=kairo-agent.service
+
+[Service]
+ExecStart=%s host-health
+Restart=always
+RestartSec=10
+RuntimeDirectory=kairo-host-health
+RuntimeDirectoryMode=0755
+PrivateNetwork=yes
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+ReadWritePaths=-/run/lock/lvm -/run/lvm
+
+[Install]
+WantedBy=multi-user.target
+`, exe)
+}
+
+func copyIfDifferent(src, dst string) (bool, error) {
+	body, err := os.ReadFile(src)
+	if err != nil {
+		return false, err
+	}
+	if have, err := os.ReadFile(dst); err == nil && bytes.Equal(have, body) {
+		return false, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return false, err
+	}
+	f, err := os.CreateTemp(filepath.Dir(dst), "."+filepath.Base(dst)+"-*")
+	if err != nil {
+		return false, err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if _, err := f.Write(body); err != nil {
+		f.Close()
+		return false, err
+	}
+	if err := f.Chmod(0o755); err != nil {
+		f.Close()
+		return false, err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return false, err
+	}
+	if err := f.Close(); err != nil {
+		return false, err
+	}
+	return true, os.Rename(tmp, dst)
+}
+
+func (h *hostSetter) hostHealth(ctx context.Context) (string, error) {
+	self, err := h.self()
+	if err != nil {
+		return "", err
+	}
+	exe := filepath.Join(h.lib, "kairo")
+	copied, err := copyIfDifferent(self, exe)
+	if err != nil {
+		return "", fmt.Errorf("host-health's binary %s: %w", exe, err)
+	}
+	changed, err := h.writeUnit("kairo-host-health.service", hostHealthUnit(exe))
+	if err != nil {
+		return "", err
+	}
+	if changed {
+		if _, err := h.engine.sh(ctx, "systemctl", "daemon-reload"); err != nil {
+			return "", err
+		}
+	}
+	if _, err := h.engine.sh(ctx, "systemctl", "enable", "--now", "kairo-host-health.service"); err != nil {
+		return "", fmt.Errorf("kairo-host-health.service not started: %w", err)
+	}
+	if !copied && !changed {
+		return "host-health: kairo-host-health.service in place", nil
+	}
+	if _, err := h.engine.sh(ctx, "systemctl", "restart", "kairo-host-health.service"); err != nil {
+		return "", fmt.Errorf("kairo-host-health.service not restarted: %w", err)
+	}
+	return fmt.Sprintf("host-health: kairo-host-health.service runs %s, a copy root owns, writing what root reads of this host for the agent", exe), nil
 }
 
 func (h *hostSetter) writeUnit(name, body string) (bool, error) {

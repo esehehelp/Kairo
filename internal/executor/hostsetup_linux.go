@@ -32,6 +32,8 @@ func SetUpHost(ctx context.Context, s HostSetup) ([]string, error) {
 		},
 		inUse: secretsInUse,
 		lock:  lockSecretsFile,
+		lib:   "/usr/local/lib/kairo",
+		self:  os.Executable,
 	}
 	return h.setUp(ctx, s)
 }
