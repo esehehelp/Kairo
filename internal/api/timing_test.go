@@ -30,3 +30,17 @@ func TestSlowRequestsAreLogged(t *testing.T) {
 		t.Fatalf("logged %q (status %d)", line, rec.Code)
 	}
 }
+
+func TestAStreamThatStartsAnsweringAtOnceIsNotTakenForSlow(t *testing.T) {
+	var logs bytes.Buffer
+	s := &Server{SlowRequest: 50 * time.Millisecond, Logger: slog.New(slog.NewTextHandler(&logs, nil))}
+	stream := s.timed("GET /api/worker/control-snapshot", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("the first part"))
+		time.Sleep(80 * time.Millisecond)
+		_, _ = w.Write([]byte("the rest"))
+	})
+	stream(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/worker/control-snapshot", nil))
+	if logs.Len() != 0 {
+		t.Fatalf("a stream that started answering at once was logged slow: %s", logs.String())
+	}
+}

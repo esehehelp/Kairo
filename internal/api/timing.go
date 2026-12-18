@@ -29,7 +29,11 @@ func (s *Server) timed(pattern string, next http.HandlerFunc) http.HandlerFunc {
 		started := time.Now()
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		next(sw, r.WithContext(dbtx.WithHolder(context.WithValue(r.Context(), receivedKey{}, started), pattern)))
-		if took := time.Since(started); took >= slow {
+		took := time.Since(started)
+		if !sw.answered.IsZero() {
+			took = sw.answered.Sub(started)
+		}
+		if took >= slow {
 			logger := s.Logger
 			if logger == nil {
 				logger = slog.Default()
@@ -41,19 +45,22 @@ func (s *Server) timed(pattern string, next http.HandlerFunc) http.HandlerFunc {
 
 type statusWriter struct {
 	http.ResponseWriter
-	status int
-	wrote  bool
+	status   int
+	wrote    bool
+	answered time.Time
 }
 
 func (w *statusWriter) WriteHeader(status int) {
 	if !w.wrote {
-		w.status, w.wrote = status, true
+		w.status, w.wrote, w.answered = status, true, time.Now()
 	}
 	w.ResponseWriter.WriteHeader(status)
 }
 
 func (w *statusWriter) Write(p []byte) (int, error) {
-	w.wrote = true
+	if !w.wrote {
+		w.wrote, w.answered = true, time.Now()
+	}
 	return w.ResponseWriter.Write(p)
 }
 
