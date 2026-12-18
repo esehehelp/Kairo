@@ -2,7 +2,9 @@ package thinpool
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"syscall"
@@ -11,9 +13,38 @@ import (
 	"golang.org/x/sys/unix"
 
 	"kairo/internal/extcmd"
+	"kairo/internal/hosthealth"
 )
 
-const lvsTimeout = 30 * time.Second
+const (
+	lvsTimeout = 30 * time.Second
+	lvsFresh   = 45 * time.Second
+)
+
+var unprivileged = func() bool { return os.Geteuid() != 0 }
+
+func reported() ([]Volume, error) {
+	c := hosthealth.Shared()
+	rep, err := c.Report()
+	kind := "unreadable"
+	switch {
+	case err != nil:
+	case rep.LVS == nil:
+		kind, err = "missing", errors.New("host-health holds no reading of lvs")
+	case rep.LVS.Error != "":
+		kind, err = "failed", fmt.Errorf("host-health could not read lvs: %s", rep.LVS.Error)
+	default:
+		var age time.Duration
+		if age, err = rep.LVS.Age(time.Now()); err == nil && age > lvsFresh {
+			kind, err = "stale", fmt.Errorf("host-health read lvs %s ago, more than %s", age.Round(time.Second), lvsFresh)
+		}
+	}
+	if err != nil {
+		c.SayOnce("lvs "+kind, "thin pools are not known: an agent that is not root reads them from host-health", "error", err)
+		return nil, err
+	}
+	return ParseReport(rep.LVS.Output)
+}
 
 func lvs(ctx context.Context, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, lvsTimeout)
@@ -22,6 +53,13 @@ func lvs(ctx context.Context, args ...string) ([]byte, error) {
 }
 
 func Read(ctx context.Context, pool string) (Usage, error) {
+	if unprivileged() {
+		vols, err := reported()
+		if err != nil {
+			return Usage{}, fmt.Errorf("thin pool %s: %w", pool, err)
+		}
+		return ReadFrom(vols, pool)
+	}
 	out, err := lvs(ctx, "--noheadings", "--nosuffix", "--units", "b", "-o", "lv_size,data_percent,metadata_percent", pool)
 	if err != nil {
 		return Usage{}, fmt.Errorf("thin pool %s: %w", pool, err)
@@ -30,6 +68,13 @@ func Read(ctx context.Context, pool string) (Usage, error) {
 }
 
 func Volumes(ctx context.Context, pool string) (string, error) {
+	if unprivileged() {
+		vols, err := reported()
+		if err != nil {
+			return "", fmt.Errorf("thin pool %s's volumes: %w", pool, err)
+		}
+		return VolumesFrom(vols, pool)
+	}
 	vg, lv, ok := strings.Cut(pool, "/")
 	if !ok {
 		return "", fmt.Errorf("thin pool %s: not VG/LV", pool)
@@ -42,6 +87,13 @@ func Volumes(ctx context.Context, pool string) (string, error) {
 }
 
 func Health(ctx context.Context, pool string) (string, error) {
+	if unprivileged() {
+		vols, err := reported()
+		if err != nil {
+			return "", fmt.Errorf("thin pool %s: %w", pool, err)
+		}
+		return HealthFrom(vols, pool)
+	}
 	out, err := lvs(ctx, "--noheadings", "-o", "lv_health_status", pool)
 	if err != nil {
 		return "", fmt.Errorf("thin pool %s: %w", pool, err)
@@ -75,14 +127,26 @@ func Behind(ctx context.Context, path string) string {
 		return ""
 	}
 	dev := uint64(st.Dev)
-	out, err := lvs(ctx, "--noheadings", "--separator", " ", "-o", "vg_name,pool_lv,lv_kernel_major,lv_kernel_minor")
-	if err != nil {
-		if known {
-			return cached.(backing).pool
+	var pool string
+	if unprivileged() {
+		vols, err := reported()
+		if err != nil {
+			if known {
+				return cached.(backing).pool
+			}
+			return ""
 		}
-		return ""
+		pool = BackingFrom(vols, int64(unix.Major(dev)), int64(unix.Minor(dev)))
+	} else {
+		out, err := lvs(ctx, "--noheadings", "--separator", " ", "-o", "vg_name,pool_lv,lv_kernel_major,lv_kernel_minor")
+		if err != nil {
+			if known {
+				return cached.(backing).pool
+			}
+			return ""
+		}
+		pool = ParseBacking(string(out), int64(unix.Major(dev)), int64(unix.Minor(dev)))
 	}
-	pool := ParseBacking(string(out), int64(unix.Major(dev)), int64(unix.Minor(dev)))
 	backings.Store(path, backing{pool: pool, at: time.Now()})
 	return pool
 }
