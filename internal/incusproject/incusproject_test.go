@@ -30,6 +30,11 @@ func TestAProjectIsNamedOnTheCallsThatBelongToOne(t *testing.T) {
 		{[]string{"config", "set", "images.remote_cache_expiry", "7"}, []string{"config", "set", "images.remote_cache_expiry", "7"}},
 		{[]string{"remote", "add", "kairo-docker-io", "https://docker.io", "--protocol=oci"}, []string{"remote", "add", "kairo-docker-io", "https://docker.io", "--protocol=oci"}},
 		{[]string{"storage", "create", "kairo-p", "btrfs"}, []string{"storage", "create", "kairo-p", "btrfs"}},
+		{[]string{"query", "/1.0/storage-pools/kairo-p"}, []string{"query", "/1.0/storage-pools/kairo-p"}},
+		{[]string{"query", "/1.0/storage-pools/kairo-p/volumes/custom/v"}, []string{"query", "/1.0/storage-pools/kairo-p/volumes/custom/v?project=kairo"}},
+		{[]string{"query", "/1.0/profiles/default"}, []string{"query", "/1.0/profiles/default?project=kairo"}},
+		{[]string{"query", "/1.0"}, []string{"query", "/1.0"}},
+		{[]string{"query", "/1.0/instancesX"}, []string{"query", "/1.0/instancesX"}},
 	} {
 		got := Args("kairo", c.args)
 		if !slices.Equal(got, c.want) {

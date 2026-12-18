@@ -115,20 +115,26 @@ func (g *incusEngine) checkPool(ctx context.Context, storeID, base string) (stri
 	name := incusPoolName(storeID)
 	image := filepath.Join(base, incusImageName)
 	dir := filepath.Join(g.mounts, name)
+	volume := filepath.Join(dir, "pool")
 	var missing []string
-	if _, err := os.Lstat(image); err != nil {
+	if _, err := os.Lstat(image); errors.Is(err, fs.ErrNotExist) {
 		missing = append(missing, "its file "+image)
+	} else if err != nil {
+		missing = append(missing, fmt.Sprintf("its file %s, which cannot be looked at (%v)", image, err))
 	}
 	if !g.mounted(dir) {
 		missing = append(missing, "its file mounted on "+dir)
-	} else if _, err := os.Stat(filepath.Join(dir, "pool")); err != nil {
-		missing = append(missing, "its volume "+filepath.Join(dir, "pool"))
+	} else if _, err := os.Stat(volume); errors.Is(err, fs.ErrNotExist) {
+		missing = append(missing, "its volume "+volume)
+	} else if err != nil {
+		missing = append(missing, fmt.Sprintf("its volume %s, which cannot be looked at (%v)", volume, err))
 	}
 	if _, err := g.run(ctx, "query", "/1.0/storage-pools/"+name); err != nil {
-		if !strings.Contains(strings.ToLower(err.Error()), "not found") {
-			return "", fmt.Errorf("pool %s: %w", name, err)
+		if strings.Contains(strings.ToLower(err.Error()), "not found") {
+			missing = append(missing, "incus's storage pool "+name)
+		} else {
+			missing = append(missing, fmt.Sprintf("incus's storage pool %s, which cannot be asked about (%v)", name, err))
 		}
-		missing = append(missing, "incus's storage pool "+name)
 	}
 	if len(missing) != 0 {
 		return "", &poolNotSetUp{pool: name, missing: missing}
@@ -136,18 +142,24 @@ func (g *incusEngine) checkPool(ctx context.Context, storeID, base string) (stri
 	return name, nil
 }
 
-func (g *incusEngine) trim(ctx context.Context, name string) error {
-	if g.trimmedByTimer(name) {
-		unit := trimUnit(name)
-		if out, _ := g.sh(ctx, "systemctl", "is-active", unit+".timer"); strings.TrimSpace(string(out)) != "active" {
-			return fmt.Errorf("pool %s's removed volumes give their space back to no one: %s.timer is %s (systemctl enable --now %s.timer)", name, unit, strings.TrimSpace(string(out)), unit)
-		}
-		if out, _ := g.sh(ctx, "systemctl", "is-failed", unit+".service"); strings.TrimSpace(string(out)) == "failed" {
-			return fmt.Errorf("pool %s's free space not given back: %s.service failed when it last ran (journalctl -u %s.service)", name, unit, unit)
-		}
-		return nil
+func (g *incusEngine) timerHealth(ctx context.Context, name string) error {
+	unit := trimUnit(name)
+	if out, _ := g.sh(ctx, "systemctl", "is-active", unit+".timer"); strings.TrimSpace(string(out)) != "active" {
+		return fmt.Errorf("pool %s's removed volumes give their space back to no one: %s.timer is %s (systemctl enable --now %s.timer)", name, unit, strings.TrimSpace(string(out)), unit)
 	}
-	if !g.mayMake() {
+	if out, _ := g.sh(ctx, "systemctl", "is-failed", unit+".service"); strings.TrimSpace(string(out)) == "failed" {
+		return fmt.Errorf("pool %s's free space not given back: %s.service failed when it last ran (journalctl -u %s.service)", name, unit, unit)
+	}
+	return nil
+}
+
+func (g *incusEngine) trim(ctx context.Context, name string) error {
+	var timerProblem error
+	if g.trimmedByTimer(name) {
+		if timerProblem = g.timerHealth(ctx, name); timerProblem == nil || !g.mayMake() {
+			return timerProblem
+		}
+	} else if !g.mayMake() {
 		return fmt.Errorf("pool %s's removed volumes give their space back to no one: kairo agent setup puts a timer for it, run once as root", name)
 	}
 	dir := filepath.Join(g.mounts, name)
@@ -160,7 +172,7 @@ func (g *incusEngine) trim(ctx context.Context, name string) error {
 			return fmt.Errorf("pool %s's free space not given back: %w", name, err)
 		}
 	}
-	return nil
+	return timerProblem
 }
 
 func (g *incusEngine) makePool(ctx context.Context, storeID, base string, total int64) (string, string, error) {
