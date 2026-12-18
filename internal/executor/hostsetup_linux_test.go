@@ -2,23 +2,54 @@ package executor
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
 	"kairo/internal/machine"
 )
 
-const secretsTmpfsLine = "36 25 0:32 / /run/kairo/secrets rw,nosuid,nodev,noexec,relatime shared:5 - tmpfs tmpfs rw,mode=700,noswap\n"
+type fakeSecretsMount struct {
+	fstype   string
+	uid, gid int
+	starts   bool
+}
+
+func (m *fakeSecretsMount) info() string {
+	if m.fstype == "" {
+		return ""
+	}
+	return fmt.Sprintf("36 25 0:32 / /run/kairo/secrets rw,relatime shared:5 - %s %s rw\n", m.fstype, m.fstype)
+}
+
+var unitOwner = regexp.MustCompile(`uid=(\d+),gid=(\d+)`)
 
 func TestHostSetupMakesThePoolItsTrimTimerAndTheSecretsTmpfsAndThenChangesNothing(t *testing.T) {
 	f, g := newFakePoolHost(t, true)
 	root := filepath.Join(t.TempDir(), "store")
-	info := ""
+	secrets := &fakeSecretsMount{starts: true}
+	inner := g.sh
+	g.sh = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		out, err := inner(ctx, name, args...)
+		call := name + " " + strings.Join(args, " ")
+		switch {
+		case call == "umount "+secretsRoot:
+			secrets.fstype = ""
+		case secrets.starts && (call == "systemctl enable --now run-kairo-secrets.mount" || call == "systemctl start run-kairo-secrets.mount"):
+			m := unitOwner.FindStringSubmatch(f.unit(t, "run-kairo-secrets.mount"))
+			secrets.fstype = "tmpfs"
+			secrets.uid, _ = strconv.Atoi(m[1])
+			secrets.gid, _ = strconv.Atoi(m[2])
+		}
+		return out, err
+	}
 	busy := false
 	var locked []string
-	h := &hostSetter{engine: g, total: func(string) int64 { return 200e9 }, mountinfo: func() (string, error) { return info, nil }, noswap: true,
-		owner: func(string) (int, int, error) { return 0, 0, nil },
+	h := &hostSetter{engine: g, total: func(string) int64 { return 200e9 }, mountinfo: func() (string, error) { return secrets.info(), nil }, noswap: true,
+		owner: func(string) (int, int, error) { return secrets.uid, secrets.gid, nil },
 		inUse: func(string) (bool, error) {
 			locked = append(locked, "in-use")
 			return busy, nil
@@ -69,13 +100,8 @@ func TestHostSetupMakesThePoolItsTrimTimerAndTheSecretsTmpfsAndThenChangesNothin
 		!strings.Contains(s, "Options=mode=0700,uid=0,gid=0,nosuid,nodev,noexec,noswap\n") {
 		t.Fatalf("secrets mount:\n%s", s)
 	}
-	for _, line := range f.ran {
-		if strings.HasPrefix(line, "fstrim") {
-			t.Fatalf("the setup trimmed the pool itself: %q", f.ran)
-		}
-	}
 
-	f.ran, info = nil, secretsTmpfsLine
+	f.ran = nil
 	if lines, err = h.setUp(context.Background(), setup); err != nil {
 		t.Fatal(err)
 	}
@@ -89,22 +115,35 @@ func TestHostSetupMakesThePoolItsTrimTimerAndTheSecretsTmpfsAndThenChangesNothin
 	if _, err = h.setUp(context.Background(), setup); err == nil || !strings.Contains(err.Error(), "holds the secrets of attempts that run") {
 		t.Fatalf("a tmpfs of another owner holding secrets: %v", err)
 	}
-	if strings.Join(locked, ",") != "lock,in-use,unlock" {
-		t.Fatalf("whether the secrets are in use was not asked under their lock: %q", locked)
+	if strings.Join(locked, ",") != "lock,in-use,unlock" || !strings.Contains(f.unit(t, "run-kairo-secrets.mount"), "uid=0,gid=0") {
+		t.Fatalf("a refused setup asked outside the lock (%q) or changed the unit:\n%s", locked, f.unit(t, "run-kairo-secrets.mount"))
 	}
 	for _, line := range f.ran {
-		if strings.HasPrefix(line, "umount") {
-			t.Fatalf("a tmpfs holding secrets was unmounted: %q", f.ran)
+		if strings.HasPrefix(line, "umount") || line == "systemctl daemon-reload" {
+			t.Fatalf("a refused setup changed something: %q", f.ran)
 		}
 	}
+
 	f.ran, busy = nil, false
 	if lines, err = h.setUp(context.Background(), setup); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(f.unit(t, "run-kairo-secrets.mount"), "uid=999,gid=998") || strings.Join(f.ran[len(f.ran)-4:], ",") != "lock,umount "+secretsRoot+",systemctl start run-kairo-secrets.mount,unlock" ||
-		!strings.Contains(lines[len(lines)-1], "mounted again") {
+	tail := []string{"lock", "systemctl daemon-reload", "systemctl enable run-kairo-secrets.mount", "umount " + secretsRoot, "systemctl start run-kairo-secrets.mount", "unlock"}
+	if !strings.Contains(f.unit(t, "run-kairo-secrets.mount"), "uid=999,gid=998") || len(f.ran) < len(tail) ||
+		strings.Join(f.ran[len(f.ran)-len(tail):], ",") != strings.Join(tail, ",") || !strings.Contains(lines[len(lines)-1], "mounted again") || secrets.uid != 999 {
 		t.Fatalf("another owner: the tmpfs not mounted again under the secrets' lock: ran %q, said %q", f.ran, lines)
 	}
+
+	f.ran = nil
+	secrets.fstype = "ext4"
+	if _, err = h.setUp(context.Background(), setup); err == nil || !strings.Contains(err.Error(), "not a tmpfs") {
+		t.Fatalf("an ext4 on the secrets' directory: %v", err)
+	}
+	secrets.fstype, secrets.starts = "", false
+	if _, err = h.setUp(context.Background(), setup); err == nil || !strings.Contains(err.Error(), "no tmpfs is mounted") {
+		t.Fatalf("a unit that came up without a tmpfs: %v", err)
+	}
+	secrets.starts = true
 
 	f.ran = nil
 	setup.Stores = []machine.Store{{ID: "d", Class: machine.StoreDurable, Root: root}}

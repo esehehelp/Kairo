@@ -43,8 +43,19 @@ func Args(project string, args []string) []string {
 	return append([]string{"--project", project}, args...)
 }
 
+var owned = []string{"/1.0/instances", "/1.0/images", "/1.0/profiles", "/1.0/operations"}
+
+func belongsToProject(path string) bool {
+	for _, p := range owned {
+		if path == p || strings.HasPrefix(path, p+"/") || strings.HasPrefix(path, p+"?") {
+			return true
+		}
+	}
+	return strings.HasPrefix(path, "/1.0/storage-pools/") && strings.Contains(path, "/volumes")
+}
+
 func Query(project, path string) string {
-	if project == "" {
+	if project == "" || !belongsToProject(path) {
 		return path
 	}
 	sep := "?"

@@ -153,3 +153,38 @@ func TestAnAgentThatIsNotRootNamesWhatItsPoolLacksAndRunsNothingToMakeIt(t *test
 		t.Fatalf("a trim that failed is not said, or the agent trimmed: ran %q\n%s", f.ran, logs.String())
 	}
 }
+
+func TestARootAgentWhosePoolsTimerDoesNotRunTrimsItselfAndSaysWhy(t *testing.T) {
+	f, g := newFakePoolHost(t, true)
+	root := filepath.Join(t.TempDir(), "store")
+	if err := os.MkdirAll(engineBase(root), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(engineBase(root), incusImageName), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(f.mounts, "kairo-v")
+	if err := os.MkdirAll(filepath.Join(dir, "pool"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.units, "kairo-trim-kairo-v.timer"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.mounted[dir], f.pools["kairo-v"] = true, true
+	var logs bytes.Buffer
+	e := storesExecutor(t, &fakeHealth{}, &logs)
+	e.Kind = "incus"
+	e.incus = g
+	e.storeWork().stores = []servedStore{{decl: machine.Store{ID: "v", Class: machine.StoreVolatile, Root: root, Containers: true}, fs: localStoreFS{}, usable: true}}
+	e.keepEngine(context.Background())
+	if e.incusPool() != "kairo-v" || len(f.making()) != 0 {
+		t.Fatalf("a pool whose timer runs: pool %q, ran %q", e.incusPool(), f.ran)
+	}
+	f.timer = "inactive"
+	g.at = g.at.AddDate(0, 0, -1)
+	e.keepEngine(context.Background())
+	if e.incusPool() != "kairo-v" || strings.Join(f.making(), ",") != "btrfs subvolume sync "+dir+",fstrim "+dir ||
+		!strings.Contains(logs.String(), "kairo-trim-kairo-v.timer is inactive") {
+		t.Fatalf("a root agent whose timer does not run: pool %q, ran %q\n%s", e.incusPool(), f.ran, logs.String())
+	}
+}

@@ -126,6 +126,36 @@ func (h *hostSetter) secretsMount(ctx context.Context, uid, gid int) (string, er
 		return "", err
 	}
 	unit := strings.TrimSpace(string(out))
+	info, err := h.mountinfo()
+	if err != nil {
+		return "", err
+	}
+	m, mounted := mountAt(parseMountinfo(info), secretsRoot)
+	if mounted && m.fstype != "tmpfs" {
+		return "", fmt.Errorf("a %s is mounted on %s, not a tmpfs, and the secrets would be kept on it: unmount it and run kairo agent setup again", m.fstype, secretsRoot)
+	}
+	again := false
+	haveUID, haveGID := uid, gid
+	if mounted {
+		if haveUID, haveGID, err = h.owner(secretsRoot); err != nil {
+			return "", err
+		}
+		if haveUID != uid || haveGID != gid {
+			unlock, err := h.lock(true)
+			if err != nil {
+				return "", err
+			}
+			defer unlock()
+			busy, err := h.inUse(secretsRoot)
+			if err != nil {
+				return "", err
+			}
+			if busy {
+				return "", fmt.Errorf("the tmpfs on %s belongs to %d:%d, not %d:%d, and holds the secrets of attempts that run; nothing changed: run kairo agent setup again once none runs", secretsRoot, haveUID, haveGID, uid, gid)
+			}
+			again = true
+		}
+	}
 	changed, err := h.writeUnit(unit, secretsMountUnit(uid, gid, h.noswap))
 	if err != nil {
 		return "", err
@@ -135,35 +165,11 @@ func (h *hostSetter) secretsMount(ctx context.Context, uid, gid int) (string, er
 			return "", err
 		}
 	}
-	info, err := h.mountinfo()
-	if err != nil {
-		return "", err
-	}
-	if m, ok := mountAt(parseMountinfo(info), secretsRoot); ok && m.fstype == "tmpfs" {
+	var line string
+	switch {
+	case again:
 		if _, err := h.engine.sh(ctx, "systemctl", "enable", unit); err != nil {
 			return "", err
-		}
-		haveUID, haveGID, err := h.owner(secretsRoot)
-		if err != nil {
-			return "", err
-		}
-		if haveUID == uid && haveGID == gid {
-			if !changed {
-				return fmt.Sprintf("secrets: %s in place", unit), nil
-			}
-			return fmt.Sprintf("secrets: the tmpfs on %s is left as it is; %s mounts it from the next boot", secretsRoot, unit), nil
-		}
-		unlock, err := h.lock(true)
-		if err != nil {
-			return "", err
-		}
-		defer unlock()
-		busy, err := h.inUse(secretsRoot)
-		if err != nil {
-			return "", err
-		}
-		if busy {
-			return "", fmt.Errorf("the tmpfs on %s belongs to %d:%d, not %d:%d, and holds the secrets of attempts that run: run kairo agent setup again once none runs", secretsRoot, haveUID, haveGID, uid, gid)
 		}
 		if _, err := h.engine.sh(ctx, "umount", secretsRoot); err != nil {
 			return "", err
@@ -171,10 +177,32 @@ func (h *hostSetter) secretsMount(ctx context.Context, uid, gid int) (string, er
 		if _, err := h.engine.sh(ctx, "systemctl", "start", unit); err != nil {
 			return "", fmt.Errorf("%s not mounted again: %w", unit, err)
 		}
-		return fmt.Sprintf("secrets: the tmpfs on %s mounted again by %s for %d:%d (it was %d:%d's, holding no secrets)", secretsRoot, unit, uid, gid, haveUID, haveGID), nil
+		line = fmt.Sprintf("secrets: the tmpfs on %s mounted again by %s for %d:%d (it was %d:%d's, holding no secrets)", secretsRoot, unit, uid, gid, haveUID, haveGID)
+	case mounted:
+		if _, err := h.engine.sh(ctx, "systemctl", "enable", unit); err != nil {
+			return "", err
+		}
+		line = fmt.Sprintf("secrets: %s in place", unit)
+		if changed {
+			line = fmt.Sprintf("secrets: the tmpfs on %s is left as it is; %s mounts it from the next boot", secretsRoot, unit)
+		}
+	default:
+		if _, err := h.engine.sh(ctx, "systemctl", "enable", "--now", unit); err != nil {
+			return "", fmt.Errorf("%s not mounted: %w", unit, err)
+		}
+		line = fmt.Sprintf("secrets: a tmpfs mounted on %s by %s", secretsRoot, unit)
 	}
-	if _, err := h.engine.sh(ctx, "systemctl", "enable", "--now", unit); err != nil {
-		return "", fmt.Errorf("%s not mounted: %w", unit, err)
+	if info, err = h.mountinfo(); err != nil {
+		return "", err
 	}
-	return fmt.Sprintf("secrets: a tmpfs mounted on %s by %s", secretsRoot, unit), nil
+	if m, ok := mountAt(parseMountinfo(info), secretsRoot); !ok || m.fstype != "tmpfs" {
+		return "", fmt.Errorf("%s is up, but no tmpfs is mounted on %s", unit, secretsRoot)
+	}
+	if haveUID, haveGID, err = h.owner(secretsRoot); err != nil {
+		return "", err
+	}
+	if haveUID != uid || haveGID != gid {
+		return "", fmt.Errorf("the tmpfs on %s belongs to %d:%d, not %d:%d", secretsRoot, haveUID, haveGID, uid, gid)
+	}
+	return line, nil
 }
