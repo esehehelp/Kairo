@@ -155,7 +155,6 @@ func (m *Manager) OnFabric(host string) bool {
 	return err == nil && p.Contains(a)
 }
 
-// NodeAt names the peer whose fabric address is host ("": none of the peers last heard of).
 func (m *Manager) NodeAt(host string) string {
 	m.mu.Lock()
 	defer m.mu.Unlock()

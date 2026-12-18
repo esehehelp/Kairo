@@ -161,7 +161,7 @@ func agentCommand(args []string) error {
 		fab.AttemptPrefix = prefix + "att-"
 		fab.Metered = cfg.Fabric.Metered
 		fab.Reach = apiReach(ctx, cfg.ServerURL)
-		executor.TransferObserved = fab.Received
+		executor.TransferObserved = func(addr string, _ net.Conn, bytes int64, took time.Duration) { fab.Received(addr, bytes, took) }
 		if err := fab.Restore(ctx); err != nil {
 			logger.Warn("fabric not restored", "error", err)
 		}
@@ -283,8 +283,8 @@ func agentCommand(args []string) error {
 		links := &datalink.Dialer{Links: cfg.Links(), TLS: tlsConfig, Next: packDial, Logger: logger}
 		if fab != nil {
 			links.NodeAt = fab.NodeAt
-			executor.TransferObserved = func(addr string, bytes int64, took time.Duration) {
-				if !links.Carries(addr) {
+			executor.TransferObserved = func(addr string, conn net.Conn, bytes int64, took time.Duration) {
+				if !datalink.Over(conn) {
 					fab.Received(addr, bytes, took)
 				}
 			}

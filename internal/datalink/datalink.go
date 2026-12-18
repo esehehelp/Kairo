@@ -1,5 +1,3 @@
-// Package datalink sends a node's transfers to a peer over a cable between the two (USB4, an Ethernet cable from port to port),
-// beside the fabric: only what the pack client fetches goes there, and everything else stays where it was.
 package datalink
 
 import (
@@ -10,19 +8,18 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
-// Link is one end's declaration: the node at the other end, and this host's interface of the cable.
 type Link struct {
 	Peer      string
 	Interface string
 }
 
-// Address is the link-local address a node takes on every interface of its links. It comes from the node's id alone,
-// so each end knows the other's without asking anyone.
 func Address(nodeID string) netip.Addr {
 	sum := sha256.Sum256([]byte("kairo data link\x00" + nodeID))
 	b := [16]byte{0: 0xfe, 1: 0x80}
@@ -34,34 +31,45 @@ const (
 	probeTimeout = 500 * time.Millisecond
 	dialTimeout  = 2 * time.Second
 	retryAfter   = 30 * time.Second
+	proofLasts   = 30 * time.Second
 )
 
 type DialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
 
-// Dialer stands before the pack client's dialer. A connection to a peer's transfer endpoint goes to the peer's address on the
-// link once the server there has shown the certificate of that endpoint; the request and its TLS name are unchanged.
 type Dialer struct {
-	Links []Link
-	// TLS verifies the server found on a link, as the pack client verifies the endpoint.
-	TLS *tls.Config
-	// Next dials everything a link does not carry (nil: the network).
-	Next DialFunc
-	// NodeAt, when set, names the node that serves at a host, so only that node's link is tried ("": not known, every link is tried).
+	Links  []Link
+	TLS    *tls.Config
+	Next   DialFunc
 	NodeAt func(host string) string
 	Logger *slog.Logger
 	Now    func() time.Time
 
-	// ready and target are replaced in tests.
 	ready  func(iface string) bool
-	target func(l Link, port string) string
+	target func(l Link, port string) (string, bool)
 
 	mu    sync.Mutex
-	paths map[string]*path
+	paths map[string]path
 }
 
 type path struct {
 	link    int
 	checked time.Time
+}
+
+type carried struct{ net.Conn }
+
+func Over(conn net.Conn) bool {
+	for conn != nil {
+		switch c := conn.(type) {
+		case *carried:
+			return true
+		case interface{ NetConn() net.Conn }:
+			conn = c.NetConn()
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 func (d *Dialer) now() time.Time {
@@ -85,6 +93,43 @@ func (d *Dialer) next(ctx context.Context, network, addr string) (net.Conn, erro
 	return (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext(ctx, network, addr)
 }
 
+func zoneOf(all []net.Interface, iface string) (string, error) {
+	zone := ""
+	for _, i := range all {
+		if i.Name == iface {
+			zone = strconv.Itoa(i.Index)
+		}
+	}
+	if zone == "" {
+		return "", fmt.Errorf("no interface %s", iface)
+	}
+	for _, i := range all {
+		if i.Name == zone && i.Name != iface {
+			return "", fmt.Errorf("the index of %s, %s, is the name of another interface, so an address on %s cannot be told from one on that interface", iface, zone, iface)
+		}
+	}
+	return zone, nil
+}
+
+func usable(iface string) (string, bool) {
+	all, err := net.Interfaces()
+	if err != nil {
+		return "", false
+	}
+	for _, i := range all {
+		if i.Name == iface && (i.Flags&net.FlagUp == 0 || i.Flags&net.FlagRunning == 0) {
+			return "", false
+		}
+	}
+	zone, err := zoneOf(all, iface)
+	return zone, err == nil
+}
+
+func Ready(iface string) bool {
+	_, ok := usable(iface)
+	return ok
+}
+
 func (d *Dialer) isReady(iface string) bool {
 	if d.ready != nil {
 		return d.ready(iface)
@@ -92,26 +137,17 @@ func (d *Dialer) isReady(iface string) bool {
 	return Ready(iface)
 }
 
-// Ready says whether an interface is up with a carrier.
-func Ready(iface string) bool {
-	i, err := net.InterfaceByName(iface)
-	return err == nil && i.Flags&net.FlagUp != 0 && i.Flags&net.FlagRunning != 0
-}
-
-func (d *Dialer) targetOf(l Link, port string) string {
+func (d *Dialer) targetOf(l Link, port string) (string, bool) {
 	if d.target != nil {
 		return d.target(l, port)
 	}
-	// The zone is the interface's index as it is now: the net package remembers the index of a name for a minute,
-	// and a USB4 interface gets a new one each time its cable goes in.
-	zone := l.Interface
-	if i, err := net.InterfaceByName(l.Interface); err == nil {
-		zone = strconv.Itoa(i.Index)
+	zone, ok := usable(l.Interface)
+	if !ok {
+		return "", false
 	}
-	return net.JoinHostPort(Address(l.Peer).WithZone(zone).String(), port)
+	return net.JoinHostPort(Address(l.Peer).WithZone(zone).String(), port), true
 }
 
-// candidates lists the links that may lead to host, in the order declared.
 func (d *Dialer) candidates(host string) []int {
 	node := ""
 	if d.NodeAt != nil {
@@ -126,62 +162,65 @@ func (d *Dialer) candidates(host string) []int {
 	return out
 }
 
+func (d *Dialer) connect(ctx context.Context, l Link, port string) (net.Conn, error) {
+	target, ok := d.targetOf(l, port)
+	if !ok {
+		return nil, fmt.Errorf("interface %s is not ready", l.Interface)
+	}
+	ctx, cancel := context.WithTimeout(ctx, dialTimeout)
+	defer cancel()
+	conn, err := (&net.Dialer{KeepAlive: 30 * time.Second}).DialContext(ctx, "tcp", target)
+	if err != nil {
+		return nil, err
+	}
+	return &carried{conn}, nil
+}
+
 func (d *Dialer) Dial(ctx context.Context, network, addr string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil || len(d.Links) == 0 || network != "tcp" && network != "tcp4" && network != "tcp6" {
 		return d.next(ctx, network, addr)
 	}
 	d.mu.Lock()
-	if d.paths == nil {
-		d.paths = map[string]*path{}
-	}
-	p := d.paths[addr]
-	if p == nil {
-		p = &path{link: -1}
-		d.paths[addr] = p
-	}
-	link, checked := p.link, p.checked
+	p, known := d.paths[addr]
 	d.mu.Unlock()
-	if link >= 0 {
-		l := d.Links[link]
-		if d.isReady(l.Interface) {
-			try, cancel := context.WithTimeout(ctx, dialTimeout)
-			conn, err := (&net.Dialer{KeepAlive: 30 * time.Second}).DialContext(try, "tcp", d.targetOf(l, port))
-			cancel()
-			if err == nil {
-				return conn, nil
-			}
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			d.logger().Warn("data link: the peer is no longer reached over the link; transfers go the usual way", "peer", l.Peer, "interface", l.Interface, "endpoint", addr, "error", err)
-		} else {
-			d.logger().Warn("data link: the link is down; transfers go the usual way", "peer", l.Peer, "interface", l.Interface, "endpoint", addr)
+	if !known {
+		p.link = -1
+	}
+	age := d.now().Sub(p.checked)
+	if known && p.link < 0 && age < retryAfter {
+		return d.next(ctx, network, addr)
+	}
+	candidates := d.candidates(host)
+	if p.link >= 0 && age < proofLasts && slices.Contains(candidates, p.link) {
+		l := d.Links[p.link]
+		conn, err := d.connect(ctx, l, port)
+		if err == nil {
+			return conn, nil
 		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		d.logger().Warn("data link: the peer is no longer reached over the link; transfers go the usual way", "peer", l.Peer, "interface", l.Interface, "endpoint", addr, "error", err)
 		d.set(addr, -1)
 		return d.next(ctx, network, addr)
 	}
-	if !checked.IsZero() && d.now().Sub(checked) < retryAfter {
-		return d.next(ctx, network, addr)
-	}
-	for _, i := range d.candidates(host) {
-		l := d.Links[i]
-		if err := d.probe(ctx, l, host, port); err != nil {
-			d.logger().Debug("data link: the endpoint is not served over the link", "peer", l.Peer, "interface", l.Interface, "endpoint", addr, "error", err)
-			continue
+	if link := d.prove(ctx, candidates, host, port, addr); link >= 0 {
+		l := d.Links[link]
+		if conn, err := d.connect(ctx, l, port); err == nil {
+			d.set(addr, link)
+			if link != p.link {
+				d.logger().Info("data link: transfers with the peer go over the link", "peer", l.Peer, "interface", l.Interface, "endpoint", addr)
+			}
+			return conn, nil
 		}
-		try, cancel := context.WithTimeout(ctx, dialTimeout)
-		conn, err := (&net.Dialer{KeepAlive: 30 * time.Second}).DialContext(try, "tcp", d.targetOf(l, port))
-		cancel()
-		if err != nil {
-			continue
-		}
-		d.set(addr, i)
-		d.logger().Info("data link: transfers with the peer go over the link", "peer", l.Peer, "interface", l.Interface, "endpoint", addr)
-		return conn, nil
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
+	}
+	if p.link >= 0 {
+		l := d.Links[p.link]
+		d.logger().Warn("data link: the endpoint is no longer served over the link; transfers go the usual way", "peer", l.Peer, "interface", l.Interface, "endpoint", addr)
 	}
 	d.set(addr, -1)
 	return d.next(ctx, network, addr)
@@ -189,40 +228,56 @@ func (d *Dialer) Dial(ctx context.Context, network, addr string) (net.Conn, erro
 
 func (d *Dialer) set(addr string, link int) {
 	d.mu.Lock()
-	d.paths[addr] = &path{link: link, checked: d.now()}
+	if d.paths == nil {
+		d.paths = map[string]path{}
+	}
+	d.paths[addr] = path{link: link, checked: d.now()}
 	d.mu.Unlock()
 }
 
-// probe completes a TLS handshake with the server at the peer's address on the link, under the name of the endpoint asked for.
-// Only the node that holds that endpoint's certificate passes, whatever is plugged into the cable.
+func (d *Dialer) prove(ctx context.Context, candidates []int, host, port, addr string) int {
+	if len(candidates) == 0 {
+		return -1
+	}
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	type result struct {
+		link int
+		err  error
+	}
+	results := make(chan result, len(candidates))
+	for _, i := range candidates {
+		go func() { results <- result{i, d.probe(ctx, d.Links[i], host, port)} }()
+	}
+	for range candidates {
+		r := <-results
+		if r.err == nil {
+			return r.link
+		}
+		l := d.Links[r.link]
+		d.logger().Debug("data link: the endpoint is not served over the link", "peer", l.Peer, "interface", l.Interface, "endpoint", addr, "error", r.err)
+	}
+	return -1
+}
+
 func (d *Dialer) probe(ctx context.Context, l Link, host, port string) error {
+	target, ok := d.targetOf(l, port)
+	if !ok {
+		return fmt.Errorf("interface %s is not ready", l.Interface)
+	}
 	cfg := &tls.Config{}
 	if d.TLS != nil {
 		cfg = d.TLS.Clone()
 	}
 	cfg.ServerName = host
 	cfg.NextProtos = nil
-	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
-	defer cancel()
-	conn, err := (&tls.Dialer{Config: cfg}).DialContext(ctx, "tcp", d.targetOf(l, port))
+	conn, err := (&tls.Dialer{Config: cfg}).DialContext(ctx, "tcp", target)
 	if err != nil {
 		return err
 	}
 	return conn.Close()
 }
 
-// Carries says whether connections to a transfer endpoint go over a link now.
-func (d *Dialer) Carries(addr string) bool {
-	if d == nil {
-		return false
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	p := d.paths[addr]
-	return p != nil && p.link >= 0
-}
-
-// Check reports a problem with the declaration of links on a node.
 func Check(node string, links []Link) error {
 	seen := map[string]bool{}
 	for _, l := range links {
@@ -234,24 +289,19 @@ func Check(node string, links []Link) error {
 		case seen[l.Peer]:
 			return fmt.Errorf("data_links: peer %s is named twice", l.Peer)
 		case !validInterface(l.Interface):
-			return fmt.Errorf("data_links: interface %q of the link to %s: an interface's name as the system has it (at most %d characters, no %% or control character; on Linux no / or space either)", l.Interface, l.Peer, maxInterfaceName)
+			return fmt.Errorf("data_links: interface %q of the link to %s: an interface's name as the system has it (%s; no %% or control character)", l.Interface, l.Peer, interfaceNameRule)
 		}
 		seen[l.Peer] = true
 	}
 	return nil
 }
 
-// validInterface holds a name to what the system's interfaces can be called: a Linux name is short and plain,
-// a Windows adapter's has spaces and any letters ("イーサネット 3").
 func validInterface(name string) bool {
-	if name == "" || len(name) > maxInterfaceName || name == "." || name == ".." {
+	if name == "" || name == "." || name == ".." || !utf8.ValidString(name) || !interfaceNameFits(name) {
 		return false
 	}
 	for _, c := range name {
 		if c < ' ' || c == 0x7f || c == '%' {
-			return false
-		}
-		if maxInterfaceName == 15 && (c == ' ' || c == '/' || c == ':' || c > '~') {
 			return false
 		}
 	}
