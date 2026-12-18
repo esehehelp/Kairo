@@ -43,6 +43,8 @@ type FetchPart struct {
 type fetchSource struct {
 	src  CopySource
 	node string
+	live bool
+	goes bool
 }
 
 func fetchSourcesTx(ctx context.Context, tx *sql.Tx, me executorInfo, executorID string, byID map[string]machine.Store, objectID, packStore, packRoot, sourceState string) ([]fetchSource, []fetchSource, error) {
@@ -84,19 +86,39 @@ func fetchSourcesTx(ctx context.Context, tx *sql.Tx, me executorInfo, executorID
 		} else if info, found, err := storeServerTx(ctx, tx, d); err != nil {
 			return nil, nil, err
 		} else if found {
-			remote = append(remote, fetchSource{src: CopySource{StoreID: packStore, Root: packRoot, Addr: info.attrs["pack_addr"]}, node: info.nodeID})
+			remote = append(remote, fetchSource{src: CopySource{StoreID: packStore, Root: packRoot, Addr: info.attrs["pack_addr"]}, node: info.nodeID, live: info.live(time.Now().UTC())})
+		}
+	}
+	if len(remote) > 1 {
+		goes, err := GoingNodesTx(ctx, tx)
+		if err != nil {
+			return nil, nil, err
+		}
+		for i := range remote {
+			remote[i].goes = goes[remote[i].node]
 		}
 	}
 	return local, remote, nil
 }
 
 func chooseRemote(remote []fetchSource) fetchSource {
+	best, rank := remote[0], 4
 	for _, r := range remote {
-		if r.src.Addr != "" {
-			return r
+		k := 3
+		switch {
+		case r.src.Addr == "":
+		case r.live && !r.goes:
+			k = 0
+		case r.live:
+			k = 1
+		default:
+			k = 2
+		}
+		if k < rank {
+			best, rank = r, k
 		}
 	}
-	return remote[0]
+	return best
 }
 
 type partToken func(partID, hash string, src CopySource, node string) error

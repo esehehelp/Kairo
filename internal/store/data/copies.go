@@ -71,18 +71,45 @@ type executorInfo struct {
 	attrs    map[string]string
 	chains   bool
 	landings bool
+	seen     time.Time
 }
 
-const executorInfoColumns = `id,node_id,enabled,attributes_json,snapshot_chains,snapshot_landings`
+const executorInfoColumns = `id,node_id,enabled,attributes_json,snapshot_chains,snapshot_landings,COALESCE(last_seen_at,'')`
+
+const sourceLiveWindow = time.Minute
 
 func scanExecutorInfo(row interface{ Scan(...any) error }) (executorInfo, error) {
 	var info executorInfo
-	var attrs string
-	if err := row.Scan(&info.id, &info.nodeID, &info.Enabled, &attrs, &info.chains, &info.landings); err != nil {
+	var attrs, seen string
+	if err := row.Scan(&info.id, &info.nodeID, &info.Enabled, &attrs, &info.chains, &info.landings, &seen); err != nil {
 		return info, err
 	}
 	_ = json.Unmarshal([]byte(attrs), &info.attrs)
+	info.seen, _ = time.Parse(time.RFC3339Nano, seen)
 	return info, nil
+}
+
+func (info executorInfo) live(now time.Time) bool {
+	return !info.seen.IsZero() && now.Sub(info.seen) <= sourceLiveWindow
+}
+
+func GoingNodesTx(ctx context.Context, q dbtx.Queryer) (map[string]bool, error) {
+	goes := map[string]bool{}
+	err := dbtx.EachRow(ctx, q, `SELECT declaration_json FROM machine_hosts`, nil, func(rows *sql.Rows) error {
+		var body string
+		if err := rows.Scan(&body); err != nil {
+			return err
+		}
+		var host machine.Host
+		if json.Unmarshal([]byte(body), &host) != nil || !host.ComesAndGoes {
+			return nil
+		}
+		for _, node := range host.Nodes {
+			goes[node] = true
+		}
+		return nil
+	})
+	return goes, err
 }
 
 func ExecutorInfoTx(ctx context.Context, q dbtx.Queryer, executorID string) (executorInfo, error) {

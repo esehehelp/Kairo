@@ -3,11 +3,10 @@ package store
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"strings"
 
-	"kairo/internal/machine"
+	"kairo/internal/store/data"
 )
 
 type taskGoing struct {
@@ -15,21 +14,8 @@ type taskGoing struct {
 }
 
 func (m *planModel) loadGoing(ctx context.Context, tx *sql.Tx) error {
-	m.goes = map[string]bool{}
-	if err := eachRow(ctx, tx, `SELECT declaration_json FROM machine_hosts`, nil, func(rows *sql.Rows) error {
-		var body string
-		if err := rows.Scan(&body); err != nil {
-			return err
-		}
-		var host machine.Host
-		if json.Unmarshal([]byte(body), &host) != nil || !host.ComesAndGoes {
-			return nil
-		}
-		for _, node := range host.Nodes {
-			m.goes[node] = true
-		}
-		return nil
-	}); err != nil {
+	var err error
+	if m.goes, err = data.GoingNodesTx(ctx, tx); err != nil {
 		return err
 	}
 	m.taskGoing = map[string]taskGoing{}
