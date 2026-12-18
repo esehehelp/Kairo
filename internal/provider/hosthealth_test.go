@@ -44,7 +44,8 @@ func TestAnAgentThatIsNotRootTakesItsDisksSmartctlFromHostHealthAndSaysWhenItCan
 	write(hosthealth.Report{Disks: map[string]*hosthealth.Reading{"hh-sda": {At: at(-time.Minute), Output: nvme}}})
 	var d DiskHealth
 	smartFromHostHealth(&d, "hh-sda", now)
-	if d.SmartUnreadable != "" || d.PercentageUsed == nil || *d.PercentageUsed != 3 || d.UnsafeShutdowns == nil || *d.UnsafeShutdowns != 7 {
+	if d.SmartUnreadable != "" || d.PercentageUsed == nil || *d.PercentageUsed != 3 || d.UnsafeShutdowns == nil || *d.UnsafeShutdowns != 7 ||
+		d.SmartReadSecondsAgo == nil || *d.SmartReadSecondsAgo != 60 {
 		t.Fatalf("a fresh reading: %+v", d)
 	}
 	write(hosthealth.Report{Disks: map[string]*hosthealth.Reading{"hh-sda": {At: at(0), Output: json.RawMessage(`{"smartctl":{"exit_status":2}}`), Error: "exit status 2"}}})
@@ -89,5 +90,17 @@ func TestAnAgentThatIsNotRootTakesTheKernelsDiskEventsFromHostHealthWhileFresh(t
 	}
 	if got := decodeEvents(encodeEvents(map[string][]diskEvent{"sdb": {{at: now.Truncate(time.Second), stall: true, text: "x"}}})); len(got["sdb"]) != 1 || !got["sdb"][0].at.Equal(now.Truncate(time.Second)) || !got["sdb"][0].stall {
 		t.Fatalf("events round trip: %+v", got)
+	}
+}
+
+func TestHostHealthReadsTheHostsOwnDisksNotRemovableOrVirtualOnes(t *testing.T) {
+	for name, want := range map[string]bool{"sda": true, "nvme0n1": true, "vda": true, "mmcblk0": true,
+		"loop0": false, "zram0": false, "dm-3": false, "sr0": false, "md127": false, "nbd0": false, "mmcblk0boot0": false, "mmcblk0rpmb": false} {
+		if got := healthDisk(name, false); got != want {
+			t.Fatalf("%s read: %v, want %v", name, got, want)
+		}
+	}
+	if healthDisk("sdb", true) {
+		t.Fatal("a removable disk read")
 	}
 }

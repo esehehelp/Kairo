@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -16,13 +17,9 @@ func HealthDisks() []string {
 	}
 	var out []string
 	for _, e := range entries {
-		name := e.Name()
-		virtual := false
-		for _, prefix := range []string{"loop", "ram", "zram", "dm-", "sr", "md", "fd", "nbd", "zd"} {
-			virtual = virtual || strings.HasPrefix(name, prefix)
-		}
-		if !virtual {
-			out = append(out, name)
+		removable, _ := os.ReadFile(filepath.Join("/sys/block", e.Name(), "removable"))
+		if healthDisk(e.Name(), strings.TrimSpace(string(removable)) == "1") {
+			out = append(out, e.Name())
 		}
 	}
 	return out

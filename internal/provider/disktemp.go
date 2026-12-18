@@ -30,6 +30,7 @@ type DiskHealth struct {
 	LastProblem         string   `json:"last_problem,omitempty"`
 	EventsUnreadable    string   `json:"events_unreadable,omitempty"`
 	SmartUnreadable     string   `json:"smart_unreadable,omitempty"`
+	SmartReadSecondsAgo *float64 `json:"smart_read_seconds_ago,omitempty"`
 	Watched             bool     `json:"watched,omitempty"`
 }
 

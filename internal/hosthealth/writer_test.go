@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -162,4 +163,64 @@ func TestTheWriterReadsEachDisksSmartctlAndTheKernelsEventsEveryWhileOfTheirOwn(
 	if r = read(); smart["nvme0n1"] != 2 || smart["sda"] != 1 || r.Disks["sda"] != nil || r.Disks["nvme0n1"] == nil {
 		t.Fatalf("eleven minutes on, sda gone: smart %v, disks %v", smart, r.Disks)
 	}
+}
+
+func TestLvssReadingKeepsBeingWrittenAndTheWriterIsReadyWhileADiskHangs(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "host-health.json")
+	read := func() Report {
+		t.Helper()
+		var r Report
+		if body, err := os.ReadFile(path); err == nil {
+			_ = json.Unmarshal(body, &r)
+		}
+		return r
+	}
+	var lvsRead atomic.Int64
+	hang, entered := make(chan struct{}), make(chan struct{}, 1)
+	ready := make(chan struct{}, 1)
+	w := &Writer{Path: path, LVSEvery: 10 * time.Millisecond, SmartEvery: time.Hour, KernelEvery: time.Hour, Tick: 10 * time.Millisecond,
+		Run: func(context.Context, string, ...string) ([]byte, error) {
+			lvsRead.Add(1)
+			return []byte(`{"report":[]}`), nil
+		},
+		Disks: func() []string { return []string{"sdz"} },
+		Smart: func(ctx context.Context, disk string) ([]byte, error) {
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
+			select {
+			case <-hang:
+			case <-ctx.Done():
+			}
+			return nil, errors.New("timed out")
+		},
+		Ready: func() { ready <- struct{}{} }}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- w.Keep(ctx) }()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("smartctl never began")
+	}
+	select {
+	case <-ready:
+	case <-time.After(5 * time.Second):
+		t.Fatal("not ready while a disk hangs")
+	}
+	before := lvsRead.Load()
+	deadline := time.Now().Add(5 * time.Second)
+	for lvsRead.Load() < before+5 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if lvsRead.Load() < before+5 {
+		t.Fatalf("lvs read %d times while a disk hung", lvsRead.Load()-before)
+	}
+	if age, err := read().LVS.Age(time.Now()); err != nil || age > 2*time.Second {
+		t.Fatalf("lvs's reading is %s old while a disk hangs: %v", age, err)
+	}
+	close(hang)
+	cancel()
+	<-done
 }

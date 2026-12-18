@@ -3,6 +3,9 @@ package provider
 import (
 	"encoding/json"
 	"fmt"
+	"math"
+	"regexp"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -31,6 +34,20 @@ type KernelEvent struct {
 	At    string `json:"at"`
 	Stall bool   `json:"stall,omitempty"`
 	Text  string `json:"text"`
+}
+
+var bootArea = regexp.MustCompile(`^mmcblk\d+(boot\d+|rpmb)$`)
+
+func healthDisk(name string, removable bool) bool {
+	if removable || bootArea.MatchString(name) {
+		return false
+	}
+	for _, prefix := range []string{"loop", "ram", "zram", "dm-", "sr", "md", "fd", "nbd", "zd"} {
+		if strings.HasPrefix(name, prefix) {
+			return false
+		}
+	}
+	return true
 }
 
 func encodeEvents(byDisk map[string][]diskEvent) map[string][]KernelEvent {
@@ -99,6 +116,8 @@ func smartFromHostHealth(d *DiskHealth, name string, now time.Time) {
 	}
 	if entry.ok && now.Sub(entry.at) <= smartFresh {
 		applySmart(d, entry.d)
+		ago := math.Round(now.Sub(entry.at).Seconds())
+		d.SmartReadSecondsAgo = &ago
 		return
 	}
 	if reason == "" {
