@@ -173,7 +173,12 @@ func (s *Server) fabricStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"prefix": s.FabricPrefix, "nodes": nodes, "links": links, "segments": segments})
+	dataLinks, err := s.Store.FabricDataLinks(r.Context())
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"prefix": s.FabricPrefix, "nodes": nodes, "links": links, "segments": segments, "data_links": dataLinks})
 }
 
 func (s *Server) createFabricSegment(w http.ResponseWriter, r *http.Request) {

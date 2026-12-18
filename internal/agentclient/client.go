@@ -863,7 +863,13 @@ func (c *Client) FetchSource(ctx context.Context, id, file string, w io.Writer) 
 }
 
 func (c *Client) SyncFabric(ctx context.Context, nodeID string, self store.FabricSelf) (store.FabricView, error) {
-	return do(ctx, c, agentops.FabricSync, agentops.FabricSyncRequest{NodeID: nodeID, FabricSelf: self})
+	view, err := do(ctx, c, agentops.FabricSync, agentops.FabricSyncRequest{NodeID: nodeID, FabricSelf: self})
+	var refused *Error
+	if len(self.DataLinks) > 0 && errors.As(err, &refused) && strings.Contains(refused.Message, `unknown field "data_links"`) {
+		self.DataLinks = nil
+		return do(ctx, c, agentops.FabricSync, agentops.FabricSyncRequest{NodeID: nodeID, FabricSelf: self})
+	}
+	return view, err
 }
 
 func (c *Client) ReportFabricLinks(ctx context.Context, nodeID string, report store.FabricLinksReport) error {

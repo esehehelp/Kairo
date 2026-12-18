@@ -126,7 +126,7 @@ func agentCommand(args []string) error {
 		if cfg.Fabric.BootstrapURL != "" {
 			bootstrap = agentclient.New(cfg.Fabric.BootstrapURL, cfg.Token, tlsConfig)
 		}
-		fab = &fabric.Manager{Interface: cfg.Fabric.Interface, ListenPort: cfg.Fabric.ListenPort, KeyFile: cfg.Fabric.KeyFile, Endpoints: cfg.Fabric.Endpoints, Logger: logger,
+		fab = &fabric.Manager{Interface: cfg.Fabric.Interface, ListenPort: cfg.Fabric.ListenPort, KeyFile: cfg.Fabric.KeyFile, Endpoints: cfg.Fabric.Endpoints, Logger: logger, DataLinks: cfg.Links(),
 			Sync: func(ctx context.Context, self store.FabricSelf) (store.FabricView, error) {
 				view, err := client.SyncFabric(ctx, cfg.Node.ID, self)
 				if err != nil && bootstrap != nil {

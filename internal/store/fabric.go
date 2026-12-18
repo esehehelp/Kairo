@@ -22,16 +22,17 @@ var ErrFabric = errors.New("fabric")
 const maxFabricEndpoints = 8
 
 type FabricSelf struct {
-	PublicKey  string        `json:"public_key"`
-	ListenPort int           `json:"listen_port"`
-	Endpoints  []string      `json:"endpoints"`
-	ProbePort  int           `json:"probe_port,omitempty"`
-	RelayFrom  int           `json:"relay_from,omitempty"`
-	RelayTo    int           `json:"relay_to,omitempty"`
-	Routing    bool          `json:"routing,omitempty"`
-	Metered    bool          `json:"metered,omitempty"`
-	Reflexive  []string      `json:"reflexive,omitempty"`
-	Egress     *FabricEgress `json:"egress,omitempty"`
+	PublicKey  string              `json:"public_key"`
+	ListenPort int                 `json:"listen_port"`
+	Endpoints  []string            `json:"endpoints"`
+	ProbePort  int                 `json:"probe_port,omitempty"`
+	RelayFrom  int                 `json:"relay_from,omitempty"`
+	RelayTo    int                 `json:"relay_to,omitempty"`
+	Routing    bool                `json:"routing,omitempty"`
+	Metered    bool                `json:"metered,omitempty"`
+	Reflexive  []string            `json:"reflexive,omitempty"`
+	Egress     *FabricEgress       `json:"egress,omitempty"`
+	DataLinks  []FabricDataLinkEnd `json:"data_links,omitempty"`
 }
 
 type FabricEgress struct {
@@ -61,17 +62,18 @@ type FabricRelay struct {
 }
 
 type FabricView struct {
-	Address    string          `json:"address"`
-	Prefix     string          `json:"prefix"`
-	Peers      []FabricNode    `json:"peers"`
-	Relays     []FabricRelay   `json:"relays,omitempty"`
-	Routing    *FabricRouting  `json:"routing,omitempty"`
-	Segments   []FabricSegment `json:"segments,omitempty"`
-	Measure    []FabricMeasure `json:"measure,omitempty"`
-	Stun       []string        `json:"stun,omitempty"`
-	Management string          `json:"management,omitempty"`
-	Egress     string          `json:"egress,omitempty"`
-	Problems   []string        `json:"problems,omitempty"`
+	Address    string           `json:"address"`
+	Prefix     string           `json:"prefix"`
+	Peers      []FabricNode     `json:"peers"`
+	Relays     []FabricRelay    `json:"relays,omitempty"`
+	Routing    *FabricRouting   `json:"routing,omitempty"`
+	Segments   []FabricSegment  `json:"segments,omitempty"`
+	Measure    []FabricMeasure  `json:"measure,omitempty"`
+	Stun       []string         `json:"stun,omitempty"`
+	Management string           `json:"management,omitempty"`
+	Egress     string           `json:"egress,omitempty"`
+	Problems   []string         `json:"problems,omitempty"`
+	DataLinks  []FabricDataLink `json:"data_links,omitempty"`
 }
 
 const maxFabricReflexive = 2
@@ -130,6 +132,9 @@ func checkFabricSelf(self FabricSelf) error {
 		if self.RelayFrom < 1024 || self.RelayTo > 65535 || self.RelayFrom+1 > self.RelayTo {
 			return fmt.Errorf("%w: relay ports %d-%d (two or more, from 1024)", ErrFabric, self.RelayFrom, self.RelayTo)
 		}
+	}
+	if err := checkFabricDataLinks(self.DataLinks); err != nil {
+		return err
 	}
 	if len(self.Endpoints) > maxFabricEndpoints {
 		return fmt.Errorf("%w: %d endpoints, at most %d", ErrFabric, len(self.Endpoints), maxFabricEndpoints)
@@ -339,6 +344,12 @@ func (s *Store) syncFabricTx(ctx context.Context, tx *sql.Tx, nodeID string, pla
 		if view.Management, err = networkAddressTx(ctx, tx, ManagementNetwork, plan.DaemonNode); err != nil {
 			return FabricView{}, err
 		}
+	}
+	if err := recordFabricDataLinksTx(ctx, tx, nodeID, self.DataLinks, t); err != nil {
+		return FabricView{}, err
+	}
+	if view.DataLinks, err = fabricDataLinksViewTx(ctx, tx, nodeID, self.DataLinks); err != nil {
+		return FabricView{}, err
 	}
 	return view, nil
 }

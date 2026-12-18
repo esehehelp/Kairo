@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"kairo/internal/datalink"
 	"kairo/internal/secfile"
 	"kairo/internal/store"
 )
@@ -95,6 +96,10 @@ type Manager struct {
 	takeFailed map[string]bool
 
 	AttemptPrefix string
+	DataLinks     []datalink.Link
+	readFacts     func(iface string) datalink.Facts
+	setMTU        func(ctx context.Context, iface string, mtu int) error
+	mtuSaid       map[string]string
 	lanPorts      map[string]string
 	lanApplied    string
 	lanPending    []store.LANFlow
@@ -248,7 +253,7 @@ func (m *Manager) Once(ctx context.Context) error {
 		}
 	}
 	view, err := m.Sync(ctx, store.FabricSelf{PublicKey: m.public, ListenPort: m.ListenPort, Endpoints: m.Endpoints, Reflexive: m.reflexive(ctx), ProbePort: m.ProbePort,
-		RelayFrom: m.RelayFrom, RelayTo: m.RelayTo, Routing: m.Routing, Metered: m.Metered})
+		RelayFrom: m.RelayFrom, RelayTo: m.RelayTo, Routing: m.Routing, Metered: m.Metered, DataLinks: m.dataLinkFacts()})
 	if err != nil {
 		if _, ok := m.linkOf().(restartable); ok {
 			m.mu.Lock()
@@ -323,6 +328,7 @@ func (m *Manager) apply(ctx context.Context, view store.FabricView) error {
 	m.relays.mu.Unlock()
 	m.relays.set(view.Relays, m.logger().Info)
 	m.sampleAsked(view.Measure)
+	m.alignDataLinks(ctx, view.DataLinks)
 	if err := m.applyRouting(ctx, view); err != nil {
 		m.routingNotApplied(ctx, err)
 	}

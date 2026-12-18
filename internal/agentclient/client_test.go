@@ -574,3 +574,38 @@ func TestLogPathsFromAWindowsAgent(t *testing.T) {
 		t.Fatalf("recorded %q %q (%v)", stdout, stderr, err)
 	}
 }
+
+func TestAFabricSyncGoesWithoutItsDataLinksToADaemonThatDoesNotKnowThem(t *testing.T) {
+	var mu sync.Mutex
+	var said []bool
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_, links := request["data_links"]
+		mu.Lock()
+		said = append(said, links)
+		mu.Unlock()
+		if links {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"json: unknown field \"data_links\"","code":"bad_request"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"address":"10.66.0.2","prefix":"10.66.0.0/16","peers":[]}`))
+	}))
+	defer ts.Close()
+	client := New(ts.URL, "test-token", nil)
+	view, err := client.SyncFabric(t.Context(), "node", store.FabricSelf{PublicKey: "k", ListenPort: 51820, DataLinks: []store.FabricDataLinkEnd{{Peer: "b", Interface: "tb0", Kind: store.DataLinkKindNetdev}}})
+	if err != nil || view.Address != "10.66.0.2" {
+		t.Fatalf("a sync with a daemon that does not know data links: %+v %v", view, err)
+	}
+	mu.Lock()
+	got := said
+	mu.Unlock()
+	if len(got) != 2 || !got[0] || got[1] {
+		t.Fatalf("syncs said data links %v, want true then false", got)
+	}
+}

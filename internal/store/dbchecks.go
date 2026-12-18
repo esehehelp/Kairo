@@ -288,6 +288,11 @@ func (s *Store) ControlAlerts(ctx context.Context) ([]ControlAlert, error) {
 	} else {
 		out = append(out, builds...)
 	}
+	if links, err := s.fabricDataLinkAlerts(ctx); err != nil {
+		slog.Warn("data link alerts not read", "error", err)
+	} else {
+		out = append(out, links...)
+	}
 	if flows, err := s.servicePolicyAlert(ctx); err != nil {
 		slog.Warn("service policy alert not read", "error", err)
 	} else if flows != nil {

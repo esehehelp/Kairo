@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 
@@ -39,18 +40,62 @@ func fabricList(args []string) error {
 		return err
 	}
 	var body struct {
-		Prefix   string                `json:"prefix"`
-		Nodes    []store.FabricNode    `json:"nodes"`
-		Links    []store.FabricLink    `json:"links"`
-		Segments []store.FabricSegment `json:"segments"`
+		Prefix    string                    `json:"prefix"`
+		Nodes     []store.FabricNode        `json:"nodes"`
+		Links     []store.FabricLink        `json:"links"`
+		Segments  []store.FabricSegment     `json:"segments"`
+		DataLinks []store.FabricDataLinkRow `json:"data_links"`
 	}
 	if err := json.Unmarshal(payload, &body); err != nil {
 		return fmt.Errorf("decode the fabric: %w", err)
 	}
 	fmt.Print(formatFabric(body.Prefix, body.Nodes))
 	fmt.Print(formatFabricLinks(body.Links))
+	fmt.Print(formatFabricDataLinks(body.DataLinks))
 	fmt.Print(formatFabricSegments(body.Segments))
 	return nil
+}
+
+func formatFabricDataLinks(rows []store.FabricDataLinkRow) string {
+	if len(rows) == 0 {
+		return ""
+	}
+	declared := map[[2]string]bool{}
+	for _, r := range rows {
+		declared[[2]string{r.NodeID, r.Peer}] = true
+	}
+	var b strings.Builder
+	b.WriteString("\ndata links (cables between two nodes, each end as its node sees it):\n")
+	w := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "NODE\tPEER\tINTERFACE\tSTATE\tMTU\tLARGEST\tSPEED\tCHANGED")
+	for _, r := range rows {
+		state := "up"
+		switch {
+		case !r.Present:
+			state = "absent"
+		case !r.Up:
+			state = "down"
+		}
+		if !declared[[2]string{r.Peer, r.NodeID}] {
+			state += " (" + r.Peer + " declares none back)"
+		}
+		mtu, largest, speed := "-", "-", "-"
+		if r.MTU > 0 {
+			mtu = strconv.Itoa(r.MTU)
+		}
+		if r.MaxMTU > 0 {
+			largest = strconv.Itoa(r.MaxMTU)
+			if r.FixedMTU {
+				largest += " (fixed)"
+			}
+		}
+		if r.SpeedMbps > 0 {
+			speed = fmt.Sprintf("%d Mb/s", r.SpeedMbps)
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.NodeID, r.Peer, r.Interface, state, mtu, largest, speed, shortStamp(&r.UpdatedAt))
+	}
+	w.Flush()
+	return b.String()
 }
 
 func formatFabricSegments(segments []store.FabricSegment) string {
