@@ -367,3 +367,22 @@ func TestTaskDetailShowsTheRAMAnAttemptWasSeenToUse(t *testing.T) {
 		t.Fatalf("held ram peak %v, want the highest the init said", got)
 	}
 }
+
+func TestAServeWaitingBehindAnotherServeIsNotExpectedToStartWhenThatCouldBeStopped(t *testing.T) {
+	c := newPlanCluster(t)
+	c.node("a", 2, 16000, 64, 500)
+	c.ranHolding(persistent(planSpec("serve-one", "inf", 1)), 4*gib)
+	c.ranHolding(persistent(planSpec("serve-two", "inf", 1)), 4*gib)
+	c.ran(planSpec("train-1", "p2", 0), 5*time.Hour)
+	c.submit(persistent(planSpec("serve-one", "inf", 1)))
+	c.started(c.start("exec-a"), 30*time.Minute)
+	c.submit(planSpec("train-2", "p2", 1))
+	c.started(c.start("exec-a"), time.Hour)
+	two := c.submit(persistent(planSpec("serve-two", "inf", 1)))
+	if r := c.reserve("exec-a"); r != nil {
+		t.Fatalf("reserved %s on a node whose GPUs are both held", r.Execution.ClientRequestID)
+	}
+	if w := c.wait(two.ID); w.Reason != "gpu_leased" || !strings.Contains(w.Message, "expected to start in about 4h00m") {
+		t.Fatalf("a serve behind a serve, which nothing stops for it, and work ending in 4h waits for %+v", w)
+	}
+}

@@ -67,6 +67,10 @@ func (p *planner) startAt(c *planCandidate, ranks []planRank, target []planSlot)
 }
 
 func (p *planner) startFreeing(c *planCandidate, ranks []planRank, target []planSlot) (time.Time, []map[string]bool, bool) {
+	if c != nil && c.execution.Persistent && !c.execution.PersistentStrong && !p.persistentStays {
+		p.persistentStays = true
+		defer func() { p.persistentStays = false }()
+	}
 	start := p.m.stamp
 	gones := make([]map[string]bool, len(target))
 	for i, slot := range target {
