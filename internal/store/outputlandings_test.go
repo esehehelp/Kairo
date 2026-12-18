@@ -1013,3 +1013,37 @@ func TestAContinuationIsNotMovedToANodeWithoutRoomForItsRunsOutput(t *testing.T)
 		t.Fatalf("with room on node2: landing %s %s", state, node)
 	}
 }
+
+func TestALandingIsNotPutOnAStoreThatCannotBeUsedOrHasNoRoomForIt(t *testing.T) {
+	store, rerun, _ := checkpointRerun(t, true)
+	ctx := context.Background()
+	addTestDisk(t, store, "node", "E:")
+	spec := storesSpec(
+		machine.Store{ID: "0-broken", Class: machine.StoreVolatile, Node: "node", Root: "E:/kairo", Filesystem: "E:"},
+		machine.Store{ID: "a-scratch", Class: machine.StoreVolatile, Node: "node", Root: "D:/kairo", Filesystem: "D:"},
+		machine.Store{ID: "b-scratch", Class: machine.StoreVolatile, Node: "node2", Root: "/srv/kairo-store", Filesystem: "/"},
+	)
+	spec.Nodes = append(spec.Nodes, machine.Node{ID: "node2"})
+	if _, err := store.ApplyMachines(ctx, spec, false); err != nil {
+		t.Fatal(err)
+	}
+	total, none, plenty := int64(100<<30), int64(0), int64(90<<30)
+	for _, o := range []data.StoreObservation{
+		{StoreID: "0-broken", ExecutorID: "executor", Root: "E:/kairo", Usable: false, TotalBytes: &total, FreeBytes: &plenty},
+		{StoreID: "a-scratch", ExecutorID: "executor", Root: "D:/kairo", Usable: true, TotalBytes: &total, FreeBytes: &none},
+	} {
+		if err := store.RecordStoreObservation(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.ReconcileOutputLandings(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if state, _, storeID, _ := landingState(t, store, rerun); state != data.LandingWaiting || storeID != "" {
+		t.Fatalf("landing %s on %q, with one store that cannot be used and the other full", state, storeID)
+	}
+	var problem string
+	if err := store.db.QueryRow(`SELECT COALESCE(problem,'') FROM output_landings WHERE execution_id=$1`, rerun).Scan(&problem); err != nil || !strings.Contains(problem, "no usable volatile store on node has room") {
+		t.Fatalf("problem %q %v", problem, err)
+	}
+}

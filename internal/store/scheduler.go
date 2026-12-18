@@ -266,7 +266,7 @@ func (s *Store) reserveTx(ctx context.Context, tx *sql.Tx, executorID string, hi
 				return false, err
 			}
 			if !ordered {
-				placement.wait = planWait{reason: "output_elsewhere", node: mv.home.NodeID, message: "its run's output directory is on " + mv.home.NodeID + "; " + mv.to + " has no volatile store to bring it to"}
+				placement.wait = planWait{reason: "output_elsewhere", node: mv.home.NodeID, message: "its run's output directory is on " + mv.home.NodeID + "; " + mv.to + " has no usable volatile store with room to bring it to (" + formatBytes(mv.home.Bytes) + ")"}
 			}
 			waits[c.execution.ID] = placement.wait
 		case placement.replan != nil:

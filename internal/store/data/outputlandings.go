@@ -92,18 +92,23 @@ func RunOutputHomeTx(ctx context.Context, q dbtx.Queryer, declared []machine.Sto
 	return h, OutputOwnership(declared, h.NodeID, h.StoreID, h.Root, h.Path, runID) == "", nil
 }
 
-func landingStoreTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, node, named, objectID string) (machine.Store, string, bool, error) {
+func landingStoreTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, node, named, objectID string, need int64) (machine.Store, string, bool, error) {
 	if named == "" {
-		return placementStoreWithRoomTx(ctx, q, declared, node, objectID)
+		return placementStoreWithRoomTx(ctx, q, declared, node, objectID, need)
 	}
 	stores, err := placementStoresTx(ctx, q, declared, node)
 	if err != nil {
 		return machine.Store{}, "", false, err
 	}
 	for _, s := range stores {
-		if s.store.ID == named {
-			return s.store, s.executor, true, nil
+		if s.store.ID != named {
+			continue
 		}
+		room, err := fetchRoomTx(ctx, q, []machine.Store{s.store}, objectID)
+		if err != nil || room[s.store.ID] < max(need, 1) {
+			return machine.Store{}, "", false, err
+		}
+		return s.store, s.executor, true, nil
 	}
 	return machine.Store{}, "", false, nil
 }
@@ -118,7 +123,7 @@ func OrderOutputMoveTx(ctx context.Context, tx *sql.Tx, executionID, projectID s
 		return false, err
 	}
 	objectID := id.New("obj")
-	target, executorID, ok, err := landingStoreTx(ctx, tx, declared, to, named.String, objectID)
+	target, executorID, ok, err := landingStoreTx(ctx, tx, declared, to, named.String, objectID, home.Bytes)
 	if err != nil || !ok {
 		return false, err
 	}
@@ -541,11 +546,14 @@ func (s *Store) ReconcileOutputLandings(ctx context.Context) error {
 			}
 		}
 		objectID, bytes := src.objectID, src.bytes
-		target, executorID, ok, err := landingStoreTx(ctx, tx, declared, w.node, w.named, objectID)
+		target, executorID, ok, err := landingStoreTx(ctx, tx, declared, w.node, w.named, objectID, bytes)
 		if err != nil {
 			return err
 		}
 		if !ok {
+			if err := waitFor(w.executionID, fmt.Sprintf("no usable volatile store on %s has room for it (%.1f GiB)", w.node, float64(bytes)/(1<<30))); err != nil {
+				return err
+			}
 			continue
 		}
 		if src.chained {

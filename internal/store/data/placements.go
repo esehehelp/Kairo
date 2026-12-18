@@ -249,7 +249,7 @@ func placementStoreTx(ctx context.Context, q dbtx.Queryer, declared []machine.St
 	return stores[0].store, stores[0].executor, true, nil
 }
 
-func placementStoreWithRoomTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, nodeID, objectID string) (machine.Store, string, bool, error) {
+func placementStoreWithRoomTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, nodeID, objectID string, need int64) (machine.Store, string, bool, error) {
 	stores, err := placementStoresTx(ctx, q, declared, nodeID)
 	if err != nil || len(stores) == 0 {
 		return machine.Store{}, "", false, err
@@ -262,11 +262,17 @@ func placementStoreWithRoomTx(ctx context.Context, q dbtx.Queryer, declared []ma
 	if err != nil {
 		return machine.Store{}, "", false, err
 	}
-	best := stores[0]
-	for _, s := range stores[1:] {
-		if room[s.store.ID] > room[best.store.ID] {
-			best = s
+	var best *placementStore
+	for i, s := range stores {
+		if room[s.store.ID] < max(need, 1) {
+			continue
 		}
+		if best == nil || room[s.store.ID] > room[best.store.ID] {
+			best = &stores[i]
+		}
+	}
+	if best == nil {
+		return machine.Store{}, "", false, nil
 	}
 	return best.store, best.executor, true, nil
 }
