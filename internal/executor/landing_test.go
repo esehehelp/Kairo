@@ -196,3 +196,61 @@ func TestALandingTriedAgainIsNotHinderedByWhatTheFirstTryLeft(t *testing.T) {
 		t.Fatalf("left in inputs: %v %v", entries, err)
 	}
 }
+
+func TestAnOutputLandedBeforeIsPackedWithoutItsLandingMarkerAndLandsAgain(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		t.Run(map[bool]string{false: "packed now", true: "packed with the marker"}[legacy], func(t *testing.T) {
+			saved := packKeepsLanded
+			packKeepsLanded = legacy
+			defer func() { packKeepsLanded = saved }()
+			ctx := context.Background()
+			base := t.TempDir()
+			from, to := filepath.Join(base, "from"), filepath.Join(base, "to")
+			for _, d := range []string{from, to} {
+				if err := os.MkdirAll(d, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dir := outputTree(t, from, "exe_run")
+			r, err := os.OpenRoot(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = writeMarkerOf(r, landedMarker, "obj_before")
+			r.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := (localStoreFS{}).Pack(ctx, from, kindOutput, "exe_run", "obj_move")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(res.listBody, landedMarker) != legacy {
+				t.Fatalf("the pack lists the marker of the landing before (%v):\n%s", legacy, res.listBody)
+			}
+			fake := &fakeFetches{}
+			var logs bytes.Buffer
+			e := storesExecutor(t, fake, &logs)
+			e.storeWork().stores = []servedStore{
+				{decl: machine.Store{ID: "from", Class: machine.StoreVolatile, Root: from}, fs: localStoreFS{}, usable: true},
+				{decl: machine.Store{ID: "to", Class: machine.StoreVolatile, Root: to}, fs: localStoreFS{}, usable: true},
+			}
+			fake.orders = []store.FetchOrder{{ObjectID: "obj_move", StoreID: "to", Root: to, PackBytes: res.packBytes, ContentBytes: res.contentBytes,
+				PackSHA256: res.packSHA256, ManifestSHA256: res.manifestHash, Source: store.CopySource{Local: true, StoreID: "from", Root: from}, RunID: "exe_next"}}
+			e.storeWork().fetchDue(ctx)
+			landed := filepath.Join(to, outputDirName, "exe_next")
+			if len(fake.made) != 1 || fake.made[0].Path != landed {
+				t.Fatalf("a run's output packed after an earlier landing is not landed: %+v\n%s", fake.made, logs.String())
+			}
+			r, err = os.OpenRoot(landed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := readMarkerOf(r, landedMarker)
+			r.Close()
+			if err != nil || got != "obj_move" {
+				t.Fatalf("the landing's marker names %q, not obj_move: %v", got, err)
+			}
+		})
+	}
+}
