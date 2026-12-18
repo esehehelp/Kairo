@@ -48,19 +48,25 @@ var incusCommand = func(ctx context.Context, stdin []byte, args ...string) ([]by
 	}
 	ctx, cancel := withDefaultTimeout(ctx, limit)
 	defer cancel()
-	cmd := boundCommand(ctx, "incus", incusproject.Args(incusproject.Name, args)...)
+	out, stderr, err := incusExec(ctx, stdin, incusproject.Args(incusproject.Name, args)...)
+	if err != nil {
+		if ctx.Err() != nil {
+			err = fmt.Errorf("%w (%w)", err, context.Cause(ctx))
+		}
+		return out, fmt.Errorf("incus %s: %w: %s", strings.Join(args[:min(2, len(args))], " "), err, stderr)
+	}
+	return out, nil
+}
+
+var incusExec = func(ctx context.Context, stdin []byte, args ...string) ([]byte, string, error) {
+	cmd := boundCommand(ctx, "incus", args...)
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
 	var out, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &stderr
-	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
-			err = fmt.Errorf("%w (%w)", err, context.Cause(ctx))
-		}
-		return out.Bytes(), fmt.Errorf("incus %s: %w: %s", strings.Join(args[:min(2, len(args))], " "), err, strings.TrimSpace(stderr.String()))
-	}
-	return out.Bytes(), nil
+	err := cmd.Run()
+	return out.Bytes(), strings.TrimSpace(stderr.String()), err
 }
 
 func incusNotFound(err error) bool {

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"kairo/internal/config"
+	"kairo/internal/incusproject"
 	"kairo/internal/processidentity"
 	"kairo/internal/store"
 )
@@ -209,6 +210,7 @@ func ociRun(specPath string) int {
 		logf("%v", err)
 		return shimNotStarted
 	}
+	incusproject.Name = spec.Project
 	kind := specRuntime(spec)
 	rt, ok := runtimeFor(kind)
 	if !ok {

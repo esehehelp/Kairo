@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	"kairo/internal/incusproject"
 	"kairo/internal/store"
 	"kairo/internal/store/selectors"
 	"kairo/internal/thinpool"
@@ -36,6 +37,7 @@ const (
 
 type containerSpec struct {
 	Instance    string           `json:"instance"`
+	Project     string           `json:"project,omitempty"`
 	AttemptID   string           `json:"attempt_id"`
 	Image       string           `json:"image"`
 	Mounts      []containerMount `json:"mounts"`
@@ -276,6 +278,7 @@ func (e *Local) containerCommand(launch *store.Launch, opts containerOptions) (*
 		AttemptID: id,
 		Image:     launch.Image,
 		RunDir:    runDir,
+		Project:   incusproject.Name,
 		Mounts: append(append([]containerMount{
 			binMount,
 			{Source: runDir, Path: containerRunDir},
