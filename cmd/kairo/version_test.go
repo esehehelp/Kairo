@@ -2,7 +2,6 @@ package main
 
 import (
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -12,7 +11,7 @@ import (
 func TestVersionSaysTheBuildOfEachLiveNodesAgent(t *testing.T) {
 	daemon := "aaaaaaaaaaaa"
 	nodes := []store.NodeBuild{{NodeID: "p14s", Build: "bbbbbbbbbbbb"}, {NodeID: "pve0", Build: "aaaaaaaaaaaa"}, {NodeID: "roboken0"}}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := fakeAPI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/health":
 			writeJSONResponse(w, http.StatusOK, map[string]any{"ok": true, "api": 1, "version": daemon})

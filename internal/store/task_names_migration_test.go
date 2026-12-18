@@ -24,6 +24,8 @@ func TestTheMigrationKeepsTheOldestTaskOfANameAlreadyShared(t *testing.T) {
 		`UPDATE orchestration_tasks SET created_at='2026-01-01T00:00:00Z' WHERE name='prepare-second'`,
 		`UPDATE orchestration_tasks SET created_at='2026-01-02T00:00:00Z' WHERE name='prepare-third'`,
 		`UPDATE orchestration_tasks SET name='prepare' WHERE name LIKE 'prepare-%'`,
+		`ALTER TABLE nodes DROP COLUMN build_at`,
+		`ALTER TABLE nodes DROP COLUMN build`,
 		`DROP TABLE project_removals`,
 		`DROP INDEX orchestration_tasks_checkpoint_keep`,
 		`DROP INDEX orchestration_tasks_state_idx`,
