@@ -50,6 +50,18 @@ func lvs(ctx context.Context, args ...string) ([]byte, error) {
 	return extcmd.Output(ctx, "lvs", args...)
 }
 
+func HostHealthAge() (time.Duration, bool) {
+	if !fromHostHealth.Load() {
+		return 0, false
+	}
+	rep, err := hosthealth.Shared().Report()
+	if err != nil || rep.LVS == nil {
+		return 0, false
+	}
+	age, err := rep.LVS.Age(time.Now())
+	return age, err == nil
+}
+
 func Read(ctx context.Context, pool string) (Usage, error) {
 	if fromHostHealth.Load() {
 		vols, err := reported()

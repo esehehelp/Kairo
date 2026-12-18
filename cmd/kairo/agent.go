@@ -109,6 +109,7 @@ func agentCommand(args []string) error {
 	}
 	if runtime.GOOS == "linux" && os.Geteuid() != 0 {
 		thinpool.ReadFromHostHealth(true)
+		provider.ReadDisksFromHostHealth(true)
 	}
 	if cfg.IncusProject != "" {
 		if err := incusproject.Valid(cfg.IncusProject); err != nil {

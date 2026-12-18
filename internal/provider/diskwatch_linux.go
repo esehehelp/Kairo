@@ -5,19 +5,14 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
-type smartEntry struct {
-	at time.Time
-	d  DiskHealth
-	ok bool
-}
-
-var smartCache sync.Map
-
 func smartDisk(ctx context.Context, d *DiskHealth, name string) {
+	if disksFromHostHealth.Load() {
+		smartFromHostHealth(d, name, time.Now())
+		return
+	}
 	var entry smartEntry
 	if cached, found := smartCache.Load(name); found {
 		entry = cached.(smartEntry)
@@ -34,14 +29,7 @@ func smartDisk(ctx context.Context, d *DiskHealth, name string) {
 	if !entry.ok {
 		return
 	}
-	s := entry.d
-	if d.Model == "" {
-		d.Model = s.Model
-	}
-	d.SmartFailed = s.SmartFailed
-	d.CriticalWarning, d.AvailableSpare, d.SpareThreshold, d.PercentageUsed = s.CriticalWarning, s.AvailableSpare, s.SpareThreshold, s.PercentageUsed
-	d.MediaErrors, d.UnsafeShutdowns, d.WarningTempMinutes, d.CriticalTempMinutes = s.MediaErrors, s.UnsafeShutdowns, s.WarningTempMinutes, s.CriticalTempMinutes
-	d.Reallocated, d.Pending, d.Uncorrectable = s.Reallocated, s.Pending, s.Uncorrectable
+	applySmart(d, entry.d)
 }
 
 var kernelEvents diskEventLog
@@ -50,7 +38,9 @@ func kernelDiskEvents(ctx context.Context, d *DiskHealth, disk string) {
 	kernelEvents.mu.Lock()
 	defer kernelEvents.mu.Unlock()
 	now := time.Now()
-	if now.Sub(kernelEvents.scanned) >= diskEventScan {
+	if disksFromHostHealth.Load() {
+		eventsFromHostHealth(&kernelEvents, now)
+	} else if now.Sub(kernelEvents.scanned) >= diskEventScan {
 		scanKernelLog(ctx, &kernelEvents, now)
 	}
 	keys := []string{disk}

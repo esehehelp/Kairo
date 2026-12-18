@@ -104,3 +104,62 @@ func TestTheWriterSaysItIsReadyOnceItsFirstReportIsWritten(t *testing.T) {
 		t.Fatalf("ready said %d more times", len(ready))
 	}
 }
+
+func TestTheWriterReadsEachDisksSmartctlAndTheKernelsEventsEveryWhileOfTheirOwn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "host-health.json")
+	now := time.Unix(1_800_000_000, 0)
+	disks := []string{"sda", "nvme0n1"}
+	smart := map[string]int{}
+	kernel := 0
+	w := &Writer{Path: path, LVSEvery: 15 * time.Second, SmartEvery: 10 * time.Minute, KernelEvery: 5 * time.Minute, Now: func() time.Time { return now },
+		Run:   func(context.Context, string, ...string) ([]byte, error) { return []byte(`{"report":[]}`), nil },
+		Disks: func() []string { return disks },
+		Smart: func(_ context.Context, disk string) ([]byte, error) {
+			smart[disk]++
+			if disk == "sda" {
+				return []byte(`{"smartctl":{"exit_status":2}}`), errors.New("exit status 2")
+			}
+			return []byte(`{"smart_status":{"passed":true}}`), nil
+		},
+		Kernel: func(context.Context, time.Time) (json.RawMessage, error) {
+			kernel++
+			return json.RawMessage(`{"sda":[{"at":"2026-12-18T00:00:00Z","text":"I/O error"}]}`), nil
+		}}
+	read := func() Report {
+		t.Helper()
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var r Report
+		if err := json.Unmarshal(body, &r); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	if err := w.Once(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	r := read()
+	if smart["sda"] != 1 || smart["nvme0n1"] != 1 || kernel != 1 || r.Kernel == nil || r.Kernel.Error != "" || len(r.Disks) != 2 {
+		t.Fatalf("first: smart %v, kernel %d, report %+v", smart, kernel, r)
+	}
+	if d := r.Disks["sda"]; d.Error != "exit status 2" || string(d.Output) != `{"smartctl":{"exit_status":2}}` {
+		t.Fatalf("a smartctl that failed keeps what it said: %+v", d)
+	}
+	now = now.Add(6 * time.Minute)
+	if err := w.Once(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if smart["sda"] != 1 || kernel != 2 {
+		t.Fatalf("six minutes on: smart %v, kernel %d", smart, kernel)
+	}
+	now = now.Add(5 * time.Minute)
+	disks = []string{"nvme0n1"}
+	if err := w.Once(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if r = read(); smart["nvme0n1"] != 2 || smart["sda"] != 1 || r.Disks["sda"] != nil || r.Disks["nvme0n1"] == nil {
+		t.Fatalf("eleven minutes on, sda gone: smart %v, disks %v", smart, r.Disks)
+	}
+}

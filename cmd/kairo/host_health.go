@@ -16,6 +16,7 @@ import (
 
 	"kairo/internal/extcmd"
 	"kairo/internal/hosthealth"
+	"kairo/internal/provider"
 	"kairo/internal/thinpool"
 )
 
@@ -36,7 +37,9 @@ func hostHealthCommand(args []string) error {
 	slog.SetDefault(logger)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	w := &hosthealth.Writer{Path: *out, LVSEvery: 15 * time.Second, LVSArgs: thinpool.ReportArgs(), Logger: logger,
+	kernel := &provider.KernelScanner{}
+	w := &hosthealth.Writer{Path: *out, LVSEvery: 15 * time.Second, SmartEvery: 10 * time.Minute, KernelEvery: 5 * time.Minute, LVSArgs: thinpool.ReportArgs(), Logger: logger,
+		Disks: provider.HealthDisks, Smart: provider.SmartOutput, Kernel: kernel.Scan,
 		Run: func(ctx context.Context, name string, args ...string) ([]byte, error) {
 			ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()

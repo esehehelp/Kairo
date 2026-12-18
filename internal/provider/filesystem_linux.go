@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -54,6 +55,9 @@ func (p *Filesystem) Observe(ctx context.Context) (Snapshot, error) {
 			if usage, err := thinpool.Read(ctx, pool); err == nil {
 				_, room := usage.Room()
 				facts["thin_pool"] = pool
+				if age, ok := thinpool.HostHealthAge(); ok {
+					facts["thin_pool_read_seconds_ago"] = math.Round(age.Seconds())
+				}
 				if room < freeI {
 					facts["free_on_filesystem_bytes"] = freeI
 					freeI = room
@@ -77,6 +81,9 @@ func (p *Filesystem) Observe(ctx context.Context) (Snapshot, error) {
 		facts := map[string]any{"thin_pool": pool, "size_bytes": usage.Size, "data_percent": usage.Data, "metadata_percent": usage.Metadata, "kept_free_bytes": usage.Size - total}
 		if volumes, err := thinpool.Volumes(ctx, pool); err == nil {
 			facts["engine_bytes"] = thinpool.EngineBytes(usage, volumes)
+		}
+		if age, ok := thinpool.HostHealthAge(); ok {
+			facts["read_seconds_ago"] = math.Round(age.Seconds())
 		}
 		evidence, _ := json.Marshal(facts)
 		snap.Observations = append(snap.Observations, store.Observation{ResourceID: resourceID, ObservedAt: t.Format(time.RFC3339Nano), ValidUntil: t.Add(ttl).Format(time.RFC3339Nano), TotalBytes: &total, FreeBytes: &free, Evidence: evidence})
