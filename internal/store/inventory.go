@@ -25,7 +25,13 @@ func (s *Store) UpsertNode(ctx context.Context, n Node) error {
 		return errors.New("node id, name, os, and architecture are required")
 	}
 	t := now()
-	_, err := s.exec(ctx, `INSERT INTO nodes(id,name,os,architecture,attributes_json,enabled,created_at,updated_at,booted_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(id) DO UPDATE SET name=excluded.name,os=excluded.os,architecture=excluded.architecture,attributes_json=excluded.attributes_json,enabled=excluded.enabled,updated_at=excluded.updated_at,booted_at=COALESCE(excluded.booted_at,nodes.booted_at)`, n.ID, n.Name, n.OS, n.Architecture, validJSON(n.Attributes), n.Enabled, t, t, n.BootedAt)
+	var buildAt *string
+	if n.Build != nil {
+		buildAt = &t
+	}
+	_, err := s.exec(ctx, `INSERT INTO nodes(id,name,os,architecture,attributes_json,enabled,created_at,updated_at,booted_at,build,build_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(id) DO UPDATE SET name=excluded.name,os=excluded.os,architecture=excluded.architecture,attributes_json=excluded.attributes_json,enabled=excluded.enabled,updated_at=excluded.updated_at,booted_at=COALESCE(excluded.booted_at,nodes.booted_at),
+		build=COALESCE(excluded.build,nodes.build),
+		build_at=CASE WHEN excluded.build IS NULL OR (excluded.build=nodes.build AND nodes.build_at IS NOT NULL) THEN nodes.build_at ELSE excluded.build_at END`, n.ID, n.Name, n.OS, n.Architecture, validJSON(n.Attributes), n.Enabled, t, t, n.BootedAt, n.Build, buildAt)
 	return err
 }
 func (s *Store) UpsertExecutor(ctx context.Context, e Executor) error {

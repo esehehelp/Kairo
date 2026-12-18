@@ -402,8 +402,13 @@ func doctorCommand(args []string) error {
 	}
 	fmt.Println(line)
 	printVersions(who.Version, nil)
+	resources, err := client.call(http.MethodGet, "/api/resources", nil)
+	if err != nil {
+		return err
+	}
+	sayAgentBuilds(resources, who.Version)
 	fmt.Println()
-	return printResources(client, false, false)
+	return showResources(client, resources, false, false)
 }
 
 func withQuery(path string, values url.Values) string {

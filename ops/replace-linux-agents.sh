@@ -55,3 +55,14 @@ for n in "$@"; do
   if [ "$ok" != True ]; then say "$n has not reported within 2 min (journalctl -u kairo-agent)"; exit 1; fi
   say "$n reporting"
 done
+if behind=$(kairo resource status --json | python -c '
+import json, sys
+body = json.load(sys.stdin)
+if "nodes" not in body:
+    sys.exit("the daemon lists no builds of its nodes")
+want = sys.argv[1][:12]
+print(", ".join("%s (%s)" % (n["node_id"], n.get("build") or "build unknown") for n in body["nodes"] if not (n.get("build") or "").startswith(want)))' "$sha"); then
+  if [ -n "$behind" ]; then say "live nodes not on $sha: $behind"; else say "every live node runs $sha"; fi
+else
+  say "the builds of the live nodes not read"
+fi

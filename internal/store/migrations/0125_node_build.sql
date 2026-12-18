@@ -1,0 +1,2 @@
+ALTER TABLE nodes ADD COLUMN build TEXT;
+ALTER TABLE nodes ADD COLUMN build_at TEXT;

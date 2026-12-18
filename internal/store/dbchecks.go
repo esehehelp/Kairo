@@ -283,6 +283,11 @@ func (s *Store) ControlAlerts(ctx context.Context) ([]ControlAlert, error) {
 		a.Message = fmt.Sprintf("executor %s's polls have failed %d time%s in a row, so it reserves no work: %s", f.executorID, f.count, map[bool]string{true: "", false: "s"}[f.count == 1], f.last)
 		out = append(out, a)
 	}
+	if builds, err := s.agentBuildAlerts(ctx); err != nil {
+		slog.Warn("agent build alerts not read", "error", err)
+	} else {
+		out = append(out, builds...)
+	}
 	if flows, err := s.servicePolicyAlert(ctx); err != nil {
 		slog.Warn("service policy alert not read", "error", err)
 	} else if flows != nil {

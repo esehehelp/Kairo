@@ -20,6 +20,7 @@ import (
 
 	"kairo/internal/agentops"
 	"kairo/internal/api"
+	"kairo/internal/buildinfo"
 	"kairo/internal/loader"
 	"kairo/internal/machine"
 	"kairo/internal/store"
@@ -142,7 +143,7 @@ func (c *Client) Register(ctx context.Context, node store.Node, executors []stor
 }
 
 func (c *Client) RegisterAdopting(ctx context.Context, node store.Node, executors []store.Executor, providers []Provider, adopt []store.AdoptedAttempt, absent []store.AbsentAttempt) (agentops.RegisterAnswer, error) {
-	req := agentops.RegisterRequest{Node: node, Executors: executors, Providers: providers, Adopt: adopt, Absent: absent}
+	req := agentops.RegisterRequest{Node: node, Executors: executors, Providers: providers, Adopt: adopt, Absent: absent, Build: buildinfo.Version()}
 	if seconds, ok := uptimeSeconds(); ok {
 		req.UptimeSeconds = &seconds
 	}

@@ -6,6 +6,7 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"kairo/internal/buildinfo"
 	"kairo/internal/store/hardware"
 	"log/slog"
 	"path"
@@ -78,6 +79,8 @@ type Store struct {
 	roomEvent    atomic.Int64
 	lastTasks    atomic.Int64
 	tasksEvent   atomic.Int64
+	build        string
+	started      time.Time
 }
 
 func Open(dsn string) (*Store, error) { return open(dsn, true, nil) }
@@ -117,7 +120,7 @@ func open(dsn string, create bool, tracer pgx.QueryTracer) (*Store, error) {
 	lockDB.SetMaxIdleConns(lockConns)
 	lockDB.SetConnMaxIdleTime(5 * time.Minute)
 	dbtx.SetLockPool(db, lockDB)
-	s := &Store{db: db, lockDB: lockDB, holds: holds, passTurn: make(chan struct{}, 1), policy: SchedulingPolicy{DiskMinFreeBytes: DefaultDiskMinFreeBytes}}
+	s := &Store{db: db, lockDB: lockDB, holds: holds, passTurn: make(chan struct{}, 1), policy: SchedulingPolicy{DiskMinFreeBytes: DefaultDiskMinFreeBytes}, build: buildinfo.Version(), started: time.Now().UTC()}
 	s.dataStore = data.New(db, dataCallbacks{})
 	s.hardwareStore = hardware.New(db)
 	return s, nil

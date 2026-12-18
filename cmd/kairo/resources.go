@@ -30,8 +30,12 @@ func printResources(client *apiClient, asJSON, all bool) error {
 	if err != nil {
 		return err
 	}
+	return showResources(client, payload, asJSON, all)
+}
+
+func showResources(client *apiClient, payload []byte, asJSON, all bool) error {
 	if asJSON {
-		_, err = os.Stdout.Write(payload)
+		_, err := os.Stdout.Write(payload)
 		return err
 	}
 	var status resourceStatus

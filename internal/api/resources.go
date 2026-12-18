@@ -46,7 +46,12 @@ func (s *Server) resourceStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"resources": entries, "external_claims": claims, "undeclared_gpus": machines.Undeclared})
+	builds, err := s.Store.LiveNodeBuilds(r.Context())
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"resources": entries, "external_claims": claims, "undeclared_gpus": machines.Undeclared, "nodes": builds})
 }
 
 func (s *Server) storeStatus(w http.ResponseWriter, r *http.Request) {

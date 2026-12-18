@@ -26,6 +26,8 @@ type AgentLogAppend struct {
 
 var attemptLogName = regexp.MustCompile(`^([A-Za-z0-9_-]+)\.(stdout|stderr)\.log$`)
 
+var buildName = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$`)
+
 type agentOp struct {
 	name    string
 	handler http.HandlerFunc
@@ -595,6 +597,11 @@ func (s *Server) agentRegister(ctx context.Context, b agentops.RegisterRequest) 
 		bootedAt := time.Now().UTC().Add(-time.Duration(nanos)).Format(time.RFC3339Nano)
 		b.Node.BootedAt = &bootedAt
 	}
+	if b.Build != "" && !buildName.MatchString(b.Build) {
+		return none, fmt.Errorf("build %q is not a build name (letters, digits, '.', '_', '+' and '-', at most 64)", b.Build)
+	}
+	build := b.Build
+	b.Node.Build = &build
 	b.Node.Enabled = true
 	if err := s.Store.UpsertNode(ctx, b.Node); err != nil {
 		return none, err

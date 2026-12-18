@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -74,5 +75,40 @@ func TestAgentRegistrationNamesEveryExecutorTheDaemonHasOnTheNode(t *testing.T) 
 	}
 	if got := register(executor("kept")); len(got) != 2 || got[0] != "kept" || got[1] != "removed" {
 		t.Fatalf("node executors once one is removed from the agent's config %v: it is still this node's, undeclared", got)
+	}
+}
+
+func TestAgentRegistrationRecordsTheAgentsBuild(t *testing.T) {
+	d := newTestDaemon(t, false)
+	token := d.token(t, "agent", store.RoleNode, "remote")
+	db, err := sql.Open("pgx", d.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	register := func(build any) (int, string, string) {
+		t.Helper()
+		body := map[string]any{"node": store.Node{ID: "remote", Name: "remote", OS: "linux", Architecture: "amd64"}}
+		if build != nil {
+			body["build"] = build
+		}
+		status, response := d.call(t, http.MethodPost, "/api/agent/register", token, body)
+		var recorded sql.NullString
+		if err := db.QueryRow(`SELECT build FROM nodes WHERE id='remote'`).Scan(&recorded); err != nil && err != sql.ErrNoRows {
+			t.Fatal(err)
+		}
+		return status, string(response), recorded.String
+	}
+	if status, response, got := register("2c50d2e8a242"); status != http.StatusOK || got != "2c50d2e8a242" {
+		t.Fatalf("register with a build: %d %s, recorded %q", status, response, got)
+	}
+	if status, response, got := register("2c50d2e8a242\x1b[2J"); status == http.StatusOK || !strings.Contains(response, "is not a build name") || got != "2c50d2e8a242" {
+		t.Fatalf("register with a build holding control characters: %d %s, recorded %q", status, response, got)
+	}
+	if status, response, got := register(strings.Repeat("a", 65)); status == http.StatusOK || got != "2c50d2e8a242" {
+		t.Fatalf("register with a build of 65 characters: %d %s, recorded %q", status, response, got)
+	}
+	if status, response, got := register(nil); status != http.StatusOK || got != "" {
+		t.Fatalf("an agent that does not say its build is recorded as saying none: %d %s, recorded %q", status, response, got)
 	}
 }
