@@ -19,9 +19,10 @@ func newIncusEngine() *incusEngine {
 			}
 			return out, nil
 		},
-		mounted: mountedAt,
-		units:   "/etc/systemd/system",
-		mounts:  "/var/lib/kairo/engine",
+		mounted:    mountedAt,
+		privileged: func() bool { return os.Geteuid() == 0 },
+		units:      "/etc/systemd/system",
+		mounts:     "/var/lib/kairo/engine",
 	}
 }
 

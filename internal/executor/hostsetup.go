@@ -1,0 +1,149 @@
+package executor
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"kairo/internal/machine"
+)
+
+type HostSetup struct {
+	Stores   []machine.Store
+	Incus    bool
+	OwnerUID int
+	OwnerGID int
+}
+
+type hostSetter struct {
+	engine    *incusEngine
+	total     func(path string) int64
+	mountinfo func() (string, error)
+	noswap    bool
+}
+
+func containersStoreOf(stores []machine.Store) (machine.Store, bool) {
+	for _, s := range stores {
+		if s.Containers && s.Class == machine.StoreVolatile && (s.Backend == "" || s.Backend == machine.StoreBackendLocalFS) && s.MovedFrom == "" {
+			return s, true
+		}
+	}
+	return machine.Store{}, false
+}
+
+func (h *hostSetter) setUp(ctx context.Context, s HostSetup) ([]string, error) {
+	var done []string
+	if s.Incus {
+		if st, ok := containersStoreOf(s.Stores); ok {
+			name, made, err := h.engine.makePool(ctx, st.ID, engineBase(st.Root), h.total(st.Root))
+			if err != nil {
+				return done, err
+			}
+			if made == "" {
+				made = "in place"
+			}
+			done = append(done, "pool "+name+": "+made)
+			line, err := h.trimTimer(ctx, name)
+			if err != nil {
+				return done, err
+			}
+			done = append(done, line)
+		} else {
+			done = append(done, "no store of this node holds containers, so it has no pool of its own")
+		}
+	}
+	line, err := h.secretsMount(ctx, s.OwnerUID, s.OwnerGID)
+	if err != nil {
+		return done, err
+	}
+	return append(done, line), nil
+}
+
+func (h *hostSetter) writeUnit(name, body string) (bool, error) {
+	path := filepath.Join(h.engine.units, name)
+	if have, err := os.ReadFile(path); err == nil && string(have) == body {
+		return false, nil
+	}
+	return true, os.WriteFile(path, []byte(body), 0o644)
+}
+
+func (h *hostSetter) trimTimer(ctx context.Context, pool string) (string, error) {
+	service, timer := trimUnits(pool, filepath.Join(h.engine.mounts, pool))
+	unit := trimUnit(pool)
+	serviceChanged, err := h.writeUnit(unit+".service", service)
+	if err != nil {
+		return "", err
+	}
+	timerChanged, err := h.writeUnit(unit+".timer", timer)
+	if err != nil {
+		return "", err
+	}
+	if serviceChanged || timerChanged {
+		if _, err := h.engine.sh(ctx, "systemctl", "daemon-reload"); err != nil {
+			return "", err
+		}
+	}
+	if _, err := h.engine.sh(ctx, "systemctl", "enable", "--now", unit+".timer"); err != nil {
+		return "", fmt.Errorf("%s.timer not started: %w", unit, err)
+	}
+	if serviceChanged || timerChanged {
+		return fmt.Sprintf("pool %s: %s.timer gives back the space of its removed volumes every %s", pool, unit, systemdSpan(incusTrimEvery)), nil
+	}
+	return fmt.Sprintf("pool %s: %s.timer in place", pool, unit), nil
+}
+
+func secretsMountUnit(uid, gid int, noswap bool) string {
+	options := fmt.Sprintf("mode=0700,uid=%d,gid=%d,nosuid,nodev,noexec", uid, gid)
+	if noswap {
+		options += ",noswap"
+	}
+	return fmt.Sprintf(`[Unit]
+Description=Kairo's delivered secrets, kept in memory
+Before=kairo-agent.service
+
+[Mount]
+What=tmpfs
+Where=%s
+Type=tmpfs
+Options=%s
+
+[Install]
+WantedBy=local-fs.target
+`, secretsRoot, options)
+}
+
+func (h *hostSetter) secretsMount(ctx context.Context, uid, gid int) (string, error) {
+	out, err := h.engine.sh(ctx, "systemd-escape", "--path", "--suffix=mount", secretsRoot)
+	if err != nil {
+		return "", err
+	}
+	unit := strings.TrimSpace(string(out))
+	changed, err := h.writeUnit(unit, secretsMountUnit(uid, gid, h.noswap))
+	if err != nil {
+		return "", err
+	}
+	if changed {
+		if _, err := h.engine.sh(ctx, "systemctl", "daemon-reload"); err != nil {
+			return "", err
+		}
+	}
+	info, err := h.mountinfo()
+	if err != nil {
+		return "", err
+	}
+	if m, ok := mountAt(parseMountinfo(info), secretsRoot); ok && m.fstype == "tmpfs" {
+		if _, err := h.engine.sh(ctx, "systemctl", "enable", unit); err != nil {
+			return "", err
+		}
+		if !changed {
+			return fmt.Sprintf("secrets: %s in place", unit), nil
+		}
+		return fmt.Sprintf("secrets: the tmpfs on %s is left as it is, being in use; %s mounts it from the next boot", secretsRoot, unit), nil
+	}
+	if _, err := h.engine.sh(ctx, "systemctl", "enable", "--now", unit); err != nil {
+		return "", fmt.Errorf("%s not mounted: %w", unit, err)
+	}
+	return fmt.Sprintf("secrets: a tmpfs mounted on %s by %s", secretsRoot, unit), nil
+}

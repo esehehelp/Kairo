@@ -293,7 +293,7 @@ func init() {
 		{name: "serve", summary: "run the daemon (--config DAEMON.toml)", run: serve,
 			args: "--config DAEMON.toml", help: "run the daemon"},
 		{name: "agent", summary: "run this host as a remote node (--config AGENT.toml)", run: agentCommand,
-			args: "--config AGENT.toml", help: "run this host as a remote node: its providers and executors report to the daemon"},
+			args: "--config AGENT.toml | setup --config AGENT.toml [--user NAME]", help: "run this host as a remote node: its providers and executors report to the daemon; setup, run once as root on a Linux host, makes what the agent needs of the host: the pool of its containers' store, the timer that gives back its space, the tmpfs of its delivered secrets"},
 		{name: "input-report", summary: "write when the owner last used the keyboard or mouse, for this host's agent (Windows; in the owner's session)", run: inputReport,
 			args: "[--out FILE] [--every D]", help: "write, every few seconds, the owner's last keyboard or mouse input to the file this host's agent reads ([owner_use] input_file): the agent runs in session 0 and cannot see it"},
 		{name: "loader", summary: "streams: raw records in a fixed, resumable order, handed to ranks over a socket (issue #43)", group: &commandGroup{
