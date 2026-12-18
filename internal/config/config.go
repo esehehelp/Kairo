@@ -181,14 +181,16 @@ type Scheduler struct {
 }
 
 type Data struct {
-	ScrubInterval       string `toml:"scrub_interval"`
-	ScrubBytesPerDay    int64  `toml:"scrub_bytes_per_day"`
-	ConfineFrom         string `toml:"confine_from"`
-	CheckpointInterval  string `toml:"checkpoint_interval"`
-	RunSnapshotInterval string `toml:"run_snapshot_interval"`
-	Replicas            bool   `toml:"replicas"`
-	EvictionPolicy      string `toml:"eviction_policy"`
-	EvictionHalfLife    string `toml:"eviction_half_life"`
+	ScrubInterval                  string `toml:"scrub_interval"`
+	ScrubBytesPerDay               int64  `toml:"scrub_bytes_per_day"`
+	ConfineFrom                    string `toml:"confine_from"`
+	CheckpointInterval             string `toml:"checkpoint_interval"`
+	RunSnapshotInterval            string `toml:"run_snapshot_interval"`
+	Replicas                       bool   `toml:"replicas"`
+	EvictionPolicy                 string `toml:"eviction_policy"`
+	EvictionHalfLife               string `toml:"eviction_half_life"`
+	ReleaseCheckpointWallsOnOutput bool   `toml:"release_checkpoint_walls_on_output"`
+	CASThresholdBytes              int64  `toml:"cas_threshold_bytes"`
 }
 
 func (d Data) EvictionMode() (string, error) {
@@ -427,6 +429,9 @@ func Load(path string) (Config, error) {
 	if c.Data.ScrubBytesPerDay < 0 {
 		return c, errors.New("data.scrub_bytes_per_day must not be negative")
 	}
+	if c.Data.CASThresholdBytes < 0 {
+		return c, errors.New("data.cas_threshold_bytes must not be negative")
+	}
 	if c.Thermal.DiskHotC < 0 || c.Thermal.DiskCoolC < 0 || c.Thermal.DiskHotC > 0 && c.Thermal.DiskCoolC >= c.Thermal.DiskHotC {
 		return c, errors.New("thermal.disk_cool_c must be under thermal.disk_hot_c, both positive")
 	}
@@ -552,7 +557,8 @@ type Agent struct {
 	Secrets                    map[string]string `toml:"secrets"`
 	Database                   AgentDatabase     `toml:"database"`
 
-	HFTokenFile string `toml:"hf_token_file"`
+	HFTokenFile       string `toml:"hf_token_file"`
+	CASThresholdBytes int64  `toml:"cas_threshold_bytes"`
 }
 
 type AgentDatabase struct {
@@ -719,6 +725,9 @@ func LoadAgent(path string) (Agent, error) {
 	}
 	if a.HFTokenFile != "" && !filepath.IsAbs(a.HFTokenFile) {
 		return a, fmt.Errorf("hf_token_file %q: an absolute path", a.HFTokenFile)
+	}
+	if a.CASThresholdBytes < 0 {
+		return a, errors.New("cas_threshold_bytes must not be negative")
 	}
 	if err := checkSecrets(a.Secrets); err != nil {
 		return a, err

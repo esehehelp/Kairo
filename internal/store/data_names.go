@@ -17,6 +17,9 @@ type (
 	DataObject        = data.DataObject
 	DataObjectFilter  = data.DataObjectFilter
 	DataPolicy        = data.DataPolicy
+	DataRouteEntry    = data.DataRouteEntry
+	DataRoutesFilter  = data.DataRoutesFilter
+	DataRoutesResult  = data.DataRoutesResult
 	DataValuesFilter  = data.DataValuesFilter
 	DataValuesResult  = data.DataValuesResult
 	DeletionOrder     = data.DeletionOrder
@@ -57,6 +60,7 @@ type (
 	RecordsCount      = data.RecordsCount
 	ReleaseRequest    = data.ReleaseRequest
 	ReleasedSource    = data.ReleasedSource
+	RouteLaneSummary  = data.RouteLaneSummary
 	RunOutput         = data.RunOutput
 	ScratchSettled    = data.ScratchSettled
 	ScratchSettlement = data.ScratchSettlement
@@ -71,29 +75,33 @@ type (
 )
 
 const (
-	DescriptionFormat       = data.DescriptionFormat
-	DefaultEvictionHalfLife = data.DefaultEvictionHalfLife
-	EvictCache              = data.EvictCache
-	EvictPlacement          = data.EvictPlacement
-	EvictRaw                = data.EvictRaw
-	EvictTemporal           = data.EvictTemporal
-	EvictionPolicyLRU       = data.EvictionPolicyLRU
-	EvictionPolicyValue     = data.EvictionPolicyValue
-	ObjectImport            = data.ObjectImport
-	ObjectOutput            = data.ObjectOutput
-	ObjectOutputMove        = data.ObjectOutputMove
-	ObjectRunSnapshot       = data.ObjectRunSnapshot
-	ObjectScratch           = data.ObjectScratch
-	RemovalKept             = data.RemovalKept
-	RemovalRemoved          = data.RemovalRemoved
-	RemovalRemoving         = data.RemovalRemoving
-	ScratchDelete           = data.ScratchDelete
-	ScratchDeleting         = data.ScratchDeleting
-	ScratchKeep             = data.ScratchKeep
-	ScratchLeave            = data.ScratchLeave
-	SourceDeleted           = data.SourceDeleted
-	SourceDeleting          = data.SourceDeleting
-	SourceKept              = data.SourceKept
+	DescriptionFormat        = data.DescriptionFormat
+	DefaultCASThresholdBytes = data.DefaultCASThresholdBytes
+	DefaultEvictionHalfLife  = data.DefaultEvictionHalfLife
+	LaneCheckpointChain      = data.LaneCheckpointChain
+	LaneComputeBacked        = data.LaneComputeBacked
+	LaneDurableRetained      = data.LaneDurableRetained
+	EvictCache               = data.EvictCache
+	EvictPlacement           = data.EvictPlacement
+	EvictRaw                 = data.EvictRaw
+	EvictTemporal            = data.EvictTemporal
+	EvictionPolicyLRU        = data.EvictionPolicyLRU
+	EvictionPolicyValue      = data.EvictionPolicyValue
+	ObjectImport             = data.ObjectImport
+	ObjectOutput             = data.ObjectOutput
+	ObjectOutputMove         = data.ObjectOutputMove
+	ObjectRunSnapshot        = data.ObjectRunSnapshot
+	ObjectScratch            = data.ObjectScratch
+	RemovalKept              = data.RemovalKept
+	RemovalRemoved           = data.RemovalRemoved
+	RemovalRemoving          = data.RemovalRemoving
+	ScratchDelete            = data.ScratchDelete
+	ScratchDeleting          = data.ScratchDeleting
+	ScratchKeep              = data.ScratchKeep
+	ScratchLeave             = data.ScratchLeave
+	SourceDeleted            = data.SourceDeleted
+	SourceDeleting           = data.SourceDeleting
+	SourceKept               = data.SourceKept
 )
 
 var (

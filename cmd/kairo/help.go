@@ -209,6 +209,7 @@ func init() {
 			subs: []command{
 				{"status", "[--json]", "per store: class, node, state, filesystem total and free, Kairo's bytes by class, external; kept scratch", storeStatus},
 				{"catalogue", "ROOT [--json]", "what a durable store's directory holds, read from the descriptions beside its copies (no daemon needed)", storeCatalogue},
+				{"compact", "ROOT [--threshold 64MiB] [--dry-run] [--gc] [--json]", "route large files (>= threshold) on a durable store into deduplicated CAS blobs, skipping recompression for precompressed files, and optionally GC unreferenced blobs", storeCompact},
 			},
 			aliases: map[string]string{"show": "status", "ls": "status", "list": "status", "get": "status"},
 		}},
@@ -235,6 +236,7 @@ func init() {
 				{"import", "--project P --node N [--name NAME] [--delete-source | --regenerable-by TASK] [--json] PATH...", "import directories of a node: packed, copied to a durable store, read back", dataImport},
 				{"list", "[--project P] [--kind K] [--task NAME] [--execution ID] [--limit N] [--json]", "data objects, newest first; --task and --execution select run outputs", dataList},
 				{"values", "[--store S] [--project P] [--simulate-free SIZE] [--json]", "volatile data ranked by state-dependent retention value V(o|S) = delta_T / size; --simulate-free previews sequential eviction order", dataValues},
+				{"routes", "[--store S] [--project P] [--lane L] [--limit N] [--json]", "two-stage storage router view (Layer 1 compute/checkpoint/durable lanes and Layer 2 CAS routing)", dataRoutes},
 				{"fetch", "--project P --node N [--data NAME]... [OBJECT...] [--wait [--timeout D]]", "bring data objects to a node; --wait prints their paths once unpacked (exit 2 on timeout)", dataFetch},
 				{"cancel", "OBJECT...", "abandon imports not packed yet (their paths are left as they are)", dataCancel},
 				{"drop", "--project P [--match NAME_PREFIX] [--task-match TASK_PREFIX] [--reason TEXT] [--confirm] [--json] [OBJECT|NAME...]", "data made again or fetched again (a corpus, a mix, raw data): keep only its file list, delete every copy; without --confirm, say what would go", dataDrop},

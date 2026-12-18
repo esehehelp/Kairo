@@ -82,6 +82,7 @@ func (s *Server) routes() []route {
 		{"DELETE", "/api/fabric/segments/{vni}", roleAdmin, s.deleteFabricSegment},
 		{"GET", "/api/data/objects", roleRead, s.listDataObjects},
 		{"GET", "/api/data/values", roleRead, s.listDataValues},
+		{"GET", "/api/data/routes", roleRead, s.listDataRoutes},
 		{"GET", "/api/data/objects/{id}/placement", roleRead, s.getDataPlacement},
 		{"POST", "/api/data/imports", roleAdmin, s.importData},
 		{"POST", "/api/data/objects/{id}/cancel", roleAdmin, s.cancelImport},

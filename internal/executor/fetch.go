@@ -280,6 +280,9 @@ func (h *hashedReader) Read(p []byte) (int, error) {
 }
 
 func (e *storeWorker) unpackFetched(ctx context.Context, o store.CopyOrder, served map[string]servedStore, dir *os.Root, dirPath, srcPack, localPack string, into *os.Root, opts unpackOpts) (int64, error) {
+	if total, handled, err := e.unpackFetchedCAS(ctx, o, served, dir, dirPath, srcPack, localPack, into, opts); handled {
+		return total, err
+	}
 	open, err := e.packSource(ctx, o, served)
 	if err != nil {
 		return 0, err
@@ -326,10 +329,15 @@ func (e *storeWorker) unpackFetched(ctx context.Context, o store.CopyOrder, serv
 }
 
 func unpackFrom(ctx context.Context, dir *os.Root, listName string, pack io.Reader, into *os.Root, opts unpackOpts) (int64, error) {
+	total, _, err := unpackFromFiltered(ctx, dir, listName, pack, into, opts, nil)
+	return total, err
+}
+
+func unpackFromFiltered(ctx context.Context, dir *os.Root, listName string, pack io.Reader, into *os.Root, opts unpackOpts, externalBlobs map[string]bool) (int64, map[string]bool, error) {
 	execBits, links, skipped := opts.execBits, opts.links, opts.skipped
 	listFile, err := dir.Open(listName)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	type listed struct {
 		size, mtime int64
@@ -344,26 +352,26 @@ func unpackFrom(ctx context.Context, dir *os.Root, listName string, pack io.Read
 			first = false
 			if lines.Text() != manifestHeader {
 				listFile.Close()
-				return 0, fmt.Errorf("%w: not a file list Kairo wrote", errInputMismatch)
+				return 0, nil, fmt.Errorf("%w: not a file list Kairo wrote", errInputMismatch)
 			}
 			continue
 		}
 		fields := strings.Split(lines.Text(), "\t")
 		if len(fields) != 4 {
 			listFile.Close()
-			return 0, fmt.Errorf("%w: line %q", errInputMismatch, lines.Text())
+			return 0, nil, fmt.Errorf("%w: line %q", errInputMismatch, lines.Text())
 		}
 		size, err1 := strconv.ParseInt(fields[1], 10, 64)
 		mtime, err2 := strconv.ParseInt(fields[3], 10, 64)
 		if err1 != nil || err2 != nil {
 			listFile.Close()
-			return 0, fmt.Errorf("%w: line %q", errInputMismatch, lines.Text())
+			return 0, nil, fmt.Errorf("%w: line %q", errInputMismatch, lines.Text())
 		}
 		want[unescapeListPath(fields[0])] = listed{size, mtime, fields[2]}
 	}
 	listFile.Close()
 	if err := lines.Err(); err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	var decoding []zstd.DOption
 	if opts.stream {
@@ -371,7 +379,7 @@ func unpackFrom(ctx context.Context, dir *os.Root, listName string, pack io.Read
 	}
 	zr, err := zstd.NewReader(pack, decoding...)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	defer zr.Close()
 	tr := tar.NewReader(zr)
@@ -380,22 +388,22 @@ func unpackFrom(ctx context.Context, dir *os.Root, listName string, pack io.Read
 	var made [][2]string
 	for {
 		if err := ctx.Err(); err != nil {
-			return total, err
+			return total, seen, err
 		}
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil && !errors.Is(err, tar.ErrInsecurePath) {
-			return total, err
+			return total, seen, err
 		}
 		name := strings.TrimSuffix(h.Name, "/")
 		skip := reservedWindowsPath(name)
 		if err != nil && !skip {
-			return total, err
+			return total, seen, err
 		}
 		if name == "" || path.IsAbs(name) || path.Clean(name) != name || name == ".." || strings.HasPrefix(name, "../") || strings.Contains(name, "\\") {
-			return total, fmt.Errorf("%w: entry %q", errInputMismatch, h.Name)
+			return total, seen, fmt.Errorf("%w: entry %q", errInputMismatch, h.Name)
 		}
 		local := filepath.FromSlash(name)
 		switch h.Typeflag {
@@ -406,21 +414,21 @@ func unpackFrom(ctx context.Context, dir *os.Root, listName string, pack io.Read
 			}
 			if opts.overwrite {
 				if err := clearFor(into, local, true); err != nil {
-					return total, err
+					return total, seen, err
 				}
 			}
 			if err := into.MkdirAll(local, 0o755); err != nil {
-				return total, err
+				return total, seen, err
 			}
 		case tar.TypeReg:
 			w, ok := want[name]
 			if !ok {
-				return total, fmt.Errorf("%w: %s is not in the file list", errInputMismatch, name)
+				return total, seen, fmt.Errorf("%w: %s is not in the file list", errInputMismatch, name)
 			}
 			var dst io.Writer = io.Discard
 			var f *os.File
 			if skip && seen[name] {
-				return total, fmt.Errorf("%w: %s is in the pack twice", errInputMismatch, name)
+				return total, seen, fmt.Errorf("%w: %s is in the pack twice", errInputMismatch, name)
 			}
 			var held *bytes.Buffer
 			if opts.present != nil && name == presentListName {
@@ -429,17 +437,17 @@ func unpackFrom(ctx context.Context, dir *os.Root, listName string, pack io.Read
 			} else if !skip {
 				if opts.overwrite {
 					if err := clearFor(into, local, false); err != nil {
-						return total, err
+						return total, seen, err
 					}
 				}
 				if parent := filepath.Dir(local); parent != "." {
 					if err := into.MkdirAll(parent, 0o755); err != nil {
-						return total, err
+						return total, seen, err
 					}
 				}
 				f, err = into.OpenFile(local, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 				if err != nil {
-					return total, err
+					return total, seen, err
 				}
 				dst = f
 			}
@@ -454,10 +462,10 @@ func unpackFrom(ctx context.Context, dir *os.Root, listName string, pack io.Read
 				}
 			}
 			if err != nil {
-				return total, err
+				return total, seen, err
 			}
 			if n != w.size || hex.EncodeToString(hash.Sum(nil)) != w.sha {
-				return total, fmt.Errorf("%w: %s unpacked as %d bytes, sha256 %s; listed %d bytes, sha256 %s", errInputMismatch, name, n, hex.EncodeToString(hash.Sum(nil)), w.size, w.sha)
+				return total, seen, fmt.Errorf("%w: %s unpacked as %d bytes, sha256 %s; listed %d bytes, sha256 %s", errInputMismatch, name, n, hex.EncodeToString(hash.Sum(nil)), w.size, w.sha)
 			}
 			seen[name] = true
 			if held != nil {
@@ -470,12 +478,12 @@ func unpackFrom(ctx context.Context, dir *os.Root, listName string, pack io.Read
 			}
 			if h.Mode&0o111 != 0 || execBits && bytes.HasPrefix(head.b, []byte("#!")) || h.Mode&0o7777 == windowsPackedMode && executableHead(head.b) {
 				if err := into.Chmod(local, 0o755); err != nil {
-					return total, err
+					return total, seen, err
 				}
 			}
 			mtime := time.Unix(0, w.mtime)
 			if err := into.Chtimes(local, mtime, mtime); err != nil {
-				return total, err
+				return total, seen, err
 			}
 			total += n
 		case tar.TypeSymlink:
@@ -485,34 +493,34 @@ func unpackFrom(ctx context.Context, dir *os.Root, listName string, pack io.Read
 			}
 			target := strings.ReplaceAll(h.Linkname, "\\", "/")
 			if skip || !linkWithin(name, target) {
-				return total, fmt.Errorf("%w: %s links to %q, outside the directory", errLinkNotMade, name, h.Linkname)
+				return total, seen, fmt.Errorf("%w: %s links to %q, outside the directory", errLinkNotMade, name, h.Linkname)
 			}
 			made = append(made, [2]string{local, filepath.FromSlash(target)})
 		default:
-			return total, fmt.Errorf("%w: %s is neither a directory nor a regular file", errInputMismatch, name)
+			return total, seen, fmt.Errorf("%w: %s is neither a directory nor a regular file", errInputMismatch, name)
 		}
 	}
 	for name := range want {
-		if !seen[name] {
-			return total, fmt.Errorf("%w: %s is listed but not in the pack", errInputMismatch, name)
+		if !seen[name] && !externalBlobs[name] {
+			return total, seen, fmt.Errorf("%w: %s is listed but not in the pack", errInputMismatch, name)
 		}
 	}
 	for _, link := range made {
 		if parent := filepath.Dir(link[0]); parent != "." {
 			if err := into.MkdirAll(parent, 0o755); err != nil {
-				return total, err
+				return total, seen, err
 			}
 		}
 		if opts.overwrite {
 			if err := clearFor(into, link[0], false); err != nil {
-				return total, err
+				return total, seen, err
 			}
 		}
 		if err := into.Symlink(link[1], link[0]); err != nil {
-			return total, fmt.Errorf("%w: %s: %v", errLinkNotMade, filepath.ToSlash(link[0]), err)
+			return total, seen, fmt.Errorf("%w: %s: %v", errLinkNotMade, filepath.ToSlash(link[0]), err)
 		}
 	}
-	return total, nil
+	return total, seen, nil
 }
 
 var errLinkNotMade = errors.New("a symbolic link cannot be made here")
@@ -535,8 +543,10 @@ func (h *headWriter) Write(p []byte) (int, error) {
 }
 
 func openObjectFile(root, month, name string) (*os.File, error) {
-	if !machine.ValidMonth(month) || !strings.HasSuffix(name, packSuffix) && !strings.HasSuffix(name, packSuffix+manifestSuffix) ||
-		!validScratchID(strings.TrimSuffix(strings.TrimSuffix(name, manifestSuffix), packSuffix)) {
+	if !machine.ValidMonth(month) {
+		return nil, fmt.Errorf("%w: object %q of %q", errOutsideRoot, name, month)
+	}
+	if _, ok := parsePackResourceName(name); !ok {
 		return nil, fmt.Errorf("%w: object %q of %q", errOutsideRoot, name, month)
 	}
 	r, err := openDirPath(filepath.Clean(root), false)

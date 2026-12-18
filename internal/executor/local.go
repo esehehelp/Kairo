@@ -51,7 +51,8 @@ type Local struct {
 	ServesNames         func(address string) bool
 	Secrets             map[string]string
 
-	HFTokenFile string
+	HFTokenFile       string
+	CASThresholdBytes int64
 
 	MinLogFreeBytes  int64
 	LogCheckInterval time.Duration

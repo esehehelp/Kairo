@@ -111,4 +111,12 @@ func TestTaskOutputAndPlacementOverTheAPI(t *testing.T) {
 	}
 	code, raw = d.call(t, http.MethodGet, "/api/data/values?simulate_free=-1", read, nil)
 	expectError(t, "bad simulate_free", code, raw, http.StatusBadRequest, "bad_request")
+
+	code, raw = d.call(t, http.MethodGet, "/api/data/routes?project=example-app&limit=10", read, nil)
+	var routes store.DataRoutesResult
+	if code != http.StatusOK || json.Unmarshal(raw, &routes) != nil || routes.CASThresholdBytes <= 0 {
+		t.Fatalf("data routes: %d %s", code, raw)
+	}
+	code, raw = d.call(t, http.MethodGet, "/api/data/routes?limit=-1", read, nil)
+	expectError(t, "bad limit", code, raw, http.StatusBadRequest, "bad_request")
 }

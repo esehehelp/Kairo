@@ -471,6 +471,87 @@ func dataValues(args []string) error {
 	return nil
 }
 
+func dataRoutes(args []string) error {
+	fs := newFlags("data routes")
+	api := apiFlag(fs)
+	storeID := fs.String("store", "", "only objects on this store")
+	project := fs.String("project", "", "only this project's objects")
+	lane := fs.String("lane", "", "only this Layer 1 lane: compute-backed, checkpoint-chain or durable-retained")
+	limit := fs.Int("limit", 200, "at most this many objects in the detail table (0: all)")
+	asJSON := fs.Bool("json", false, "print the daemon's response")
+	positional, err := parseFlags(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(positional) != 0 {
+		return usageError("data routes accepts no arguments")
+	}
+	client, err := newAPIClient(*api)
+	if err != nil {
+		return err
+	}
+	query := url.Values{}
+	if *storeID != "" {
+		query.Set("store", *storeID)
+	}
+	if *project != "" {
+		query.Set("project", *project)
+	}
+	if *lane != "" {
+		query.Set("lane", *lane)
+	}
+	if *limit >= 0 {
+		query.Set("limit", strconv.Itoa(*limit))
+	}
+	payload, err := client.call(http.MethodGet, withQuery("/api/data/routes", query), nil)
+	if routeMissing(err) {
+		return fmt.Errorf("the daemon does not report storage routes: %s", olderDaemonHint())
+	}
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		_, err = os.Stdout.Write(payload)
+		return err
+	}
+	var res store.DataRoutesResult
+	if err := json.Unmarshal(payload, &res); err != nil {
+		return fmt.Errorf("decode data routes: %w", err)
+	}
+	fmt.Print(formatDataRoutes(res))
+	return nil
+}
+
+func formatDataRoutes(res store.DataRoutesResult) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "cas_threshold: %s  release_checkpoint_walls_on_output: %v\n", formatSize(res.CASThresholdBytes), res.ReleaseCheckpointWallsOnOutput)
+	if len(res.Summary) == 0 {
+		b.WriteString("no routed data objects\n")
+		return b.String()
+	}
+	w := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "LANE\tOBJECTS\tBYTES\tRECLAIMABLE\tCAS_OBJECTS\tCAS_BYTES")
+	for _, s := range res.Summary {
+		fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%d\t%s\n", s.Lane, s.Objects, formatSize(s.Bytes), formatSize(s.ReclaimableBytes), s.CASObjects, formatSize(s.CASBytes))
+	}
+	w.Flush()
+	if len(res.Objects) > 0 {
+		b.WriteString("\n")
+		w = tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(w, "OBJECT\tKIND\tSTORE\tPROJECT\tNAME/TASK\tSIZE\tLANE\tFORMAT\tACTION\tREASON")
+		for _, o := range res.Objects {
+			label := o.Name
+			if label == "" {
+				label = o.Task
+			}
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+				o.ObjectID, o.Kind, dash(o.StoreID), dash(o.Project), dash(label), formatSize(o.Bytes), o.Lane, o.StorageFormat, o.Action, o.Reason)
+		}
+		w.Flush()
+	}
+	return b.String()
+}
+
 func formatDataValues(res store.DataValuesResult) string {
 	if len(res.Objects) == 0 {
 		return "no volatile data objects\n"

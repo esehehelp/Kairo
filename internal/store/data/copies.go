@@ -239,7 +239,7 @@ func (s *Store) copiesToMakeTx(ctx context.Context, tx *sql.Tx, executorID strin
 		byID[d.ID] = d
 	}
 	t := dbtx.Now()
-	if err = dropOutlivedSnapshotsTx(ctx, tx, me, executorID, declared); err != nil {
+	if err = dropOutlivedSnapshotsTx(ctx, tx, me, executorID, declared, s.dataPolicy().ReleaseCheckpointWallsOnOutput); err != nil {
 		return nil, err
 	}
 	targets, err := CopyTargetsTx(ctx, tx, declared)

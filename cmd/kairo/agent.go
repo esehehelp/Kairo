@@ -335,6 +335,7 @@ func agentCommand(args []string) error {
 			exec.ServesNames = fab.ServesNames
 		}
 		exec.HFTokenFile = cfg.HFTokenFile
+		exec.CASThresholdBytes = cfg.CASThresholdBytes
 		if configured.Kind == config.KindWSLC && !cfg.ObserveOnly {
 			for _, p := range providerSet {
 				if host, ok := p.(*provider.Host); ok {
@@ -360,6 +361,7 @@ func agentCommand(args []string) error {
 	ticking := append([]*executor.Local(nil), running...)
 	if len(running) == 0 && len(providerSet) > 0 {
 		observer := executor.NewLocal(cfg.Node.ID, client, cfg.LogDirectory, logger)
+		observer.CASThresholdBytes = cfg.CASThresholdBytes
 		ticking = append(ticking, observer)
 		observer.NodeID = cfg.Node.ID
 		observer.ObserveOnly = true

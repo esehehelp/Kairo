@@ -11,7 +11,7 @@ const (
 	EvictionPolicyValue = "value"
 	EvictionPolicyLRU   = "lru"
 
-	DefaultEvictionHalfLife = 24 * time.Hour
+	DefaultEvictionHalfLife = 2 * time.Hour
 	minWorkingSetTau        = 30 * time.Minute
 	localDiskBytesPerSecond = 400e6
 	defaultRawBytesPerSec   = 50e6
@@ -486,7 +486,7 @@ func (g *ValueGraph) ScoreCandidate(loc ObjectLocation, removed map[locationKey]
 	if !loc.LastUsed.IsZero() {
 		ageSelf = max(0, g.Now.Sub(loc.LastUsed).Seconds())
 	}
-	decaySelf := 1.0 / (1.0 + ageSelf/tau)
+	decaySelf := expDecay(ageSelf, tau)
 	size := float64(max(loc.Bytes, 1))
 
 	switch loc.EvictKind {
@@ -588,13 +588,13 @@ func (g *ValueGraph) ScoreCandidate(loc ObjectLocation, removed map[locationKey]
 			continue
 		}
 		ageD := max(0, g.Now.Sub(active).Seconds())
-		if ageD > 2.0*tau {
+		if ageD > 4.0*tau {
 			continue
 		}
 		before, okB := g.MaterializeCost(d, loc.NodeID, removed)
 		after, okA := g.MaterializeCost(d, loc.NodeID, without)
 		if okB && okA && after > before {
-			wD := recentDescendantWeight / (1.0 + ageD/tau)
+			wD := recentDescendantWeight * expDecay(ageD, tau)
 			delta += wD * (after - before)
 			affected++
 		}
@@ -607,6 +607,17 @@ func (g *ValueGraph) ScoreCandidate(loc ObjectLocation, removed map[locationKey]
 	score.DownstreamCount = affected
 	score.Evictable = true
 	return score
+}
+
+func expDecay(ageSec, tauSec float64) float64 {
+	if ageSec <= 0 || tauSec <= 0 {
+		return 1.0
+	}
+	steps := ageSec / tauSec
+	if steps > 60.0 {
+		steps = 60.0
+	}
+	return math.Pow(0.5, steps)
 }
 
 func float64Ptr(v float64) *float64 {

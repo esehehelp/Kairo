@@ -361,8 +361,8 @@ func removeObjectCopy(root, month, id string) error {
 
 func objectNames(id string) []string {
 	pack := id + packSuffix
-	names := []string{pack + descriptionSuffix, pack + manifestSuffix, pack}
-	for _, name := range names[:3] {
+	names := []string{pack + descriptionSuffix, pack + manifestSuffix, pack, id + casSuffix, id + casInlineSuffix}
+	for _, name := range names[:5] {
 		names = append(names, name+partialSuffix)
 	}
 	return names
@@ -397,7 +397,9 @@ func describeCopy(s servedStore, o store.CopyOrder) error {
 	defer dir.Close()
 	packName := o.ObjectID + packSuffix
 	if fi, err := dir.Lstat(packName); err != nil || !fi.Mode().IsRegular() {
-		return fmt.Errorf("the copy %s is not there to describe", packName)
+		if cfi, cerr := dir.Lstat(o.ObjectID + casSuffix); cerr != nil || !cfi.Mode().IsRegular() {
+			return fmt.Errorf("the copy %s is not there to describe", packName)
+		}
 	}
 	body, err := json.MarshalIndent(o.Description, "", "  ")
 	if err != nil {
@@ -433,9 +435,24 @@ func (e *storeWorker) copyOne(ctx context.Context, s servedStore, o store.CopyOr
 	listName := packName + manifestSuffix
 	dirPath := filepath.Join(root, objectsDirName, o.Month)
 	made.Path, made.ManifestPath = filepath.Join(dirPath, packName), filepath.Join(dirPath, listName)
+	if fi, err := dir.Lstat(o.ObjectID + casSuffix); err == nil && fi.Mode().IsRegular() {
+		if fi2, err := dir.Lstat(listName); err == nil && fi2.Mode().IsRegular() {
+			msha, _, err := verifyCASCopy(root, o.Month, o.ObjectID, o.ManifestSHA256)
+			if err == nil {
+				made.ManifestSHA256 = msha
+				made.SHA256 = o.PackSHA256
+				made.Bytes = o.PackBytes
+				return made, nil
+			}
+		}
+	}
 	if fi, err := dir.Lstat(packName); err == nil && fi.Mode().IsRegular() {
 		if fi2, err := dir.Lstat(listName); err == nil && fi2.Mode().IsRegular() {
-			return verifiedOrRemoved(dir, dirPath, packName, listName, o, made)
+			made, err = verifiedOrRemoved(dir, dirPath, packName, listName, o, made)
+			if err == nil && e.CASThresholdBytes > 0 {
+				e.compactAfterCopy(ctx, root, o)
+			}
+			return made, err
 		}
 	}
 	release, err := e.claimRoom(ctx, s, o.PackBytes, 0)
@@ -443,10 +460,29 @@ func (e *storeWorker) copyOne(ctx context.Context, s servedStore, o store.CopyOr
 		return made, err
 	}
 	defer release()
+	if repMade, handled, repErr := e.copyCASReplica(ctx, root, dir, dirPath, o, served, made); handled {
+		return repMade, repErr
+	}
 	if err = e.fetch(ctx, o, served, dir, packName, listName); err != nil {
 		return made, err
 	}
-	return verifiedOrRemoved(dir, dirPath, packName+partialSuffix, listName+partialSuffix, o, made)
+	made, err = verifiedOrRemoved(dir, dirPath, packName+partialSuffix, listName+partialSuffix, o, made)
+	if err == nil && e.CASThresholdBytes > 0 {
+		e.compactAfterCopy(ctx, root, o)
+	}
+	return made, err
+}
+
+func (e *storeWorker) compactAfterCopy(ctx context.Context, root string, o store.CopyOrder) {
+	res, err := CompactObjectCopy(ctx, root, o.Month, o.ObjectID, e.CASThresholdBytes, false)
+	if err != nil {
+		e.Logger.Warn("durable copy CAS routing skipped", "object_id", o.ObjectID, "store_id", o.StoreID, "error", err)
+		return
+	}
+	if res.Compacted {
+		e.Logger.Info("durable copy routed to CAS", "object_id", o.ObjectID, "store_id", o.StoreID, "before_bytes", res.BeforeBytes,
+			"inline_bytes", res.InlineBytes, "new_blob_bytes", res.NewBlobBytes, "blobs_created", res.BlobsCreated, "blobs_reused", res.BlobsReused, "raw_blobs", res.RawBlobs)
+	}
 }
 
 func verifiedOrRemoved(dir *os.Root, dirPath, packName, listName string, o store.CopyOrder, made store.CopyMade) (store.CopyMade, error) {
@@ -908,9 +944,13 @@ func (p *PackServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.serveObjectFile(w, r, rest)
 		return
 	}
+	if sha, ok := strings.CutPrefix(r.URL.Path, blobRoutePrefix); ok {
+		p.serveBlob(w, r, sha)
+		return
+	}
 	name, ok := strings.CutPrefix(r.URL.Path, "/packs/")
-	objectID := strings.TrimSuffix(strings.TrimSuffix(name, manifestSuffix), packSuffix)
-	if !ok || strings.Contains(name, "/") || !validScratchID(objectID) || name != objectID+packSuffix && name != objectID+packSuffix+manifestSuffix {
+	objectID, validName := parsePackResourceName(name)
+	if !ok || !validName {
 		http.NotFound(w, r)
 		return
 	}
