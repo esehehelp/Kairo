@@ -14,7 +14,7 @@ import (
 type staleRootFixture struct {
 	t     *testing.T
 	store *Store
-	spec  func(a machine.Store) machine.Spec
+	spec  func(a machine.Store, more ...machine.Store) machine.Spec
 }
 
 func newStaleRootFixture(t *testing.T) (*staleRootFixture, machine.Store) {
@@ -32,12 +32,12 @@ func newStaleRootFixture(t *testing.T) (*staleRootFixture, machine.Store) {
 	}
 	addTestDisk(t, store, "node2", "/")
 	addTestDisk(t, store, "node2", "/big")
-	f := &staleRootFixture{t: t, store: store, spec: func(a machine.Store) machine.Spec {
-		s := storesSpec(
-			machine.Store{ID: "d-scratch", Class: machine.StoreVolatile, Node: "node", Executor: "win-exec", Root: "D:/kairo", Filesystem: "D:"},
-			machine.Store{ID: "e-durable", Class: machine.StoreDurable, Node: "node", Executor: "win-exec", Root: "E:/kairo", Filesystem: "D:"},
+	f := &staleRootFixture{t: t, store: store, spec: func(a machine.Store, more ...machine.Store) machine.Spec {
+		s := storesSpec(append([]machine.Store{
+			{ID: "d-scratch", Class: machine.StoreVolatile, Node: "node", Executor: "win-exec", Root: "D:/kairo", Filesystem: "D:"},
+			{ID: "e-durable", Class: machine.StoreDurable, Node: "node", Executor: "win-exec", Root: "E:/kairo", Filesystem: "D:"},
 			a,
-		)
+		}, more...)...)
 		s.Nodes = append(s.Nodes, machine.Node{ID: "node2"})
 		return s
 	}}
@@ -103,6 +103,9 @@ func TestAFetchWaitingOnTheOnlyStoreOfANodeHoldsItsMoveNoMoreAndIsMadeAtTheNewRo
 	f, a := newStaleRootFixture(t)
 	ctx := context.Background()
 	first := f.fetching("first")
+	if _, err := f.store.testExec(`UPDATE object_placements SET source_store_id='a-only',source_root='/srv/kairo-store',source_node_id='node2' WHERE object_id=$1`, first); err != nil {
+		t.Fatal(err)
+	}
 	a.Root, a.Filesystem, a.MovedFrom = "/big/kairo-a", "/big", "/srv/kairo-store"
 	if _, err := f.store.ApplyMachines(ctx, f.spec(a), false); err != nil {
 		t.Fatal(err)
@@ -136,5 +139,37 @@ func TestAFetchWaitingForARootItsStoreNoLongerHasIsMadeAtTheNewRoot(t *testing.T
 	}
 	if got := f.orders(); got[first] != "/big/kairo-a" {
 		t.Fatalf("a fetch waiting for the root its store had before is not made at the new one: %v (placed %v)", got, f.placed(first))
+	}
+}
+
+func TestAFetchHeldOnAStoreBeingMovedIsDroppedWhenTheObjectIsOrderedOnAnotherStore(t *testing.T) {
+	f, a := newStaleRootFixture(t)
+	ctx := context.Background()
+	first := f.fetching("first")
+	a.Root, a.Filesystem, a.MovedFrom = "/big/kairo-a", "/big", "/srv/kairo-store"
+	if _, err := f.store.ApplyMachines(ctx, f.spec(a), false); err != nil {
+		t.Fatal(err)
+	}
+	f.orders()
+	b := machine.Store{ID: "b-new", Class: machine.StoreVolatile, Node: "node2", Root: "/big/kairo-b", Filesystem: "/big"}
+	if _, err := f.store.ApplyMachines(ctx, f.spec(a, b), false); err != nil {
+		t.Fatal(err)
+	}
+	if fetched, err := f.store.FetchData(ctx, data.FetchRequest{Project: "imp", Node: "node2", Objects: []string{first}}); err != nil || len(fetched) != 1 || !fetched[0].Ordered {
+		t.Fatalf("an object held on a store being moved is not ordered on another: %+v %v", fetched, err)
+	}
+	if got := f.placed(first); len(got) != 1 || got[0] != "b-new:/big/kairo-b" {
+		t.Fatalf("an object is to be brought twice to one node: %v", got)
+	}
+}
+
+func TestAFetchWhoseRootIsSpelledApartFromItsStoresIsMadeAtTheStoresRoot(t *testing.T) {
+	f, _ := newStaleRootFixture(t)
+	first := f.fetching("first")
+	if _, err := f.store.testExec(`UPDATE object_placements SET root='/srv/kairo-store/',path=$2 WHERE object_id=$1`, first, "/srv/kairo-store//inputs/"+first); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.orders(); got[first] != "/srv/kairo-store" {
+		t.Fatalf("a fetch whose root is spelled apart from its store's is never handed out: %v (placed %v)", got, f.placed(first))
 	}
 }
