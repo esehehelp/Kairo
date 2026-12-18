@@ -137,12 +137,25 @@ func TestAStoreWithAReadOnlyRootIsCopiedAndSaysItIsDone(t *testing.T) {
 		_ = os.Chmod(to, 0o755)
 		_ = os.Chmod(to+movePartialSuffix, 0o755)
 	})
-	s := crossDeviceMove(t, decl)
-	if !s.usable {
-		t.Fatalf("a store whose root is read-only was not copied: %+v", s)
+	saved := renameStore
+	t.Cleanup(func() { renameStore = saved })
+	renameStore = func(oldpath, newpath string) error {
+		if oldpath == from {
+			return &os.LinkError{Op: "rename", Old: oldpath, New: newpath, Err: errCrossDevice}
+		}
+		return os.Rename(oldpath, newpath)
 	}
-	if body, err := os.ReadFile(filepath.Join(to, storeMoveDone)); err != nil || string(body) != storeMoveMarkerBody(decl) {
-		t.Fatalf("the done file: %q %v", body, err)
+	refresh := moveRefresher(t)
+	done := filepath.Join(to, storeMoveDone)
+	s := refresh(decl)
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Lstat(done); err == nil {
+			break
+		}
+		s = refresh(decl)
+	}
+	if body, err := os.ReadFile(done); err != nil || string(body) != storeMoveMarkerBody(decl) {
+		t.Fatalf("the copy of a store whose root is read-only did not finish: %q %v (%+v)", body, err, s)
 	}
 	if info, err := os.Stat(to); err != nil || info.Mode().Perm() != 0o555 {
 		t.Fatalf("the new root's mode: %v %v", info, err)
