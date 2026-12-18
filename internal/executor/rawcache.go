@@ -380,13 +380,29 @@ func (c *rawCache) watchRequests(v *rawView) {
 		<-v.stop
 		cancel()
 	}()
+	slots := make(chan struct{}, rawAnswering)
+	answer := func(id string) {
+		defer func() { <-slots }()
+		c.answerRequest(ctx, v, id)
+	}
+	var leftover []string
 	if entries, err := os.ReadDir(v.requests); err == nil {
 		for _, entry := range entries {
 			if id, ok := cutSuffix(entry.Name(), ".taken"); ok && requestIDName.MatchString(id) && entry.Type().IsRegular() {
-				go c.answerRequest(ctx, v, id)
+				leftover = append(leftover, id)
 			}
 		}
 	}
+	go func() {
+		for _, id := range leftover {
+			select {
+			case slots <- struct{}{}:
+				go answer(id)
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -399,15 +415,22 @@ func (c *rawCache) watchRequests(v *rawView) {
 		if err != nil {
 			continue
 		}
+	take:
 		for _, entry := range entries {
 			id, ok := cutSuffix(entry.Name(), ".req")
 			if !ok || !requestIDName.MatchString(id) || !entry.Type().IsRegular() {
 				continue
 			}
+			select {
+			case slots <- struct{}{}:
+			default:
+				break take
+			}
 			if os.Rename(filepath.Join(v.requests, entry.Name()), filepath.Join(v.requests, id+".taken")) != nil {
+				<-slots
 				continue
 			}
-			go c.answerRequest(ctx, v, id)
+			go answer(id)
 		}
 	}
 }
@@ -431,6 +454,7 @@ func (c *rawCache) answerRequest(ctx context.Context, v *rawView, id string) {
 const (
 	rawAnswersDir   = ".answers"
 	rawRequestBytes = 1 << 16
+	rawAnswering    = 16
 )
 
 func (c *rawCache) publishAnswer(v *rawView, id string, body []byte) error {

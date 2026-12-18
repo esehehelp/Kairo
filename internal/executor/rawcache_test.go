@@ -33,9 +33,18 @@ type fakeRaws struct {
 	refusePlacement error
 	sources         []store.RawSource
 	reads           map[string]store.PackRead
+	gate            chan struct{}
 }
 
-func (f *fakeRaws) RawIdentity(_ context.Context, _, url string) (loader.File, bool, error) {
+func (f *fakeRaws) RawIdentity(ctx context.Context, _, url string) (loader.File, bool, error) {
+	if f.gate != nil {
+		select {
+		case <-f.gate:
+			return loader.File{}, false, fmt.Errorf("%w: past the gate", store.ErrStreamReportRefused)
+		case <-ctx.Done():
+			return loader.File{}, false, ctx.Err()
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	id, ok := f.identities[url]

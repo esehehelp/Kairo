@@ -3,6 +3,7 @@ package executor
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -106,6 +107,51 @@ func TestARawRequestIsAnsweredWithoutFollowingLinksPlantedBesideIt(t *testing.T)
 		if _, err := os.Lstat(filepath.Join(requests, name)); !os.IsNotExist(err) {
 			t.Fatalf("%s: %v", name, err)
 		}
+	}
+}
+
+func TestAnAttemptsRawRequestsAreTakenAFewAtATime(t *testing.T) {
+	e, _, cache := fileRequestCache(t)
+	defer cache.close()
+	gate := make(chan struct{})
+	e.Store.(*fakeRaws).gate = gate
+	file := loader.File{Name: "a.txt", URL: "https://raw.invalid/a.txt"}
+	_, requests, err := cache.attach(rawLaunch("att_00000000000000000000000000000003", file), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := 3 * rawAnswering
+	for i := range sent {
+		id := fmt.Sprintf("%032x", i)
+		if err := os.WriteFile(filepath.Join(requests, id+".tmp"), []byte(`{"url":"`+file.URL+`"}`), 0o666); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(filepath.Join(requests, id+".tmp"), filepath.Join(requests, id+".req")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	count := func(suffix string) int {
+		matches, _ := filepath.Glob(filepath.Join(requests, "*"+suffix))
+		return len(matches)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for count(".taken") < rawAnswering {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d requests taken, want %d", count(".taken"), rawAnswering)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	time.Sleep(500 * time.Millisecond)
+	if taken, waiting := count(".taken"), count(".req"); taken != rawAnswering || waiting != sent-rawAnswering {
+		t.Fatalf("while the answers wait: %d taken and %d waiting, want %d and %d", taken, waiting, rawAnswering, sent-rawAnswering)
+	}
+	close(gate)
+	deadline = time.Now().Add(20 * time.Second)
+	for count(".resp") < sent {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d of %d requests answered (%d taken, %d waiting)", count(".resp"), sent, count(".taken"), count(".req"))
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 
