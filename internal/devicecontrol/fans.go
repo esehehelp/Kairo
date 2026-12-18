@@ -21,55 +21,59 @@ func (noFans) Set(string, int) error              { return errNoFans }
 func (noFans) Reset(string) error                 { return errNoFans }
 func (noFans) Heat(string) (int, int, error)      { return 0, 0, errNoFans }
 
-type nvmlFans struct{}
+type nvmlFans struct{ nvml *nvmlLib }
 
-func (nvmlFans) lib(uuid string) (*nvmlLib, uintptr, error) {
-	lib, err := loadedNVML()
-	if err != nil {
-		return nil, 0, err
+func (f nvmlFans) load() (*nvmlLib, error) {
+	if f.nvml != nil {
+		return f.nvml, nil
 	}
-	h, err := lib.device(uuid)
-	return lib, h, err
+	return loadedNVML()
 }
 
 func (f nvmlFans) Fans(uuid string) (int, int, int, error) {
-	lib, h, err := f.lib(uuid)
+	lib, err := f.load()
 	if err != nil {
 		return 0, 0, 0, err
 	}
 	if lib.numFans == nil || lib.setFan == nil || lib.setDefault == nil {
 		return 0, 0, 0, errors.New("the NVML of this driver cannot set a fan (nvmlDeviceSetFanSpeed_v2)")
 	}
-	var n uint32
-	if err := lib.check("nvmlDeviceGetNumFans", lib.numFans(h, &n)); err != nil {
+	var n, low, high uint32
+	err = lib.do(uuid, func(h uintptr) error {
+		if err := lib.check("nvmlDeviceGetNumFans", lib.numFans(h, &n)); err != nil {
+			return err
+		}
+		low, high = 0, 100
+		if lib.minMaxFan == nil {
+			return nil
+		}
+		return lib.check("nvmlDeviceGetMinMaxFanSpeed", lib.minMaxFan(h, &low, &high))
+	})
+	if err != nil {
 		return 0, 0, 0, err
 	}
 	if n == 0 {
 		return 0, 0, 0, errors.New("the GPU has no fan of its own")
 	}
-	low, high := uint32(0), uint32(100)
-	if lib.minMaxFan != nil {
-		if err := lib.check("nvmlDeviceGetMinMaxFanSpeed", lib.minMaxFan(h, &low, &high)); err != nil {
-			return 0, 0, 0, err
-		}
-	}
 	return int(n), int(low), int(high), nil
 }
 
 func (f nvmlFans) each(uuid string, do func(lib *nvmlLib, h uintptr, fan uint32) error) error {
-	lib, h, err := f.lib(uuid)
+	lib, err := f.load()
 	if err != nil {
 		return err
 	}
-	var n uint32
-	if err := lib.check("nvmlDeviceGetNumFans", lib.numFans(h, &n)); err != nil {
-		return err
-	}
-	var errs []error
-	for fan := uint32(0); fan < n; fan++ {
-		errs = append(errs, do(lib, h, fan))
-	}
-	return errors.Join(errs...)
+	return lib.do(uuid, func(h uintptr) error {
+		var n uint32
+		if err := lib.check("nvmlDeviceGetNumFans", lib.numFans(h, &n)); err != nil {
+			return err
+		}
+		var errs []error
+		for fan := uint32(0); fan < n; fan++ {
+			errs = append(errs, do(lib, h, fan))
+		}
+		return errors.Join(errs...)
+	})
 }
 
 func (f nvmlFans) Set(uuid string, pct int) error {
@@ -98,7 +102,7 @@ func (f nvmlFans) Reset(uuid string) error {
 }
 
 func (f nvmlFans) Heat(uuid string) (int, int, error) {
-	lib, h, err := f.lib(uuid)
+	lib, err := f.load()
 	if err != nil {
 		return 0, 0, err
 	}
@@ -106,11 +110,17 @@ func (f nvmlFans) Heat(uuid string) (int, int, error) {
 		return 0, 0, errors.New("NVML cannot read the GPU's temperature")
 	}
 	var temp, slowdown uint32
-	if err := lib.check("nvmlDeviceGetTemperature", lib.temperature(h, nvmlTemperatureGPU, &temp)); err != nil {
+	err = lib.do(uuid, func(h uintptr) error {
+		if err := lib.check("nvmlDeviceGetTemperature", lib.temperature(h, nvmlTemperatureGPU, &temp)); err != nil {
+			return err
+		}
+		if lib.threshold == nil || lib.threshold(h, nvmlThresholdSlowdown, &slowdown) != nvmlSuccess || slowdown == 0 {
+			slowdown = defaultSlowdownC
+		}
+		return nil
+	})
+	if err != nil {
 		return 0, 0, err
-	}
-	if lib.threshold == nil || lib.threshold(h, nvmlThresholdSlowdown, &slowdown) != nvmlSuccess || slowdown == 0 {
-		slowdown = defaultSlowdownC
 	}
 	return int(temp), int(slowdown), nil
 }
