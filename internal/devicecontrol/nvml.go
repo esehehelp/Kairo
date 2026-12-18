@@ -4,13 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 )
 
 const (
 	nvmlSuccess             = 0
 	nvmlUninitialized       = 1
 	nvmlNotSupported        = 3
-	nvmlNotFound            = 6
 	nvmlDriverNotLoaded     = 9
 	nvmlGPUIsLost           = 15
 	nvmlUnknownError        = 999
@@ -21,6 +21,7 @@ const (
 
 type nvmlLib struct {
 	mu           sync.Mutex
+	reinitAt     time.Time
 	init         func() int32
 	shutdown     func() int32
 	handleByUUID func(string, *uintptr) int32
@@ -103,15 +104,23 @@ func nvmlLost(err error) bool {
 		return false
 	}
 	switch e.code {
-	case nvmlUninitialized, nvmlNotFound, nvmlDriverNotLoaded, nvmlGPUIsLost, nvmlUnknownError:
+	case nvmlUninitialized, nvmlDriverNotLoaded, nvmlGPUIsLost, nvmlUnknownError:
 		return true
 	}
 	return false
 }
 
+var nvmlReinitEvery = time.Minute
+
+var errNVMLRecent = errors.New("NVML was started again less than a minute ago")
+
 func (l *nvmlLib) reinit() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if !l.reinitAt.IsZero() && time.Since(l.reinitAt) < nvmlReinitEvery {
+		return errNVMLRecent
+	}
+	l.reinitAt = time.Now()
 	if l.shutdown != nil {
 		l.shutdown()
 	}

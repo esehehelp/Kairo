@@ -3,6 +3,7 @@ package devicecontrol
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -133,5 +134,91 @@ func TestAFanTheControllerNoLongerReachesIsNotReportedAsAppliedAndIsSetOnceReach
 	}
 	if a := applied(); a == nil || a.FanSpeedPct == nil || *a.FanSpeedPct != 100 {
 		t.Fatalf("applied once the fan is reached again: %+v", a)
+	}
+}
+
+type guardedActuator struct {
+	*fakeActuator
+	lost error
+}
+
+func (g *guardedActuator) Guard(context.Context, string, store.DeviceSettings) (string, error) {
+	return "", g.lost
+}
+
+func TestADeviceThatLostItsSettingsHasThemAppliedAgain(t *testing.T) {
+	daemon := &fakeDaemon{devices: []store.ControlledDevice{gpu(1, power(250))}}
+	gpus := &guardedActuator{fakeActuator: &fakeActuator{}}
+	clk := &clock{time.Now()}
+	c := newTestController(daemon, gpus.fakeActuator, &fakeActuator{}, nil, clk)
+	c.Actuators["gpu"] = gpus
+	ctx := context.Background()
+	c.Step(ctx)
+	gpus.take()
+	gpus.lost = fmt.Errorf("%w: its fan is aimed at 0%%, not 100%%", errSettingsLost)
+	c.Step(ctx)
+	gpus.lost = nil
+	clk.advance(time.Second)
+	c.Step(ctx)
+	if got := gpus.take(); !slices.Equal(got, []string{"GPU-1 power_limit_w=250W"}) {
+		t.Fatalf("settings a device lost are applied again at once, not at the next periodic re-apply: %v", got)
+	}
+}
+
+func TestAFanReachedAgainIsNotReportedAppliedWhenSettingItFails(t *testing.T) {
+	full := 100
+	settings := power(250)
+	settings.FanSpeedPct = &full
+	daemon := &fakeDaemon{devices: []store.ControlledDevice{gpu(1, settings)}}
+	reached := store.DeviceCapabilities{Settings: []string{store.SettingPowerLimit, store.SettingFanSpeed}}
+	lost := store.DeviceCapabilities{Settings: []string{store.SettingPowerLimit}, FanNotControllable: "nvmlDeviceGetMinMaxFanSpeed: Unknown Error"}
+	gpus := &fakeActuator{capabilities: &lost}
+	clk := &clock{time.Now()}
+	c := newTestController(daemon, gpus, &fakeActuator{}, nil, clk)
+	ctx := context.Background()
+	c.Step(ctx)
+	gpus.capabilities, gpus.fail = &reached, errors.New("nvmlDeviceSetFanSpeed_v2 fan 0: Unknown Error")
+	clk.advance(capabilitiesRefresh)
+	c.Step(ctx)
+	var last *store.DeviceSettings
+	failed := false
+	for _, r := range daemon.reports {
+		if r.DeviceID != "GPU-1" {
+			continue
+		}
+		if r.Applied != nil {
+			last = r.Applied
+		}
+		failed = failed || r.Error != ""
+	}
+	if last == nil || last.FanSpeedPct != nil || !failed {
+		t.Fatalf("a fan reached again but not set is reported as applied %+v (a failure reported: %v)", last, failed)
+	}
+}
+
+func TestDefaultsAskedWhileTheFanWasUnreachableAreAppliedOnceItIsReached(t *testing.T) {
+	full := 100
+	settings := power(250)
+	settings.FanSpeedPct = &full
+	daemon := &fakeDaemon{devices: []store.ControlledDevice{gpu(1, settings)}}
+	reached := store.DeviceCapabilities{Settings: []string{store.SettingPowerLimit, store.SettingFanSpeed}}
+	lost := store.DeviceCapabilities{Settings: []string{store.SettingPowerLimit}, FanNotControllable: "nvmlDeviceGetMinMaxFanSpeed: Unknown Error"}
+	gpus := &fakeActuator{capabilities: &reached}
+	clk := &clock{time.Now()}
+	c := newTestController(daemon, gpus, &fakeActuator{}, nil, clk)
+	ctx := context.Background()
+	c.Step(ctx)
+	gpus.capabilities = &lost
+	clk.advance(capabilitiesRefresh)
+	c.Step(ctx)
+	daemon.devices = []store.ControlledDevice{gpu(2, store.DeviceSettings{})}
+	clk.advance(time.Second)
+	c.Step(ctx)
+	gpus.take()
+	gpus.capabilities = &reached
+	clk.advance(capabilitiesRefresh)
+	c.Step(ctx)
+	if got := gpus.take(); !slices.Contains(got, "GPU-1 defaults") {
+		t.Fatalf("defaults asked while the fan was out of reach are not applied once it is reached: %v", got)
 	}
 }

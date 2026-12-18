@@ -10,6 +10,7 @@ type gpuFans interface {
 	Set(uuid string, pct int) error
 	Reset(uuid string) error
 	Heat(uuid string) (temp, slowdown int, err error)
+	Target(uuid string) (pct int, err error)
 }
 
 type noFans struct{}
@@ -20,6 +21,7 @@ func (noFans) Fans(string) (int, int, int, error) { return 0, 0, 0, errNoFans }
 func (noFans) Set(string, int) error              { return errNoFans }
 func (noFans) Reset(string) error                 { return errNoFans }
 func (noFans) Heat(string) (int, int, error)      { return 0, 0, errNoFans }
+func (noFans) Target(string) (int, error)         { return 0, errNoFans }
 
 type nvmlFans struct{ nvml *nvmlLib }
 
@@ -130,3 +132,18 @@ const (
 	fanGuardMargin   = 5
 	fanGuardRelease  = 15
 )
+
+func (f nvmlFans) Target(uuid string) (int, error) {
+	lib, err := f.load()
+	if err != nil {
+		return 0, err
+	}
+	if lib.targetFan == nil {
+		return 0, errors.New("NVML cannot read where the GPU's fan is aimed")
+	}
+	var got uint32
+	err = lib.do(uuid, func(h uintptr) error {
+		return lib.check("nvmlDeviceGetTargetFanSpeed", lib.targetFan(h, 0, &got))
+	})
+	return int(got), err
+}

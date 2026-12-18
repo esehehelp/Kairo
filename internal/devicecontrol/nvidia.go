@@ -194,7 +194,17 @@ func (n *NVIDIA) Guard(ctx context.Context, uuid string, want store.DeviceSettin
 	caps, known := n.caps[uuid]
 	raised := n.raised[uuid]
 	n.mu.Unlock()
-	if !known || !slices.Contains(caps.Settings, store.SettingFanSpeed) || want.FanSpeedPct == nil || *want.FanSpeedPct >= 100 {
+	if !known || !slices.Contains(caps.Settings, store.SettingFanSpeed) || want.FanSpeedPct == nil {
+		return "", nil
+	}
+	expect := *want.FanSpeedPct
+	if raised {
+		expect = 100
+	}
+	if got, err := n.fans().Target(uuid); err == nil && got != expect {
+		return "", fmt.Errorf("%w: its fan is aimed at %d%%, not %d%%", errSettingsLost, got, expect)
+	}
+	if *want.FanSpeedPct >= 100 {
 		return "", nil
 	}
 	temp, slowdown, err := n.fans().Heat(uuid)
@@ -238,3 +248,5 @@ func exitCode(err error) int {
 	}
 	return -1
 }
+
+var errSettingsLost = errors.New("the device lost its settings")
