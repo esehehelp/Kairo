@@ -17,6 +17,8 @@ type (
 	DataObject        = data.DataObject
 	DataObjectFilter  = data.DataObjectFilter
 	DataPolicy        = data.DataPolicy
+	DataValuesFilter  = data.DataValuesFilter
+	DataValuesResult  = data.DataValuesResult
 	DeletionOrder     = data.DeletionOrder
 	DropRequest       = data.DropRequest
 	DroppedObject     = data.DroppedObject
@@ -65,29 +67,33 @@ type (
 	StoreStatus       = data.StoreStatus
 	TrimDone          = data.TrimDone
 	TrimOrder         = data.TrimOrder
+	ValueScore        = data.ValueScore
 )
 
 const (
-	DescriptionFormat = data.DescriptionFormat
-	EvictCache        = data.EvictCache
-	EvictPlacement    = data.EvictPlacement
-	EvictRaw          = data.EvictRaw
-	EvictTemporal     = data.EvictTemporal
-	ObjectImport      = data.ObjectImport
-	ObjectOutput      = data.ObjectOutput
-	ObjectOutputMove  = data.ObjectOutputMove
-	ObjectRunSnapshot = data.ObjectRunSnapshot
-	ObjectScratch     = data.ObjectScratch
-	RemovalKept       = data.RemovalKept
-	RemovalRemoved    = data.RemovalRemoved
-	RemovalRemoving   = data.RemovalRemoving
-	ScratchDelete     = data.ScratchDelete
-	ScratchDeleting   = data.ScratchDeleting
-	ScratchKeep       = data.ScratchKeep
-	ScratchLeave      = data.ScratchLeave
-	SourceDeleted     = data.SourceDeleted
-	SourceDeleting    = data.SourceDeleting
-	SourceKept        = data.SourceKept
+	DescriptionFormat       = data.DescriptionFormat
+	DefaultEvictionHalfLife = data.DefaultEvictionHalfLife
+	EvictCache              = data.EvictCache
+	EvictPlacement          = data.EvictPlacement
+	EvictRaw                = data.EvictRaw
+	EvictTemporal           = data.EvictTemporal
+	EvictionPolicyLRU       = data.EvictionPolicyLRU
+	EvictionPolicyValue     = data.EvictionPolicyValue
+	ObjectImport            = data.ObjectImport
+	ObjectOutput            = data.ObjectOutput
+	ObjectOutputMove        = data.ObjectOutputMove
+	ObjectRunSnapshot       = data.ObjectRunSnapshot
+	ObjectScratch           = data.ObjectScratch
+	RemovalKept             = data.RemovalKept
+	RemovalRemoved          = data.RemovalRemoved
+	RemovalRemoving         = data.RemovalRemoving
+	ScratchDelete           = data.ScratchDelete
+	ScratchDeleting         = data.ScratchDeleting
+	ScratchKeep             = data.ScratchKeep
+	ScratchLeave            = data.ScratchLeave
+	SourceDeleted           = data.SourceDeleted
+	SourceDeleting          = data.SourceDeleting
+	SourceKept              = data.SourceKept
 )
 
 var (

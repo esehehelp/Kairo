@@ -152,22 +152,56 @@ func (s *Store) evictionsToMakeTx(ctx context.Context, tx *sql.Tx, executorID st
 		if need <= 0 {
 			continue
 		}
-		candidates, err := evictionsOnStoreTx(ctx, tx, d, executorID, false)
+		rawCandidates, err := evictionCandidatesOnStoreTx(ctx, tx, d, executorID, false)
 		if err != nil {
 			return nil, err
 		}
-		evictable, err := evictablesTx(ctx, tx, declared, me.nodeID, d, candidates)
+		orders := make([]EvictionOrder, len(rawCandidates))
+		for i, c := range rawCandidates {
+			orders[i] = c.order
+		}
+		reasons, err := evictableReasonsTx(ctx, tx, declared, me.nodeID, d, orders)
 		if err != nil {
 			return nil, err
+		}
+		type plannedEviction struct {
+			order EvictionOrder
+			score *ValueScore
+		}
+		var plan []plannedEviction
+		if s.dataPolicy().EvictionPolicy == EvictionPolicyLRU {
+			rem := need
+			for i, o := range orders {
+				if rem <= 0 {
+					break
+				}
+				if reasons[i] != "" {
+					continue
+				}
+				plan = append(plan, plannedEviction{order: o})
+				rem -= o.Bytes
+			}
+		} else {
+			for i := range rawCandidates {
+				rawCandidates[i].pin = reasons[i]
+			}
+			g, err := loadValueGraphTx(ctx, tx, declared, rawCandidates, "", s.dataPolicy().EvictionHalfLife)
+			if err != nil {
+				return nil, err
+			}
+			chosen := g.SelectEvictions(d.ID, need)
+			plan = make([]plannedEviction, len(chosen))
+			for i := range chosen {
+				sc := chosen[i]
+				plan[i] = plannedEviction{order: sc.Order, score: &sc}
+			}
 		}
 		t := dbtx.Now()
-		for i, o := range candidates {
+		for _, item := range plan {
 			if need <= 0 {
 				break
 			}
-			if !evictable[i] {
-				continue
-			}
+			o := item.order
 			var claim sql.Result
 			if o.Kind == EvictCache {
 				claimedCache, err := claimCacheTx(ctx, tx, o, "short of room")
@@ -180,6 +214,16 @@ func (s *Store) evictionsToMakeTx(ctx context.Context, tx *sql.Tx, executorID st
 				}
 				continue
 			}
+			payload := map[string]any{"kind": o.Kind, "store_id": d.ID, "bytes": o.Bytes}
+			if item.score != nil {
+				payload["policy"] = EvictionPolicyValue
+				payload["regen_seconds"] = item.score.RegenSeconds
+				payload["delta_seconds"] = item.score.DeltaSeconds
+				payload["downstream"] = item.score.DownstreamCount
+				if item.score.ValuePerGiB != nil {
+					payload["value_per_gib"] = *item.score.ValuePerGiB
+				}
+			}
 			if o.Kind == EvictRaw {
 				claim, err = tx.ExecContext(ctx, `UPDATE raw_placements SET state='evicting' WHERE store_id=$1 AND sha256=$2 AND state='ready'`, d.ID, o.ObjectID)
 				if err != nil {
@@ -188,7 +232,7 @@ func (s *Store) evictionsToMakeTx(ctx context.Context, tx *sql.Tx, executorID st
 				if n, _ := claim.RowsAffected(); n != 1 {
 					continue
 				}
-				if err = dbtx.AppendEvent(ctx, tx, "eviction_ordered", nil, "raw", o.ObjectID, nil, map[string]any{"kind": o.Kind, "store_id": d.ID, "bytes": o.Bytes}); err != nil {
+				if err = dbtx.AppendEvent(ctx, tx, "eviction_ordered", nil, "raw", o.ObjectID, nil, payload); err != nil {
 					return nil, err
 				}
 				need -= o.Bytes
@@ -212,7 +256,7 @@ func (s *Store) evictionsToMakeTx(ctx context.Context, tx *sql.Tx, executorID st
 			if n, _ := claim.RowsAffected(); n != 1 {
 				continue
 			}
-			if err = dbtx.AppendEvent(ctx, tx, "eviction_ordered", nil, "object", o.ObjectID, nil, map[string]any{"kind": o.Kind, "store_id": d.ID, "bytes": o.Bytes}); err != nil {
+			if err = dbtx.AppendEvent(ctx, tx, "eviction_ordered", nil, "object", o.ObjectID, nil, payload); err != nil {
 				return nil, err
 			}
 			need -= o.Bytes
@@ -223,7 +267,19 @@ func (s *Store) evictionsToMakeTx(ctx context.Context, tx *sql.Tx, executorID st
 }
 
 func evictablesTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, nodeID string, d machine.Store, candidates []EvictionOrder) ([]bool, error) {
-	out := make([]bool, len(candidates))
+	reasons, err := evictableReasonsTx(ctx, q, declared, nodeID, d, candidates)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]bool, len(reasons))
+	for i, r := range reasons {
+		out[i] = r == ""
+	}
+	return out, nil
+}
+
+func evictableReasonsTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store, nodeID string, d machine.Store, candidates []EvictionOrder) ([]string, error) {
+	out := make([]string, len(candidates))
 	if len(candidates) == 0 {
 		return out, nil
 	}
@@ -231,15 +287,15 @@ func evictablesTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store,
 	if err != nil {
 		return nil, err
 	}
-	owned := make([]bool, len(candidates))
+	owned := make([]string, len(candidates))
 	var placements, temporal []string
 	for i, o := range candidates {
 		switch o.Kind {
 		case EvictPlacement:
 			placements = append(placements, o.ObjectID)
 		case EvictTemporal:
-			owned[i] = sourceOwnership(declared, o.ObjectKind, nodeID, d.ID, d.Root, o.Path, o.SourceID) != ""
-			if !owned[i] {
+			owned[i] = sourceOwnership(declared, o.ObjectKind, nodeID, d.ID, d.Root, o.Path, o.SourceID)
+			if owned[i] == "" {
 				temporal = append(temporal, o.ObjectID)
 			}
 		}
@@ -252,22 +308,58 @@ func evictablesTx(ctx context.Context, q dbtx.Queryer, declared []machine.Store,
 	if err != nil {
 		return nil, err
 	}
+	nonRepro := map[string]string{}
+	if len(temporal) > 0 {
+		err = dbtx.EachRow(ctx, q, `SELECT d.id,COALESCE(d.regeneration_problem,
+			(SELECT p.regeneration_problem FROM data_objects p WHERE d.producer_task_scope_id IS NOT NULL AND p.producer_task_scope_id=d.producer_task_scope_id AND p.regeneration_problem IS NOT NULL LIMIT 1),
+			'') FROM data_objects d WHERE d.id=ANY($1::text[]) AND d.dropped_at IS NULL`, []any{temporal}, func(rows *sql.Rows) error {
+			var oid, problem string
+			if err := rows.Scan(&oid, &problem); err != nil {
+				return err
+			}
+			if problem != "" {
+				nonRepro[oid] = "non-reproducible: " + problem
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
 	for i, o := range candidates {
 		switch o.Kind {
 		case EvictCache:
-			out[i] = true
 		case EvictRaw:
-			out[i] = pins.raw(o.ObjectID, nodeID) == ""
+			out[i] = pins.raw(o.ObjectID, nodeID)
 		case EvictPlacement:
-			out[i] = onNode[o.ObjectID] == ""
+			out[i] = onNode[o.ObjectID]
 		case EvictTemporal:
-			out[i] = !owned[i] && anywhere[o.ObjectID] == ""
+			switch {
+			case owned[i] != "":
+				out[i] = owned[i]
+			case anywhere[o.ObjectID] != "":
+				out[i] = anywhere[o.ObjectID]
+			case nonRepro[o.ObjectID] != "":
+				out[i] = nonRepro[o.ObjectID]
+			}
 		}
 	}
 	return out, nil
 }
 
 func evictionsOnStoreTx(ctx context.Context, tx dbtx.Queryer, d machine.Store, executorID string, claimed bool) ([]EvictionOrder, error) {
+	cands, err := evictionCandidatesOnStoreTx(ctx, tx, d, executorID, claimed)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]EvictionOrder, len(cands))
+	for i, c := range cands {
+		out[i] = c.order
+	}
+	return out, nil
+}
+
+func evictionCandidatesOnStoreTx(ctx context.Context, tx dbtx.Queryer, d machine.Store, executorID string, claimed bool) ([]storeCandidate, error) {
 	placementState, sourceState := "ready", "present"
 	if claimed {
 		placementState, sourceState = "evicting", "evicting"
@@ -363,18 +455,18 @@ func evictionsOnStoreTx(ctx context.Context, tx dbtx.Queryer, d machine.Store, e
 	if err != nil {
 		return nil, err
 	}
-	out := make([]EvictionOrder, 0, len(placements)+len(raws)+len(caches)+len(temporal))
+	out := make([]storeCandidate, 0, len(placements)+len(raws)+len(caches)+len(temporal))
 	for _, c := range append(placements, raws...) {
-		out = append(out, c.order)
+		out = append(out, storeCandidate{order: c.order, lastUsed: used(c), nodeID: d.Node})
 	}
 	for _, c := range caches {
 		if !claimed && (c.live || keptLately(c.keptAt)) {
 			continue
 		}
-		out = append(out, c.order)
+		out = append(out, storeCandidate{order: c.order, lastUsed: c.lastUsed, nodeID: d.Node})
 	}
 	for _, c := range temporal {
-		out = append(out, c.order)
+		out = append(out, storeCandidate{order: c.order, lastUsed: used(c), nodeID: d.Node})
 	}
 	return out, nil
 }

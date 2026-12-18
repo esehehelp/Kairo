@@ -17,6 +17,8 @@ type DataPolicy struct {
 	ConfineFrom         time.Time
 	RunSnapshotInterval time.Duration
 	Replicas            bool
+	EvictionPolicy      string
+	EvictionHalfLife    time.Duration
 }
 
 func (s *Store) ConfinesAll(t time.Time) bool {
@@ -36,6 +38,12 @@ func (s *Store) SetDataPolicy(p DataPolicy) {
 	if p.ScrubBytesPerDay <= 0 {
 		p.ScrubBytesPerDay = DefaultScrubBytesPerDay
 	}
+	if p.EvictionPolicy == "" {
+		p.EvictionPolicy = EvictionPolicyValue
+	}
+	if p.EvictionHalfLife <= 0 {
+		p.EvictionHalfLife = DefaultEvictionHalfLife
+	}
 	s.policy = p
 }
 
@@ -46,6 +54,12 @@ func (s *Store) dataPolicy() DataPolicy {
 	}
 	if p.ScrubBytesPerDay <= 0 {
 		p.ScrubBytesPerDay = DefaultScrubBytesPerDay
+	}
+	if p.EvictionPolicy == "" {
+		p.EvictionPolicy = EvictionPolicyValue
+	}
+	if p.EvictionHalfLife <= 0 {
+		p.EvictionHalfLife = DefaultEvictionHalfLife
 	}
 	return p
 }

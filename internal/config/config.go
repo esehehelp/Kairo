@@ -187,6 +187,30 @@ type Data struct {
 	CheckpointInterval  string `toml:"checkpoint_interval"`
 	RunSnapshotInterval string `toml:"run_snapshot_interval"`
 	Replicas            bool   `toml:"replicas"`
+	EvictionPolicy      string `toml:"eviction_policy"`
+	EvictionHalfLife    string `toml:"eviction_half_life"`
+}
+
+func (d Data) EvictionMode() (string, error) {
+	switch d.EvictionPolicy {
+	case "", "value":
+		return "value", nil
+	case "lru":
+		return "lru", nil
+	default:
+		return "", fmt.Errorf("data.eviction_policy %q must be \"value\" or \"lru\"", d.EvictionPolicy)
+	}
+}
+
+func (d Data) EvictionHalfLifeDuration() (time.Duration, error) {
+	if d.EvictionHalfLife == "" {
+		return 0, nil
+	}
+	every, err := time.ParseDuration(d.EvictionHalfLife)
+	if err != nil || every <= 0 {
+		return 0, fmt.Errorf("data.eviction_half_life %q is not a positive duration such as \"24h\"", d.EvictionHalfLife)
+	}
+	return every, nil
 }
 
 func (d Data) RunSnapshotEvery() (time.Duration, error) {
@@ -392,6 +416,12 @@ func Load(path string) (Config, error) {
 		return c, err
 	}
 	if _, err := c.Data.RunSnapshotEvery(); err != nil {
+		return c, err
+	}
+	if _, err := c.Data.EvictionMode(); err != nil {
+		return c, err
+	}
+	if _, err := c.Data.EvictionHalfLifeDuration(); err != nil {
 		return c, err
 	}
 	if c.Data.ScrubBytesPerDay < 0 {

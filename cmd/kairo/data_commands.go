@@ -417,6 +417,141 @@ func valueOr(p *string) string {
 	return *p
 }
 
+func dataValues(args []string) error {
+	fs := newFlags("data values")
+	api := apiFlag(fs)
+	storeID := fs.String("store", "", "only this volatile store")
+	project := fs.String("project", "", "only this project's objects")
+	simFree := fs.String("simulate-free", "", "dry-run sequential eviction to free at least this much (e.g. 20GiB, 500MiB, bytes)")
+	asJSON := fs.Bool("json", false, "print the daemon's response")
+	positional, err := parseFlags(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(positional) != 0 {
+		return usageError("data values accepts no arguments")
+	}
+	var freeBytes int64
+	if *simFree != "" {
+		freeBytes, err = parseByteSize(*simFree)
+		if err != nil {
+			return usageError("--simulate-free %q: %v", *simFree, err)
+		}
+	}
+	client, err := newAPIClient(*api)
+	if err != nil {
+		return err
+	}
+	query := url.Values{}
+	if *storeID != "" {
+		query.Set("store", *storeID)
+	}
+	if *project != "" {
+		query.Set("project", *project)
+	}
+	if freeBytes > 0 {
+		query.Set("simulate_free", strconv.FormatInt(freeBytes, 10))
+	}
+	payload, err := client.call(http.MethodGet, withQuery("/api/data/values", query), nil)
+	if routeMissing(err) {
+		return fmt.Errorf("the daemon does not compute data values: %s", olderDaemonHint())
+	}
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		_, err = os.Stdout.Write(payload)
+		return err
+	}
+	var res store.DataValuesResult
+	if err := json.Unmarshal(payload, &res); err != nil {
+		return fmt.Errorf("decode data values: %w", err)
+	}
+	fmt.Print(formatDataValues(res))
+	return nil
+}
+
+func formatDataValues(res store.DataValuesResult) string {
+	if len(res.Objects) == 0 {
+		return "no volatile data objects\n"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "policy: %s\n", res.Policy)
+	writeTable := func(rows []store.ValueScore) {
+		w := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(w, "OBJECT\tKIND\tSTORE\tNODE\tPROJECT\tNAME/TASK\tSIZE\tREGEN/FETCH\tDOWNSTREAM\tDELTA_T\tVALUE(s/GiB)\tSTATE")
+		for _, o := range rows {
+			label := o.Name
+			if label == "" {
+				label = o.Task
+			}
+			val := "inf"
+			if o.ValuePerGiB != nil {
+				val = fmt.Sprintf("%.2f", *o.ValuePerGiB)
+			}
+			state := "evictable"
+			if !o.Evictable {
+				state = "protected: " + o.ProtectedReason
+			}
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\n",
+				o.ObjectID, o.Kind, o.StoreID, o.NodeID, dash(o.Project), dash(label), formatSize(o.Bytes),
+				formatSecondsShort(o.RegenSeconds), o.DownstreamCount, formatSecondsShort(o.DeltaSeconds), val, state)
+		}
+		w.Flush()
+	}
+	writeTable(res.Objects)
+	if len(res.Simulated) > 0 {
+		var total int64
+		for _, s := range res.Simulated {
+			total += s.Bytes
+		}
+		fmt.Fprintf(&b, "\nsimulated sequential eviction (%d objects, %s):\n", len(res.Simulated), formatSize(total))
+		writeTable(res.Simulated)
+	}
+	return b.String()
+}
+
+func formatSecondsShort(sec float64) string {
+	if sec <= 0 {
+		return "0s"
+	}
+	if sec < 1 {
+		return fmt.Sprintf("%.2fs", sec)
+	}
+	d := time.Duration(sec * float64(time.Second)).Round(time.Second)
+	return d.String()
+}
+
+func parseByteSize(raw string) (int64, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, fmt.Errorf("empty size")
+	}
+	units := []struct {
+		suffix string
+		mult   int64
+	}{
+		{"TiB", 1 << 40}, {"GiB", 1 << 30}, {"MiB", 1 << 20}, {"KiB", 1 << 10},
+		{"TB", 1000 * 1000 * 1000 * 1000}, {"GB", 1000 * 1000 * 1000}, {"MB", 1000 * 1000}, {"KB", 1000},
+		{"T", 1 << 40}, {"G", 1 << 30}, {"M", 1 << 20}, {"K", 1 << 10}, {"B", 1},
+	}
+	upper := strings.ToUpper(s)
+	mult := int64(1)
+	num := s
+	for _, u := range units {
+		if strings.HasSuffix(upper, strings.ToUpper(u.suffix)) {
+			mult = u.mult
+			num = strings.TrimSpace(s[:len(s)-len(u.suffix)])
+			break
+		}
+	}
+	v, err := strconv.ParseFloat(num, 64)
+	if err != nil || v <= 0 {
+		return 0, fmt.Errorf("must be a positive size")
+	}
+	return int64(v * float64(mult)), nil
+}
+
 func dataFetch(args []string) error {
 	fs := newFlags("data fetch")
 	api := apiFlag(fs)
