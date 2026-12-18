@@ -52,10 +52,18 @@ func TestASlowProviderDoesNotHoldUpTheOthersObservations(t *testing.T) {
 	if n, m := disk.observed.Load(), slow.observed.Load(); n < 10 || m > 2 {
 		t.Fatalf("the disk observed %d times while the slow provider was observed %d times", n, m)
 	}
-	for time.Now().Before(deadline) && !strings.Contains(logs.String(), "provider observation slow") {
+	slowGPU := func() bool {
+		for _, line := range strings.Split(logs.String(), "\n") {
+			if strings.Contains(line, "provider observation slow") && strings.Contains(line, "provider_id=gpu") {
+				return true
+			}
+		}
+		return false
+	}
+	for time.Now().Before(deadline) && !slowGPU() {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if !strings.Contains(logs.String(), "provider_id=gpu") {
+	if !slowGPU() {
 		t.Fatalf("a slow round not said:\n%s", logs.String())
 	}
 }
