@@ -22,7 +22,7 @@ $exe = Join-Path $bin 'kairo-controller.exe'
 if (Test-Path $exe) { Move-Item $exe (Join-Path $bin "kairo-controller-before-$(Get-Date -Format yyyyMMddHHmmss).exe") -Force }
 Copy-Item $New $exe -Force
 
-$action = New-ScheduledTaskAction -Execute $exe -Argument "controller --config `"$cfg`"" -WorkingDirectory $data
+$action = New-ScheduledTaskAction -Execute $exe -Argument "controller --config `"$cfg`" --log `"$(Join-Path $data 'controller.log')`"" -WorkingDirectory $data
 $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
 $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit 0 -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
 Register-ScheduledTask -TaskName 'kairo-controller' -Description 'Kairo device controller' -Action $action `
