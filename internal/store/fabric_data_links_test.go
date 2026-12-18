@@ -16,7 +16,8 @@ func TestADataLinkIsPairedFromBothEndsAndEachEndIsToldTheMostBothAllow(t *testin
 		if err := store.UpsertNode(ctx, Node{ID: id, Name: id, OS: "linux", Architecture: "amd64", Enabled: true}); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.UpsertExecutor(ctx, Executor{ID: id + "-x", NodeID: id, Kind: "local", Attributes: json.RawMessage(`{}`), Enabled: true}); err != nil {
+		seen := time.Now().UTC().Format(time.RFC3339Nano)
+		if err := store.UpsertExecutor(ctx, Executor{ID: id + "-x", NodeID: id, Kind: "local", Attributes: json.RawMessage(`{}`), Enabled: true, LastSeenAt: &seen}); err != nil {
 			t.Fatal(err)
 		}
 	}
