@@ -62,6 +62,20 @@ type containerSpec struct {
 	Service      *containerService    `json:"service,omitempty"`
 	Pool         string               `json:"pool,omitempty"`
 	Unowned      []string             `json:"unowned,omitempty"`
+	Owner        *containerOwner      `json:"owner,omitempty"`
+}
+
+type containerOwner struct {
+	UID int `json:"uid"`
+	GID int `json:"gid"`
+}
+
+func agentOwner() *containerOwner {
+	uid := os.Geteuid()
+	if uid <= 0 {
+		return nil
+	}
+	return &containerOwner{UID: uid, GID: os.Getegid()}
 }
 
 type containerGang struct {
@@ -296,6 +310,7 @@ func (e *Local) containerCommand(launch *store.Launch, opts containerOptions) (*
 	spec.Runtime = opts.runtime
 	if opts.runtime == "incus" {
 		spec.Pool = e.incusPool()
+		spec.Owner = agentOwner()
 	}
 	if g := launch.Gang; g != nil {
 		if e.Segments == nil || g.VNI == 0 {

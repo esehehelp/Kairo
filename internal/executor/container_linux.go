@@ -160,7 +160,7 @@ func runInstance(ctx context.Context, spec containerSpec, logf func(string, ...a
 		devices[fmt.Sprintf("kairo-%d", i)] = map[string]string{"type": "disk", "source": m.Source, "path": m.Path, "readonly": strconv.FormatBool(m.ReadOnly)}
 	}
 	if len(spec.GPUs) > 0 {
-		gpus, driver, err := gpuDevices(spec.GPUs, spec.DriverRoot)
+		gpus, driver, err := gpuDevices(spec.GPUs, spec.DriverRoot, spec.Owner != nil)
 		if err != nil {
 			return shimNotStarted, err
 		}
@@ -185,14 +185,7 @@ func runInstance(ctx context.Context, spec containerSpec, logf func(string, ...a
 	for name, d := range portDevices(spec.Ports) {
 		devices[name] = d
 	}
-	rawLXC := "lxc.mount.entry = tmpfs dev/shm tmpfs rw,nosuid,nodev,size=" + containerShm + ",create=dir 0 0"
-	config := map[string]string{
-		"security.privileged": strconv.FormatBool(nested),
-		"oci.entrypoint":      containerRoot + "/bin/kairo " + containerInitArg + " " + containerSpecIn,
-		"raw.lxc":             rawLXC,
-		"boot.autostart":      "false",
-	}
-	body, err := json.Marshal(map[string]any{"config": config, "devices": devices})
+	body, err := json.Marshal(map[string]any{"config": instanceConfig(spec, nested), "devices": devices})
 	if err != nil {
 		return shimNotStarted, err
 	}
@@ -208,7 +201,7 @@ func runInstance(ctx context.Context, spec containerSpec, logf func(string, ...a
 			}
 		}
 	}
-	if !nested {
+	if !nested && spec.Owner == nil {
 		ids, err := instanceIDMap(ctx, spec.Instance)
 		if err != nil {
 			return shimNotStarted, err
@@ -268,6 +261,34 @@ func runInstance(ctx context.Context, spec containerSpec, logf func(string, ...a
 		return -1, nil
 	}
 	return code, nil
+}
+
+func instanceConfig(spec containerSpec, nested bool) map[string]string {
+	config := map[string]string{
+		"security.privileged": strconv.FormatBool(nested),
+		"oci.entrypoint":      containerRoot + "/bin/kairo " + containerInitArg + " " + containerSpecIn,
+		"boot.autostart":      "false",
+	}
+	if o := spec.Owner; o != nil {
+		config["raw.idmap"] = ownerIDMap(*o)
+	} else {
+		config["raw.lxc"] = "lxc.mount.entry = tmpfs dev/shm tmpfs rw,nosuid,nodev,size=" + containerShm + ",create=dir 0 0"
+	}
+	return config
+}
+
+func ownerIDMap(o containerOwner) string {
+	if o.UID == o.GID && containerUID == containerGID {
+		return fmt.Sprintf("both %d %d", o.UID, containerUID)
+	}
+	return fmt.Sprintf("uid %d %d\ngid %d %d", o.UID, containerUID, o.GID, containerGID)
+}
+
+func mountShm(dir string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	return unix.Mount("tmpfs", dir, "tmpfs", unix.MS_NOSUID|unix.MS_NODEV, "mode=1777,size="+containerShm)
 }
 
 type idMap struct {
@@ -527,23 +548,20 @@ func ociRemote(ctx context.Context, registry string) (string, error) {
 	return name, nil
 }
 
-func gpuDevices(uuids []string, driverRoot string) (map[string]map[string]string, string, error) {
-	minors, err := nvidiaMinors()
+func gpuDevices(uuids []string, driverRoot string, asGPU bool) (map[string]map[string]string, string, error) {
+	gpus, err := nvidiaGPUsIn("/proc")
 	if err != nil {
 		return nil, "", err
 	}
-	devices := map[string]map[string]string{}
-	for i, u := range uuids {
-		minor, ok := minors[u]
-		if !ok {
-			return nil, "", fmt.Errorf("GPU %s is not on this node", u)
-		}
-		dev := "/dev/nvidia" + minor
-		devices[fmt.Sprintf("kairo-gpu-%d", i)] = map[string]string{"type": "unix-char", "source": dev, "path": dev, "mode": "0666"}
+	devices, err := gpuNodeDevices(uuids, gpus, asGPU)
+	if err != nil {
+		return nil, "", err
 	}
-	for _, name := range []string{"nvidiactl", "nvidia-uvm", "nvidia-uvm-tools"} {
-		if _, err := os.Stat("/dev/" + name); err == nil {
-			devices["kairo-"+name] = map[string]string{"type": "unix-char", "source": "/dev/" + name, "path": "/dev/" + name, "mode": "0666"}
+	if !asGPU {
+		for _, name := range []string{"nvidiactl", "nvidia-uvm", "nvidia-uvm-tools"} {
+			if _, err := os.Stat("/dev/" + name); err == nil {
+				devices["kairo-"+name] = map[string]string{"type": "unix-char", "source": "/dev/" + name, "path": "/dev/" + name, "mode": "0666"}
+			}
 		}
 	}
 	dir, err := driverDir(driverRoot)
@@ -553,12 +571,32 @@ func gpuDevices(uuids []string, driverRoot string) (map[string]map[string]string
 	return devices, dir, nil
 }
 
-func nvidiaMinors() (map[string]string, error) {
-	infos, _ := filepath.Glob("/proc/driver/nvidia/gpus/*/information")
+type nvidiaGPU struct{ minor, pci string }
+
+func gpuNodeDevices(uuids []string, gpus map[string]nvidiaGPU, asGPU bool) (map[string]map[string]string, error) {
+	devices := map[string]map[string]string{}
+	for i, u := range uuids {
+		g, ok := gpus[u]
+		if !ok {
+			return nil, fmt.Errorf("GPU %s is not on this node", u)
+		}
+		name := fmt.Sprintf("kairo-gpu-%d", i)
+		if asGPU {
+			devices[name] = map[string]string{"type": "gpu", "gputype": "physical", "pci": g.pci, "mode": "0666"}
+			continue
+		}
+		dev := "/dev/nvidia" + g.minor
+		devices[name] = map[string]string{"type": "unix-char", "source": dev, "path": dev, "mode": "0666"}
+	}
+	return devices, nil
+}
+
+func nvidiaGPUsIn(proc string) (map[string]nvidiaGPU, error) {
+	infos, _ := filepath.Glob(filepath.Join(proc, "driver/nvidia/gpus/*/information"))
 	if len(infos) == 0 {
 		return nil, errors.New("no NVIDIA GPU on this node (/proc/driver/nvidia/gpus)")
 	}
-	out := map[string]string{}
+	out := map[string]nvidiaGPU{}
 	for _, p := range infos {
 		f, err := os.Open(p)
 		if err != nil {
@@ -580,7 +618,7 @@ func nvidiaMinors() (map[string]string, error) {
 		}
 		f.Close()
 		if uuid != "" && minor != "" {
-			out[uuid] = minor
+			out[uuid] = nvidiaGPU{minor: minor, pci: filepath.Base(filepath.Dir(p))}
 		}
 	}
 	return out, nil
@@ -688,6 +726,11 @@ func containerInit(specPath string) int {
 	_ = writeRunFile(containerRunDir, initBeganName, nil)
 	stdout, stderr := openContainerLog(containerStdout, os.Stdout), openContainerLog(containerStderr, os.Stderr)
 	user := nameAttemptUser(stderr)
+	if spec.Owner != nil {
+		if err := mountShm("/dev/shm"); err != nil {
+			fmt.Fprintln(stderr, "kairo container: /dev/shm of", containerShm, "not mounted:", err)
+		}
+	}
 	if spec.Runtime != "wslc" {
 		if err := confineMounts(spec.Writable, spec.Tmp); err != nil {
 			fmt.Fprintln(stderr, "kairo container: confine:", err)
@@ -700,6 +743,9 @@ func containerInit(specPath string) int {
 			continue
 		}
 		if p == containerRunDir {
+			if spec.Owner != nil {
+				continue
+			}
 			if err := chownTree(p, toRootHere); err == nil {
 				err = os.Chmod(p, 0o755)
 			} else {
