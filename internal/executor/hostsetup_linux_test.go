@@ -3,8 +3,10 @@ package executor
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -48,7 +50,12 @@ func TestHostSetupMakesThePoolItsTrimTimerAndTheSecretsTmpfsAndThenChangesNothin
 	}
 	busy := false
 	var locked []string
+	self := filepath.Join(t.TempDir(), "kairo")
+	if err := os.WriteFile(self, []byte("a build"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	h := &hostSetter{engine: g, total: func(string) int64 { return 200e9 }, mountinfo: func() (string, error) { return secrets.info(), nil }, noswap: true,
+		lib: t.TempDir(), self: func() (string, error) { return self, nil },
 		owner: func(string) (int, int, error) { return secrets.uid, secrets.gid, nil },
 		inUse: func(string) (bool, error) {
 			locked = append(locked, "in-use")
@@ -128,10 +135,14 @@ func TestHostSetupMakesThePoolItsTrimTimerAndTheSecretsTmpfsAndThenChangesNothin
 	if lines, err = h.setUp(context.Background(), setup); err != nil {
 		t.Fatal(err)
 	}
-	tail := []string{"lock", "systemctl daemon-reload", "systemctl enable run-kairo-secrets.mount", "umount " + secretsRoot, "systemctl start run-kairo-secrets.mount", "unlock"}
-	if !strings.Contains(f.unit(t, "run-kairo-secrets.mount"), "uid=999,gid=998") || len(f.ran) < len(tail) ||
-		strings.Join(f.ran[len(f.ran)-len(tail):], ",") != strings.Join(tail, ",") || !strings.Contains(lines[len(lines)-1], "mounted again") || secrets.uid != 999 {
+	underLock := []string{"lock", "systemctl daemon-reload", "systemctl enable run-kairo-secrets.mount", "umount " + secretsRoot, "systemctl start run-kairo-secrets.mount", "unlock"}
+	from := slices.Index(f.ran, "lock")
+	if !strings.Contains(f.unit(t, "run-kairo-secrets.mount"), "uid=999,gid=998") || from < 0 || len(f.ran) < from+len(underLock) ||
+		strings.Join(f.ran[from:from+len(underLock)], ",") != strings.Join(underLock, ",") || !strings.Contains(strings.Join(lines, "\n"), "mounted again") || secrets.uid != 999 {
 		t.Fatalf("another owner: the tmpfs not mounted again under the secrets' lock: ran %q, said %q", f.ran, lines)
+	}
+	if !strings.Contains(lines[len(lines)-1], "host-health") {
+		t.Fatalf("an agent that is not root got no host-health: %q", lines)
 	}
 
 	f.ran = nil
@@ -154,5 +165,24 @@ func TestHostSetupMakesThePoolItsTrimTimerAndTheSecretsTmpfsAndThenChangesNothin
 		if strings.Contains(line, "x2dv") || strings.Contains(line, "kairo-trim") {
 			t.Fatalf("a pool was kept with no store for containers: %q", f.ran)
 		}
+	}
+}
+
+func TestSetupRunsOnlyFromABuildRootAloneCanChange(t *testing.T) {
+	if err := rootOnly("/bin/sh"); err != nil {
+		t.Fatalf("/bin/sh: %v", err)
+	}
+	dir := t.TempDir()
+	if os.Geteuid() == 0 {
+		if err := os.Chown(dir, 1, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exe := filepath.Join(dir, "kairo")
+	if err := os.WriteFile(exe, []byte("a build"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := rootOnly(exe); err == nil || !strings.Contains(err.Error(), "another than root can change it") {
+		t.Fatalf("a build in a directory another user owns: %v", err)
 	}
 }

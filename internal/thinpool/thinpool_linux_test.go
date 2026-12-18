@@ -1,8 +1,10 @@
 package thinpool
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -50,5 +52,40 @@ func TestAnAgentThatIsNotRootReadsItsThinPoolsFromHostHealthWhileTheyAreFresh(t 
 	}
 	if got := Cap(context.Background(), file, 1<<40); got != 1<<40 {
 		t.Fatalf("a stale report capped the free space: %d", got)
+	}
+}
+
+func TestAThinPoolsLapseIsSaidAgainAfterAGoodReading(t *testing.T) {
+	previous, path, logger := unprivileged, hosthealth.Shared().Path, hosthealth.Shared().Logger
+	t.Cleanup(func() { unprivileged, hosthealth.Shared().Path, hosthealth.Shared().Logger = previous, path, logger })
+	unprivileged = func() bool { return true }
+	var logs bytes.Buffer
+	hosthealth.Shared().Logger = func() *slog.Logger { return slog.New(slog.NewTextHandler(&logs, nil)) }
+	hosthealth.Shared().Forget("lvs ")
+	file := filepath.Join(t.TempDir(), "host-health.json")
+	hosthealth.Shared().Path = file
+	stamp := time.Now()
+	write := func(at time.Time) {
+		t.Helper()
+		body, _ := json.Marshal(hosthealth.Report{Format: hosthealth.Format, LVS: &hosthealth.Reading{At: at.UTC().Format(time.RFC3339Nano), Output: json.RawMessage(lvsReport)}})
+		if err := os.WriteFile(file, body, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		stamp = stamp.Add(time.Second)
+		if err := os.Chtimes(file, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(time.Now().Add(-time.Minute))
+	Read(context.Background(), "pve/data")
+	Read(context.Background(), "pve/data")
+	write(time.Now())
+	if _, err := Read(context.Background(), "pve/data"); err != nil {
+		t.Fatal(err)
+	}
+	write(time.Now().Add(-time.Minute))
+	Read(context.Background(), "pve/data")
+	if n := strings.Count(logs.String(), "thin pools are not known"); n != 2 {
+		t.Fatalf("a lapse said %d times, want once before and once after a good reading:\n%s", n, logs.String())
 	}
 }

@@ -3,6 +3,7 @@ package executor
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 
@@ -12,6 +13,13 @@ import (
 func SetUpHost(ctx context.Context, s HostSetup) ([]string, error) {
 	if os.Geteuid() != 0 {
 		return nil, errors.New("kairo agent setup runs as root")
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	if err := rootOnly(self); err != nil {
+		return nil, fmt.Errorf("kairo agent setup runs as root from %s, but %w: run it from a build only root can change", self, err)
 	}
 	var uname unix.Utsname
 	_ = unix.Uname(&uname)
@@ -36,6 +44,22 @@ func SetUpHost(ctx context.Context, s HostSetup) ([]string, error) {
 		self:  os.Executable,
 	}
 	return h.setUp(ctx, s)
+}
+
+func rootOnly(path string) error {
+	for p := path; ; p = filepath.Dir(p) {
+		var st unix.Stat_t
+		if err := unix.Stat(p, &st); err != nil {
+			return err
+		}
+		sticky := st.Mode&unix.S_ISVTX != 0 && st.Mode&unix.S_IFMT == unix.S_IFDIR && p != path
+		if st.Uid != 0 || (st.Mode&0o022 != 0 && !sticky) {
+			return fmt.Errorf("%s is %d's, mode %o, so another than root can change it", p, st.Uid, st.Mode&0o7777)
+		}
+		if filepath.Dir(p) == p {
+			return nil
+		}
+	}
 }
 
 func filesystemTotal(path string) int64 {

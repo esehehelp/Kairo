@@ -74,3 +74,33 @@ func TestTheWriterReadsLvsEveryWhileAndPutsWhatItSaidInTheReport(t *testing.T) {
 		t.Fatalf("files beside the report: %v %v", entries, err)
 	}
 }
+
+func TestTheWriterSaysItIsReadyOnceItsFirstReportIsWritten(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing", "host-health.json")
+	ready := make(chan struct{}, 4)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w := &Writer{Path: path, LVSEvery: time.Millisecond, Ready: func() { ready <- struct{}{} },
+		Run: func(context.Context, string, ...string) ([]byte, error) { return []byte(`{"report":[]}`), nil }}
+	done := make(chan error, 1)
+	go func() { done <- w.Keep(ctx) }()
+	select {
+	case <-ready:
+		t.Fatal("ready before a report could be written")
+	case <-time.After(1500 * time.Millisecond):
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ready:
+	case <-time.After(5 * time.Second):
+		t.Fatal("not ready after its report was written")
+	}
+	time.Sleep(2500 * time.Millisecond)
+	cancel()
+	<-done
+	if len(ready) != 0 {
+		t.Fatalf("ready said %d more times", len(ready))
+	}
+}

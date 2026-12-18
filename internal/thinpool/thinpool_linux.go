@@ -43,6 +43,7 @@ func reported() ([]Volume, error) {
 		c.SayOnce("lvs "+kind, "thin pools are not known: an agent that is not root reads them from host-health", "error", err)
 		return nil, err
 	}
+	c.Forget("lvs ")
 	return ParseReport(rep.LVS.Output)
 }
 

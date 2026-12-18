@@ -217,7 +217,7 @@ func TestSetupForAnAgentThatIsNotRootPutsHostHealthInAServiceRunningACopyRootOwn
 		t.Fatalf("the copy %q %v", body, err)
 	}
 	unit := f.unit(t, "kairo-host-health.service")
-	for _, want := range []string{"ExecStart=" + exe + " host-health\n", "RuntimeDirectory=kairo-host-health\n", "ProtectSystem=strict\n", "PrivateNetwork=yes\n", "NoNewPrivileges=yes\n", "Restart=always\n", "Before=kairo-agent.service\n"} {
+	for _, want := range []string{"Type=notify\n", "RuntimeDirectoryPreserve=restart\n", "ExecStart=" + exe + " host-health\n", "RuntimeDirectory=kairo-host-health\n", "ProtectSystem=strict\n", "PrivateNetwork=yes\n", "NoNewPrivileges=yes\n", "Restart=always\n", "Before=kairo-agent.service\n"} {
 		if !strings.Contains(unit, want) {
 			t.Fatalf("%q not in the unit:\n%s", want, unit)
 		}

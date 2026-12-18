@@ -70,3 +70,17 @@ func TestAReportIsReadOnceUntilItChangesAndOnlyInTheFormatThisBuildKnows(t *test
 		t.Fatalf("another build said %d times:\n%s", n, logs.String())
 	}
 }
+
+func TestWhatWasSaidOnceIsSaidAgainOnceForgotten(t *testing.T) {
+	var logs bytes.Buffer
+	c := &Cache{Logger: func() *slog.Logger { return slog.New(slog.NewTextHandler(&logs, nil)) }}
+	c.SayOnce("lvs stale", "stale")
+	c.SayOnce("lvs stale", "stale")
+	c.SayOnce("disk sda", "disk")
+	c.Forget("lvs ")
+	c.SayOnce("lvs stale", "stale")
+	c.SayOnce("disk sda", "disk")
+	if n, m := strings.Count(logs.String(), "msg=stale"), strings.Count(logs.String(), "msg=disk"); n != 2 || m != 1 {
+		t.Fatalf("stale said %d times, disk %d:\n%s", n, m, logs.String())
+	}
+}

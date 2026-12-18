@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -97,6 +98,16 @@ func (c *Cache) Report() (Report, error) {
 		c.sayOnce("build "+c.report.Build, "host-health comes from another build than the agent: kairo agent setup, run again as root, puts the agent's build in its place", "host_health_build", c.report.Build, "agent_build", c.build())
 	}
 	return c.report, c.err
+}
+
+func (c *Cache) Forget(prefix string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for key := range c.said {
+		if strings.HasPrefix(key, prefix) {
+			delete(c.said, key)
+		}
+	}
 }
 
 func (c *Cache) SayOnce(key, message string, args ...any) {

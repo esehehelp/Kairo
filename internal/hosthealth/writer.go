@@ -21,6 +21,7 @@ type Writer struct {
 	LVSArgs  []string
 	Now      func() time.Time
 	Owner    func() (gid int, ok bool)
+	Ready    func()
 	Logger   *slog.Logger
 
 	report Report
@@ -101,12 +102,17 @@ func (w *Writer) Keep(ctx context.Context) error {
 	}
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
+	ready := false
 	for {
 		if err := w.Once(ctx); err != nil && err.Error() != w.said {
 			logger.Warn("host-health not written", "path", w.Path, "error", err)
 			w.said = err.Error()
 		} else if err == nil {
 			w.said = ""
+			if !ready && w.Ready != nil {
+				w.Ready()
+			}
+			ready = true
 		}
 		select {
 		case <-ctx.Done():

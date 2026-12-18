@@ -84,11 +84,14 @@ Description=Kairo's host health: what root reads of this host for an agent that 
 Before=kairo-agent.service
 
 [Service]
+Type=notify
+NotifyAccess=main
 ExecStart=%s host-health
 Restart=always
 RestartSec=10
 RuntimeDirectory=kairo-host-health
 RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=restart
 PrivateNetwork=yes
 ProtectSystem=strict
 ProtectHome=yes

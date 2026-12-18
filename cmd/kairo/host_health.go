@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
 	"os"
 	"os/signal"
 	"os/user"
 	"runtime"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -39,6 +41,24 @@ func hostHealthCommand(args []string) error {
 			ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
 			return extcmd.Output(ctx, name, args...)
+		},
+		Ready: func() {
+			socket := os.Getenv("NOTIFY_SOCKET")
+			if socket == "" {
+				return
+			}
+			if strings.HasPrefix(socket, "@") {
+				socket = "\x00" + socket[1:]
+			}
+			conn, err := net.DialUnix("unixgram", nil, &net.UnixAddr{Name: socket, Net: "unixgram"})
+			if err != nil {
+				logger.Warn("host-health: systemd not told it is ready", "error", err)
+				return
+			}
+			defer conn.Close()
+			if _, err := conn.Write([]byte("READY=1")); err != nil {
+				logger.Warn("host-health: systemd not told it is ready", "error", err)
+			}
 		},
 		Owner: func() (int, bool) {
 			g, err := user.LookupGroup("kairo")
