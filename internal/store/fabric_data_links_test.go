@@ -27,7 +27,7 @@ func TestADataLinkIsPairedFromBothEndsAndEachEndIsToldTheMostBothAllow(t *testin
 		if away {
 			at = at.Add(-time.Hour)
 		}
-		if _, err := store.db.ExecContext(ctx, `UPDATE executors SET last_seen_at=$2 WHERE node_id=$1`, node, at.Format(time.RFC3339Nano)); err != nil {
+		if _, err := store.exec(ctx, `UPDATE executors SET last_seen_at=$2 WHERE node_id=$1`, node, at.Format(time.RFC3339Nano)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -58,7 +58,7 @@ func TestADataLinkIsPairedFromBothEndsAndEachEndIsToldTheMostBothAllow(t *testin
 	}
 	settle := func() {
 		t.Helper()
-		if _, err := store.db.ExecContext(ctx, `UPDATE fabric_data_links SET updated_at=$1`, time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano)); err != nil {
+		if _, err := store.exec(ctx, `UPDATE fabric_data_links SET updated_at=$1`, time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano)); err != nil {
 			t.Fatal(err)
 		}
 	}
