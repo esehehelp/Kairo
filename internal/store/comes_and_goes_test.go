@@ -47,7 +47,7 @@ count = 1
 
 func declareComesAndGoes(t *testing.T, store *Store) {
 	t.Helper()
-	spec := machine.Spec{Nodes: []machine.Node{{ID: "node"}}, Hosts: []machine.Host{{ID: "laptop", Nodes: []string{"node"}, ComesAndGoes: true}}}
+	spec := machine.Spec{Nodes: []machine.Node{{ID: "node", GPUs: []string{"GPU-0"}}}, Hosts: []machine.Host{{ID: "laptop", Nodes: []string{"node"}, ComesAndGoes: true}}}
 	if _, err := store.ApplyMachines(context.Background(), spec, false); err != nil {
 		t.Fatal(err)
 	}
