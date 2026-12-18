@@ -99,6 +99,10 @@ type Local struct {
 	forceKilled        map[string]bool
 	forceOrdersFailing bool
 
+	tickFailure       failureLog
+	quiescenceFailure failureLog
+	quarantineFailure failureLog
+
 	launchFailures    int
 	launchFailedBy    map[string]bool
 	launchPause       time.Duration
@@ -160,8 +164,8 @@ func (e *Local) Run(ctx context.Context) error {
 		if !e.engineWaited {
 			e.markProgress("")
 		}
-		if err != nil && ctx.Err() == nil {
-			e.Logger.Error("executor tick failed", "error", err)
+		if ctx.Err() == nil {
+			e.tickEnded(err)
 		}
 		select {
 		case <-ctx.Done():
@@ -180,12 +184,8 @@ func (e *Local) tick(ctx context.Context) error {
 		return nil
 	}
 	e.sampleUsage(ctx)
-	if err := e.inStep("quiescence", func() error { return e.reconcileQuiescence(ctx) }); err != nil {
-		e.Logger.Warn("quiescence candidates not listed", "executor_id", e.ID, "error", err)
-	}
-	if err := e.inStep("quarantine", func() error { return e.carryOutQuarantineTerminations(ctx) }); err != nil {
-		e.Logger.Warn("quarantine terminations not carried out", "executor_id", e.ID, "error", err)
-	}
+	e.stepEnded(&e.quiescenceFailure, "quiescence candidates not listed", e.inStep("quiescence", func() error { return e.reconcileQuiescence(ctx) }))
+	e.stepEnded(&e.quarantineFailure, "quarantine terminations not carried out", e.inStep("quarantine", func() error { return e.carryOutQuarantineTerminations(ctx) }))
 	e.beginStep("force-stops")
 	e.carryOutForceStops(ctx)
 	e.endStep()
