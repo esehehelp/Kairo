@@ -6,12 +6,14 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"kairo/internal/machine"
 )
 
 const (
 	storeMoveMarker = ".kairo-store-move"
+	storeMoveDone   = ".kairo-store-moved"
 	storeMoveHeader = "kairo store move 1"
 )
 
@@ -23,10 +25,13 @@ func (e *storeWorker) moveStore(sfs storeFS, decl machine.Store) (moved bool, pr
 	from, to := filepath.Clean(decl.MovedFrom), filepath.Clean(decl.Root)
 	switch r, err := openDirPath(to, false); {
 	case err == nil:
-		ok := hasMoveMarker(r, decl)
+		marked, done := hasMoveMarker(r, decl), hasMoveFile(r, storeMoveDone, decl)
 		r.Close()
-		if ok {
+		switch {
+		case marked && (done || absent(from)):
 			return true, ""
+		case marked:
+			return false, fmt.Sprintf("being moved from %s, but %s holds this move's marker while %s is still there and no copy was finished there (a copy that stopped part way?)", from, to, from)
 		}
 		return false, fmt.Sprintf("being moved from %s, but %s is there already and was not moved there by Kairo (no marker of this move in it)", from, to)
 	case !errors.Is(err, fs.ErrNotExist):
@@ -51,18 +56,28 @@ func (e *storeWorker) moveStore(sfs storeFS, decl machine.Store) (moved bool, pr
 	if err != nil {
 		return false, fmt.Sprintf("being moved from %s: its marker: %v", from, err)
 	}
-	parent, err := openDirPath(filepath.Dir(to), false)
+	parentDir := filepath.Dir(to)
+	parent, err := openDirPath(parentDir, false)
 	if err != nil {
 		return false, fmt.Sprintf("being moved to %s: %v", to, err)
 	}
 	parent.Close()
+	if decl.Filesystem != "" {
+		if on, err := onFilesystem(parentDir, decl.Filesystem); err != nil {
+			return false, fmt.Sprintf("being moved to %s: check that %s is on %s: %v", to, parentDir, decl.Filesystem, err)
+		} else if !on {
+			return false, fmt.Sprintf("being moved to %s, but %s is not on %s (its disk not mounted?)", to, parentDir, decl.Filesystem)
+		}
+	}
 	if err = renameStore(from, to); crossDevice(err) {
-		copied, problem := copyStoreAcross(decl.ID, from, to)
+		copied, problem := copyStoreAcross(decl, from, to)
 		if !copied {
 			return false, problem
 		}
 	} else if err != nil {
 		return false, fmt.Sprintf("being moved from %s to %s: %v", from, to, err)
+	} else if err = syncDirs(parentDir, filepath.Dir(from)); err != nil {
+		return false, fmt.Sprintf("moved from %s to %s, but the move is not on disk yet: %v", from, to, err)
 	}
 	r, err := openDirPath(to, false)
 	if err != nil {
@@ -78,21 +93,47 @@ func (e *storeWorker) moveStore(sfs storeFS, decl machine.Store) (moved bool, pr
 }
 
 func hasMoveMarker(root *os.Root, decl machine.Store) bool {
-	fi, err := root.Lstat(storeMoveMarker)
-	if err != nil || isLink(fi) || !fi.Mode().IsRegular() || fi.Size() > 4096 {
-		return false
-	}
-	body, err := root.ReadFile(storeMoveMarker)
-	return err == nil && string(body) == storeMoveMarkerBody(decl)
+	return hasMoveFile(root, storeMoveMarker, decl)
 }
 
-func dropMoveMarker(root string) {
+func hasMoveFile(root *os.Root, name string, decl machine.Store) bool {
+	body, ok := readMoveFile(root, name)
+	return ok && body == storeMoveMarkerBody(decl)
+}
+
+func readMoveFile(root *os.Root, name string) (string, bool) {
+	fi, err := root.Lstat(name)
+	if err != nil || isLink(fi) || !fi.Mode().IsRegular() || fi.Size() > 4096 {
+		return "", false
+	}
+	body, err := root.ReadFile(name)
+	return string(body), err == nil
+}
+
+func absent(p string) bool {
+	_, err := os.Lstat(p)
+	return errors.Is(err, fs.ErrNotExist)
+}
+
+func syncDirs(dirs ...string) error {
+	for _, d := range dirs {
+		if err := syncDir(d); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func dropMoveMarker(root, storeID string) {
 	r, err := openDirPath(filepath.Clean(root), false)
 	if err != nil {
 		return
 	}
 	defer r.Close()
-	if fi, err := r.Lstat(storeMoveMarker); err == nil && fi.Mode().IsRegular() {
-		_ = r.Remove(storeMoveMarker)
+	mine := storeMoveHeader + "\nstore\t" + storeID + "\n"
+	for _, name := range []string{storeMoveMarker, storeMoveDone} {
+		if body, ok := readMoveFile(r, name); ok && strings.HasPrefix(body, mine) {
+			_ = r.Remove(name)
+		}
 	}
 }

@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"kairo/internal/machine"
 )
 
 func makeLXLink(t *testing.T, path, target string) {
@@ -51,7 +53,7 @@ func TestAWSLSymbolicLinkIsALink(t *testing.T) {
 	}
 
 	partial := filepath.Join(dir, "to.partial")
-	if err := copyTree(from, partial, &storeCopy{}); err != nil {
+	if err := copyTree(machine.Store{ID: "s"}, from, partial, &storeCopy{}); err != nil {
 		t.Fatal(err)
 	}
 	copied, err := os.Lstat(filepath.Join(partial, "cache", "venv", "bin", "python"))

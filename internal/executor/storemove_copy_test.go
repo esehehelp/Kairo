@@ -90,6 +90,12 @@ func TestAStoreMovedToAnotherFilesystemIsCopied(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(to, storeMoveMarker)); err != nil {
 		t.Fatalf("the move's marker: %v", err)
 	}
+	if body, err := os.ReadFile(filepath.Join(to, storeMoveDone)); err != nil || string(body) != storeMoveMarkerBody(decl) {
+		t.Fatalf("a copy published without saying it was finished: %q %v", body, err)
+	}
+	if s = refresh(); !s.usable || s.movedFrom != from {
+		t.Fatalf("a finished copy, asked again while the old root is still there: %+v", s)
+	}
 	a, errA := os.Stat(filepath.Join(to, "cache", "scp_1", "uv", "x.whl"))
 	b, errB := os.Stat(filepath.Join(to, "views", "rv_1", "x.whl"))
 	if errA != nil || errB != nil || !os.SameFile(a, b) {
