@@ -196,7 +196,7 @@ func (d *Dialer) Dial(ctx context.Context, network, addr string) (net.Conn, erro
 			return d.next(ctx, network, addr)
 		case p.link >= 0 && age < proofLasts && slices.Contains(candidates, p.link):
 			d.mu.Unlock()
-			return d.cached(ctx, network, addr, port, p.link)
+			return d.cached(ctx, network, addr, port, p)
 		}
 		if wait, busy := d.proving[addr]; busy {
 			d.mu.Unlock()
@@ -213,17 +213,16 @@ func (d *Dialer) Dial(ctx context.Context, network, addr string) (net.Conn, erro
 		done := make(chan struct{})
 		d.proving[addr] = done
 		d.mu.Unlock()
-		conn, err := d.proveAndDial(ctx, network, addr, host, port, candidates, p)
-		d.mu.Lock()
-		delete(d.proving, addr)
-		d.mu.Unlock()
-		close(done)
+		conn, usual, err := d.proveOver(ctx, addr, host, port, candidates, p, done)
+		if usual {
+			return d.next(ctx, network, addr)
+		}
 		return conn, err
 	}
 }
 
-func (d *Dialer) cached(ctx context.Context, network, addr, port string, link int) (net.Conn, error) {
-	l := d.Links[link]
+func (d *Dialer) cached(ctx context.Context, network, addr, port string, p path) (net.Conn, error) {
+	l := d.Links[p.link]
 	conn, err := d.connect(ctx, l, port)
 	if err == nil {
 		return conn, nil
@@ -232,11 +231,19 @@ func (d *Dialer) cached(ctx context.Context, network, addr, port string, link in
 		return nil, ctx.Err()
 	}
 	d.logger().Warn("data link: the peer is no longer reached over the link; transfers go the usual way", "peer", l.Peer, "interface", l.Interface, "endpoint", addr, "error", err)
-	d.set(addr, -1)
+	d.setIf(addr, p, -1)
 	return d.next(ctx, network, addr)
 }
 
-func (d *Dialer) proveAndDial(ctx context.Context, network, addr, host, port string, candidates []int, p path) (net.Conn, error) {
+func (d *Dialer) proveOver(ctx context.Context, addr, host, port string, candidates []int, p path, done chan struct{}) (net.Conn, bool, error) {
+	defer func() {
+		d.mu.Lock()
+		if d.proving[addr] == done {
+			delete(d.proving, addr)
+		}
+		d.mu.Unlock()
+		close(done)
+	}()
 	if link := d.prove(ctx, candidates, host, port, addr); link >= 0 {
 		l := d.Links[link]
 		if conn, err := d.connect(ctx, l, port); err == nil {
@@ -244,18 +251,26 @@ func (d *Dialer) proveAndDial(ctx context.Context, network, addr, host, port str
 			if link != p.link {
 				d.logger().Info("data link: transfers with the peer go over the link", "peer", l.Peer, "interface", l.Interface, "endpoint", addr)
 			}
-			return conn, nil
+			return conn, false, nil
 		}
 	}
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, false, ctx.Err()
 	}
 	if p.link >= 0 {
 		l := d.Links[p.link]
 		d.logger().Warn("data link: the endpoint is no longer served over the link; transfers go the usual way", "peer", l.Peer, "interface", l.Interface, "endpoint", addr)
 	}
 	d.set(addr, -1)
-	return d.next(ctx, network, addr)
+	return nil, true, nil
+}
+
+func (d *Dialer) setIf(addr string, was path, link int) {
+	d.mu.Lock()
+	if d.paths[addr] == was {
+		d.paths[addr] = path{link: link, checked: d.now()}
+	}
+	d.mu.Unlock()
 }
 
 func (d *Dialer) set(addr string, link int) {

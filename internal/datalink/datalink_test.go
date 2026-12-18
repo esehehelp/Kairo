@@ -449,3 +449,55 @@ func TestDialsWhileALinkIsProvenAgainWaitForOneProof(t *testing.T) {
 		t.Fatalf("the link's server took %d connections, want 11 (a proof and a dial, then one proof again and eight dials)", n)
 	}
 }
+
+func TestDialsGoTheUsualWayTogetherOnceAProofFails(t *testing.T) {
+	f := newFixture(t, "10.200.0.7")
+	release := make(chan struct{})
+	var entered atomic.Int64
+	f.d.Next = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		entered.Add(1)
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, f.usual.addr)
+	}
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if conn, err := f.d.Dial(context.Background(), "tcp", endpoint); err == nil {
+				conn.Close()
+			}
+		}()
+	}
+	for deadline := time.Now().Add(3 * time.Second); entered.Load() < 4 && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+	}
+	n := entered.Load()
+	close(release)
+	wg.Wait()
+	if n != 4 {
+		t.Fatalf("%d of 4 dials went the usual way while the first was still dialing it, want all 4 at once", n)
+	}
+	if got := f.link.accepted.Load(); got != 1 {
+		t.Fatalf("the link was proven %d times, want once", got)
+	}
+}
+
+func TestAFailedDialOverALinkLeavesANewerProofAlone(t *testing.T) {
+	f := newFixture(t, "10.200.0.9")
+	f.d.set(endpoint, 0)
+	old := f.d.paths[endpoint]
+	f.now = f.now.Add(time.Second)
+	f.d.set(endpoint, 0)
+	f.d.setIf(endpoint, old, -1)
+	if !f.carries() {
+		t.Fatal("a dial that failed on an older proof undid a newer one")
+	}
+	f.d.setIf(endpoint, f.d.paths[endpoint], -1)
+	if f.carries() {
+		t.Fatal("a dial that failed on the current proof did not undo it")
+	}
+}
