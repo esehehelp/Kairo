@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -13,6 +14,19 @@ func TestADataLinkIsPairedFromBothEndsAndEachEndIsToldTheMostBothAllow(t *testin
 	ctx := context.Background()
 	for _, id := range []string{"a", "b"} {
 		if err := store.UpsertNode(ctx, Node{ID: id, Name: id, OS: "linux", Architecture: "amd64", Enabled: true}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.UpsertExecutor(ctx, Executor{ID: id + "-x", NodeID: id, Kind: "local", Attributes: json.RawMessage(`{}`), Enabled: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gone := func(node string, away bool) {
+		t.Helper()
+		at := time.Now().UTC()
+		if away {
+			at = at.Add(-time.Hour)
+		}
+		if _, err := store.db.ExecContext(ctx, `UPDATE executors SET last_seen_at=$2 WHERE node_id=$1`, node, at.Format(time.RFC3339Nano)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -72,9 +86,18 @@ func TestADataLinkIsPairedFromBothEndsAndEachEndIsToldTheMostBothAllow(t *testin
 		t.Fatalf("ends that differ just after a change were alerted on: %+v", got)
 	}
 	settle()
-	if got := alerts(); len(got) != 1 || got[0].Subject != "a-b" || !strings.Contains(got[0].Message, "frames of 1500 bytes from a") || !strings.Contains(got[0].Message, "a's agent did not set tb0's MTU") {
+	if got := alerts(); len(got) != 1 || got[0].Subject != "a-b" || got[0].NodeID != "a" || !strings.Contains(got[0].Message, "frames of 1500 bytes from a") || !strings.Contains(got[0].Message, "a's agent did not set tb0's MTU") {
 		t.Fatalf("ends left apart: %+v", got)
 	}
+	gone("b", true)
+	if a = sync("a", end("b", 1500, 65522, false)); a.DataLinks[0].MTU != 0 || a.DataLinks[0].Remote == nil {
+		t.Fatalf("an MTU agreed with a peer no longer live: %+v", a.DataLinks)
+	}
+	settle()
+	if got := alerts(); len(got) != 0 {
+		t.Fatalf("a peer no longer live was alerted on: %+v", got)
+	}
+	gone("b", false)
 
 	var before, after string
 	read := func() string {
@@ -98,6 +121,17 @@ func TestADataLinkIsPairedFromBothEndsAndEachEndIsToldTheMostBothAllow(t *testin
 	if got := alerts(); len(got) != 0 {
 		t.Fatalf("ends set alike were alerted on: %+v", got)
 	}
+	sync("b", end("a", 1500, 62000, false))
+	settle()
+	if got := alerts(); len(got) != 1 || got[0].NodeID != "b" || !strings.Contains(got[0].Message, "b's agent did not set tb0's MTU") || strings.Contains(got[0].Message, "a's agent") {
+		t.Fatalf("the end left behind is not the one named: %+v", got)
+	}
+	sync("b", end("a", 1000, 1000, true))
+	settle()
+	if got := alerts(); len(got) != 1 || !strings.Contains(got[0].Message, "less than IPv6's least, 1280") || strings.Contains(got[0].Message, "mtu=0") {
+		t.Fatalf("ends that allow no MTU in common: %+v", got)
+	}
+	sync("b", end("a", 62000, 62000, true))
 
 	down := end("b", 62000, 65522, false)
 	down.Up = false
@@ -110,6 +144,7 @@ func TestADataLinkIsPairedFromBothEndsAndEachEndIsToldTheMostBothAllow(t *testin
 		t.Fatalf("a link no longer declared was kept: %+v %v", rows, err)
 	}
 	for _, bad := range [][]FabricDataLinkEnd{
+		{end("a", 1500, 0, false)},
 		{end("b", 1500, 0, false), end("b", 1500, 0, false)},
 		{{Peer: "b", Interface: "tb0", Kind: "rdma"}},
 		{{Peer: "", Interface: "tb0", Kind: DataLinkKindNetdev}},

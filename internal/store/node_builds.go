@@ -20,14 +20,34 @@ func (s *Store) RecordNodeBuild(ctx context.Context, nodeID, build string) error
 	return err
 }
 
-func (s *Store) LiveNodeBuilds(ctx context.Context) ([]NodeBuild, error) {
-	t := time.Now().UTC()
-	out := []NodeBuild{}
-	err := eachRow(ctx, s.db, `SELECT n.id,COALESCE(n.build,''),COALESCE(n.build_at,'') FROM nodes n WHERE n.enabled AND (
-		EXISTS(SELECT 1 FROM executors x WHERE x.node_id=n.id AND (x.last_seen_at)::timestamptz>($1)::timestamptz)
+func liveNodeCondition(seen, valid int) string {
+	return fmt.Sprintf(`n.enabled AND (
+		EXISTS(SELECT 1 FROM executors x WHERE x.node_id=n.id AND (x.last_seen_at)::timestamptz>($%d)::timestamptz)
 		OR EXISTS(SELECT 1 FROM resource_instances r WHERE r.node_id=n.id
-			AND (SELECT o.valid_until FROM resource_observations o WHERE o.resource_id=r.id ORDER BY o.id DESC LIMIT 1)::timestamptz>($2)::timestamptz))
-		ORDER BY 1`, []any{t.Add(-executorLiveWindow).Format(time.RFC3339Nano), t.Format(time.RFC3339Nano)}, func(rows *sql.Rows) error {
+			AND (SELECT o.valid_until FROM resource_observations o WHERE o.resource_id=r.id ORDER BY o.id DESC LIMIT 1)::timestamptz>($%d)::timestamptz))`, seen, valid)
+}
+
+func liveNodeArgs() []any {
+	t := time.Now().UTC()
+	return []any{t.Add(-executorLiveWindow).Format(time.RFC3339Nano), t.Format(time.RFC3339Nano)}
+}
+
+func liveNodes(ctx context.Context, q queryer) (map[string]bool, error) {
+	live := map[string]bool{}
+	err := eachRow(ctx, q, `SELECT n.id FROM nodes n WHERE `+liveNodeCondition(1, 2), liveNodeArgs(), func(rows *sql.Rows) error {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		live[id] = true
+		return nil
+	})
+	return live, err
+}
+
+func (s *Store) LiveNodeBuilds(ctx context.Context) ([]NodeBuild, error) {
+	out := []NodeBuild{}
+	err := eachRow(ctx, s.db, `SELECT n.id,COALESCE(n.build,''),COALESCE(n.build_at,'') FROM nodes n WHERE `+liveNodeCondition(1, 2)+` ORDER BY 1`, liveNodeArgs(), func(rows *sql.Rows) error {
 		var b NodeBuild
 		if err := rows.Scan(&b.NodeID, &b.Build, &b.Since); err != nil {
 			return err

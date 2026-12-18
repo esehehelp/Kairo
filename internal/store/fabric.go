@@ -133,9 +133,6 @@ func checkFabricSelf(self FabricSelf) error {
 			return fmt.Errorf("%w: relay ports %d-%d (two or more, from 1024)", ErrFabric, self.RelayFrom, self.RelayTo)
 		}
 	}
-	if err := checkFabricDataLinks(self.DataLinks); err != nil {
-		return err
-	}
 	if len(self.Endpoints) > maxFabricEndpoints {
 		return fmt.Errorf("%w: %d endpoints, at most %d", ErrFabric, len(self.Endpoints), maxFabricEndpoints)
 	}
@@ -183,6 +180,9 @@ func (s *Store) syncFabricTx(ctx context.Context, tx *sql.Tx, nodeID string, pla
 		return FabricView{}, err
 	}
 	if err := checkFabricSelf(self); err != nil {
+		return FabricView{}, err
+	}
+	if err := checkFabricDataLinks(nodeID, self.DataLinks); err != nil {
 		return FabricView{}, err
 	}
 	endpoints, err := json.Marshal(append([]string{}, self.Endpoints...))

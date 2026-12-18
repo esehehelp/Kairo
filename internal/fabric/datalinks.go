@@ -25,21 +25,47 @@ func (m *Manager) dataLinkFacts() []store.FabricDataLinkEnd {
 	return out
 }
 
+const smallestLinkMTU = 1280
+
 func (m *Manager) alignDataLinks(ctx context.Context, links []store.FabricDataLink) {
 	set := m.setMTU
 	if set == nil {
 		set = datalink.SetMTU
 	}
+	read := m.readFacts
+	if read == nil {
+		read = datalink.ReadFacts
+	}
+	agreed := map[string]int{}
 	for _, l := range links {
-		if l.MTU <= 0 || !l.Local.Present || !l.Local.Up || l.Local.FixedMTU || l.Local.MTU == l.MTU {
+		agreed[l.Peer] = l.MTU
+	}
+	want := map[string]int{}
+	var order []string
+	for _, link := range m.DataLinks {
+		mtu := agreed[link.Peer]
+		if mtu < smallestLinkMTU {
 			continue
 		}
-		err := set(ctx, l.Local.Interface, l.MTU)
+		if was, seen := want[link.Interface]; !seen {
+			order = append(order, link.Interface)
+			want[link.Interface] = mtu
+		} else if mtu < was {
+			want[link.Interface] = mtu
+		}
+	}
+	for _, iface := range order {
+		mtu := want[iface]
+		f := read(iface)
+		if !f.Present || !f.Up || f.FixedMTU || f.MTU == mtu || f.MaxMTU > 0 && mtu > f.MaxMTU {
+			continue
+		}
+		err := set(ctx, iface, mtu)
 		state := "set"
 		if err != nil {
 			state = err.Error()
 		}
-		key := l.Local.Interface + " " + strconv.Itoa(l.MTU)
+		key := iface + " " + strconv.Itoa(mtu)
 		m.mu.Lock()
 		if m.mtuSaid == nil {
 			m.mtuSaid = map[string]string{}
@@ -51,9 +77,9 @@ func (m *Manager) alignDataLinks(ctx context.Context, links []store.FabricDataLi
 			continue
 		}
 		if err != nil {
-			m.logger().Warn("data link: MTU not set to the most both ends allow", "interface", l.Local.Interface, "peer", l.Peer, "mtu", l.MTU, "now", l.Local.MTU, "error", err)
+			m.logger().Warn("data link: MTU not set to the most both ends allow", "interface", iface, "mtu", mtu, "now", f.MTU, "error", err)
 			continue
 		}
-		m.logger().Info("data link: MTU set to the most both ends allow", "interface", l.Local.Interface, "peer", l.Peer, "mtu", l.MTU, "was", l.Local.MTU)
+		m.logger().Info("data link: MTU set to the most both ends allow", "interface", iface, "mtu", mtu, "was", f.MTU)
 	}
 }
