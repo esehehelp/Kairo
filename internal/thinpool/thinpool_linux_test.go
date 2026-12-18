@@ -37,8 +37,10 @@ func TestAnAgentThatIsNotRootReadsItsThinPoolsFromHostHealthWhileTheyAreFresh(t 
 	now := time.Now()
 	write(now.UTC(), now)
 	u, err := Read(context.Background(), "pve/data")
-	if want, _ := Parse("pve/data", "66940387328 47.15 2.55"); err != nil || u != want {
-		t.Fatalf("a fresh report: %+v %v", u, err)
+	at := u.At
+	u.At = time.Time{}
+	if want, _ := Parse("pve/data", "66940387328 47.15 2.55"); err != nil || u != want || !at.Equal(now) {
+		t.Fatalf("a fresh report: %+v read at %s, %v", u, at, err)
 	}
 	if h, err := Health(context.Background(), "pve/sick"); err != nil || h != "metadata_read_only" {
 		t.Fatalf("health %q %v", h, err)
