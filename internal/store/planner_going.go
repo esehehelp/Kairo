@@ -27,7 +27,7 @@ func (m *planModel) loadGoing(ctx context.Context, tx *sql.Tx) error {
 	}
 	return eachRow(ctx, tx, `SELECT task_scope_id,COALESCE((execution_template_json::jsonb->>'continue_after_loss')::boolean,false),
 		COALESCE((execution_template_json::jsonb->>'nodes_that_come_and_go')::boolean,false) FROM orchestration_tasks
-		WHERE execution_template_json::jsonb->>'continue_after_loss'='true' OR execution_template_json::jsonb->>'nodes_that_come_and_go'='true'`, nil, func(rows *sql.Rows) error {
+		WHERE state IN('pending','running') AND (execution_template_json::jsonb->>'continue_after_loss'='true' OR execution_template_json::jsonb->>'nodes_that_come_and_go'='true')`, nil, func(rows *sql.Rows) error {
 		var scope string
 		var t taskGoing
 		if err := rows.Scan(&scope, &t.continueAfterLoss, &t.accepts); err != nil {
