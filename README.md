@@ -611,6 +611,8 @@ ca_file = "/etc/kairo/ca.pem"
 
 `container_prefix`（既定 `kairo-`）は、このエージェントが Attempt のために作るコンテナ（Incus のインスタンス、wslc のコンテナ）の名前の頭です。同じホストに別のインストール（試験用など）のエージェントを置くときは、別の頭（`kairo-t-` など）にします。エージェントは、自分の頭で始まるコンテナだけを自分の Attempt のものとして引き継ぎ、残り物として消します。`kairo-` で始めておけば、どのインストールの Provider も、それを Kairo の仕事として数えます。`[owner_use]` は、このノードの持ち主の使用の見つけ方です（[所有者の使用](#所有者の使用owner-use)。既定で有効、`disabled = true` で無効。しきい値 `gpu_sm_percent`・`cpu_percent`・`ram_free_mib` と、持ち主がキーボードの前にいるときの `*_present`、`input_file`）。残りの設定項目（`log_directory`、`log_min_free_mib`、`observe_only`、`observation_interval_seconds`、`[node]`）は、デーモン設定（`examples/kairo.toml`）と同じ形式です。`[bench]` は拒否されます（ベンチマークはコンテナで走り、使うプログラムは Kairo が決めます）。`[[executors]]` と `[[providers]]` はエージェントだけが持ちます（デーモンはジョブを走らせないため、デーモンの設定に書くと拒否されます）。
 
+`incus_project`（既定はなし）を書くと、このエージェントは Incus をそのプロジェクトで使います（英数字で始まり、英数字・`_`・`-`、63 文字まで）。インスタンス、イメージ、プロファイルに関わる呼び出しにプロジェクトが付き（下位コマンド `init`・`launch`・`start`・`stop`・`restart`・`delete`・`list`・`exec`・`rename`・`image`・`info`・`file` と、`query` のうち `/1.0/instances`・`images`・`profiles`・`operations`・`storage-pools/<pool>/volumes` の下）、Attempt のランナーにも spec で渡ります。プロジェクトに属さないもの（サーバーの設定、remote、ストレージプール）と、fabric のルーターのコンテナは変わりません。書かなければ今までどおりです。プロジェクトそのものは、まだ Kairo は作りません（issue #170）。
+
 - **Executor の実行形態**: すべての Executor は Attempt をイメージのコンテナで実行します。種別（kind）は `incus`（Linux）と `wslc`（Windows）だけです（[コンテナ実行](#コンテナ実行)を参照）。ホストで直接実行する種別（以前の `linux`・`windows` など）、Proxmox のコンテナの種別（以前の `pct`）、WSL の種別（`wsl2`）を宣言する設定は拒否されます。
 - **未宣言 Executor の無効化**: エージェントが登録を行う際、そのノードに属していて現在は宣言されなくなった Executor は無効化されます（イベント `executor_undeclared`）。再起動時に何も引き継がなかった場合と同様にその Lease は `stale` になり、エージェントが再び宣言するまで、新たな配置もストアの提供も行われなくなります。そのノードの無効な Executor が書いたデータに残っている仕事（pack、durable に写した後の元の削除、運ぶための pack、kept scratch、output の移動、持ち込んだ入力・raw ファイル・プロジェクトのキャッシュのエビクション）は、エージェントが登録するたびに、そのストアをいま提供する Executor へ引き継がれます（イベント `data_handed_over`）。仕事は Executor ごとに探されるので、別の Executor に置き換えて退役させた Executor（コンテナへ移したホストの Executor など）のデータが、いつまでも待たないためです（2026-12-03 まで、持ち込んだ入力・raw ファイル・キャッシュは引き継がれず、11 月に退役した Executor の分が計 170 GiB ほど、どの Executor も消せないまま残っていました）。
 - **相対パスの基準**: `log_directory`（および `source_directory`）に相対パスを指定した場合、デーモンまたはエージェントの起動時の作業ディレクトリを基準に 1 度だけ解決され、Attempt には絶対パスが渡されます。
@@ -1127,6 +1129,10 @@ GPU を別ノードへ移動するには、新しいノードにその GPU を�
   - `volatile` ストアではこれを下回るとエビクション（[データストア](#データストア) のエビクションを参照）が発動するしきい値であり、未設定時は総容量の 1/10 になります。
   - いずれのクラスでも、pack や fetch でストアへ書き込む際にファイルシステム上に残さなければならない空き容量として機能します（未設定時は 1 GiB）。これにより、同じファイルシステム上の他のデータ（実行中 Attempt のチェックポイントやシステム領域など）がディスク満杯になるのを防ぎます。
 - `executor`（任意）: ノード上でこのストアを提供する単一の Executor（省略時はそのノードのすべての Executor が提供します）。
+- `containers`（任意）: `true` にすると、そのノードのコンテナのエンジンが、記憶域をこのストアに置きます。書けるのは volatile のストアだけで（エンジンのディスクは作り直せるため）、1 つのノードに 1 つまでです。どちらも外れると宣言は拒否されます。効くのは、local-fs で移動中でないストアです。
+  - Incus では、コンテナのプールのイメージを `<root>/engine/incus.img` に置きます（root のエージェントか `kairo agent setup` が作ります。[ホストの準備](#ホストの準備kairo-agent-setup)）。wslc では、エンジンのセッションのディレクトリを `<root>/engine` の下に移します。
+  - `<root>/engine` の下の大きさは、そのストアの engine の使用量として、Kairo のデータとは別に数えて報告されます。コンテナのエンジンを持つノードでは、計画はコンテナのルートディスクを、このストアのファイルシステムに割り当てて数えます。
+  - そういうストアのないノードでは、Incus は既定のプロファイルのプールを使い、wslc はエンジンの置き場を移しません。
 - `drain`（任意、durable のみ）: `true` にすると、そのストアを空にします（[データストア](#データストア) の「durable store を空にする（drain）」を参照）。移動中のストアには指定できません。
 
 ストアの `root` には以下の制約があります。
@@ -1290,6 +1296,38 @@ EOF
 pve-firewall を有効にしているホストでは、**入れる前に** `/etc/sysctl.d/90-kairo-bridge-nf.conf` に `net.bridge.bridge-nf-call-iptables = 1` と `net.bridge.bridge-nf-call-ip6tables = 1` を書きます。`incus-base` は入れるとき（更新のたびにも）`sysctl.d` を再適用します。そのとき Proxmox の `10-pve.conf` によってブリッジのフィルタが一瞬 0 に戻り（pve-firewall は実行時に 1 にしているだけです）、conntrack の追跡が途切れます。その結果、`firewall=1` のゲストどうしで張られていた接続が INVALID として捨てられます（TCP の再送が尽きる約 15 分後まで止まります）。
 
 Incus は自分の lxcfs（`/var/lib/incus-lxcfs`）を使い、Proxmox の LXC とは別に動きます。Incus が thin pool に作るボリューム（`images_*`、`containers_*`）は、Proxmox の一覧には出ません。
+
+##### ホストの準備（`kairo agent setup`）
+
+Incus の Executor がホストに求めるもの（コンテナのプール、その空きを返す timer、配られた秘密を置く tmpfs）は、Linux のホストで root として 1 回、次のコマンドで作ります（issue #170 の最初の段階。エージェントを root でなく動かすための準備です）。
+
+```
+kairo agent setup --config /srv/kairo/agent.toml [--user NAME]
+```
+
+- **プール**: `agent.toml` に有効な（`enabled = false` でない）`kind = "incus"` の Executor があれば、宣言ファイル（`agent.toml` の隣の `host.toml`）で `containers = true` としたストア（[マシン宣言](#マシン宣言)。1 つのノードに 1 つまで。local-fs で、移動中でないもの）に作ります。イメージファイル `<root>/engine/incus.img`（btrfs）、それを `/var/lib/kairo/engine/<pool>` に載せる mount ユニット、その中の subvolume `pool`、Incus のストレージプール `<pool>` です。`<pool>` は `kairo-<store id>` で、ストアの ID のうち英数字と `-` 以外は `-` に置き換え、端の `-` は落とします。イメージの上限は、1000 GB（10 進）と、そのファイルシステムの半分（GB 単位に切り捨て、最低 1 GB）の小さいほうです。使った分だけ場所を取ります。上限が決まるのは作るときだけで、あるイメージの大きさは変えません。そういうストアのないノードのコンテナは、既定のプロファイルのプールに置かれます（setup は「no store of this node holds containers」と言います）。
+- **空きを返す timer**: そのプールの `kairo-trim-<pool>.timer` と `.service` を置きます。起動の 5 分後に 1 回、その後は前回の実行から 30 分ごとに、`btrfs subvolume sync` と `fstrim` を走らせます（消したコンテナやイメージの分を、ストアのファイルシステムへ返します）。
+- **秘密の tmpfs**: `run-kairo-secrets.mount` が `/run/kairo/secrets` に tmpfs を載せます（mode 0700、`nosuid,nodev,noexec`、カーネルが持っていれば `noswap`）。持ち主は `--user` の利用者です（既定は `root`）。
+- **何度流しても同じです。** あるものは作り直しません。すでに載っている tmpfs には重ねず、ユニットを有効にするだけです（次の起動からユニットが載せます）。`--user` を変えて流したときは、秘密を持つ Attempt が走っていなければ、エージェントが配るときと同じ鍵（`/run/kairo/secrets.lock`）の中で tmpfs を外して載せ直します。走っていれば、何も変えずに止まります。tmpfs でないものが載っているときも止まります。
+- **宣言ファイルがないとき**: 有効な Incus の Executor があるのに `host.toml` がなければ、どのストアにコンテナが置かれるのか分からないので、何も作らずに止まります。
+- **root だけが変えられるビルドから流します。** setup は、自分の実行ファイルと、その上のすべてのディレクトリが、root の持ち物で、ほかの者には書けないことを確かめます（途中のスティッキーなディレクトリは許します）。外れていれば、何もせずに止まります。root として走らせるものを、root でない者が差し替えられないようにするためです。
+- **host-health（`--user` が root でないとき）**: setup を走らせたバイナリを `/usr/local/lib/kairo/kairo`（root の 0755）に写し、それを動かす `kairo-host-health.service` を入れて起動します（下記）。書く前に、`/usr/local/lib/kairo` を root だけが変えられることを確かめ、だめなら何も書かずに断ります。写しは、中身が同じなら残し、違えば名前の付け替えで置き換えます。写しかユニットが変われば、サービスを起動し直します。写しが新しくなるのは、setup を流し直したときだけです。`--user root` のときは入れません（root のエージェントは自分で読みます）。
+
+エージェントの側は次のとおりです。
+
+- **root のエージェント**は、今までどおり自分でプールを作ります。`/etc/systemd/system` にそのプールの timer の単位ファイルがあれば、空きを返すのは timer に任せます。あるのに timer が動いていない、または service が前回失敗していれば、自分で返し、その理由を 1 回言います。
+- **root でないエージェント**は、何も作りません。プールに欠けているもの（ファイル、マウント、subvolume、Incus のプール）を 1 行ずつ 1 回言い（`kairo agent setup makes it, run once as root`）、コンテナは既定のプロファイルのプールに置きます。権限などで見られないものは、ないとは言わず、見られないと理由つきで言います。Incus に尋ねて失敗したときも、ほかの欠けと並べて言います。空きを返すのは timer だけで、timer がない、または動いていなければ、そう言います。thin pool の値は、`lvs` を呼ばずに host-health の報告から読みます（下記）。
+
+**host-health（root だけが読めるホストの値）**: root でないエージェントは、`lvs`、`smartctl`、カーネルのログのように root でなければ読めないものを自分では読みません。root で動く常駐の書き手 `kairo host-health`（Linux。`kairo-host-health.service` が動かします）が読み、エージェントはその報告を読むだけです。書き手は何も受け取りません。
+
+- **読むもの**: `lvs` の報告（`--reportformat json`、すべての論理ボリューム）を 15 秒ごと、ホストの丸ごとのディスクそれぞれの `smartctl -j -n standby -H -A -i` をディスクごとに 10 分おき、カーネルのログのディスクの事象（エージェントが自分で読むときと同じ走査、直近 1 日）を 5 分おきに読みます。ディスクは `/sys/block` のものすべてで、取り外せるもの（`removable` が 1）、仮想のもの（`loop`・`ram`・`zram`・`dm-`・`sr`・`md`・`fd`・`nbd`・`zd`）、eMMC の boot と rpmb の区画は除きます。`lvs` のないホストでは、ボリュームなしとして書きます。`smartctl` が 0 以外で終わっても、出力が JSON なら残し、失敗の文も一緒に書きます。
+- **書き方**: `/run/kairo-host-health/host-health.json` に書きます（同じディレクトリの一時ファイルに書いてから名前を付け替えます）。読めるのは、setup が `--group` で渡したエージェントの主グループだけです（root とそのグループの 0640。渡されなければ root だけの 0600）。ディレクトリは root の持ち物で、エージェントの利用者には書けません。`lvs` と、`smartctl`・カーネルのログとは別々に回り、読むたびに書きます。答えないディスクが `smartctl` を待たせていても、`lvs` の読みは 15 秒ごとに書かれます。
+- **報告の形**: `format`（今は `1`）、`build`（書いた kairo のビルド）、`written_at` と、読みごとの欄です。どの読みも、読んだ時刻 `at` と、`output` か `error` を持ちます。`lvs`（`lvs` の JSON）、`disks`（ディスクの名前ごとに `smartctl` の JSON）、`kernel`（ディスクごとの事象の一覧。各事象は `at`、I/O の止まりなら `stall`、`text`）。
+- **ユニット**: `Type=notify`（最初の `lvs` の読みを書いてから起動済みになります）、`Restart=always`、`RuntimeDirectory=kairo-host-health`（起動し直す間も残します）、`PrivateNetwork=yes`、`ProtectSystem=strict`、`ProtectHome=yes`、`NoNewPrivileges=yes` で、書けるのは自分のディレクトリ（`/run/kairo-host-health`）と、`lvs` の使う `/run/lock/lvm`・`/run/lvm` だけです（この 2 つは、なければ起動の前に root の 0700 で作ります）。`kairo-agent.service` より前に並びます。
+- **読む側**: root でない Linux のエージェントは、thin pool の使用量、ボリューム、健康、パスの裏のプールを、この報告から答えます。`lvs` の読みが 45 秒より古い、ない、失敗している、のときは「わからない」として扱い（`lvs` が失敗したときと同じ道です）、そのことを種類ごとに 1 回言います。良い読みが戻ったあとにまた途切れれば、また言います。時刻が 1 分を超えて先になっている読み（時計が戻ったとき）は使いません。報告から読んだ thin pool の値には、その観測で使った `lvs` の読みからの秒を、証拠として添えます（filesystem の観測の `thin_pool_read_seconds_ago`、thin pool のディスクの `read_seconds_ago`）。
+- **ディスクの健康**: `smartctl` の値は、報告の読みを当てはめ、読んでからの秒を `smart_read_seconds_ago` に書きます。その回が読めていなければ（眠っているディスクなど）、30 分以内の最後の良い読みを使います。それもなければ、値は入れず、理由を `smart_unreadable` に書きます。カーネルの事象は、報告の一覧をそのまま使います。15 分より古い、ない、失敗している、のときは、理由を `events_unreadable` に書きます。
+- **ビルドの食い違い**: 報告の `format` がエージェントの知らないものなら、値を使いません。`build` がエージェントと違えば、`kairo agent setup` を root で流し直すように、と 1 回言います（エージェントを入れ替えても、root の写しは古いままだからです）。
+- root のエージェントは、今までどおり自分で `lvs`・`smartctl`・`journalctl -k` を呼びます。
 
 #### WSL コンテナ Executor（`kind = "wslc"`）
 
