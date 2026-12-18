@@ -600,8 +600,6 @@ func (s *Server) agentRegister(ctx context.Context, b agentops.RegisterRequest) 
 	if b.Build != "" && !buildName.MatchString(b.Build) {
 		return none, fmt.Errorf("build %q is not a build name (letters, digits, '.', '_', '+' and '-', at most 64)", b.Build)
 	}
-	build := b.Build
-	b.Node.Build = &build
 	b.Node.Enabled = true
 	if err := s.Store.UpsertNode(ctx, b.Node); err != nil {
 		return none, err
@@ -651,7 +649,7 @@ func (s *Server) agentRegister(ctx context.Context, b agentops.RegisterRequest) 
 		for _, a := range b.Adopt {
 			adopted = append(adopted, a.AttemptID)
 		}
-		return agentops.RegisterAnswer{StaleLeases: stale, Adopted: adopted}, nil
+		return agentops.RegisterAnswer{StaleLeases: stale, Adopted: adopted}, s.Store.RecordNodeBuild(ctx, b.Node.ID, b.Build)
 	}
 	if _, err := s.Store.UndeclareExecutors(ctx, b.Node.ID, declared); err != nil {
 		return none, err
@@ -664,7 +662,7 @@ func (s *Server) agentRegister(ctx context.Context, b agentops.RegisterRequest) 
 	if err != nil {
 		return none, err
 	}
-	return agentops.RegisterAnswer{StaleLeases: stale, Adopted: adopted, NodeExecutors: onNode, NodeAttempts: lost}, nil
+	return agentops.RegisterAnswer{StaleLeases: stale, Adopted: adopted, NodeExecutors: onNode, NodeAttempts: lost}, s.Store.RecordNodeBuild(ctx, b.Node.ID, b.Build)
 }
 
 func (s *Server) agentSetLogPaths(ctx context.Context, b agentops.LogPathsRequest) (agentops.OK, error) {

@@ -38,9 +38,10 @@ func TestTheBuildOfEachLiveNodesAgentIsKeptAndAnotherThanTheDaemonsIsAlerted(t *
 	node := Node{ID: "node", Name: "node", OS: "windows", Architecture: "amd64", Enabled: true}
 	register := func(build string) {
 		t.Helper()
-		n := node
-		n.Build = &build
-		if err := store.UpsertNode(ctx, n); err != nil {
+		if err := store.UpsertNode(ctx, node); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.RecordNodeBuild(ctx, node.ID, build); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -78,8 +79,10 @@ func TestTheBuildOfEachLiveNodesAgentIsKeptAndAnotherThanTheDaemonsIsAlerted(t *
 	if got := alerts(); len(got) != 1 || !strings.Contains(got[0].Message, "does not say its build") {
 		t.Fatalf("an older agent put back in place of a newer one: %+v", got)
 	}
-	old := "cccccccccccc"
-	if err := store.UpsertNode(ctx, Node{ID: "quiet", Name: "quiet", OS: "linux", Architecture: "amd64", Enabled: true, Build: &old}); err != nil {
+	if err := store.UpsertNode(ctx, Node{ID: "quiet", Name: "quiet", OS: "linux", Architecture: "amd64", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RecordNodeBuild(ctx, "quiet", "cccccccccccc"); err != nil {
 		t.Fatal(err)
 	}
 	if got := builds(); len(got) != 1 || got[0].NodeID != "node" {

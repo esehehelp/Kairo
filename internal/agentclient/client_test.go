@@ -12,10 +12,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"kairo/internal/api"
+	"kairo/internal/buildinfo"
 	"kairo/internal/executor"
 	"kairo/internal/machine"
 	"kairo/internal/pgtest"
@@ -459,6 +461,55 @@ func TestRegistrationReportsUptimeWhenKnown(t *testing.T) {
 	after, _ := uptimeSeconds()
 	if *seconds < before || *seconds > after {
 		t.Fatalf("registration uptime = %g; want between %g and %g seconds", *seconds, before, after)
+	}
+}
+
+func TestRegistrationSaysTheBuildAndGoesWithoutItToADaemonThatDoesNotKnowIt(t *testing.T) {
+	var mu sync.Mutex
+	var builds []string
+	older := true
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		build, said := request["build"].(string)
+		mu.Lock()
+		builds = append(builds, build)
+		refuse := said && older
+		mu.Unlock()
+		if refuse {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"json: unknown field \"build\"","code":"bad_request"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer ts.Close()
+	said := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		out := builds
+		builds = nil
+		return out
+	}
+	client := New(ts.URL, "test-token", nil)
+	if _, err := client.Register(t.Context(), store.Node{ID: "node"}, nil, nil); err != nil {
+		t.Fatalf("registration with a daemon that does not know the build: %v", err)
+	}
+	if got := said(); len(got) != 2 || got[0] != buildinfo.Version() || got[1] != "" {
+		t.Fatalf("registrations said %q, want %q, then none", got, buildinfo.Version())
+	}
+	mu.Lock()
+	older = false
+	mu.Unlock()
+	if _, err := client.Register(t.Context(), store.Node{ID: "node"}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := said(); len(got) != 1 || got[0] != buildinfo.Version() {
+		t.Fatalf("registration with a daemon that knows the build said %q, want %q once", got, buildinfo.Version())
 	}
 }
 

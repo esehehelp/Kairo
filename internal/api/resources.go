@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 
@@ -46,12 +47,13 @@ func (s *Server) resourceStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	builds, err := s.Store.LiveNodeBuilds(r.Context())
-	if err != nil {
-		writeError(w, err)
-		return
+	body := map[string]any{"resources": entries, "external_claims": claims, "undeclared_gpus": machines.Undeclared}
+	if builds, err := s.Store.LiveNodeBuilds(r.Context()); err != nil {
+		slog.Warn("the builds of the live nodes' agents not read", "error", err)
+	} else {
+		body["nodes"] = builds
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"resources": entries, "external_claims": claims, "undeclared_gpus": machines.Undeclared, "nodes": builds})
+	writeJSON(w, http.StatusOK, body)
 }
 
 func (s *Server) storeStatus(w http.ResponseWriter, r *http.Request) {

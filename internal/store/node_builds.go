@@ -15,6 +15,11 @@ type NodeBuild struct {
 	Since  string `json:"since,omitempty"`
 }
 
+func (s *Store) RecordNodeBuild(ctx context.Context, nodeID, build string) error {
+	_, err := s.exec(ctx, `UPDATE nodes SET build_at=CASE WHEN build=$2 AND build_at IS NOT NULL THEN build_at ELSE $3 END,build=$2 WHERE id=$1`, nodeID, build, now())
+	return err
+}
+
 func (s *Store) LiveNodeBuilds(ctx context.Context) ([]NodeBuild, error) {
 	t := time.Now().UTC()
 	out := []NodeBuild{}

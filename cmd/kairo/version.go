@@ -71,7 +71,7 @@ func sayAgentBuilds(resources []byte, daemon string) {
 		if build == "" {
 			build = "unknown (it predates build reporting)"
 		}
-		if daemon == "" || n.Build == daemon {
+		if daemon == "" || daemon == "unknown" || n.Build == daemon {
 			fmt.Printf("agent %s %s\n", n.NodeID, build)
 			continue
 		}

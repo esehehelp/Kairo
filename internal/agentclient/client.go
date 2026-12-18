@@ -147,7 +147,13 @@ func (c *Client) RegisterAdopting(ctx context.Context, node store.Node, executor
 	if seconds, ok := uptimeSeconds(); ok {
 		req.UptimeSeconds = &seconds
 	}
-	return do(ctx, c, agentops.Register, req)
+	out, err := do(ctx, c, agentops.Register, req)
+	var refused *Error
+	if errors.As(err, &refused) && strings.Contains(refused.Message, `unknown field "build"`) {
+		req.Build = ""
+		return do(ctx, c, agentops.Register, req)
+	}
+	return out, err
 }
 
 func (c *Client) ApplyObservationBatch(ctx context.Context, providerID string, resources []store.ResourceInstance, observations []store.Observation, claims []store.ExternalClaim) error {

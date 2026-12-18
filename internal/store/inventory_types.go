@@ -10,7 +10,6 @@ type Node struct {
 	Attributes   json.RawMessage `json:"attributes"`
 	Enabled      bool            `json:"enabled"`
 	BootedAt     *string         `json:"-"`
-	Build        *string         `json:"-"`
 }
 
 type Executor struct {

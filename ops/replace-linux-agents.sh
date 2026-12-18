@@ -61,7 +61,7 @@ body = json.load(sys.stdin)
 if "nodes" not in body:
     sys.exit("the daemon lists no builds of its nodes")
 want = sys.argv[1][:12]
-print(", ".join("%s (%s)" % (n["node_id"], n.get("build") or "build unknown") for n in body["nodes"] if not (n.get("build") or "").startswith(want)))' "$sha"); then
+print(", ".join("%s (%s)" % (n["node_id"], n.get("build") or "build unknown") for n in body["nodes"] if not (n.get("build") or "").startswith(want) or (n.get("build") or "").endswith("-dirty")))' "$sha"); then
   if [ -n "$behind" ]; then say "live nodes not on $sha: $behind"; else say "every live node runs $sha"; fi
 else
   say "the builds of the live nodes not read"
