@@ -256,8 +256,8 @@ func TestSetupForAnAgentThatIsNotRootPutsHostHealthInAServiceRunningACopyRootOwn
 	}
 
 	untrusted := 1
-	h.trusted = func(string) error {
-		if untrusted > 0 {
+	h.trusted = func(path string) error {
+		if path == exe && untrusted > 0 {
 			untrusted--
 			return errors.New("owned by 1000")
 		}
@@ -267,9 +267,15 @@ func TestSetupForAnAgentThatIsNotRootPutsHostHealthInAServiceRunningACopyRootOwn
 	if _, err = h.setUp(context.Background(), setup); err != nil || f.ran[len(f.ran)-1] != "systemctl restart kairo-host-health.service" {
 		t.Fatalf("a copy another could change was not put in place again: %v %q", err, f.ran)
 	}
-	h.trusted = func(string) error { return errors.New("its directory is 1000's") }
-	if _, err = h.setUp(context.Background(), setup); err == nil || !strings.Contains(err.Error(), "would run as root, but its directory is 1000's") {
-		t.Fatalf("a copy that cannot be made root's alone: %v", err)
+	h.trusted = func(path string) error {
+		if path == lib {
+			return errors.New("it is 1000's")
+		}
+		return nil
+	}
+	f.ran = nil
+	if _, err = h.setUp(context.Background(), setup); err == nil || !strings.Contains(err.Error(), "would run as root from "+lib+", but it is 1000's") || strings.Contains(strings.Join(f.ran, ","), "kairo-host-health") {
+		t.Fatalf("a directory another than root can change: %v %q", err, f.ran)
 	}
 	h.trusted = func(string) error { return nil }
 

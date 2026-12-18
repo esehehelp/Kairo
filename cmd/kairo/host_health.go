@@ -29,6 +29,9 @@ func hostHealthCommand(args []string) error {
 	if len(positional) != 0 {
 		return usageError("host-health accepts no arguments")
 	}
+	if *group < -1 || int64(*group) >= 1<<32-1 {
+		return usageError("host-health --group takes a group's id")
+	}
 	if runtime.GOOS != "linux" {
 		return errors.New("host-health runs on Linux hosts")
 	}

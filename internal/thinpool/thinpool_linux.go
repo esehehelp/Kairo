@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -22,9 +21,7 @@ const (
 	lvsFresh   = 45 * time.Second
 )
 
-var lastReadingAt atomic.Int64
-
-func reported() ([]Volume, error) {
+func reported() ([]Volume, time.Time, error) {
 	c := hosthealth.Shared()
 	rep, err := c.Report()
 	kind := "unreadable"
@@ -51,13 +48,11 @@ func reported() ([]Volume, error) {
 	}
 	if err != nil {
 		c.SayOnce("lvs "+kind, "thin pools are not known: an agent that is not root reads them from host-health", "error", err)
-		return nil, err
+		return nil, time.Time{}, err
 	}
-	if at, err := time.Parse(time.RFC3339Nano, rep.LVS.At); err == nil {
-		lastReadingAt.Store(at.UnixNano())
-	}
+	at, _ := time.Parse(time.RFC3339Nano, rep.LVS.At)
 	c.Forget("lvs ")
-	return vols, nil
+	return vols, at, nil
 }
 
 func lvs(ctx context.Context, args ...string) ([]byte, error) {
@@ -66,21 +61,18 @@ func lvs(ctx context.Context, args ...string) ([]byte, error) {
 	return extcmd.Output(ctx, "lvs", args...)
 }
 
-func HostHealthAge() (time.Duration, bool) {
-	at := lastReadingAt.Load()
-	if !fromHostHealth.Load() || at == 0 {
-		return 0, false
-	}
-	return time.Since(time.Unix(0, at)), true
-}
-
 func Read(ctx context.Context, pool string) (Usage, error) {
 	if fromHostHealth.Load() {
-		vols, err := reported()
+		vols, at, err := reported()
 		if err != nil {
 			return Usage{}, fmt.Errorf("thin pool %s: %w", pool, err)
 		}
-		return ReadFrom(vols, pool)
+		u, err := ReadFrom(vols, pool)
+		if err != nil {
+			return Usage{}, err
+		}
+		u.At = at
+		return u, nil
 	}
 	out, err := lvs(ctx, "--noheadings", "--nosuffix", "--units", "b", "-o", "lv_size,data_percent,metadata_percent", pool)
 	if err != nil {
@@ -91,7 +83,7 @@ func Read(ctx context.Context, pool string) (Usage, error) {
 
 func Volumes(ctx context.Context, pool string) (string, error) {
 	if fromHostHealth.Load() {
-		vols, err := reported()
+		vols, _, err := reported()
 		if err != nil {
 			return "", fmt.Errorf("thin pool %s's volumes: %w", pool, err)
 		}
@@ -110,7 +102,7 @@ func Volumes(ctx context.Context, pool string) (string, error) {
 
 func Health(ctx context.Context, pool string) (string, error) {
 	if fromHostHealth.Load() {
-		vols, err := reported()
+		vols, _, err := reported()
 		if err != nil {
 			return "", fmt.Errorf("thin pool %s: %w", pool, err)
 		}
@@ -151,7 +143,7 @@ func Behind(ctx context.Context, path string) string {
 	dev := uint64(st.Dev)
 	var pool string
 	if fromHostHealth.Load() {
-		vols, err := reported()
+		vols, _, err := reported()
 		if err != nil {
 			if known {
 				return cached.(backing).pool

@@ -4,11 +4,13 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type Usage struct {
 	Size           int64
 	Data, Metadata float64
+	At             time.Time
 }
 
 const (

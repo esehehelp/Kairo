@@ -123,4 +123,23 @@ func TestASmartctlReadingFromAfterNowIsNotTaken(t *testing.T) {
 	if d.SmartUnreadable != "" || d.PercentageUsed == nil {
 		t.Fatalf("a remembered reading from after now kept a new one out: %+v", d)
 	}
+
+	var good DiskHealth
+	if !parseSmart(nvme, &good) {
+		t.Fatal("the reading does not parse")
+	}
+	smartCache.Store("hh-future", smartEntry{at: now.Add(-5 * time.Minute), d: good, ok: true})
+	write(hosthealth.Report{Disks: map[string]*hosthealth.Reading{"hh-future": {At: now.Add(10 * time.Minute).UTC().Format(time.RFC3339Nano), Output: nvme}}})
+	d = DiskHealth{}
+	smartFromHostHealth(&d, "hh-future", now)
+	if d.SmartUnreadable != "" || d.PercentageUsed == nil || d.SmartReadSecondsAgo == nil || *d.SmartReadSecondsAgo != 300 {
+		t.Fatalf("a reading from after now hid one remembered from five minutes ago: %+v", d)
+	}
+
+	smartCache.Store("hh-future", smartEntry{at: now, d: good, ok: true})
+	write(hosthealth.Report{Disks: map[string]*hosthealth.Reading{"hh-future": {At: now.UTC().Format(time.RFC3339Nano), Output: nvme}}})
+	smartFromHostHealth(&DiskHealth{}, "hh-future", now.Add(-2*time.Minute))
+	if e, _ := smartCache.Load("hh-future"); !e.(smartEntry).ok || !e.(smartEntry).at.Equal(now) {
+		t.Fatalf("a caller two minutes late put aside what was read: %+v", e)
+	}
 }

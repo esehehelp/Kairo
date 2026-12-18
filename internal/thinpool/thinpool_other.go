@@ -5,7 +5,6 @@ package thinpool
 import (
 	"context"
 	"errors"
-	"time"
 )
 
 func Read(_ context.Context, pool string) (Usage, error) {
@@ -23,5 +22,3 @@ func Volumes(_ context.Context, pool string) (string, error) {
 func Behind(context.Context, string) string { return "" }
 
 func Cap(_ context.Context, _ string, free int64) int64 { return free }
-
-func HostHealthAge() (time.Duration, bool) { return 0, false }

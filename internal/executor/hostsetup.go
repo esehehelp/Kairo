@@ -105,18 +105,14 @@ WantedBy=multi-user.target
 `, exe, gid)
 }
 
-func copyIfDifferent(src, dst string) (bool, error) {
+func copyIfDifferent(src, dst string, keep func(string) bool) (bool, error) {
 	body, err := os.ReadFile(src)
 	if err != nil {
 		return false, err
 	}
-	if st, err := os.Lstat(dst); err == nil && st.Mode().IsRegular() {
+	if st, err := os.Lstat(dst); err == nil && st.Mode().IsRegular() && keep(dst) {
 		if have, err := os.ReadFile(dst); err == nil && bytes.Equal(have, body) {
 			return false, nil
-		}
-	} else if err == nil {
-		if err := os.Remove(dst); err != nil {
-			return false, err
 		}
 	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
@@ -151,13 +147,14 @@ func (h *hostSetter) hostHealth(ctx context.Context, gid int) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	exe := filepath.Join(h.lib, "kairo")
-	copied, err := copyIfDifferent(self, exe)
-	if err == nil && !copied && h.trusted(exe) != nil {
-		if err = os.Remove(exe); err == nil {
-			copied, err = copyIfDifferent(self, exe)
-		}
+	if err := os.MkdirAll(h.lib, 0o755); err != nil {
+		return "", err
 	}
+	if err := h.trusted(h.lib); err != nil {
+		return "", fmt.Errorf("host-health's binary would run as root from %s, but %w", h.lib, err)
+	}
+	exe := filepath.Join(h.lib, "kairo")
+	copied, err := copyIfDifferent(self, exe, func(path string) bool { return h.trusted(path) == nil })
 	if err != nil {
 		return "", fmt.Errorf("host-health's binary %s: %w", exe, err)
 	}

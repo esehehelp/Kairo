@@ -93,12 +93,8 @@ func smartFromHostHealth(d *DiskHealth, name string, now time.Time) {
 	if cached, found := smartCache.Load(name); found {
 		entry = cached.(smartEntry)
 	}
-	if entry.at.After(now.Add(time.Minute)) {
-		entry = smartEntry{}
-		smartCache.Delete(name)
-	}
+	ahead := now.Add(time.Minute)
 	reason := ""
-	future := false
 	rep, err := hosthealth.Shared().Report()
 	switch r := rep.Disks[name]; {
 	case err != nil:
@@ -111,11 +107,11 @@ func smartFromHostHealth(d *DiskHealth, name string, now time.Time) {
 			reason = fmt.Sprintf("host-health's smartctl reading of %s is of no time %q", name, r.At)
 			break
 		}
-		if at.After(now.Add(time.Minute)) {
-			reason, future = fmt.Sprintf("host-health read %s's smartctl at %s, after now: the clock went back", name, r.At), true
+		if at.After(ahead) {
+			reason = fmt.Sprintf("host-health read %s's smartctl at %s, after now: the clock went back", name, r.At)
 			break
 		}
-		if at.After(entry.at) {
+		if at.After(entry.at) || entry.at.After(ahead) {
 			var fresh DiskHealth
 			if parseSmart(r.Output, &fresh) {
 				entry.d, entry.ok, entry.at = fresh, true, at
@@ -127,9 +123,9 @@ func smartFromHostHealth(d *DiskHealth, name string, now time.Time) {
 			}
 		}
 	}
-	if !future && entry.ok && now.Sub(entry.at) <= smartFresh {
+	if age := now.Sub(entry.at); entry.ok && !entry.at.After(ahead) && age <= smartFresh {
 		applySmart(d, entry.d)
-		ago := math.Round(now.Sub(entry.at).Seconds())
+		ago := math.Round(max(age, 0).Seconds())
 		d.SmartReadSecondsAgo = &ago
 		return
 	}

@@ -55,8 +55,8 @@ func (p *Filesystem) Observe(ctx context.Context) (Snapshot, error) {
 			if usage, err := thinpool.Read(ctx, pool); err == nil {
 				_, room := usage.Room()
 				facts["thin_pool"] = pool
-				if age, ok := thinpool.HostHealthAge(); ok {
-					facts["thin_pool_read_seconds_ago"] = math.Round(age.Seconds())
+				if !usage.At.IsZero() {
+					facts["thin_pool_read_seconds_ago"] = math.Round(max(time.Since(usage.At), 0).Seconds())
 				}
 				if room < freeI {
 					facts["free_on_filesystem_bytes"] = freeI
@@ -82,8 +82,8 @@ func (p *Filesystem) Observe(ctx context.Context) (Snapshot, error) {
 		if volumes, err := thinpool.Volumes(ctx, pool); err == nil {
 			facts["engine_bytes"] = thinpool.EngineBytes(usage, volumes)
 		}
-		if age, ok := thinpool.HostHealthAge(); ok {
-			facts["read_seconds_ago"] = math.Round(age.Seconds())
+		if !usage.At.IsZero() {
+			facts["read_seconds_ago"] = math.Round(max(time.Since(usage.At), 0).Seconds())
 		}
 		evidence, _ := json.Marshal(facts)
 		snap.Observations = append(snap.Observations, store.Observation{ResourceID: resourceID, ObservedAt: t.Format(time.RFC3339Nano), ValidUntil: t.Add(ttl).Format(time.RFC3339Nano), TotalBytes: &total, FreeBytes: &free, Evidence: evidence})
