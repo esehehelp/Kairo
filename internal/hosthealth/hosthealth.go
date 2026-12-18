@@ -2,7 +2,9 @@ package hosthealth
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"strings"
@@ -21,6 +23,23 @@ type Reading struct {
 	At     string          `json:"at"`
 	Output json.RawMessage `json:"output,omitempty"`
 	Error  string          `json:"error,omitempty"`
+}
+
+var ErrFormat = errors.New("host-health's report is of a format this agent does not read")
+
+const clockSkew = time.Minute
+
+func (r *Reading) Fresh(now time.Time, within time.Duration) (time.Duration, error) {
+	age, err := r.Age(now)
+	switch {
+	case err != nil:
+		return 0, err
+	case age < -clockSkew:
+		return age, fmt.Errorf("read at %s, after now: the clock went back", r.At)
+	case age > within:
+		return age, fmt.Errorf("read %s ago, more than %s", age.Round(time.Second), within)
+	}
+	return age, nil
 }
 
 func (r *Reading) Age(now time.Time) (time.Duration, error) {
@@ -46,9 +65,7 @@ type Cache struct {
 	Logger func() *slog.Logger
 
 	mu     sync.Mutex
-	mod    time.Time
-	size   int64
-	read   bool
+	info   os.FileInfo
 	report Report
 	err    error
 	said   map[string]bool
@@ -73,18 +90,23 @@ func (c *Cache) build() string {
 }
 
 func (c *Cache) Report() (Report, error) {
-	st, err := os.Stat(c.Path)
+	f, err := os.Open(c.Path)
 	if err != nil {
 		return Report{}, fmt.Errorf("host-health %s: %w (kairo agent setup, run as root, starts kairo-host-health.service)", c.Path, err)
 	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return Report{}, fmt.Errorf("host-health %s: %w", c.Path, err)
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.read && st.ModTime().Equal(c.mod) && st.Size() == c.size {
+	if c.info != nil && os.SameFile(c.info, st) && st.ModTime().Equal(c.info.ModTime()) && st.Size() == c.info.Size() {
 		return c.report, c.err
 	}
-	c.mod, c.size, c.read = st.ModTime(), st.Size(), true
+	c.info = st
 	c.report, c.err = Report{}, nil
-	body, err := os.ReadFile(c.Path)
+	body, err := io.ReadAll(f)
 	if err == nil {
 		err = json.Unmarshal(body, &c.report)
 	}
@@ -92,7 +114,7 @@ func (c *Cache) Report() (Report, error) {
 	case err != nil:
 		c.err = fmt.Errorf("host-health %s: %w", c.Path, err)
 	case c.report.Format != Format:
-		c.err = fmt.Errorf("host-health %s is of format %d, which this agent (format %d) does not read: kairo agent setup, run again as root, puts the agent's build in its place", c.Path, c.report.Format, Format)
+		c.err = fmt.Errorf("host-health %s is of format %d, not this agent's %d (kairo agent setup, run again as root, puts the agent's build in its place): %w", c.Path, c.report.Format, Format, ErrFormat)
 		c.report = Report{}
 	case c.report.Build != c.build():
 		c.sayOnce("build "+c.report.Build, "host-health comes from another build than the agent: kairo agent setup, run again as root, puts the agent's build in its place", "host_health_build", c.report.Build, "agent_build", c.build())

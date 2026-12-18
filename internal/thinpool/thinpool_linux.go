@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -20,28 +22,42 @@ const (
 	lvsFresh   = 45 * time.Second
 )
 
+var lastReadingAt atomic.Int64
+
 func reported() ([]Volume, error) {
 	c := hosthealth.Shared()
 	rep, err := c.Report()
 	kind := "unreadable"
 	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		kind = "missing"
+	case errors.Is(err, hosthealth.ErrFormat):
+		kind = "format"
 	case err != nil:
 	case rep.LVS == nil:
-		kind, err = "missing", errors.New("host-health holds no reading of lvs")
+		kind, err = "no-reading", errors.New("host-health holds no reading of lvs")
 	case rep.LVS.Error != "":
 		kind, err = "failed", fmt.Errorf("host-health could not read lvs: %s", rep.LVS.Error)
 	default:
-		var age time.Duration
-		if age, err = rep.LVS.Age(time.Now()); err == nil && age > lvsFresh {
-			kind, err = "stale", fmt.Errorf("host-health read lvs %s ago, more than %s", age.Round(time.Second), lvsFresh)
+		if _, err = rep.LVS.Fresh(time.Now(), lvsFresh); err != nil {
+			kind, err = "stale", fmt.Errorf("host-health's lvs: %w", err)
+		}
+	}
+	var vols []Volume
+	if err == nil {
+		if vols, err = ParseReport(rep.LVS.Output); err != nil {
+			kind = "unparsable"
 		}
 	}
 	if err != nil {
 		c.SayOnce("lvs "+kind, "thin pools are not known: an agent that is not root reads them from host-health", "error", err)
 		return nil, err
 	}
+	if at, err := time.Parse(time.RFC3339Nano, rep.LVS.At); err == nil {
+		lastReadingAt.Store(at.UnixNano())
+	}
 	c.Forget("lvs ")
-	return ParseReport(rep.LVS.Output)
+	return vols, nil
 }
 
 func lvs(ctx context.Context, args ...string) ([]byte, error) {
@@ -51,15 +67,11 @@ func lvs(ctx context.Context, args ...string) ([]byte, error) {
 }
 
 func HostHealthAge() (time.Duration, bool) {
-	if !fromHostHealth.Load() {
+	at := lastReadingAt.Load()
+	if !fromHostHealth.Load() || at == 0 {
 		return 0, false
 	}
-	rep, err := hosthealth.Shared().Report()
-	if err != nil || rep.LVS == nil {
-		return 0, false
-	}
-	age, err := rep.LVS.Age(time.Now())
-	return age, err == nil
+	return time.Since(time.Unix(0, at)), true
 }
 
 func Read(ctx context.Context, pool string) (Usage, error) {

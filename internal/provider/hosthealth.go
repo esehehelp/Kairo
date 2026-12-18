@@ -23,6 +23,8 @@ type smartEntry struct {
 
 var smartCache sync.Map
 
+var smartMu sync.Mutex
+
 func ReadDisksFromHostHealth(on bool) { disksFromHostHealth.Store(on) }
 
 const (
@@ -85,11 +87,18 @@ func applySmart(d *DiskHealth, s DiskHealth) {
 }
 
 func smartFromHostHealth(d *DiskHealth, name string, now time.Time) {
+	smartMu.Lock()
+	defer smartMu.Unlock()
 	var entry smartEntry
 	if cached, found := smartCache.Load(name); found {
 		entry = cached.(smartEntry)
 	}
+	if entry.at.After(now.Add(time.Minute)) {
+		entry = smartEntry{}
+		smartCache.Delete(name)
+	}
 	reason := ""
+	future := false
 	rep, err := hosthealth.Shared().Report()
 	switch r := rep.Disks[name]; {
 	case err != nil:
@@ -100,6 +109,10 @@ func smartFromHostHealth(d *DiskHealth, name string, now time.Time) {
 		at, err := time.Parse(time.RFC3339Nano, r.At)
 		if err != nil {
 			reason = fmt.Sprintf("host-health's smartctl reading of %s is of no time %q", name, r.At)
+			break
+		}
+		if at.After(now.Add(time.Minute)) {
+			reason, future = fmt.Sprintf("host-health read %s's smartctl at %s, after now: the clock went back", name, r.At), true
 			break
 		}
 		if at.After(entry.at) {
@@ -114,7 +127,7 @@ func smartFromHostHealth(d *DiskHealth, name string, now time.Time) {
 			}
 		}
 	}
-	if entry.ok && now.Sub(entry.at) <= smartFresh {
+	if !future && entry.ok && now.Sub(entry.at) <= smartFresh {
 		applySmart(d, entry.d)
 		ago := math.Round(now.Sub(entry.at).Seconds())
 		d.SmartReadSecondsAgo = &ago
@@ -136,9 +149,8 @@ func eventsFromHostHealth(l *diskEventLog, now time.Time) {
 	case r.Error != "":
 		l.unreadable = "kernel log: " + r.Error
 	default:
-		age, err := r.Age(now)
-		if err != nil || age > eventsFresh {
-			l.unreadable = fmt.Sprintf("kernel log: host-health read it %s ago, more than %s", age.Round(time.Second), eventsFresh)
+		if _, err := r.Fresh(now, eventsFresh); err != nil {
+			l.unreadable = "kernel log: host-health's reading: " + err.Error()
 			return
 		}
 		var events map[string][]KernelEvent

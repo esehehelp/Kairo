@@ -55,7 +55,7 @@ func TestHostSetupMakesThePoolItsTrimTimerAndTheSecretsTmpfsAndThenChangesNothin
 		t.Fatal(err)
 	}
 	h := &hostSetter{engine: g, total: func(string) int64 { return 200e9 }, mountinfo: func() (string, error) { return secrets.info(), nil }, noswap: true,
-		lib: t.TempDir(), self: func() (string, error) { return self, nil },
+		lib: t.TempDir(), self: func() (string, error) { return self, nil }, trusted: func(string) error { return nil },
 		owner: func(string) (int, int, error) { return secrets.uid, secrets.gid, nil },
 		inUse: func(string) (bool, error) {
 			locked = append(locked, "in-use")

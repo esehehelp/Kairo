@@ -206,7 +206,7 @@ func TestSetupForAnAgentThatIsNotRootPutsHostHealthInAServiceRunningACopyRootOwn
 		owner: func(string) (int, int, error) { return 999, 998, nil },
 		inUse: func(string) (bool, error) { return false, nil },
 		lock:  func(bool) (func(), error) { return func() {}, nil },
-		lib:   lib, self: func() (string, error) { return self, nil }}
+		lib:   lib, self: func() (string, error) { return self, nil }, trusted: func(string) error { return nil }}
 	setup := HostSetup{OwnerUID: 999, OwnerGID: 998}
 	lines, err := h.setUp(context.Background(), setup)
 	if err != nil {
@@ -217,13 +217,13 @@ func TestSetupForAnAgentThatIsNotRootPutsHostHealthInAServiceRunningACopyRootOwn
 		t.Fatalf("the copy %q %v", body, err)
 	}
 	unit := f.unit(t, "kairo-host-health.service")
-	for _, want := range []string{"Type=notify\n", "RuntimeDirectoryPreserve=restart\n", "ExecStart=" + exe + " host-health\n", "RuntimeDirectory=kairo-host-health\n", "ProtectSystem=strict\n", "PrivateNetwork=yes\n", "NoNewPrivileges=yes\n", "Restart=always\n", "Before=kairo-agent.service\n"} {
+	for _, want := range []string{"Type=notify\n", "RuntimeDirectoryPreserve=restart\n", "ExecStart=" + exe + " host-health --group 998\n", "ExecStartPre=+mkdir -p -m 0700 /run/lock/lvm /run/lvm\n", "RuntimeDirectory=kairo-host-health\n", "ProtectSystem=strict\n", "PrivateNetwork=yes\n", "NoNewPrivileges=yes\n", "Restart=always\n", "Before=kairo-agent.service\n"} {
 		if !strings.Contains(unit, want) {
 			t.Fatalf("%q not in the unit:\n%s", want, unit)
 		}
 	}
 	tail := strings.Join(f.ran[len(f.ran)-3:], ",")
-	if tail != "systemctl daemon-reload,systemctl enable --now kairo-host-health.service,systemctl restart kairo-host-health.service" ||
+	if tail != "systemctl daemon-reload,systemctl enable kairo-host-health.service,systemctl restart kairo-host-health.service" ||
 		!strings.Contains(lines[len(lines)-1], "a copy root owns") {
 		t.Fatalf("ran %q, said %q", f.ran, lines)
 	}
@@ -236,6 +236,9 @@ func TestSetupForAnAgentThatIsNotRootPutsHostHealthInAServiceRunningACopyRootOwn
 		if strings.Contains(line, "restart") || line == "systemctl daemon-reload" {
 			t.Fatalf("a second setup restarted or reloaded: %q", f.ran)
 		}
+	}
+	if f.ran[len(f.ran)-1] != "systemctl start kairo-host-health.service" {
+		t.Fatalf("a second setup did not see to it that the service runs: %q", f.ran)
 	}
 	if !strings.Contains(lines[len(lines)-1], "in place") {
 		t.Fatalf("a second setup said %q", lines)
@@ -251,6 +254,24 @@ func TestSetupForAnAgentThatIsNotRootPutsHostHealthInAServiceRunningACopyRootOwn
 	if body, _ := os.ReadFile(exe); string(body) != "build two" || f.ran[len(f.ran)-1] != "systemctl restart kairo-host-health.service" {
 		t.Fatalf("a new build not copied and restarted: %q, ran %q", body, f.ran)
 	}
+
+	untrusted := 1
+	h.trusted = func(string) error {
+		if untrusted > 0 {
+			untrusted--
+			return errors.New("owned by 1000")
+		}
+		return nil
+	}
+	f.ran = nil
+	if _, err = h.setUp(context.Background(), setup); err != nil || f.ran[len(f.ran)-1] != "systemctl restart kairo-host-health.service" {
+		t.Fatalf("a copy another could change was not put in place again: %v %q", err, f.ran)
+	}
+	h.trusted = func(string) error { return errors.New("its directory is 1000's") }
+	if _, err = h.setUp(context.Background(), setup); err == nil || !strings.Contains(err.Error(), "would run as root, but its directory is 1000's") {
+		t.Fatalf("a copy that cannot be made root's alone: %v", err)
+	}
+	h.trusted = func(string) error { return nil }
 
 	f.ran = nil
 	h.owner = func(string) (int, int, error) { return 0, 0, nil }

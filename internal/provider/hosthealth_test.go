@@ -104,3 +104,23 @@ func TestHostHealthReadsTheHostsOwnDisksNotRemovableOrVirtualOnes(t *testing.T) 
 		t.Fatal("a removable disk read")
 	}
 }
+
+func TestASmartctlReadingFromAfterNowIsNotTaken(t *testing.T) {
+	write := useReport(t)
+	t.Cleanup(func() { smartCache.Delete("hh-future") })
+	now := time.Now()
+	nvme := json.RawMessage(`{"smart_status":{"passed":true},"nvme_smart_health_information_log":{"percentage_used":3}}`)
+	write(hosthealth.Report{Disks: map[string]*hosthealth.Reading{"hh-future": {At: now.Add(time.Hour).UTC().Format(time.RFC3339Nano), Output: nvme}}})
+	var d DiskHealth
+	smartFromHostHealth(&d, "hh-future", now)
+	if !strings.Contains(d.SmartUnreadable, "the clock went back") || d.PercentageUsed != nil {
+		t.Fatalf("a reading from after now: %+v", d)
+	}
+	smartCache.Store("hh-future", smartEntry{at: now.Add(time.Hour), ok: true})
+	write(hosthealth.Report{Disks: map[string]*hosthealth.Reading{"hh-future": {At: now.UTC().Format(time.RFC3339Nano), Output: nvme}}})
+	d = DiskHealth{}
+	smartFromHostHealth(&d, "hh-future", now)
+	if d.SmartUnreadable != "" || d.PercentageUsed == nil {
+		t.Fatalf("a remembered reading from after now kept a new one out: %+v", d)
+	}
+}

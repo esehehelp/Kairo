@@ -84,3 +84,42 @@ func TestWhatWasSaidOnceIsSaidAgainOnceForgotten(t *testing.T) {
 		t.Fatalf("stale said %d times, disk %d:\n%s", n, m, logs.String())
 	}
 }
+
+func TestAReadingFromAfterNowIsNotFresh(t *testing.T) {
+	now := time.Now()
+	for _, c := range []struct {
+		at    time.Time
+		fresh bool
+	}{{now.Add(-10 * time.Second), true}, {now.Add(-time.Hour), false}, {now.Add(30 * time.Second), true}, {now.Add(10 * time.Minute), false}} {
+		r := &Reading{At: c.at.UTC().Format(time.RFC3339Nano)}
+		if _, err := r.Fresh(now, time.Minute); (err == nil) != c.fresh {
+			t.Fatalf("read at %s: %v, want fresh %v", c.at.Sub(now), err, c.fresh)
+		}
+	}
+}
+
+func TestAReportPutInPlaceByRenameIsReadAgainThoughOfTheSameSizeAndTime(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "host-health.json")
+	c := &Cache{Path: path, Build: func() string { return "a" }, Logger: func() *slog.Logger { return slog.New(slog.DiscardHandler) }}
+	stamp := time.Now().Add(-time.Hour).Truncate(time.Second)
+	put := func(build string) {
+		t.Helper()
+		next := filepath.Join(dir, "next")
+		writeReport(t, next, Report{Format: Format, Build: build})
+		if err := os.Chtimes(next, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(next, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("x")
+	if r, err := c.Report(); err != nil || r.Build != "x" {
+		t.Fatalf("%+v %v", r, err)
+	}
+	put("y")
+	if r, err := c.Report(); err != nil || r.Build != "y" {
+		t.Fatalf("a report renamed into place of the same size and time not read again: %+v %v", r, err)
+	}
+}

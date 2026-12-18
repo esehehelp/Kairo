@@ -28,6 +28,7 @@ type hostSetter struct {
 	lock      func(exclusive bool) (func(), error)
 	lib       string
 	self      func() (string, error)
+	trusted   func(path string) error
 }
 
 func containersStoresOf(stores []machine.Store) []machine.Store {
@@ -69,7 +70,7 @@ func (h *hostSetter) setUp(ctx context.Context, s HostSetup) ([]string, error) {
 	}
 	done = append(done, line)
 	if s.OwnerUID != 0 {
-		line, err := h.hostHealth(ctx)
+		line, err := h.hostHealth(ctx, s.OwnerGID)
 		if err != nil {
 			return done, err
 		}
@@ -78,7 +79,7 @@ func (h *hostSetter) setUp(ctx context.Context, s HostSetup) ([]string, error) {
 	return done, nil
 }
 
-func hostHealthUnit(exe string) string {
+func hostHealthUnit(exe string, gid int) string {
 	return fmt.Sprintf(`[Unit]
 Description=Kairo's host health: what root reads of this host for an agent that is not root
 Before=kairo-agent.service
@@ -86,7 +87,8 @@ Before=kairo-agent.service
 [Service]
 Type=notify
 NotifyAccess=main
-ExecStart=%s host-health
+ExecStartPre=+mkdir -p -m 0700 /run/lock/lvm /run/lvm
+ExecStart=%s host-health --group %d
 Restart=always
 RestartSec=10
 RuntimeDirectory=kairo-host-health
@@ -100,7 +102,7 @@ ReadWritePaths=-/run/lock/lvm -/run/lvm
 
 [Install]
 WantedBy=multi-user.target
-`, exe)
+`, exe, gid)
 }
 
 func copyIfDifferent(src, dst string) (bool, error) {
@@ -108,8 +110,14 @@ func copyIfDifferent(src, dst string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if have, err := os.ReadFile(dst); err == nil && bytes.Equal(have, body) {
-		return false, nil
+	if st, err := os.Lstat(dst); err == nil && st.Mode().IsRegular() {
+		if have, err := os.ReadFile(dst); err == nil && bytes.Equal(have, body) {
+			return false, nil
+		}
+	} else if err == nil {
+		if err := os.Remove(dst); err != nil {
+			return false, err
+		}
 	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return false, err
@@ -138,17 +146,25 @@ func copyIfDifferent(src, dst string) (bool, error) {
 	return true, os.Rename(tmp, dst)
 }
 
-func (h *hostSetter) hostHealth(ctx context.Context) (string, error) {
+func (h *hostSetter) hostHealth(ctx context.Context, gid int) (string, error) {
 	self, err := h.self()
 	if err != nil {
 		return "", err
 	}
 	exe := filepath.Join(h.lib, "kairo")
 	copied, err := copyIfDifferent(self, exe)
+	if err == nil && !copied && h.trusted(exe) != nil {
+		if err = os.Remove(exe); err == nil {
+			copied, err = copyIfDifferent(self, exe)
+		}
+	}
 	if err != nil {
 		return "", fmt.Errorf("host-health's binary %s: %w", exe, err)
 	}
-	changed, err := h.writeUnit("kairo-host-health.service", hostHealthUnit(exe))
+	if err := h.trusted(exe); err != nil {
+		return "", fmt.Errorf("host-health's binary %s would run as root, but %w", exe, err)
+	}
+	changed, err := h.writeUnit("kairo-host-health.service", hostHealthUnit(exe, gid))
 	if err != nil {
 		return "", err
 	}
@@ -157,16 +173,19 @@ func (h *hostSetter) hostHealth(ctx context.Context) (string, error) {
 			return "", err
 		}
 	}
-	if _, err := h.engine.sh(ctx, "systemctl", "enable", "--now", "kairo-host-health.service"); err != nil {
-		return "", fmt.Errorf("kairo-host-health.service not started: %w", err)
+	if _, err := h.engine.sh(ctx, "systemctl", "enable", "kairo-host-health.service"); err != nil {
+		return "", err
 	}
 	if !copied && !changed {
+		if _, err := h.engine.sh(ctx, "systemctl", "start", "kairo-host-health.service"); err != nil {
+			return "", fmt.Errorf("kairo-host-health.service not started: %w", err)
+		}
 		return "host-health: kairo-host-health.service in place", nil
 	}
 	if _, err := h.engine.sh(ctx, "systemctl", "restart", "kairo-host-health.service"); err != nil {
-		return "", fmt.Errorf("kairo-host-health.service not restarted: %w", err)
+		return "", fmt.Errorf("kairo-host-health.service not started: %w", err)
 	}
-	return fmt.Sprintf("host-health: kairo-host-health.service runs %s, a copy root owns, writing what root reads of this host for the agent", exe), nil
+	return fmt.Sprintf("host-health: kairo-host-health.service runs %s, a copy root owns, writing what root reads of this host for the agent's group %d", exe, gid), nil
 }
 
 func (h *hostSetter) writeUnit(name, body string) (bool, error) {

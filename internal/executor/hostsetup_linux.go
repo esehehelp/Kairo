@@ -38,12 +38,24 @@ func SetUpHost(ctx context.Context, s HostSetup) ([]string, error) {
 			}
 			return int(st.Uid), int(st.Gid), nil
 		},
-		inUse: secretsInUse,
-		lock:  lockSecretsFile,
-		lib:   "/usr/local/lib/kairo",
-		self:  os.Executable,
+		inUse:   secretsInUse,
+		lock:    lockSecretsFile,
+		lib:     "/usr/local/lib/kairo",
+		self:    os.Executable,
+		trusted: rootOnlyFile,
 	}
 	return h.setUp(ctx, s)
+}
+
+func rootOnlyFile(path string) error {
+	var st unix.Stat_t
+	if err := unix.Lstat(path, &st); err != nil {
+		return err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
+		return fmt.Errorf("%s is no plain file", path)
+	}
+	return rootOnly(path)
 }
 
 func rootOnly(path string) error {

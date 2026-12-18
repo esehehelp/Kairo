@@ -75,7 +75,7 @@ func (w *Writer) lvsOnce(ctx context.Context) (bool, error) {
 	return true, w.update(func(rep *Report) { rep.LVS = r })
 }
 
-func (w *Writer) slowOnce(ctx context.Context) error {
+func (w *Writer) smartOnce(ctx context.Context) error {
 	if w.Disks != nil && w.Smart != nil {
 		present := map[string]bool{}
 		for _, disk := range w.Disks() {
@@ -121,6 +121,10 @@ func (w *Writer) slowOnce(ctx context.Context) error {
 			}
 		}
 	}
+	return nil
+}
+
+func (w *Writer) kernelOnce(ctx context.Context) error {
 	if now := w.now(); w.Kernel != nil && due(w.kernelAt, now, w.KernelEvery) {
 		w.kernelAt = now
 		r := &Reading{At: now.UTC().Format(time.RFC3339Nano)}
@@ -138,7 +142,10 @@ func (w *Writer) Once(ctx context.Context) error {
 	if _, err := w.lvsOnce(ctx); err != nil {
 		return err
 	}
-	return w.slowOnce(ctx)
+	if err := w.smartOnce(ctx); err != nil {
+		return err
+	}
+	return w.kernelOnce(ctx)
 }
 
 func (w *Writer) write(now time.Time) error {
@@ -154,11 +161,11 @@ func (w *Writer) write(now time.Time) error {
 	}
 	tmp := f.Name()
 	defer os.Remove(tmp)
-	mode := os.FileMode(0o644)
+	mode := os.FileMode(0o600)
 	if w.Owner != nil {
 		if gid, ok := w.Owner(); ok {
 			mode = 0o640
-			if err := f.Chown(0, gid); err != nil {
+			if err := f.Chown(-1, gid); err != nil {
 				f.Close()
 				return err
 			}
@@ -206,11 +213,14 @@ func (w *Writer) Keep(ctx context.Context) error {
 		}
 	}
 	var ready sync.Once
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		loop("smartctl and the kernel's log", w.slowOnce)
-	}()
+	var others sync.WaitGroup
+	for what, once := range map[string]func(context.Context) error{"smartctl": w.smartOnce, "the kernel's log": w.kernelOnce} {
+		others.Add(1)
+		go func() {
+			defer others.Done()
+			loop(what, once)
+		}()
+	}
 	loop("lvs", func(ctx context.Context) error {
 		wrote, err := w.lvsOnce(ctx)
 		if wrote && err == nil && w.Ready != nil {
@@ -218,6 +228,6 @@ func (w *Writer) Keep(ctx context.Context) error {
 		}
 		return err
 	})
-	<-done
+	others.Wait()
 	return nil
 }

@@ -7,9 +7,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
-	"os/user"
 	"runtime"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -23,6 +21,7 @@ import (
 func hostHealthCommand(args []string) error {
 	fs := newFlags("host-health")
 	out := fs.String("out", hosthealth.DefaultPath, "the report's file")
+	group := fs.Int("group", -1, "the group, by id, that may read the report (the agent's); none: only root may")
 	positional, err := parseFlags(fs, leafArgs(args))
 	if err != nil {
 		return err
@@ -63,13 +62,6 @@ func hostHealthCommand(args []string) error {
 				logger.Warn("host-health: systemd not told it is ready", "error", err)
 			}
 		},
-		Owner: func() (int, bool) {
-			g, err := user.LookupGroup("kairo")
-			if err != nil {
-				return 0, false
-			}
-			gid, err := strconv.Atoi(g.Gid)
-			return gid, err == nil
-		}}
+		Owner: func() (int, bool) { return *group, *group >= 0 }}
 	return w.Keep(ctx)
 }
