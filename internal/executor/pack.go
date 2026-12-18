@@ -40,6 +40,8 @@ var (
 	errPackReadBack = errors.New("the pack does not read back as it was written")
 )
 
+var packKeepsLanded = false
+
 type packResult struct {
 	packPath, manifestPath   string
 	packBytes, contentBytes  int64
@@ -390,6 +392,7 @@ func writePack(ctx context.Context, src *os.Root, srcPath string, mounts []strin
 			}
 			switch {
 			case dir == "." && info.Name() == marker:
+			case dir == "." && info.Name() == landedMarker && !packKeepsLanded:
 			case opts.present && dir == "." && info.Name() == presentListName:
 			case isLink(info):
 				target, ok := symlinkTarget(src, rel, info)

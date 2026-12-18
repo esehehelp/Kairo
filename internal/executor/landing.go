@@ -107,6 +107,9 @@ func (e *storeWorker) landOne(ctx context.Context, s servedStore, o store.FetchO
 		made.Bytes, err = e.unpackFetched(ctx, copyOrder, served, dir, dirPath, o.ObjectID+packSuffix, packName, into, unpackOpts{links: true, skipped: &skipped})
 	}
 	if err == nil {
+		err = dropArchivedMarkers(into)
+	}
+	if err == nil {
 		err = writeMarkerOf(into, kindOutput.marker, o.RunID)
 	}
 	if err == nil {
@@ -169,4 +172,13 @@ func landedThere(outs *os.Root, runID string) (bool, string, error) {
 		return false, "", err
 	}
 	return true, landed, nil
+}
+
+func dropArchivedMarkers(into *os.Root) error {
+	for _, name := range []string{kindOutput.marker, landedMarker} {
+		if err := into.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("the %s the pack brought: %w", name, err)
+		}
+	}
+	return nil
 }
