@@ -502,3 +502,45 @@ func TestAFanAimedBelowFullThatDriftedIsLeftToTheControllerToSet(t *testing.T) {
 		t.Fatalf("a fan below full that drifted is set by the guard at every pass, past the controller's wait: %v %v", err, fans.calls)
 	}
 }
+
+func TestAFanThatCannotBeLetDownIsTriedAgainLaterNotAtEveryPass(t *testing.T) {
+	ctx := context.Background()
+	at := time.Now()
+	fans := &fakeFans{temp: 88, slowdown: 90}
+	n, want := hotGPU(t, fans, 40)
+	n.Now = func() time.Time { return at }
+	if note, err := n.Guard(ctx, "GPU-1", want); err != nil || !strings.Contains(note, "raised to 100%") {
+		t.Fatalf("a hot GPU: %q %v", note, err)
+	}
+	fans.temp, fans.stuck, fans.calls = 70, map[int]bool{1: true}, nil
+	if _, err := n.Guard(ctx, "GPU-1", want); err == nil || !slices.Equal(fans.calls, []string{"set GPU-1 040", "set GPU-1 100"}) {
+		t.Fatalf("a release that failed: %v %v", err, fans.calls)
+	}
+	fans.calls, at = nil, at.Add(30*time.Second)
+	if _, err := n.Guard(ctx, "GPU-1", want); err != nil || len(fans.calls) != 0 {
+		t.Fatalf("a release that failed is tried again at the next pass: %v %v", err, fans.calls)
+	}
+	at = at.Add(31 * time.Second)
+	if _, err := n.Guard(ctx, "GPU-1", want); err == nil || !slices.Equal(fans.calls, []string{"set GPU-1 040", "set GPU-1 100"}) {
+		t.Fatalf("a release that failed is not tried again a minute later: %v %v", err, fans.calls)
+	}
+}
+
+func TestFansAimedAtFullAgainAfterARestartAreNotSetAgainUntilTheNext(t *testing.T) {
+	ctx := context.Background()
+	fans := &fakeFans{temp: 60, slowdown: 90}
+	n, want := hotGPU(t, fans, 100)
+	fans.resets++
+	fans.calls = nil
+	if _, err := n.Guard(ctx, "GPU-1", want); !errors.Is(err, errSettingsLost) || !slices.Equal(fans.calls, []string{"set GPU-1 100"}) {
+		t.Fatalf("fans after a restart: %v %v", err, fans.calls)
+	}
+	fans.calls = nil
+	if _, err := n.Guard(ctx, "GPU-1", want); !errors.Is(err, errSettingsLost) || len(fans.calls) != 0 {
+		t.Fatalf("fans aimed at 100%% again after a restart are set again at every pass: %v %v", err, fans.calls)
+	}
+	fans.resets++
+	if _, err := n.Guard(ctx, "GPU-1", want); !errors.Is(err, errSettingsLost) || !slices.Equal(fans.calls, []string{"set GPU-1 100"}) {
+		t.Fatalf("fans are not aimed at 100%% again after the next restart: %v %v", err, fans.calls)
+	}
+}
