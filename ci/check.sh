@@ -127,8 +127,8 @@ linux-race)
 linux-root)
   [ "$(id -u)" = 0 ] || { echo "linux-root runs as root" >&2; exit 2; }
   go_modules
-  step "go test as root (executor, process identity, provider, fabric)"
-  go test -count=1 ./internal/executor/ ./internal/processidentity/ ./internal/provider/ ./internal/fabric/
+  step "go test as root (executor, process identity, provider, fabric, data links)"
+  go test -count=1 ./internal/executor/ ./internal/processidentity/ ./internal/provider/ ./internal/fabric/ ./internal/datalink/
   ;;
 windows)
   step "go vet"

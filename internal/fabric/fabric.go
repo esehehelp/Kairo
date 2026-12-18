@@ -155,6 +155,18 @@ func (m *Manager) OnFabric(host string) bool {
 	return err == nil && p.Contains(a)
 }
 
+// NodeAt names the peer whose fabric address is host ("": none of the peers last heard of).
+func (m *Manager) NodeAt(host string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, p := range m.view.Peers {
+		if p.Address == host {
+			return p.NodeID
+		}
+	}
+	return ""
+}
+
 func KnownAddress(keyFile string) string {
 	b, err := os.ReadFile(keyFile + ".address")
 	if err != nil {

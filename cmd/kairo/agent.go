@@ -22,6 +22,7 @@ import (
 
 	"kairo/internal/agentclient"
 	"kairo/internal/config"
+	"kairo/internal/datalink"
 	"kairo/internal/dbcheck"
 	"kairo/internal/executor"
 	"kairo/internal/fabric"
@@ -277,6 +278,19 @@ func agentCommand(args []string) error {
 	packDial := fabricDial
 	if packDial == nil {
 		packDial = daemonDial
+	}
+	if len(cfg.DataLinks) > 0 {
+		links := &datalink.Dialer{Links: cfg.Links(), TLS: tlsConfig, Next: packDial, Logger: logger}
+		if fab != nil {
+			links.NodeAt = fab.NodeAt
+			executor.TransferObserved = func(addr string, bytes int64, took time.Duration) {
+				if !links.Carries(addr) {
+					fab.Received(addr, bytes, took)
+				}
+			}
+		}
+		packDial = links.Dial
+		go (&datalink.Keeper{Node: cfg.Node.ID, Links: cfg.Links(), Logger: logger}).Run(ctx)
 	}
 	packClient := executor.PackHTTPClient(tlsConfig, packDial)
 	if md != nil {

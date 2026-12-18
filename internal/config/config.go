@@ -18,6 +18,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"kairo/internal/datalink"
 	"kairo/internal/orchestration"
 	"kairo/internal/store/selectors"
 )
@@ -516,6 +517,7 @@ type Agent struct {
 	OwnerUse                   OwnerUse          `toml:"owner_use"`
 	ContainerPrefix            string            `toml:"container_prefix"`
 	Fabric                     AgentFabric       `toml:"fabric"`
+	DataLinks                  []DataLink        `toml:"data_links"`
 	Secrets                    map[string]string `toml:"secrets"`
 	Database                   AgentDatabase     `toml:"database"`
 
@@ -675,6 +677,9 @@ func LoadAgent(path string) (Agent, error) {
 	if a.Node.ID == "" || a.Node.Name == "" {
 		return a, errors.New("node.id and node.name are required")
 	}
+	if err := a.checkDataLinks(); err != nil {
+		return a, err
+	}
 	if len(a.Executors) == 0 {
 		return a, errors.New("at least one executor is required")
 	}
@@ -694,6 +699,39 @@ func LoadAgent(path string) (Agent, error) {
 		return a, err
 	}
 	return a, nil
+}
+
+// DataLink is a cable from this host to another node's, for transfers only: the node at the other end and this host's interface.
+type DataLink struct {
+	Peer      string `toml:"peer"`
+	Interface string `toml:"interface"`
+}
+
+func (a Agent) Links() []datalink.Link {
+	out := make([]datalink.Link, 0, len(a.DataLinks))
+	for _, l := range a.DataLinks {
+		out = append(out, datalink.Link{Peer: l.Peer, Interface: l.Interface})
+	}
+	return out
+}
+
+func (a Agent) checkDataLinks() error {
+	if len(a.DataLinks) == 0 {
+		return nil
+	}
+	if !datalink.Supported {
+		return errors.New("data_links: links are set up on Linux nodes only")
+	}
+	if err := datalink.Check(a.Node.ID, a.Links()); err != nil {
+		return err
+	}
+	if a.Packs.Listen != "" {
+		host, _, err := net.SplitHostPort(a.Packs.Listen)
+		if ip, perr := netip.ParseAddr(host); err == nil && host != "" && (perr != nil || !ip.IsUnspecified() || ip.Is4()) {
+			return fmt.Errorf("data_links: packs.listen %q takes no connection at a link's address (an IPv6 link-local one): listen at every address, as \":PORT\"", a.Packs.Listen)
+		}
+	}
+	return nil
 }
 
 func checkAttemptsReachDaemon(a Agent) error {
