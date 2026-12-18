@@ -334,3 +334,15 @@ func TestAWebDatasetSampleIsNotHeldPastTheLongestARecordMayBe(t *testing.T) {
 		t.Fatalf("%d bytes read before a sample past its limit was refused", src.read)
 	}
 }
+
+func TestACSVColumnIsNotTakenPastTheLongestARecordMayBe(t *testing.T) {
+	f, err := parseFormat("csv", "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := newCSVReader(bytes.NewReader([]byte("x\n123456789\n")), "x.csv", f)
+	c.limit = 8
+	if got, err := c.next(); err == nil {
+		t.Fatalf("a 9-byte column taken as a record of at most 8: %q", got)
+	}
+}

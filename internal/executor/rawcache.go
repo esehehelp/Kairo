@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -415,22 +416,33 @@ func (c *rawCache) watchRequests(v *rawView) {
 		if err != nil {
 			continue
 		}
-	take:
+		type waiting struct {
+			id   string
+			made time.Time
+		}
+		var asked []waiting
 		for _, entry := range entries {
 			id, ok := cutSuffix(entry.Name(), ".req")
 			if !ok || !requestIDName.MatchString(id) || !entry.Type().IsRegular() {
 				continue
 			}
+			if info, err := entry.Info(); err == nil {
+				asked = append(asked, waiting{id: id, made: info.ModTime()})
+			}
+		}
+		slices.SortStableFunc(asked, func(a, b waiting) int { return a.made.Compare(b.made) })
+	take:
+		for _, r := range asked {
 			select {
 			case slots <- struct{}{}:
 			default:
 				break take
 			}
-			if os.Rename(filepath.Join(v.requests, entry.Name()), filepath.Join(v.requests, id+".taken")) != nil {
+			if os.Rename(filepath.Join(v.requests, r.id+".req"), filepath.Join(v.requests, r.id+".taken")) != nil {
 				<-slots
 				continue
 			}
-			go answer(id)
+			go answer(r.id)
 		}
 	}
 }

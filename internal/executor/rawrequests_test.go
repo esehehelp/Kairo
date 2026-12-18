@@ -188,3 +188,50 @@ func TestARawRequestTakenByAnAgentThatEndedIsAnsweredByTheNextOne(t *testing.T) 
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+func TestAnAttemptsOldestRawRequestIsTakenFirst(t *testing.T) {
+	e, _, cache := fileRequestCache(t)
+	defer cache.close()
+	gate := make(chan struct{})
+	defer close(gate)
+	e.Store.(*fakeRaws).gate = gate
+	file := loader.File{Name: "a.txt", URL: "https://raw.invalid/a.txt"}
+	_, requests, err := cache.attach(rawLaunch("att_00000000000000000000000000000004", file), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := "ffffffffffffffffffffffffffffffff"
+	ids := []string{old}
+	for i := range rawAnswering {
+		ids = append(ids, fmt.Sprintf("%032x", i))
+	}
+	for i, id := range ids {
+		tmp := filepath.Join(requests, id+".tmp")
+		if err := os.WriteFile(tmp, []byte(`{"url":"`+file.URL+`"}`), 0o666); err != nil {
+			t.Fatal(err)
+		}
+		made := time.Now()
+		if i == 0 {
+			made = made.Add(-time.Hour)
+		}
+		if err := os.Chtimes(tmp, made, made); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range ids {
+		if err := os.Rename(filepath.Join(requests, id+".tmp"), filepath.Join(requests, id+".req")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	count := func(suffix string) int {
+		matches, _ := filepath.Glob(filepath.Join(requests, "*"+suffix))
+		return len(matches)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for count(".taken") < rawAnswering && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if _, err := os.Lstat(filepath.Join(requests, old+".taken")); err != nil || count(".req") != 1 {
+		t.Fatalf("the oldest request, last by name, is not among the first taken: %v (%d taken, %d waiting)", err, count(".taken"), count(".req"))
+	}
+}

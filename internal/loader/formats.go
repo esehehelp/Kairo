@@ -297,6 +297,9 @@ func (c *csvReader) next() ([]byte, error) {
 	}
 	c.row++
 	if c.column >= 0 {
+		if int64(len(row[c.column])) > c.limit {
+			return nil, fmt.Errorf("%s row %d: column %q has more than %d bytes", c.name, c.row, c.field, c.limit)
+		}
 		return []byte(row[c.column]), nil
 	}
 	var b bytes.Buffer
