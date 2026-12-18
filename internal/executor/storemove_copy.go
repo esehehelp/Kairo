@@ -121,6 +121,12 @@ func copyTree(decl machine.Store, from, partial string, c *storeCopy) error {
 		if err != nil {
 			return err
 		}
+		if rel == storeMoveDone {
+			if d.Type().IsRegular() {
+				return nil
+			}
+			return fmt.Errorf("%s at the root is no file of Kairo's, and the move writes its own there", rel)
+		}
 		dst := filepath.Join(partial, rel)
 		info, err := d.Info()
 		if err != nil {
@@ -180,7 +186,7 @@ func copyTree(decl machine.Store, from, partial string, c *storeCopy) error {
 		return err
 	}
 	sort.Slice(dirs, func(i, j int) bool { return len(dirs[i].path) > len(dirs[j].path) })
-	for _, d := range dirs {
+	settle := func(d dirTime) error {
 		if err := keepOwner(longPath(d.path), d.info); err != nil {
 			return err
 		}
@@ -188,6 +194,17 @@ func copyTree(decl machine.Store, from, partial string, c *storeCopy) error {
 			return err
 		}
 		_ = os.Chtimes(longPath(d.path), d.mtime, d.mtime)
+		return nil
+	}
+	var top *dirTime
+	for i := range dirs {
+		if dirs[i].path == partial {
+			top = &dirs[i]
+			continue
+		}
+		if err := settle(dirs[i]); err != nil {
+			return err
+		}
 	}
 	storeCopied(from)
 	listed := 0
@@ -203,7 +220,7 @@ func copyTree(decl machine.Store, from, partial string, c *storeCopy) error {
 		if err != nil {
 			return err
 		}
-		if rel == storeMoveMarker {
+		if rel == storeMoveMarker || rel == storeMoveDone {
 			return nil
 		}
 		size, copied := files[rel]
@@ -230,6 +247,9 @@ func copyTree(decl machine.Store, from, partial string, c *storeCopy) error {
 		}
 	}
 	for _, d := range dirs {
+		if d.path == partial {
+			continue
+		}
 		if err := syncDir(longPath(d.path)); err != nil {
 			return err
 		}
@@ -238,9 +258,15 @@ func copyTree(decl machine.Store, from, partial string, c *storeCopy) error {
 	if err != nil {
 		return err
 	}
-	defer r.Close()
-	if err := writeRootFile(r, storeMoveDone, []byte(storeMoveMarkerBody(decl))); err != nil {
+	err = writeRootFile(r, storeMoveDone, []byte(storeMoveMarkerBody(decl)))
+	r.Close()
+	if err != nil {
 		return err
+	}
+	if top != nil {
+		if err := settle(*top); err != nil {
+			return err
+		}
 	}
 	return syncDir(longPath(partial))
 }
