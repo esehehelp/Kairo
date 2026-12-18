@@ -727,6 +727,27 @@ func (m *planModel) ramSettled(l *planLease) bool {
 	return err == nil && l.ramMeasured && m.stamp.Sub(started) >= m.policy.RAMSettle
 }
 
+func (m *planModel) ramSettlesAt(id string) (time.Time, bool) {
+	l := m.leases[id]
+	if l == nil {
+		return time.Time{}, false
+	}
+	started, err := time.Parse(time.RFC3339Nano, l.attemptStarted)
+	if err != nil {
+		return time.Time{}, false
+	}
+	at := started.Add(m.policy.RAMSettle)
+	return at, at.After(m.stamp)
+}
+
+func (m *planModel) settledBy(id string) bool {
+	if m.ramSettledBy.IsZero() {
+		return false
+	}
+	at, ok := m.ramSettlesAt(id)
+	return ok && !m.ramSettledBy.Before(at)
+}
+
 func (m *planModel) available(key capKey, c planCapacity, freed func(string) bool) (int64, bool) {
 	var reserved, outstanding, reclaimed int64
 	for _, leaseID := range m.leaseIDs {
@@ -813,7 +834,7 @@ func (m *planModel) fit(node string, demand planDemand, ov planOverlay, freed fu
 		return f
 	}
 	for _, id := range m.speculating[node] {
-		if !freed(id) && !m.unspeculated[id] {
+		if !freed(id) && !m.unspeculated[id] && !m.settledBy(id) {
 			f.fail("ram_unknown", fmt.Sprintf("%s: how much RAM %s uses is not known yet, so nothing else is placed there until it has run %s", node, m.leaseLabel(id), formatAbout(m.policy.RAMSettle)), false)
 			return f
 		}

@@ -99,6 +99,104 @@ func TestAPersistentServerWhoseRAMIsNeverMeasuredIsStoppedAgainAfterTwiceTheSett
 	}
 }
 
+func TestWorkBesideWorkWhoseRAMIsNotKnownYetIsExpectedToStartOnceThatHasRunTheSettleTime(t *testing.T) {
+	c := newPlanCluster(t)
+	c.store.SetSchedulingPolicy(SchedulingPolicy{RAMSettle: 10 * time.Minute})
+	c.node("a", 2, 16000, 64, 500)
+	c.ranHolding(planSpec("snapshot", "p", 0), gib)
+	c.ran(planSpec("train-1", "p2", 0), 5*time.Hour)
+	c.submit(planSpec("train-2", "p2", 1))
+	train := c.start("exec-a")
+	c.started(train, 3*time.Minute)
+	c.using(train, 2*gib)
+	snapshot := c.submit(planSpec("snapshot", "p", 0))
+	if r := c.reserve("exec-a"); r != nil {
+		t.Fatalf("reserved %s beside work whose RAM is not known", r.Execution.ClientRequestID)
+	}
+	if w := c.wait(snapshot.ID); w.Reason != "ram_unknown" || !strings.Contains(w.Message, "expected to start in about 7 min") {
+		t.Fatalf("snapshot waits for %+v", w)
+	}
+}
+
+func TestWorkIsHeldForTheNodeWhereRAMNotKnownYetSettlesBeforeWorkElsewhereEnds(t *testing.T) {
+	c := newPlanCluster(t)
+	c.store.SetSchedulingPolicy(SchedulingPolicy{RAMSettle: 10 * time.Minute})
+	c.node("a", 2, 16000, 64, 500)
+	c.ranHolding(planSpec("job", "p", 1), gib)
+	c.ran(planSpec("train-1", "p2", 0), 5*time.Hour)
+	c.ranTook(planSpec("mid-1", "p3", 1), 40*time.Minute, 2*gib)
+	c.submit(planSpec("train-2", "p2", 1))
+	train := c.start("exec-a")
+	c.node("b", 1, 16000, 64, 500)
+	c.submit(planSpec("mid-2", "p3", 1))
+	mid := c.start("exec-b")
+	c.started(mid, 10*time.Minute)
+	c.using(mid, 2*gib)
+	c.started(train, 3*time.Minute)
+	c.using(train, 2*gib)
+	job := c.submit(planSpec("job", "p", 1))
+	for _, executor := range []string{"exec-a", "exec-b"} {
+		if r := c.reserve(executor); r != nil {
+			t.Fatalf("%s reserved %s", executor, r.Execution.ClientRequestID)
+		}
+	}
+	if w := c.wait(job.ID); w.Reason != "ram_unknown" || w.NodeID == nil || *w.NodeID != "a" || !strings.Contains(w.Message, "expected to start in about 7 min") {
+		t.Fatalf("job waits for %+v", w)
+	}
+}
+
+func TestTheGPUWorkWaitsForUntilRAMNotKnownYetSettlesIsHeldFromThenForIt(t *testing.T) {
+	c := newPlanCluster(t)
+	c.store.SetSchedulingPolicy(SchedulingPolicy{RAMSettle: 10 * time.Minute})
+	c.node("a", 2, 16000, 64, 500)
+	c.ranHolding(planSpec("job-1", "p", 1), gib)
+	c.ran(planSpec("train-1", "p2", 0), 5*time.Hour)
+	c.submit(planSpec("train-2", "p2", 1))
+	train := c.start("exec-a")
+	c.started(train, 3*time.Minute)
+	c.using(train, 2*gib)
+	first := c.submit(planSpec("job-2", "p", 1))
+	second := c.submit(planSpec("job-3", "p", 1))
+	if r := c.reserve("exec-a"); r != nil {
+		t.Fatalf("reserved %s beside work whose RAM is not known", r.Execution.ClientRequestID)
+	}
+	if w := c.wait(first.ID); w.Reason != "ram_unknown" || !strings.Contains(w.Message, "expected to start in about 7 min") {
+		t.Fatalf("first waits for %+v", w)
+	}
+	if w := c.wait(second.ID); !strings.Contains(w.Message, "expected to start in about 4h57m") {
+		t.Fatalf("second, with the one spare GPU held for first, waits for %+v", w)
+	}
+}
+
+func TestWorkIsNotExpectedToStartWhenRAMSettlesOnAGPUClaimedForGoodByThen(t *testing.T) {
+	c := newPlanCluster(t)
+	c.store.SetSchedulingPolicy(SchedulingPolicy{RAMSettle: 10 * time.Minute})
+	c.node("a", 2, 16000, 64, 500)
+	c.ranHolding(persistentStrong(planSpec("serve", "p3", 1)), gib)
+	c.ranTook(planSpec("quick-1", "p3", 1), 3*time.Minute, gib)
+	c.ranTook(planSpec("short-1", "p4", 1), 4*time.Minute, gib)
+	c.ran(planSpec("train-1", "p2", 0), 5*time.Hour)
+	c.submit(planSpec("short-2", "p4", 1))
+	short := c.start("exec-a")
+	c.submit(planSpec("train-2", "p2", 1))
+	train := c.start("exec-a")
+	c.started(short, 2*time.Minute)
+	c.using(short, gib)
+	c.started(train, 3*time.Minute)
+	c.using(train, 2*gib)
+	serve := c.submit(persistentStrong(planSpec("serve", "p3", 1)))
+	quick := c.submit(planSpec("quick-2", "p3", 1))
+	if r := c.reserve("exec-a"); r != nil {
+		t.Fatalf("reserved %s beside work whose RAM is not known", r.Execution.ClientRequestID)
+	}
+	if w := c.wait(serve.ID); w.Reason != "ram_unknown" || !strings.Contains(w.Message, "expected to start in about 7 min") {
+		t.Fatalf("serve waits for %+v", w)
+	}
+	if w := c.wait(quick.ID); !strings.Contains(w.Message, "expected to start in about 4h57m") {
+		t.Fatalf("quick, whose GPU serve takes for good when train's RAM settles, waits for %+v", w)
+	}
+}
+
 func TestNothingIsKilledForWaitingWorkThatWorkAheadOfItWithRAMNotKnownYetWouldHoldOffTheNode(t *testing.T) {
 	c := newPlanCluster(t)
 	c.store.SetSchedulingPolicy(SchedulingPolicy{RAMSettle: 10 * time.Minute})

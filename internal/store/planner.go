@@ -218,6 +218,7 @@ type planModel struct {
 
 	speculating  map[string][]string
 	unspeculated map[string]bool
+	ramSettledBy time.Time
 	ramTracked   map[string]bool
 }
 
@@ -897,7 +898,7 @@ func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 		f := p.m.fit(slot.fit.node, ranks[i].demand, all, noneFreed)
 		held := f
 		if known {
-			held = p.heldPart(f, ranks[i].demand, all, gone[i])
+			held = p.heldPart(p.settledFit(f, ranks[i].demand, all, start), ranks[i].demand, all, gone[i])
 			p.claim(c, start, gone[i])
 		}
 		p.holds = append(p.holds, planHold{from: start, fit: held, by: c.execution.ID})
@@ -1111,7 +1112,7 @@ func (p *planner) notYet(c *planCandidate, ranks []planRank, options [][]planExe
 	all = p.overlayAt(c, start)
 	whole := true
 	for i, slot := range target {
-		f := p.m.fit(slot.fit.node, ranks[i].demand, all, noneFreed)
+		f := p.settledFit(p.m.fit(slot.fit.node, ranks[i].demand, all, noneFreed), ranks[i].demand, all, start)
 		if !f.ok {
 			if g, ok := p.fitYielding(slot.fit.node, ranks[i].demand, all); ok {
 				f = g

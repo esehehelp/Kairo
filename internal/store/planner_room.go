@@ -89,37 +89,57 @@ func (p *planner) startFreeing(c *planCandidate, ranks []planRank, target []plan
 		gone := map[string]bool{}
 		freed := func(id string) bool { return gone[id] }
 		settled := p.m.stamp.Add(growthSettles)
+		marks := []time.Time{settled}
+		for _, id := range p.m.speculating[slot.fit.node] {
+			if at, ok := p.m.ramSettlesAt(id); ok {
+				marks = append(marks, at)
+			}
+		}
+		slices.SortFunc(marks, time.Time.Compare)
 		fitsAt := func(at time.Time) bool {
 			if at.Before(p.m.stamp) {
 				at = p.m.stamp
 			}
-			p.m.growthGone = !at.Before(settled)
-			defer func() { p.m.growthGone = false }()
+			p.m.growthGone, p.m.ramSettledBy = !at.Before(settled), at
+			defer func() { p.m.growthGone, p.m.ramSettledBy = false, time.Time{} }()
 			return p.m.fit(slot.fit.node, ranks[i].demand, p.overlayAt(c, at), freed).ok
 		}
-		settle := func(at time.Time) time.Time {
+		settle := func(at time.Time) (time.Time, bool) {
 			for moved := true; moved; {
 				moved = false
 				for id := range gone {
-					if t, _ := p.freeFrom(id, at, run); t.After(at) {
+					t, ok := p.freeFrom(id, at, run)
+					if !ok {
+						return at, false
+					}
+					if t.After(at) {
 						at, moved = t, true
 					}
 				}
 			}
-			return at
+			return at, true
 		}
 		at := p.m.stamp
 		fits := fitsAt(at)
+		fitsBefore := func(end time.Time, known bool) bool {
+			for _, mark := range marks {
+				if !at.Before(mark) || known && !end.After(mark) {
+					continue
+				}
+				if t, ok := settle(mark); ok && fitsAt(t) {
+					at = t
+					return true
+				}
+			}
+			return false
+		}
 		for _, id := range inTheWay {
 			if fits {
 				break
 			}
 			end, known := p.givesBackFor(id, run)
-			if (!known || end.After(settled)) && at.Before(settled) {
-				if t := settle(settled); fitsAt(t) {
-					at, fits = t, true
-					break
-				}
+			if fits = fitsBefore(end, known); fits {
+				break
 			}
 			if !known {
 				break
@@ -128,13 +148,11 @@ func (p *planner) startFreeing(c *planCandidate, ranks []planRank, target []plan
 			if end.After(at) {
 				at = end
 			}
-			at = settle(at)
+			at, _ = settle(at)
 			fits = fitsAt(at)
 		}
-		if !fits && at.Before(settled) {
-			if t := settle(settled); fitsAt(t) {
-				at, fits = t, true
-			}
+		if !fits {
+			fits = fitsBefore(time.Time{}, false)
 		}
 		if !fits {
 			return time.Time{}, nil, false
@@ -145,6 +163,15 @@ func (p *planner) startFreeing(c *planCandidate, ranks []planRank, target []plan
 		gones[i] = gone
 	}
 	return start, gones, true
+}
+
+func (p *planner) settledFit(f planFit, demand planDemand, ov planOverlay, at time.Time) planFit {
+	if f.reason != "ram_unknown" {
+		return f
+	}
+	p.m.ramSettledBy = at
+	defer func() { p.m.ramSettledBy = time.Time{} }()
+	return p.m.fit(f.node, demand, ov, noneFreed)
 }
 
 func (p *planner) givesBack(id string) (time.Time, bool) {

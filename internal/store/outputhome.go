@@ -384,7 +384,7 @@ func (p *planner) holdForLanding(c *planCandidate, ranks []planRank, l *landingV
 					from = start
 				}
 				all := p.overlayAt(c, from)
-				f = p.heldPart(p.m.fit(l.node, demand, all, noneFreed), demand, all, gones[0])
+				f = p.heldPart(p.settledFit(p.m.fit(l.node, demand, all, noneFreed), demand, all, from), demand, all, gones[0])
 				p.claim(c, from, gones[0])
 			}
 		}

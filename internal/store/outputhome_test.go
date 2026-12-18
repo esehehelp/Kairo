@@ -366,3 +366,29 @@ func TestALandingTimeThatCannotBeReadCountsAsNow(t *testing.T) {
 		}
 	}
 }
+
+func TestALandingBesideWorkWhoseRAMIsNotKnownYetHoldsTheGPUItTakesOnceThatSettles(t *testing.T) {
+	stamp := time.Now().UTC()
+	known := func(v int64) sql.NullInt64 { return sql.NullInt64{Int64: v, Valid: true} }
+	ranks := []planRank{{demand: planDemand{gpus: []gpuDemand{{count: 1, policy: conflictPolicy{External: "wait", Unattributed: "wait", Stale: "wait"}}}}}}
+	m := &planModel{stamp: stamp, policy: SchedulingPolicy{RAMSettle: 10 * time.Minute},
+		gpus: map[string][]planGPU{"b": {
+			{id: "GPU-B0", nodeID: "b", device: "GPU-B0", fresh: true, total: known(24 * gib), free: known(gib)},
+			{id: "GPU-B1", nodeID: "b", device: "GPU-B1", fresh: true, total: known(24 * gib), free: known(24 * gib)},
+		}},
+		devices: map[string]*planDevice{"GPU-B0": {lease: "lease-train"}, "GPU-B1": {}},
+		leases: map[string]*planLease{"lease-train": {id: "lease-train", nodeID: "b", devices: []string{"GPU-B0"}, ramUnknown: true, ramMeasured: true,
+			attemptStarted: stamp.Add(-3 * time.Minute).Format(time.RFC3339Nano)}},
+		leaseIDs:    []string{"lease-train"},
+		leaseEnds:   map[string]time.Time{"lease-train": stamp.Add(5 * time.Hour)},
+		speculating: map[string][]string{"b": {"lease-train"}},
+		executors:   []planExecutor{{id: "exb", nodeID: "b"}},
+	}
+	p := newPlanner(m, false)
+	c := &planCandidate{endsIn: time.Hour}
+	c.execution.ID = "exe_landing"
+	p.holdForLanding(c, ranks, &landingView{node: "b"}, stamp.Add(2*time.Minute))
+	if len(p.holds) != 1 || !p.holds[0].from.Equal(stamp.Add(7*time.Minute)) || len(p.holds[0].fit.devices) != 1 || p.holds[0].fit.devices[0] != "GPU-B1" {
+		t.Fatalf("holds %+v, want GPU-B1 from 7 min after now", p.holds)
+	}
+}

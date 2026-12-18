@@ -164,3 +164,29 @@ func TestPlannerForgetsAStaleDeadline(t *testing.T) {
 	c2.submit(stale)
 	c2.expectReserved("exec-a", earlier)
 }
+
+func TestANotBeforeHoldBesideWorkWhoseRAMIsNotKnownYetHoldsWhatItNeedsOnceThatSettles(t *testing.T) {
+	c := newPlanCluster(t)
+	c.store.SetSchedulingPolicy(SchedulingPolicy{RAMSettle: 10 * time.Minute})
+	c.node("a", 2, 16000, 64, 500)
+	c.ranHolding(planSpec("predict", "example-llm", 1), gib)
+	c.ran(planSpec("train-1", "p2", 0), 5*time.Hour)
+	c.ran(planSpec("long-1", "p3", 0), 2*time.Hour)
+	c.submit(planSpec("train-2", "p2", 1))
+	train := c.start("exec-a")
+	c.started(train, 3*time.Minute)
+	c.using(train, 2*gib)
+	spec := planSpec("predict", "example-llm", 1)
+	spec.NotBefore = at(30 * time.Minute)
+	predict := c.submit(spec)
+	long := c.submit(planSpec("long-2", "p3", 1))
+	if r := c.reserve("exec-a"); r != nil {
+		t.Fatalf("reserved %s beside work whose RAM is not known", r.Execution.ClientRequestID)
+	}
+	if w := c.wait(predict.ID); w.Reason != "not_before" || !strings.Contains(w.Message, "what it needs on a is held for it") {
+		t.Fatalf("predict waits for %+v", w)
+	}
+	if w := c.wait(long.ID); !strings.Contains(w.Message, "expected to start in about 4h57m") {
+		t.Fatalf("long, which would run into the GPU held for predict, waits for %+v", w)
+	}
+}
