@@ -160,13 +160,14 @@ type Node struct {
 }
 
 type Host struct {
-	ID          string         `toml:"id" json:"id"`
-	Nodes       []string       `toml:"nodes" json:"nodes"`
-	Controller  string         `toml:"controller" json:"controller,omitempty"`
-	MaxSlowdown float64        `toml:"max_slowdown" json:"max_slowdown,omitempty"`
-	FanSpeed    int            `toml:"fan_speed" json:"fan_speed,omitempty"`
-	Devices     []Device       `toml:"devices" json:"devices,omitempty"`
-	Containers  map[string]int `toml:"containers" json:"containers,omitempty"`
+	ID           string         `toml:"id" json:"id"`
+	Nodes        []string       `toml:"nodes" json:"nodes"`
+	Controller   string         `toml:"controller" json:"controller,omitempty"`
+	MaxSlowdown  float64        `toml:"max_slowdown" json:"max_slowdown,omitempty"`
+	FanSpeed     int            `toml:"fan_speed" json:"fan_speed,omitempty"`
+	Devices      []Device       `toml:"devices" json:"devices,omitempty"`
+	Containers   map[string]int `toml:"containers" json:"containers,omitempty"`
+	ComesAndGoes bool           `toml:"comes_and_goes" json:"comes_and_goes,omitempty"`
 }
 
 type Device struct {

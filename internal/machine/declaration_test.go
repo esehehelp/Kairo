@@ -122,7 +122,7 @@ func TestAFormattedDeclarationReadsBackTheSame(t *testing.T) {
 	slow, zero, no := 0.1, 0.0, false
 	d := Declaration{
 		GPUs: []string{"GPU-2", "GPU-1"},
-		Host: &Host{ID: "box", Nodes: []string{"n"}, Controller: "box-controller", MaxSlowdown: 0.05, FanSpeed: 100,
+		Host: &Host{ID: "box", Nodes: []string{"n"}, Controller: "box-controller", MaxSlowdown: 0.05, FanSpeed: 100, ComesAndGoes: true,
 			Devices:    []Device{{ID: "GPU-1", MaxSlowdown: &slow}, {ID: CPU, Control: &no}, {ID: "GPU-2", MaxSlowdown: &zero}},
 			Containers: map[string]int{"n": 101}},
 		Stores: []Store{
@@ -136,7 +136,7 @@ func TestAFormattedDeclarationReadsBackTheSame(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := FormatDeclaration(want)
-	if !strings.Contains(text, `root = "E:\\kairo"`) || !strings.Contains(text, "max_slowdown = 0.0\n") || strings.Contains(text, "node =") || !strings.Contains(text, "let_go = [\"g\"]\n") {
+	if !strings.Contains(text, `root = "E:\\kairo"`) || !strings.Contains(text, "max_slowdown = 0.0\n") || strings.Contains(text, "node =") || !strings.Contains(text, "let_go = [\"g\"]\n") || !strings.Contains(text, "comes_and_goes = true\n") {
 		t.Fatalf("written as:\n%s", text)
 	}
 	got, err := ParseDeclaration(text, "n")

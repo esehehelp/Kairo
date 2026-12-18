@@ -179,6 +179,8 @@ type planModel struct {
 	stamp       time.Time
 	policy      SchedulingPolicy
 	executors   []planExecutor
+	goes        map[string]bool
+	taskGoing   map[string]taskGoing
 	unheard     []unheardExecutor
 	gpus        map[string][]planGPU
 	devices     map[string]*planDevice
@@ -717,12 +719,14 @@ func (p *planner) decide(c *planCandidate) (planPlacement, time.Time) {
 	}
 	options := make([][]planExecutor, len(ranks))
 	for i, r := range ranks {
-		options[i] = p.slotsFor(r.candidate.selectorJSON, c.gangID != "")
+		var passed string
+		options[i], passed = p.offGoingNodes(c, p.slotsFor(r.candidate.selectorJSON, c.gangID != ""))
 		if len(options[i]) == 0 {
 			message := "no live executor matches the executor labels"
 			if c.gangID != "" {
 				message = "no live executor on a node that routes on the fabric (runs FRR) matches the executor labels"
 			}
+			message += passed
 			none := planPlacement{wait: planWait{reason: "no_executor", message: rankPrefix(c, r) + message}}
 			if c.gangID == "" && c.nodeFromInputs && !c.pending {
 				node := selectors.Node(c.selectorJSON)

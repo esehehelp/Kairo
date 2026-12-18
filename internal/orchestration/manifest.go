@@ -160,6 +160,7 @@ type Execution struct {
 	StreamStarts         map[string]string  `toml:"stream_starts" json:"stream_starts,omitempty"`
 	StreamDecls          []StreamDecl       `toml:"-" json:"stream_decls,omitempty"`
 	ContinueAfterLoss    bool               `toml:"continue_after_loss" json:"continue_after_loss,omitempty"`
+	NodesThatComeAndGo   bool               `toml:"nodes_that_come_and_go" json:"nodes_that_come_and_go,omitempty"`
 	ContinueAfterFailure int                `toml:"continue_after_failure" json:"continue_after_failure,omitempty"`
 	OnFailure            *OnFailure         `toml:"on_failure" json:"on_failure,omitempty"`
 	CheckpointKeepLast   int                `toml:"checkpoint_keep_last" json:"checkpoint_keep_last,omitempty"`

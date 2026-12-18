@@ -26,6 +26,9 @@ func loadPlanModel(ctx context.Context, tx *sql.Tx, policy SchedulingPolicy, cal
 	if err := m.loadExecutors(ctx, tx, callerID); err != nil {
 		return nil, err
 	}
+	if err := m.loadGoing(ctx, tx); err != nil {
+		return nil, err
+	}
 	err := tx.QueryRowContext(ctx, `SELECT q.id FROM coordination_scopes q JOIN coordination_scopes p ON p.id=q.parent_id
 		WHERE q.kind='queue' AND q.external_key=$1 AND p.kind='project' AND p.external_key=$2`, BenchQueue, BenchProject).Scan(&m.benchQueue)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {

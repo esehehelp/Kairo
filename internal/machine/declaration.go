@@ -230,6 +230,9 @@ func formatDeclaration(d Declaration, canonical bool) string {
 		if host.FanSpeed != 0 {
 			fmt.Fprintf(&b, "fan_speed = %d\n", host.FanSpeed)
 		}
+		if host.ComesAndGoes {
+			b.WriteString("comes_and_goes = true\n")
+		}
 		if len(host.Containers) != 0 {
 			b.WriteString("\n[host.containers]\n")
 			for _, node := range slices.Sorted(maps.Keys(host.Containers)) {
