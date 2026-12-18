@@ -34,7 +34,7 @@ func hostHealthCommand(args []string) error {
 	slog.SetDefault(logger)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	w := &hosthealth.Writer{Path: *out, LVSEvery: 15 * time.Second, LVSArgs: append([]string{"--readonly"}, thinpool.ReportArgs()...), Logger: logger,
+	w := &hosthealth.Writer{Path: *out, LVSEvery: 15 * time.Second, LVSArgs: thinpool.ReportArgs(), Logger: logger,
 		Run: func(ctx context.Context, name string, args ...string) ([]byte, error) {
 			ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()

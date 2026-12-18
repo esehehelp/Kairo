@@ -16,9 +16,9 @@ func TestTheWriterReadsLvsEveryWhileAndPutsWhatItSaidInTheReport(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	var ran int
 	answer, fail := []byte(`{"report":[{"lv":[]}]}`), error(nil)
-	w := &Writer{Path: path, LVSEvery: 15 * time.Second, LVSArgs: []string{"--readonly"}, Now: func() time.Time { return now },
+	w := &Writer{Path: path, LVSEvery: 15 * time.Second, LVSArgs: []string{"--reportformat", "json"}, Now: func() time.Time { return now },
 		Run: func(_ context.Context, name string, args ...string) ([]byte, error) {
-			if name != "lvs" || len(args) != 1 || args[0] != "--readonly" {
+			if name != "lvs" || len(args) != 2 || args[1] != "json" {
 				t.Fatalf("ran %s %q", name, args)
 			}
 			ran++
