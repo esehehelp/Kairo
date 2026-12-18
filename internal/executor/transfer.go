@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -718,12 +719,14 @@ func (e *storeWorker) fetchRemote(ctx context.Context, o store.CopyOrder, name s
 	if offset > 0 {
 		req.Header.Set("Range", "bytes="+strconv.FormatInt(offset, 10)+"-")
 	}
+	var conn net.Conn
+	req = req.WithContext(httptrace.WithClientTrace(rctx, &httptrace.ClientTrace{GotConn: func(got httptrace.GotConnInfo) { conn = got.Conn }}))
 	resp, err := e.PackClient.Do(req)
 	if err != nil {
 		giveUp()
 		return nil, 0, err
 	}
-	body := &watchedBody{ReadCloser: resp.Body, stall: stall, cancel: cancel, addr: o.Source.Addr, start: time.Now()}
+	body := &watchedBody{ReadCloser: resp.Body, stall: stall, cancel: cancel, addr: o.Source.Addr, conn: conn, start: time.Now()}
 	switch {
 	case resp.StatusCode == http.StatusOK:
 		return body, 0, nil
@@ -743,13 +746,14 @@ func (e *storeWorker) fetchRemote(ctx context.Context, o store.CopyOrder, name s
 	return nil, 0, fmt.Errorf("fetch %s from %s: %s: %s", name, o.Source.Addr, resp.Status, strings.TrimSpace(string(text)))
 }
 
-var TransferObserved func(addr string, bytes int64, took time.Duration)
+var TransferObserved func(addr string, conn net.Conn, bytes int64, took time.Duration)
 
 type watchedBody struct {
 	io.ReadCloser
 	stall  *time.Timer
 	cancel context.CancelFunc
 	addr   string
+	conn   net.Conn
 	start  time.Time
 	read   int64
 }
@@ -768,7 +772,7 @@ func (w *watchedBody) Close() error {
 	err := w.ReadCloser.Close()
 	w.cancel()
 	if observe := TransferObserved; observe != nil && w.read > 0 {
-		observe(w.addr, w.read, time.Since(w.start))
+		observe(w.addr, w.conn, w.read, time.Since(w.start))
 	}
 	return err
 }

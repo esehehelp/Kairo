@@ -8,10 +8,9 @@ import (
 	"net/netip"
 )
 
-// Supported says whether this system's agent sets up links.
 const Supported = false
 
-const maxInterfaceName = 15
+func prepareInterface(string) error { return nil }
 
 func takeAddress(context.Context, string, netip.Addr, bool) error {
 	return errors.New("links are set up on Linux and Windows nodes only")

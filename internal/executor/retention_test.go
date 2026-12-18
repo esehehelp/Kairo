@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -101,6 +102,43 @@ func TestAStalledFetchIsGivenUp(t *testing.T) {
 	body.Close()
 	if err == nil || string(got) != "partly" || time.Since(started) > 10*time.Second {
 		t.Fatalf("read %q %v after %v", got, err, time.Since(started))
+	}
+}
+
+func TestATransferIsObservedWithTheConnectionThatCarriedIt(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("0123456789"))
+	}))
+	defer server.Close()
+	type seen struct {
+		addr, remote string
+		bytes        int64
+	}
+	var observed []seen
+	saved := TransferObserved
+	TransferObserved = func(addr string, conn net.Conn, bytes int64, _ time.Duration) {
+		remote := ""
+		if conn != nil {
+			remote = conn.RemoteAddr().String()
+		}
+		observed = append(observed, seen{addr, remote, bytes})
+	}
+	t.Cleanup(func() { TransferObserved = saved })
+	e := &Local{ID: "e", PackClient: server.Client(), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	at := server.Listener.Addr().String()
+	order := store.CopyOrder{ObjectID: "obj_1", Source: store.CopySource{Addr: at, Token: "t"}}
+	for range 2 {
+		body, _, err := e.storeWork().fetchRemote(context.Background(), order, "obj_1.tar.zst", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.ReadAll(body); err != nil {
+			t.Fatal(err)
+		}
+		body.Close()
+	}
+	if want := (seen{at, at, 10}); len(observed) != 2 || observed[0] != want || observed[1] != want {
+		t.Fatalf("observed %+v, want twice %+v: the endpoint asked, the connection the bytes came over (the second one kept from the first), and the bytes", observed, want)
 	}
 }
 
