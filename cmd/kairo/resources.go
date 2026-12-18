@@ -18,6 +18,7 @@ type resourceStatus struct {
 	Resources                    []api.ResourceStatusEntry `json:"resources"`
 	ExternalClaims               []store.ExternalClaim     `json:"external_claims"`
 	UndeclaredGPUs               []store.UndeclaredGPU     `json:"undeclared_gpus"`
+	ComesAndGoes                 []store.NodePresence      `json:"comes_and_goes"`
 	hiddenResources, hiddenNodes int
 }
 
@@ -166,6 +167,19 @@ func renderResources(w io.Writer, s resourceStatus) error {
 				text += " " + e
 			}
 			fmt.Fprintf(w, "%s  since %s\n", text, shortStamp(&c.FirstObservedAt))
+		}
+	}
+	if len(s.ComesAndGoes) > 0 {
+		fmt.Fprintln(w, "\nnodes that come and go (comes_and_goes in their host.toml; only work that outlives their going is placed there):")
+		for _, p := range s.ComesAndGoes {
+			switch {
+			case p.LastHeard == "":
+				fmt.Fprintf(w, "  %s  away: never heard from\n", p.NodeID)
+			case p.Away:
+				fmt.Fprintf(w, "  %s  away since %s (not heard from since)\n", p.NodeID, shortStamp(&p.LastHeard))
+			default:
+				fmt.Fprintf(w, "  %s  here (last heard %s)\n", p.NodeID, shortStamp(&p.LastHeard))
+			}
 		}
 	}
 	if len(s.UndeclaredGPUs) > 0 {

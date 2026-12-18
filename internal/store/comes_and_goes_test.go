@@ -2,8 +2,10 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"kairo/internal/machine"
 )
@@ -89,5 +91,71 @@ func TestANodeNotDeclaredTakesEveryTaskAsBefore(t *testing.T) {
 	comesAndGoesProject(t, store, "checkpointable = false")
 	if r, err := store.ReserveNext(context.Background(), "executor"); err != nil || r == nil {
 		t.Fatalf("a node not declared to come and go refused a task: %+v %v", r, err)
+	}
+}
+
+func TestAPreemptibleTaskLostOnANodeThatComesAndGoesGoesOnFromItsLatestCheckpoint(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	ctx := context.Background()
+	if _, err := store.ApplyProject(ctx, projectSpec(t, orchestrationManifest())); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReconcileProjectTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	finishLaunch(t, store, launchNext(t, store), 0)
+	projectTasks(t, store, "orchestrated")
+	train := launchNext(t, store)
+	asked, err := store.CheckpointTask(ctx, "orchestrated", "train", "tester")
+	if err != nil || len(asked.Commands) != 1 {
+		t.Fatalf("checkpoint: %+v %v", asked, err)
+	}
+	for _, phase := range []string{"accepted", "checkpointing"} {
+		if err = store.AckCommand(ctx, train.Attempt.ID, train.Lease.ID, train.Lease.CoordinationEpoch, asked.Commands[0], phase, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = store.AckCommand(ctx, train.Attempt.ID, train.Lease.ID, train.Lease.CoordinationEpoch, asked.Commands[0], "checkpointed", json.RawMessage(`{"continuation_ref":"/srv/ckpt/step-300"}`)); err != nil {
+		t.Fatal(err)
+	}
+	declareComesAndGoes(t, store)
+	if n, err := store.MarkExecutorUnknown(ctx, "executor"); err != nil || n != 1 {
+		t.Fatalf("mark unknown: %d %v", n, err)
+	}
+	if task := projectTasks(t, store, "orchestrated")["train"]; task.State != "running" {
+		t.Fatalf("a preemptible task lost on a node that comes and goes is %s, not waiting to go on", task.State)
+	}
+	refreshSchedulerGPU(t, store)
+	if err := store.ReconcileResource(ctx, "gpu-0", true); err != nil {
+		t.Fatal(err)
+	}
+	projectTasks(t, store, "orchestrated")
+	if got := trainExecutions(t, store); len(got) != 2 || got[0].reason != "loss_continuation" || got[0].continuation != "/srv/ckpt/step-300" {
+		t.Fatalf("executions %+v", got)
+	}
+}
+
+func TestANodeThatComesAndGoesIsAwayAfterThreeMinutesUnheard(t *testing.T) {
+	store := openCoordinationStore(t)
+	setupSchedulerInventory(t, store)
+	ctx := context.Background()
+	if got, err := store.NodesThatComeAndGo(ctx); err != nil || len(got) != 0 {
+		t.Fatalf("no host declared: %+v %v", got, err)
+	}
+	declareComesAndGoes(t, store)
+	heard := func(ago string) {
+		t.Helper()
+		if _, err := store.exec(ctx, `UPDATE executors SET last_seen_at=$1 WHERE node_id='node'`, ago); err != nil {
+			t.Fatal(err)
+		}
+	}
+	heard(time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano))
+	if got, err := store.NodesThatComeAndGo(ctx); err != nil || len(got) != 1 || got[0].NodeID != "node" || got[0].Away || got[0].LastHeard == "" {
+		t.Fatalf("heard a minute ago: %+v %v", got, err)
+	}
+	heard(time.Now().UTC().Add(-4 * time.Minute).Format(time.RFC3339Nano))
+	if got, err := store.NodesThatComeAndGo(ctx); err != nil || len(got) != 1 || !got[0].Away {
+		t.Fatalf("not heard for four minutes: %+v %v", got, err)
 	}
 }

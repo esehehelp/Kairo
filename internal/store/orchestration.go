@@ -742,7 +742,14 @@ func planProjectTask(ctx context.Context, tx *sql.Tx, task orchestrationTaskRow)
 		if err := json.Unmarshal([]byte(task.template), &template); err != nil {
 			return updateTaskState(ctx, tx, task.taskScopeID, "blocked", map[string]any{"reason": "the task's stored execution cannot be read: " + err.Error()})
 		}
-		if template.ContinueAfterLoss {
+		goes := false
+		if !template.ContinueAfterLoss && template.Preemptible && current.AttemptID != nil {
+			var err error
+			if goes, err = attemptOnNodeThatComesAndGoesTx(ctx, tx, *current.AttemptID); err != nil {
+				return err
+			}
+		}
+		if template.ContinueAfterLoss || goes {
 			if (current.AttemptState != nil && *current.AttemptState == "lost") || (current.LeaseState != nil && *current.LeaseState != "released") {
 				if err := updateTaskState(ctx, tx, task.taskScopeID, "running", map[string]any{"reason": "attempt identity lost: goes on from its latest checkpoint once its lease is released", "execution_id": current.ExecutionID, "attempt_id": current.AttemptID}); err != nil {
 					return err

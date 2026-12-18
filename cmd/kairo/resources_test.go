@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"kairo/internal/store"
 )
 
 const resourcesPayload = `{"resources":[
@@ -88,5 +90,19 @@ func TestResourceStatusLeavesOutDisabledNodes(t *testing.T) {
 	}
 	if !strings.Contains(out, "GPU-gone") || !strings.Contains(out, "external claims") || !strings.Contains(out, "on gone") || strings.Contains(out, "not shown") {
 		t.Fatalf("status --all:\n%s", out)
+	}
+}
+
+func TestNodesThatComeAndGoAreShownHereOrAwaySince(t *testing.T) {
+	recent, old := "2026-12-19T07:00:00Z", "2026-12-18T16:48:00Z"
+	var b strings.Builder
+	if err := renderResources(&b, resourceStatus{ComesAndGoes: []store.NodePresence{{NodeID: "p14s", LastHeard: old, Away: true}, {NodeID: "tablet", LastHeard: recent}, {NodeID: "spare", Away: true}}}); err != nil {
+		t.Fatal(err)
+	}
+	out := b.String()
+	for _, want := range []string{"nodes that come and go", "p14s  away since", "tablet  here (last heard", "spare  away: never heard from"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("%q not in:\n%s", want, out)
+		}
 	}
 }

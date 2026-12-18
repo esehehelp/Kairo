@@ -53,6 +53,11 @@ func (s *Server) resourceStatus(w http.ResponseWriter, r *http.Request) {
 	} else {
 		body["nodes"] = builds
 	}
+	if going, err := s.Store.NodesThatComeAndGo(r.Context()); err != nil {
+		slog.Warn("the nodes that come and go not read", "error", err)
+	} else {
+		body["comes_and_goes"] = going
+	}
 	writeJSON(w, http.StatusOK, body)
 }
 

@@ -3,8 +3,11 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"sort"
 	"strings"
+	"time"
 
 	"kairo/internal/store/data"
 )
@@ -70,4 +73,57 @@ func plural(one bool, single, many string) string {
 		return single
 	}
 	return many
+}
+
+func attemptOnNodeThatComesAndGoesTx(ctx context.Context, tx *sql.Tx, attemptID string) (bool, error) {
+	var node string
+	err := tx.QueryRowContext(ctx, `SELECT x.node_id FROM attempts a JOIN executors x ON x.id=a.executor_id WHERE a.id=$1`, attemptID).Scan(&node)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	goes, err := data.GoingNodesTx(ctx, tx)
+	return goes[node], err
+}
+
+const silentBeforeAway = 3 * time.Minute
+
+type NodePresence struct {
+	NodeID    string `json:"node_id"`
+	LastHeard string `json:"last_heard,omitempty"`
+	Away      bool   `json:"away"`
+}
+
+func (s *Store) NodesThatComeAndGo(ctx context.Context) ([]NodePresence, error) {
+	goes, err := data.GoingNodesTx(ctx, s.db)
+	if err != nil || len(goes) == 0 {
+		return []NodePresence{}, err
+	}
+	heard := map[string]time.Time{}
+	if err := eachRow(ctx, s.db, `SELECT node_id,COALESCE(MAX(last_seen_at),'') FROM executors GROUP BY node_id`, nil, func(rows *sql.Rows) error {
+		var node, seen string
+		if err := rows.Scan(&node, &seen); err != nil {
+			return err
+		}
+		if at, err := time.Parse(time.RFC3339Nano, seen); err == nil {
+			heard[node] = at
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	out := make([]NodePresence, 0, len(goes))
+	for node := range goes {
+		p := NodePresence{NodeID: node, Away: true}
+		if at, ok := heard[node]; ok {
+			p.LastHeard = at.Format(time.RFC3339Nano)
+			p.Away = now.Sub(at) > silentBeforeAway
+		}
+		out = append(out, p)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].NodeID < out[j].NodeID })
+	return out, nil
 }
