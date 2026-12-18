@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"net/http"
 	"os"
@@ -649,7 +650,8 @@ func (s *Server) agentRegister(ctx context.Context, b agentops.RegisterRequest) 
 		for _, a := range b.Adopt {
 			adopted = append(adopted, a.AttemptID)
 		}
-		return agentops.RegisterAnswer{StaleLeases: stale, Adopted: adopted}, s.Store.RecordNodeBuild(ctx, b.Node.ID, b.Build)
+		s.recordBuild(ctx, b.Node.ID, b.Build)
+		return agentops.RegisterAnswer{StaleLeases: stale, Adopted: adopted}, nil
 	}
 	if _, err := s.Store.UndeclareExecutors(ctx, b.Node.ID, declared); err != nil {
 		return none, err
@@ -662,7 +664,14 @@ func (s *Server) agentRegister(ctx context.Context, b agentops.RegisterRequest) 
 	if err != nil {
 		return none, err
 	}
-	return agentops.RegisterAnswer{StaleLeases: stale, Adopted: adopted, NodeExecutors: onNode, NodeAttempts: lost}, s.Store.RecordNodeBuild(ctx, b.Node.ID, b.Build)
+	s.recordBuild(ctx, b.Node.ID, b.Build)
+	return agentops.RegisterAnswer{StaleLeases: stale, Adopted: adopted, NodeExecutors: onNode, NodeAttempts: lost}, nil
+}
+
+func (s *Server) recordBuild(ctx context.Context, nodeID, build string) {
+	if err := s.Store.RecordNodeBuild(ctx, nodeID, build); err != nil {
+		slog.Warn("the build of a node's agent not recorded; its registration stands", "node_id", nodeID, "build", build, "error", err)
+	}
 }
 
 func (s *Server) agentSetLogPaths(ctx context.Context, b agentops.LogPathsRequest) (agentops.OK, error) {
