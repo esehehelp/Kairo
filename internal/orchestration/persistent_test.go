@@ -51,6 +51,10 @@ func TestAPersistentTaskIsKilledNeverSuspended(t *testing.T) {
 		if _, err := Parse([]byte(withRebuild)); err == nil || !strings.Contains(err.Error(), "rebuild_when") {
 			t.Fatalf("%s rebuild_when: %v", policy, err)
 		}
+		spaced := strings.Replace(withRebuild, `policy = "`+policy+`"`, `policy = " `+policy+` "`, 1)
+		if _, err := Parse([]byte(spaced)); err == nil || !strings.Contains(err.Error(), "rebuild_when") {
+			t.Fatalf("%q rebuild_when: %v", " "+policy+" ", err)
+		}
 		withGang := persistentTaskPolicy(policy, "") + "\n[tasks.execution.gang]\nsize = 2\n"
 		if _, err := Parse([]byte(withGang)); err == nil || !strings.Contains(err.Error(), "not a gang") {
 			t.Fatalf("%s gang: %v", policy, err)

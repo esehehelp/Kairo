@@ -83,7 +83,7 @@ size = 2
 rank = 1
 cwd = %q
 `
-	for cwd, want := range map[string]string{"../outside": "must be a directory of the snapshot", "/etc": "must be a directory of the snapshot", "sub/../..": "must be a directory of the snapshot", "sub/dir": ""} {
+	for cwd, want := range map[string]string{"../outside": "must be a directory of the snapshot", "/etc": "must be a directory of the snapshot", "sub/../..": "must be a directory of the snapshot", "./ /etc": "must be a directory of the snapshot", "sub/dir": ""} {
 		m := strings.Replace(imageManifest, "argv = [", "cwd = \".\"\nargv = [", 1) + strings.Replace(gang, "%q", `"`+cwd+`"`, 1)
 		v, err := Parse([]byte(m))
 		switch {

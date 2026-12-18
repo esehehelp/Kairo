@@ -89,6 +89,14 @@ type Task struct {
 	RebuildWhen []string  `toml:"rebuild_when" json:"rebuild_when,omitempty"`
 }
 
+func snapshotDir(cwd string) (string, bool) {
+	clean := path.Clean(strings.ReplaceAll(strings.TrimSpace(cwd), `\`, "/"))
+	if clean != strings.TrimSpace(clean) || clean == ".." || strings.HasPrefix(clean, "../") || path.IsAbs(clean) || strings.Contains(clean, ":") {
+		return "", false
+	}
+	return clean, true
+}
+
 const MaxRebuildWhen = 64
 
 func (t *Task) checkRebuildWhen() error {
@@ -327,6 +335,9 @@ func Normalize(manifest Manifest) (Validated, error) {
 	var warnings []string
 	for i := range manifest.Tasks {
 		task := &manifest.Tasks[i]
+		task.Name = strings.TrimSpace(task.Name)
+		task.Queue = strings.TrimSpace(task.Queue)
+		task.Policy = strings.TrimSpace(task.Policy)
 		if err := task.checkRebuildWhen(); err != nil {
 			return Validated{}, err
 		}
@@ -346,8 +357,8 @@ func Normalize(manifest Manifest) (Validated, error) {
 			if strings.TrimSpace(task.Execution.CWD) == "" {
 				task.Execution.CWD = "."
 			}
-			cwd := path.Clean(strings.ReplaceAll(strings.TrimSpace(task.Execution.CWD), `\`, "/"))
-			if cwd == ".." || strings.HasPrefix(cwd, "../") || path.IsAbs(cwd) || strings.Contains(cwd, ":") {
+			cwd, ok := snapshotDir(task.Execution.CWD)
+			if !ok {
 				return Validated{}, fmt.Errorf("task %q runs in source %q: its cwd %q must be a directory of the snapshot (relative)", task.Name, task.Execution.Source, task.Execution.CWD)
 			}
 			task.Execution.CWD = cwd
@@ -360,8 +371,8 @@ func Normalize(manifest Manifest) (Validated, error) {
 				}
 				switch {
 				case task.Execution.Source != "":
-					cwd := path.Clean(strings.ReplaceAll(strings.TrimSpace(r.CWD), `\`, "/"))
-					if cwd == ".." || strings.HasPrefix(cwd, "../") || path.IsAbs(cwd) || strings.Contains(cwd, ":") {
+					cwd, ok := snapshotDir(r.CWD)
+					if !ok {
 						return Validated{}, fmt.Errorf("task %q rank %d runs in source %q: its cwd %q must be a directory of the snapshot (relative)", task.Name, r.Rank, task.Execution.Source, r.CWD)
 					}
 					r.CWD = cwd
@@ -370,9 +381,6 @@ func Normalize(manifest Manifest) (Validated, error) {
 				}
 			}
 		}
-		task.Name = strings.TrimSpace(task.Name)
-		task.Queue = strings.TrimSpace(task.Queue)
-		task.Policy = strings.TrimSpace(task.Policy)
 		if task.Name == "" || task.Queue == "" {
 			return Validated{}, fmt.Errorf("task %d requires name and queue", i)
 		}

@@ -46,6 +46,7 @@ func TestATaskRunsInADeclaredSource(t *testing.T) {
 		{`paths = ["src", "configs/", "pyproject.toml"]`, `paths = ["../elsewhere"]`, "is not a path under its root"},
 		{`source = "code"`, "source = \"code\"\ncwd = \"/work\"", "must be a directory of the snapshot"},
 		{`source = "code"`, "source = \"code\"\ncwd = \"../up\"", "must be a directory of the snapshot"},
+		{`source = "code"`, "source = \"code\"\ncwd = \"./ /etc\"", "must be a directory of the snapshot"},
 	} {
 		if _, err := Parse([]byte(strings.Replace(sourceManifest, bad.from, bad.to, 1))); err == nil || !strings.Contains(err.Error(), bad.want) {
 			t.Fatalf("%s: %v", bad.to, err)
