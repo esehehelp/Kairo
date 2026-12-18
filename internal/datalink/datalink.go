@@ -234,19 +234,24 @@ func Check(node string, links []Link) error {
 		case seen[l.Peer]:
 			return fmt.Errorf("data_links: peer %s is named twice", l.Peer)
 		case !validInterface(l.Interface):
-			return fmt.Errorf("data_links: interface %q of the link to %s: an interface name (1 to 15 characters, no /, space or %%)", l.Interface, l.Peer)
+			return fmt.Errorf("data_links: interface %q of the link to %s: an interface's name as the system has it (at most %d characters, no %% or control character; on Linux no / or space either)", l.Interface, l.Peer, maxInterfaceName)
 		}
 		seen[l.Peer] = true
 	}
 	return nil
 }
 
+// validInterface holds a name to what the system's interfaces can be called: a Linux name is short and plain,
+// a Windows adapter's has spaces and any letters ("イーサネット 3").
 func validInterface(name string) bool {
-	if len(name) < 1 || len(name) > 15 || name == "." || name == ".." {
+	if name == "" || len(name) > maxInterfaceName || name == "." || name == ".." {
 		return false
 	}
 	for _, c := range name {
-		if c <= ' ' || c == '/' || c == '%' || c == ':' || c > '~' {
+		if c < ' ' || c == 0x7f || c == '%' {
+			return false
+		}
+		if maxInterfaceName == 15 && (c == ' ' || c == '/' || c == ':' || c > '~') {
 			return false
 		}
 	}

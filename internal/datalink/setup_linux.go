@@ -12,6 +12,8 @@ import (
 // Supported says whether this system's agent sets up links.
 const Supported = true
 
+const maxInterfaceName = 15
+
 func ip(ctx context.Context, args ...string) error {
 	var errOut bytes.Buffer
 	cmd := exec.CommandContext(ctx, "ip", args...)

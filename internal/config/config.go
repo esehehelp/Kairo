@@ -720,7 +720,7 @@ func (a Agent) checkDataLinks() error {
 		return nil
 	}
 	if !datalink.Supported {
-		return errors.New("data_links: links are set up on Linux nodes only")
+		return errors.New("data_links: links are set up on Linux and Windows nodes only")
 	}
 	if err := datalink.Check(a.Node.ID, a.Links()); err != nil {
 		return err

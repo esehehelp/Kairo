@@ -2,6 +2,7 @@ package datalink
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -10,6 +11,9 @@ import (
 )
 
 const setupEvery = 30 * time.Second
+
+// errDown is an interface that is there but not up, where the agent cannot bring it up.
+var errDown = errors.New("the interface is down")
 
 // Keeper keeps this node's address on the interfaces of its links, bringing an interface up when it appears
 // (a USB4 interface exists only while its cable is in).
@@ -58,6 +62,8 @@ func (k *Keeper) Once(ctx context.Context) {
 			k.logger().Info("data link: interface ready", "interface", name, "address", addr.String())
 		case "absent":
 			k.logger().Info("data link: no such interface now (its cable is out, or the name is wrong)", "interface", name)
+		case "down":
+			k.logger().Info("data link: interface down (its cable is out)", "interface", name)
 		default:
 			k.logger().Warn("data link: interface not set up", "interface", name, "error", state)
 		}
@@ -85,7 +91,9 @@ func (k *Keeper) keep(ctx context.Context, name string, addr netip.Addr) string 
 	if take == nil {
 		take = takeAddress
 	}
-	if err := take(ctx, name, addr, up); err != nil {
+	if err := take(ctx, name, addr, up); errors.Is(err, errDown) {
+		return "down"
+	} else if err != nil {
 		return err.Error()
 	}
 	return "ready"

@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -36,7 +37,8 @@ func TestCheckRefusesLinksThatCannotBeSetUp(t *testing.T) {
 		"itself":       {{Peer: "p14s", Interface: "thunderbolt0"}},
 		"twice":        {{Peer: "pve0", Interface: "thunderbolt0"}, {Peer: "pve0", Interface: "enp1s0"}},
 		"zone":         {{Peer: "pve0", Interface: "eth0%1"}},
-		"long":         {{Peer: "pve0", Interface: "abcdefghijklmnop"}},
+		"long":         {{Peer: "pve0", Interface: strings.Repeat("a", maxInterfaceName+1)}},
+		"control":      {{Peer: "pve0", Interface: "eth0\n"}},
 	} {
 		if err := Check("p14s", links); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -44,6 +46,10 @@ func TestCheckRefusesLinksThatCannotBeSetUp(t *testing.T) {
 	}
 	if err := Check("p14s", []Link{{Peer: "pve0", Interface: "thunderbolt0"}, {Peer: "pve1", Interface: "thunderbolt0"}}); err != nil {
 		t.Fatalf("two peers on one interface: %v", err)
+	}
+	spaced := Check("p14s", []Link{{Peer: "pve0", Interface: "イーサネット 3"}})
+	if windows := runtime.GOOS == "windows"; windows != (spaced == nil) {
+		t.Fatalf("an adapter's name with a space and letters beyond ASCII (a Windows name): %v", spaced)
 	}
 }
 
