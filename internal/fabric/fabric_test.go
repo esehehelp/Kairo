@@ -265,6 +265,20 @@ func TestARoutingNodeIsGivenItsSegmentsAndFRR(t *testing.T) {
 	if !strings.Contains(link.frr.files["daemons"], "-l 10.66.0.4") {
 		t.Fatalf("bgpd listens beyond the fabric address:\n%s", link.frr.files["daemons"])
 	}
+	for _, daemon := range []string{"zebra", "mgmtd", "bgpd", "staticd", "bfdd"} {
+		found := false
+		for _, line := range strings.Split(link.frr.files["daemons"], "\n") {
+			if options, ok := strings.CutPrefix(line, daemon+"_options="); ok {
+				found = true
+				if !strings.Contains(options, "-A 127.0.0.1") {
+					t.Fatalf("%s's vty listens beyond the host: %s", daemon, line)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("%s's vty is not kept to the host, so it listens on every address:\n%s", daemon, link.frr.files["daemons"])
+		}
+	}
 	routing.Reflector, routing.Reflectors = true, []string{"10.66.0.1", "10.66.0.4"}
 	view.Segments = view.Segments[:1]
 	if err := m.Once(ctx); err != nil {

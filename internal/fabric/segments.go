@@ -395,7 +395,9 @@ func frrFiles(node string, view store.FabricView) map[string]string {
 	c.WriteString("  advertise-all-vni\n  advertise-svi-ip\n exit-address-family\nexit\n!\n")
 	daemons := "zebra=yes\nbgpd=yes\nbfdd=yes\nvtysh_enable=yes\n" +
 		"zebra_options=\"  -A 127.0.0.1 -s 90000000\"\n" +
+		"mgmtd_options=\"  -A 127.0.0.1\"\n" +
 		"bgpd_options=\"   -A 127.0.0.1 -l " + address + "\"\n" +
+		"staticd_options=\"-A 127.0.0.1\"\n" +
 		"bfdd_options=\"   -A 127.0.0.1\"\n"
 	return map[string]string{
 		"frr.conf":   c.String(),
