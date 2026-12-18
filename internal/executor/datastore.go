@@ -66,7 +66,7 @@ func (e *storeWorker) refreshStores(ctx context.Context) {
 			}
 			s.movedFrom = decl.MovedFrom
 		} else if _, local := fs.(localStoreFS); local {
-			dropMoveMarker(decl.Root)
+			dropMoveMarker(decl.Root, decl.ID)
 		}
 		if err := fs.Ensure(ctx, decl.Root, decl.Filesystem, decl.Class != machine.StoreDurable); err != nil {
 			s.usable, s.problem = false, err.Error()

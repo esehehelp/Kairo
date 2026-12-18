@@ -11,6 +11,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"kairo/internal/machine"
 )
 
 const movePartialSuffix = ".kairo-move-partial"
@@ -28,7 +30,8 @@ var renameStore = os.Rename
 
 var storeCopied = func(string) {}
 
-func copyStoreAcross(storeID, from, to string) (done bool, problem string) {
+func copyStoreAcross(decl machine.Store, from, to string) (done bool, problem string) {
+	storeID := decl.ID
 	partial := to + movePartialSuffix
 	fresh := &storeCopy{from: from, to: to, done: make(chan struct{})}
 	if v, loaded := storeCopies.LoadOrStore(storeID, fresh); loaded {
@@ -42,6 +45,9 @@ func copyStoreAcross(storeID, from, to string) (done bool, problem string) {
 			if err := renameStore(partial, to); err != nil {
 				return false, fmt.Sprintf("copied from %s to %s, but: %v", from, partial, err)
 			}
+			if err := syncDir(filepath.Dir(to)); err != nil {
+				return false, fmt.Sprintf("copied from %s to %s, but the copy is not on disk yet: %v", from, to, err)
+			}
 			return true, ""
 		default:
 			return false, fmt.Sprintf("being copied from %s to %s (another filesystem): %d of %d MiB", from, to, c.written.Load()>>20, c.total.Load()>>20)
@@ -50,20 +56,24 @@ func copyStoreAcross(storeID, from, to string) (done bool, problem string) {
 	c := fresh
 	go func() {
 		defer close(c.done)
-		c.err = copyTree(from, partial, c)
+		c.err = copyTree(decl, from, partial, c)
 	}()
 	return false, fmt.Sprintf("being copied from %s to %s (another filesystem): begun", from, to)
 }
 
-func copyTree(from, partial string, c *storeCopy) error {
-	if _, err := os.Lstat(partial); err == nil {
-		marker, err := os.ReadFile(filepath.Join(partial, storeMoveMarker))
+func copyTree(decl machine.Store, from, partial string, c *storeCopy) error {
+	if fi, err := os.Lstat(partial); err == nil {
+		if isLink(fi) || !fi.IsDir() {
+			return fmt.Errorf("%s is there and is no copy this move made", partial)
+		}
+		r, err := openDirPath(partial, false)
 		if err != nil {
 			return fmt.Errorf("%s is there and is no copy this move made: %w", partial, err)
 		}
-		mine, err := os.ReadFile(filepath.Join(from, storeMoveMarker))
-		if err != nil || string(marker) != string(mine) {
-			return fmt.Errorf("%s is there and is the copy of another move", partial)
+		mine := hasMoveMarker(r, decl)
+		r.Close()
+		if !mine {
+			return fmt.Errorf("%s is there and is no copy this move made", partial)
 		}
 		if err := os.RemoveAll(partial); err != nil {
 			return err
@@ -118,7 +128,9 @@ func copyTree(from, partial string, c *storeCopy) error {
 		}
 		switch {
 		case d.IsDir():
-			if err := os.MkdirAll(longPath(dst), 0o700); err != nil {
+			if err := os.Mkdir(longPath(dst), 0o700); errors.Is(err, fs.ErrExist) {
+				return fmt.Errorf("%s: the name is taken in %s already (names that differ only in case?)", rel, partial)
+			} else if err != nil {
 				return err
 			}
 			dirs = append(dirs, dirTime{dst, info.ModTime(), info})
@@ -154,9 +166,13 @@ func copyTree(from, partial string, c *storeCopy) error {
 			}
 			files[rel], mtimes[rel] = info.Size(), info.ModTime()
 		case d.Type()&fs.ModeIrregular != 0:
-			if _, err := copyLXLink(longPath(p), longPath(dst)); err != nil {
+			if copied, err := copyLXLink(longPath(p), longPath(dst)); err != nil {
 				return fmt.Errorf("%s: %w", rel, err)
+			} else if !copied {
+				return fmt.Errorf("%s: a file of this kind (%v) cannot be copied", rel, d.Type())
 			}
+		default:
+			return fmt.Errorf("%s: a file of this kind (%v) cannot be copied", rel, d.Type())
 		}
 		return nil
 	})
@@ -213,7 +229,20 @@ func copyTree(from, partial string, c *storeCopy) error {
 			return fmt.Errorf("%s is not as copied (%v)", rel, err)
 		}
 	}
-	return nil
+	for _, d := range dirs {
+		if err := syncDir(longPath(d.path)); err != nil {
+			return err
+		}
+	}
+	r, err := openDirPath(partial, false)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	if err := writeRootFile(r, storeMoveDone, []byte(storeMoveMarkerBody(decl))); err != nil {
+		return err
+	}
+	return syncDir(longPath(partial))
 }
 
 func copyFile(src, dst string, info fs.FileInfo, c *storeCopy) error {

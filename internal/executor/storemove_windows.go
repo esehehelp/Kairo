@@ -18,3 +18,5 @@ func longPath(p string) string {
 var errCrossDevice error = windows.ERROR_NOT_SAME_DEVICE
 
 func crossDevice(err error) bool { return errors.Is(err, errCrossDevice) }
+
+func syncDir(string) error { return nil }

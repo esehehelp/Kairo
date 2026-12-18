@@ -99,3 +99,100 @@ func TestAStoreBeingMovedIsRenamedOnceNothingUsesIt(t *testing.T) {
 		t.Fatalf("a root was made for a store with nothing to move: %v", err)
 	}
 }
+
+func moveRefresher(t *testing.T) func(machine.Store) servedStore {
+	t.Helper()
+	fake := &fakeStores{}
+	var logs bytes.Buffer
+	e := storesExecutor(t, fake, &logs)
+	return func(d machine.Store) servedStore {
+		t.Helper()
+		fake.mu.Lock()
+		fake.stores = []machine.Store{d}
+		fake.mu.Unlock()
+		e.storeWork().storesAt = time.Time{}
+		e.storeWork().refreshStores(context.Background())
+		served := e.storeWork().servedStores()
+		if len(served) != 1 {
+			t.Fatalf("served %+v", served)
+		}
+		return served[0]
+	}
+}
+
+func TestAStoreCopiedOnlyInPartToItsNewRootIsNotTakenForMoved(t *testing.T) {
+	dir := t.TempDir()
+	from, to := filepath.Join(dir, "old"), filepath.Join(dir, "new")
+	decl := machine.Store{ID: "d", Class: machine.StoreVolatile, Node: "node", Root: to, Filesystem: testFilesystem(dir), MovedFrom: from}
+	for _, root := range []string{from, to} {
+		if err := os.MkdirAll(root, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, storeMoveMarker), []byte(storeMoveMarkerBody(decl)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(from, "kept.txt"), []byte("k"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := moveRefresher(t)(decl)
+	if s.usable || !strings.Contains(s.problem, "no copy was finished") {
+		t.Fatalf("a new root that holds only the marker of the move is taken for the moved store: %+v", s)
+	}
+	if _, err := os.Stat(filepath.Join(from, "kept.txt")); err != nil {
+		t.Fatalf("the old root lost what was in it: %v", err)
+	}
+}
+
+func TestAStoreIsNotMovedUnderADirectoryOffItsDeclaredFilesystem(t *testing.T) {
+	dir := t.TempDir()
+	from, to := filepath.Join(dir, "old"), filepath.Join(dir, "new")
+	if err := os.MkdirAll(from, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(from, "kept.txt"), []byte("k"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	decl := machine.Store{ID: "d", Class: machine.StoreVolatile, Node: "node", Root: to, Filesystem: otherFilesystem(), MovedFrom: from}
+	s := moveRefresher(t)(decl)
+	if s.usable || !strings.Contains(s.problem, "being moved to") {
+		t.Fatalf("a store moved under a directory off its filesystem (a disk not mounted): %+v", s)
+	}
+	if _, err := os.Stat(filepath.Join(from, "kept.txt")); err != nil {
+		t.Fatalf("the store left its old root before its new one was checked: %v", err)
+	}
+	if _, err := os.Stat(to); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a new root was made off the declared filesystem: %v", err)
+	}
+}
+
+func TestAFileNamedLikeTheMoveMarkerIsKeptUnlessItIsThisStoresMarker(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "store")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	decl := machine.Store{ID: "d", Class: machine.StoreVolatile, Node: "node", Root: root, Filesystem: testFilesystem(dir)}
+	marker := filepath.Join(root, storeMoveMarker)
+	if err := os.WriteFile(marker, []byte("someone else's file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	refresh := moveRefresher(t)
+	refresh(decl)
+	if body, err := os.ReadFile(marker); err != nil || string(body) != "someone else's file" {
+		t.Fatalf("a file that is no marker of a move was removed: %q %v", body, err)
+	}
+	moved := decl
+	moved.MovedFrom = filepath.Join(dir, "before")
+	for _, name := range []string{storeMoveMarker, storeMoveDone} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(storeMoveMarkerBody(moved)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refresh(decl)
+	for _, name := range []string{storeMoveMarker, storeMoveDone} {
+		if _, err := os.Stat(filepath.Join(root, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("this store's %s is kept once the move is recorded: %v", name, err)
+		}
+	}
+}

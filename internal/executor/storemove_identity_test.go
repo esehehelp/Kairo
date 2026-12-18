@@ -72,12 +72,12 @@ func TestAStoreCopyThatMissedAWriteIsBegunAgain(t *testing.T) {
 		name, change := step.name, step.change
 		storeCopied = func(string) { change() }
 		partial := filepath.Join(dir, name+movePartialSuffix)
-		if err := copyTree(from, partial, &storeCopy{}); err == nil {
+		if err := copyTree(machine.Store{ID: "s"}, from, partial, &storeCopy{}); err == nil {
 			t.Fatalf("%s: a copy that missed a write was taken", name)
 		}
 	}
 	storeCopied = func(string) {}
-	if err := copyTree(from, filepath.Join(dir, "still"+movePartialSuffix), &storeCopy{}); err != nil {
+	if err := copyTree(machine.Store{ID: "s"}, from, filepath.Join(dir, "still"+movePartialSuffix), &storeCopy{}); err != nil {
 		t.Fatalf("a copy of a tree no one writes: %v", err)
 	}
 }
