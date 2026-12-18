@@ -28,7 +28,10 @@ func (e *storeWorker) moveStore(sfs storeFS, decl machine.Store) (moved bool, pr
 		marked, done := hasMoveMarker(r, decl), hasMoveFile(r, storeMoveDone, decl)
 		r.Close()
 		switch {
-		case marked && (done || absent(from)):
+		case marked && (done || absent(from) || sameDir(to, decl.MoveIdentity)):
+			if err := syncDirs(filepath.Dir(to)); err != nil {
+				return false, fmt.Sprintf("moved from %s to %s, but the move is not on disk yet: %v", from, to, err)
+			}
 			return true, ""
 		case marked:
 			return false, fmt.Sprintf("being moved from %s, but %s holds this move's marker while %s is still there and no copy was finished there (a copy that stopped part way?)", from, to, from)
@@ -76,7 +79,7 @@ func (e *storeWorker) moveStore(sfs storeFS, decl machine.Store) (moved bool, pr
 		}
 	} else if err != nil {
 		return false, fmt.Sprintf("being moved from %s to %s: %v", from, to, err)
-	} else if err = syncDirs(parentDir, filepath.Dir(from)); err != nil {
+	} else if err = markMoved(to, decl, parentDir, filepath.Dir(from)); err != nil {
 		return false, fmt.Sprintf("moved from %s to %s, but the move is not on disk yet: %v", from, to, err)
 	}
 	r, err := openDirPath(to, false)
@@ -110,6 +113,36 @@ func readMoveFile(root *os.Root, name string) (string, bool) {
 	return string(body), err == nil
 }
 
+func markMoved(to string, decl machine.Store, dirs ...string) error {
+	r, err := openDirPath(to, false)
+	if err != nil {
+		return err
+	}
+	err = writeRootFile(r, storeMoveDone, []byte(storeMoveMarkerBody(decl)))
+	r.Close()
+	if err != nil {
+		return err
+	}
+	return syncDirs(append([]string{to}, dirs...)...)
+}
+
+func sameDir(p, identity string) bool {
+	if identity == "" {
+		return false
+	}
+	now, ok := dirIdentity(p)
+	return ok && now == identity
+}
+
+func isMoveFileOf(body, storeID string) bool {
+	if !strings.HasSuffix(body, "\n") {
+		return false
+	}
+	lines := strings.Split(strings.TrimSuffix(body, "\n"), "\n")
+	return len(lines) == 4 && lines[0] == storeMoveHeader && lines[1] == "store\t"+storeID &&
+		len(lines[2]) > len("from\t") && strings.HasPrefix(lines[2], "from\t") && len(lines[3]) > len("to\t") && strings.HasPrefix(lines[3], "to\t")
+}
+
 func absent(p string) bool {
 	_, err := os.Lstat(p)
 	return errors.Is(err, fs.ErrNotExist)
@@ -130,9 +163,8 @@ func dropMoveMarker(root, storeID string) {
 		return
 	}
 	defer r.Close()
-	mine := storeMoveHeader + "\nstore\t" + storeID + "\n"
 	for _, name := range []string{storeMoveMarker, storeMoveDone} {
-		if body, ok := readMoveFile(r, name); ok && strings.HasPrefix(body, mine) {
+		if body, ok := readMoveFile(r, name); ok && isMoveFileOf(body, storeID) {
 			_ = r.Remove(name)
 		}
 	}

@@ -177,10 +177,17 @@ func TestAFileNamedLikeTheMoveMarkerIsKeptUnlessItIsThisStoresMarker(t *testing.
 	if err := os.WriteFile(marker, []byte("someone else's file"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	lookalike := storeMoveHeader + "\nstore\td\nsomething else\n"
+	if err := os.WriteFile(filepath.Join(root, storeMoveDone), []byte(lookalike), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	refresh := moveRefresher(t)
 	refresh(decl)
 	if body, err := os.ReadFile(marker); err != nil || string(body) != "someone else's file" {
 		t.Fatalf("a file that is no marker of a move was removed: %q %v", body, err)
+	}
+	if body, err := os.ReadFile(filepath.Join(root, storeMoveDone)); err != nil || string(body) != lookalike {
+		t.Fatalf("a file that only begins like a marker of this store was removed: %q %v", body, err)
 	}
 	moved := decl
 	moved.MovedFrom = filepath.Join(dir, "before")
@@ -194,5 +201,55 @@ func TestAFileNamedLikeTheMoveMarkerIsKeptUnlessItIsThisStoresMarker(t *testing.
 		if _, err := os.Stat(filepath.Join(root, name)); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("this store's %s is kept once the move is recorded: %v", name, err)
 		}
+	}
+}
+
+func TestAStoreRenamedIntoPlaceIsTakenForMovedAfterItsOldRootIsMadeAgain(t *testing.T) {
+	dir := t.TempDir()
+	from, to := filepath.Join(dir, "old"), filepath.Join(dir, "new")
+	if err := os.MkdirAll(from, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(from, "kept.txt"), []byte("k"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	decl := machine.Store{ID: "d", Class: machine.StoreVolatile, Node: "node", Root: to, Filesystem: testFilesystem(dir), MovedFrom: from}
+	refresh := moveRefresher(t)
+	if s := refresh(decl); !s.usable {
+		t.Fatalf("moved: %+v", s)
+	}
+	if err := os.Mkdir(from, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if s := refresh(decl); !s.usable || s.movedFrom != from {
+		t.Fatalf("a store renamed into place is refused once something made its old root again: %+v", s)
+	}
+}
+
+func TestAStoreWhoseRootHoldsADirectoryNamedLikeTheDoneFileIsNotCopied(t *testing.T) {
+	saved := renameStore
+	defer func() { renameStore = saved }()
+	dir := t.TempDir()
+	from, to := filepath.Join(dir, "old"), filepath.Join(dir, "new")
+	if err := os.MkdirAll(filepath.Join(from, storeMoveDone), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(from, storeMoveDone, "x"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	renameStore = func(oldpath, newpath string) error {
+		if oldpath == from {
+			return &os.LinkError{Op: "rename", Old: oldpath, New: newpath, Err: errCrossDevice}
+		}
+		return os.Rename(oldpath, newpath)
+	}
+	decl := machine.Store{ID: "d", Class: machine.StoreVolatile, Node: "node", Root: to, Filesystem: testFilesystem(dir), MovedFrom: from}
+	refresh := moveRefresher(t)
+	s := refresh(decl)
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline) && !strings.Contains(s.problem, "no file of Kairo's"); time.Sleep(20 * time.Millisecond) {
+		s = refresh(decl)
+	}
+	if s.usable || !strings.Contains(s.problem, "no file of Kairo's") {
+		t.Fatalf("a root holding a directory named like the done file: %+v", s)
 	}
 }

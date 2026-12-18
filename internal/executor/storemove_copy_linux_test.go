@@ -104,3 +104,47 @@ func TestACopyRefusesFilesItCannotCopy(t *testing.T) {
 		t.Fatalf("a copy that left something out was published: %v", err)
 	}
 }
+
+func TestADirectorySyncAFilesystemDoesNotOfferIsNoFailure(t *testing.T) {
+	for _, err := range []error{syscall.EINVAL, syscall.EOPNOTSUPP, &os.PathError{Op: "sync", Path: "/x", Err: syscall.EINVAL}} {
+		if !dirSyncUnsupported(err) {
+			t.Fatalf("%v taken for a failure", err)
+		}
+	}
+	if dirSyncUnsupported(syscall.EIO) {
+		t.Fatal("an I/O error taken for a sync the filesystem does not offer")
+	}
+}
+
+func TestAStoreWithAReadOnlyRootIsCopiedAndSaysItIsDone(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into read-only directories")
+	}
+	dir := t.TempDir()
+	from, to := filepath.Join(dir, "old"), filepath.Join(dir, "new")
+	decl := machine.Store{ID: "d", Class: machine.StoreVolatile, Node: "node", Root: to, Filesystem: testFilesystem(dir), MovedFrom: from}
+	if err := os.MkdirAll(filepath.Join(from, "outputs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(from, storeMoveMarker), []byte(storeMoveMarkerBody(decl)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(from, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(from, 0o755)
+		_ = os.Chmod(to, 0o755)
+		_ = os.Chmod(to+movePartialSuffix, 0o755)
+	})
+	s := crossDeviceMove(t, decl)
+	if !s.usable {
+		t.Fatalf("a store whose root is read-only was not copied: %+v", s)
+	}
+	if body, err := os.ReadFile(filepath.Join(to, storeMoveDone)); err != nil || string(body) != storeMoveMarkerBody(decl) {
+		t.Fatalf("the done file: %q %v", body, err)
+	}
+	if info, err := os.Stat(to); err != nil || info.Mode().Perm() != 0o555 {
+		t.Fatalf("the new root's mode: %v %v", info, err)
+	}
+}
