@@ -16,9 +16,24 @@ func TestHostSetupMakesThePoolItsTrimTimerAndTheSecretsTmpfsAndThenChangesNothin
 	root := filepath.Join(t.TempDir(), "store")
 	info := ""
 	busy := false
+	var locked []string
 	h := &hostSetter{engine: g, total: func(string) int64 { return 200e9 }, mountinfo: func() (string, error) { return info, nil }, noswap: true,
 		owner: func(string) (int, int, error) { return 0, 0, nil },
-		inUse: func(string) (bool, error) { return busy, nil }}
+		inUse: func(string) (bool, error) {
+			locked = append(locked, "in-use")
+			return busy, nil
+		},
+		lock: func(exclusive bool) (func(), error) {
+			if !exclusive {
+				t.Fatal("the secrets' lock taken shared to mount them again")
+			}
+			locked = append(locked, "lock")
+			f.ran = append(f.ran, "lock")
+			return func() {
+				locked = append(locked, "unlock")
+				f.ran = append(f.ran, "unlock")
+			}, nil
+		}}
 	setup := HostSetup{Stores: []machine.Store{{ID: "v", Class: machine.StoreVolatile, Root: root, Containers: true}}, Incus: true}
 	lines, err := h.setUp(context.Background(), setup)
 	if err != nil {
@@ -74,6 +89,9 @@ func TestHostSetupMakesThePoolItsTrimTimerAndTheSecretsTmpfsAndThenChangesNothin
 	if _, err = h.setUp(context.Background(), setup); err == nil || !strings.Contains(err.Error(), "holds the secrets of attempts that run") {
 		t.Fatalf("a tmpfs of another owner holding secrets: %v", err)
 	}
+	if strings.Join(locked, ",") != "lock,in-use,unlock" {
+		t.Fatalf("whether the secrets are in use was not asked under their lock: %q", locked)
+	}
 	for _, line := range f.ran {
 		if strings.HasPrefix(line, "umount") {
 			t.Fatalf("a tmpfs holding secrets was unmounted: %q", f.ran)
@@ -83,9 +101,9 @@ func TestHostSetupMakesThePoolItsTrimTimerAndTheSecretsTmpfsAndThenChangesNothin
 	if lines, err = h.setUp(context.Background(), setup); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(f.unit(t, "run-kairo-secrets.mount"), "uid=999,gid=998") || strings.Join(f.ran[len(f.ran)-2:], ",") != "umount "+secretsRoot+",systemctl start run-kairo-secrets.mount" ||
+	if !strings.Contains(f.unit(t, "run-kairo-secrets.mount"), "uid=999,gid=998") || strings.Join(f.ran[len(f.ran)-4:], ",") != "lock,umount "+secretsRoot+",systemctl start run-kairo-secrets.mount,unlock" ||
 		!strings.Contains(lines[len(lines)-1], "mounted again") {
-		t.Fatalf("another owner: ran %q, said %q", f.ran, lines)
+		t.Fatalf("another owner: the tmpfs not mounted again under the secrets' lock: ran %q, said %q", f.ran, lines)
 	}
 
 	f.ran = nil

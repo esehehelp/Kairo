@@ -24,6 +24,7 @@ type hostSetter struct {
 	noswap    bool
 	owner     func(path string) (uid, gid int, err error)
 	inUse     func(path string) (bool, error)
+	lock      func(exclusive bool) (func(), error)
 }
 
 func containersStoresOf(stores []machine.Store) []machine.Store {
@@ -152,6 +153,11 @@ func (h *hostSetter) secretsMount(ctx context.Context, uid, gid int) (string, er
 			}
 			return fmt.Sprintf("secrets: the tmpfs on %s is left as it is; %s mounts it from the next boot", secretsRoot, unit), nil
 		}
+		unlock, err := h.lock(true)
+		if err != nil {
+			return "", err
+		}
+		defer unlock()
 		busy, err := h.inUse(secretsRoot)
 		if err != nil {
 			return "", err

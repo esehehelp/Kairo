@@ -31,6 +31,7 @@ func SetUpHost(ctx context.Context, s HostSetup) ([]string, error) {
 			return int(st.Uid), int(st.Gid), nil
 		},
 		inUse: secretsInUse,
+		lock:  lockSecretsFile,
 	}
 	return h.setUp(ctx, s)
 }
