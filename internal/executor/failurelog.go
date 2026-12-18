@@ -2,7 +2,10 @@ package executor
 
 import "time"
 
-const failureSaidAgainAfter = time.Minute
+const (
+	failureSaidAgainAfter = time.Minute
+	failureSaidAgainEvery = 10 * time.Minute
+)
 
 type failureLog struct {
 	text  string
@@ -15,11 +18,19 @@ func (f *failureLog) failed(now time.Time, err error) bool {
 	if f.since.IsZero() {
 		f.since = now
 	}
-	if f.text != "" && (text == f.text || now.Sub(f.said) < failureSaidAgainAfter) {
+	switch {
+	case f.text == "":
+	case text != f.text && now.Sub(f.said) >= failureSaidAgainAfter:
+	case now.Sub(f.said) >= failureSaidAgainEvery:
+	default:
 		return false
 	}
 	f.text, f.said = text, now
 	return true
+}
+
+func (f *failureLog) failedFor(now time.Time) string {
+	return now.Sub(f.since).Round(time.Second).String()
 }
 
 func (f *failureLog) recovered(now time.Time) (time.Duration, bool) {
@@ -38,7 +49,7 @@ func (e *Local) stepEnded(f *failureLog, message string, err error) {
 		return
 	}
 	if f.failed(now, err) {
-		e.Logger.Warn(message, "executor_id", e.ID, "error", err)
+		e.Logger.Warn(message, "executor_id", e.ID, "failed_for", f.failedFor(now), "error", err)
 	}
 }
 
@@ -51,6 +62,6 @@ func (e *Local) tickEnded(err error) {
 		return
 	}
 	if e.tickFailure.failed(now, err) {
-		e.Logger.Error("executor tick failed", "executor_id", e.ID, "error", err)
+		e.Logger.Error("executor tick failed", "executor_id", e.ID, "failed_for", e.tickFailure.failedFor(now), "error", err)
 	}
 }

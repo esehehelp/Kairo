@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-func TestAFailureIsSaidAgainOnlyWhenItChangesAMinuteOn(t *testing.T) {
+func TestAFailureIsSaidAgainWhenItChangesAMinuteOnOrGoesOnTenMinutes(t *testing.T) {
 	var f failureLog
 	t0 := time.Unix(1000, 0)
 	a, b := errors.New("connection refused"), errors.New("statement timeout")
@@ -25,8 +25,14 @@ func TestAFailureIsSaidAgainOnlyWhenItChangesAMinuteOn(t *testing.T) {
 	if !f.failed(t0.Add(61*time.Second), b) {
 		t.Fatal("another failure a minute on is not said")
 	}
-	if f.failed(t0.Add(time.Hour), b) {
-		t.Fatal("the same failure is said again an hour on")
+	if f.failed(t0.Add(61*time.Second+9*time.Minute), b) {
+		t.Fatal("the same failure is said again within ten minutes")
+	}
+	if !f.failed(t0.Add(61*time.Second+10*time.Minute), b) {
+		t.Fatal("a failure that goes on is not said again ten minutes on")
+	}
+	if got := f.failedFor(t0.Add(61*time.Second + 10*time.Minute)); got != "11m1s" {
+		t.Fatalf("failed for %s, want 11m1s", got)
 	}
 	if took, was := f.recovered(t0.Add(2 * time.Hour)); !was || took != 2*time.Hour {
 		t.Fatalf("recovered after %s (%v), want 2h", took, was)
