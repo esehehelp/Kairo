@@ -2,6 +2,7 @@ package executor
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -233,5 +234,32 @@ func TestAnAttemptsOldestRawRequestIsTakenFirst(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(requests, old+".taken")); err != nil || count(".req") != 1 {
 		t.Fatalf("the oldest request, last by name, is not among the first taken: %v (%d taken, %d waiting)", err, count(".taken"), count(".req"))
+	}
+}
+
+func TestARawRequestIsAnsweredOnceAndNotByAViewThatEnded(t *testing.T) {
+	_, _, cache := fileRequestCache(t)
+	defer cache.close()
+	file := loader.File{Name: "a.txt", URL: "https://raw.invalid/a.txt"}
+	ended := "att_00000000000000000000000000000005"
+	_, requests, err := cache.attach(rawLaunch(ended, file), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache.mu.Lock()
+	v := cache.views[ended]
+	cache.mu.Unlock()
+	const late, gone = "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"
+	if err := os.WriteFile(filepath.Join(requests, late+".taken"), []byte(`{"url":"`+file.URL+`"}`), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	cache.answerRequest(context.Background(), v, gone)
+	if _, err := os.Lstat(filepath.Join(requests, gone+".resp")); !os.IsNotExist(err) {
+		t.Fatalf("a request another watcher took and answered was answered again: %v", err)
+	}
+	v.close()
+	cache.answerRequest(context.Background(), v, late)
+	if _, err := os.Lstat(filepath.Join(requests, late+".resp")); !os.IsNotExist(err) {
+		t.Fatalf("a view that ended answered a request: %v", err)
 	}
 }

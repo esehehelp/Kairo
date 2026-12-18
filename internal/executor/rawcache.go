@@ -160,6 +160,15 @@ func (v *rawView) close() {
 	}
 }
 
+func (v *rawView) stopped() bool {
+	select {
+	case <-v.stop:
+		return true
+	default:
+		return false
+	}
+}
+
 func (c *rawCache) handed(v *rawView, url string, identity loader.File) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -448,12 +457,21 @@ func (c *rawCache) watchRequests(v *rawView) {
 }
 
 func (c *rawCache) answerRequest(ctx context.Context, v *rawView, id string) {
+	if v.stopped() {
+		return
+	}
 	taken := filepath.Join(v.requests, id+".taken")
 	body, err := readRegular(taken, rawRequestBytes)
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
 	status, answer := http.StatusBadRequest, loader.EnsureAnswer{Error: "a request names a file by its URL"}
 	var req loader.EnsureRequest
 	if err == nil && json.Unmarshal(body, &req) == nil && req.URL != "" {
 		status, answer = c.answer(ctx, v, req)
+	}
+	if v.stopped() {
+		return
 	}
 	out, _ := json.Marshal(loader.FileAnswer{Status: status, Answer: answer})
 	if err := c.publishAnswer(v, id, out); err != nil {
