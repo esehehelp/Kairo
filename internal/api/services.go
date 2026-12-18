@@ -114,7 +114,13 @@ func escapedServicePath(r *http.Request) string {
 }
 
 func (s *Server) listServices(w http.ResponseWriter, r *http.Request) {
-	services, err := s.Store.RunningServices(r.Context())
+	var services []store.RunningService
+	var err error
+	if p := principalOf(r); p.Worker != nil {
+		services, err = s.Store.RunningServicesFor(r.Context(), p.Worker.AttemptID)
+	} else {
+		services, err = s.Store.RunningServices(r.Context())
+	}
 	if err != nil {
 		writeError(w, err)
 		return

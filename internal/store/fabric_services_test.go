@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -9,6 +10,57 @@ import (
 
 	"kairo/internal/orchestration"
 )
+
+func TestAnAttemptIsShownOnlyTheServicesItMayReach(t *testing.T) {
+	c := newPlanCluster(t)
+	plan := FabricPlan{Prefix: "10.209.0.0/16", SegmentPrefix: "10.210.0.0/16"}
+	c.node("a", 0, 16000, 64, 500)
+	if err := c.store.UpsertExecutor(c.ctx, Executor{ID: "exec-a", NodeID: "a", Kind: "incus", Enabled: true,
+		Attributes: json.RawMessage(`{"site":"a","pool":"all","runtime":"incus","pack_addr":"192.0.2.1:7475"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	usableScratch(t, c.store, "a", "exec-a")
+	if _, err := c.store.SyncFabric(c.ctx, "a", plan, FabricSelf{PublicKey: fabricKey('a'), ListenPort: 51820, Routing: true}); err != nil {
+		t.Fatal(err)
+	}
+	run := func(name, project string, ports ...Port) *Launch {
+		spec := planSpec(name, project, 0)
+		spec.Image = testImagePin
+		spec.Ports = ports
+		c.submit(spec)
+		launch := c.start("exec-a")
+		held := gib
+		if err := c.store.RecordAttemptUsage(c.ctx, launch.Attempt.ID, AttemptUsage{RAMBytes: &held}); err != nil {
+			t.Fatal(err)
+		}
+		return launch
+	}
+	own := run("own", "p1", Port{Container: 8300, Host: 18300})
+	run("shared", "p2", Port{Container: 8500, Host: 18500, Allow: []string{"project:p1"}}, Port{Container: 8501, Host: 18501})
+	run("private", "p2", Port{Container: 8600, Host: 18600})
+	ports := func(services []RunningService) map[string][]int {
+		out := map[string][]int{}
+		for _, s := range services {
+			out[s.Project+"/"+s.Task] = s.Ports
+		}
+		return out
+	}
+	all, err := c.store.RunningServices(c.ctx)
+	if err != nil || len(all) != 3 || !slices.Equal(ports(all)["p2/shared"], []int{8500, 8501}) {
+		t.Fatalf("running services: %+v %v", all, err)
+	}
+	seen, err := c.store.RunningServicesFor(c.ctx, own.Attempt.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := ports(seen)
+	if len(got) != 2 || !slices.Equal(got["p1/own"], []int{8300}) || !slices.Equal(got["p2/shared"], []int{8500}) {
+		t.Fatalf("an attempt of p1 is shown %v, want its own project's services and only the ports others allow it", got)
+	}
+	if _, err := c.store.RunningServicesFor(c.ctx, "att_unknown"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("an unknown attempt: %v", err)
+	}
+}
 
 func TestAContainerAttemptIsOnTheServiceSegmentAndReachedAtItsAddress(t *testing.T) {
 	c := newPlanCluster(t)

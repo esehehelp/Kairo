@@ -3,7 +3,9 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"net/netip"
+	"slices"
 )
 
 type RunningService struct {
@@ -17,6 +19,37 @@ type RunningService struct {
 }
 
 func (s *Store) RunningServices(ctx context.Context) ([]RunningService, error) {
+	return s.runningServices(ctx, func(_ string, ports []Port) ([]int, bool) {
+		out := []int{}
+		for _, port := range ports {
+			out = append(out, port.Container)
+		}
+		return out, true
+	})
+}
+
+func (s *Store) RunningServicesFor(ctx context.Context, attemptID string) ([]RunningService, error) {
+	var from policyMember
+	err := s.db.QueryRowContext(ctx, `SELECT p.external_key,COALESCE(t.external_key,'') FROM attempts a JOIN execution_requests e ON e.id=a.execution_id
+		JOIN coordination_scopes p ON p.id=e.project_scope_id LEFT JOIN coordination_scopes t ON t.id=e.task_scope_id WHERE a.id=$1`, attemptID).Scan(&from.project, &from.task)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.runningServices(ctx, func(project string, ports []Port) ([]int, bool) {
+		out := []int{}
+		for _, port := range ports {
+			if project == from.project || slices.ContainsFunc(port.Allow, func(a string) bool { return allowReaches(a, from) }) {
+				out = append(out, port.Container)
+			}
+		}
+		return out, project == from.project || len(out) > 0
+	})
+}
+
+func (s *Store) runningServices(ctx context.Context, reached func(project string, ports []Port) ([]int, bool)) ([]RunningService, error) {
 	out := []RunningService{}
 	err := eachRow(ctx, s.db, `SELECT p.external_key,COALESCE(t.external_key,e.client_request_id),`+serviceDNSSQL+`,a.id,x.node_id,sa.address,e.ports_json
 		FROM fabric_service_addresses sa JOIN attempts a ON a.id=sa.owner AND a.state IN('authorized','running','quiescing')
@@ -36,11 +69,10 @@ func (s *Store) RunningServices(ctx context.Context) ([]RunningService, error) {
 		if err != nil {
 			return err
 		}
-		r.Ports = []int{}
-		for _, port := range published {
-			r.Ports = append(r.Ports, port.Container)
+		var ok bool
+		if r.Ports, ok = reached(r.Project, published); ok {
+			out = append(out, r)
 		}
-		out = append(out, r)
 		return nil
 	})
 	return out, err
