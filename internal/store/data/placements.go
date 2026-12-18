@@ -354,10 +354,11 @@ func moveWaitingFetchesTx(ctx context.Context, tx *sql.Tx, me executorInfo, exec
 		return err
 	}
 	rebase := func(w waiting, d machine.Store) error {
-		if machine.StoreRootKey(w.root) == machine.StoreRootKey(d.Root) {
+		if w.root == d.Root {
 			return nil
 		}
-		result, err := tx.ExecContext(ctx, `UPDATE object_placements SET root=$1,path=$2,token_hash=NULL,token_expires_at=NULL,updated_at=$3
+		result, err := tx.ExecContext(ctx, `UPDATE object_placements SET root=$1,path=$2,token_hash=NULL,token_expires_at=NULL,
+			source_store_id=NULL,source_root=NULL,source_month=NULL,source_node_id=NULL,updated_at=$3
 			WHERE object_id=$4 AND store_id=$5 AND executor_id=$6 AND state='fetching' AND root=$7`, d.Root, inputDirOf(d.Root, w.objectID), dbtx.Now(), w.objectID, w.storeID, executorID, w.root)
 		if err != nil {
 			return err
@@ -500,6 +501,20 @@ func orderFetchTx(ctx context.Context, tx *sql.Tx, declared []machine.Store, obj
 	var project *string
 	if projectID.Valid {
 		project = &projectID.String
+	}
+	for _, d := range declared {
+		if !moving[d.ID] || d.ID == s.ID {
+			continue
+		}
+		result, err := tx.ExecContext(ctx, `DELETE FROM object_placements p USING executors x WHERE p.object_id=$1 AND p.store_id=$2 AND p.state='fetching' AND x.id=p.executor_id AND x.node_id=$3`, objectID, d.ID, nodeID)
+		if err != nil {
+			return false, err
+		}
+		if n, _ := result.RowsAffected(); n != 0 {
+			if err = dbtx.AppendEvent(ctx, tx, "fetch_dropped", project, "object", objectID, nil, map[string]any{"store_id": d.ID, "reason": "the store is being moved, and the object is brought to " + s.ID + " instead"}); err != nil {
+				return false, err
+			}
+		}
 	}
 	return true, dbtx.AppendEvent(ctx, tx, "fetch_ordered", project, "object", objectID, nil, map[string]any{"node": nodeID, "store_id": s.ID, "executor_id": executorID})
 }
