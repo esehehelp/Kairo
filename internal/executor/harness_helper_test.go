@@ -30,7 +30,9 @@ func runHarnessHelper(args []string) {
 		}
 		for deadline := time.Now().Add(2 * time.Minute); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
 			if beat != "" {
-				_ = os.WriteFile(beat, []byte(strconv.Itoa(os.Getpid())+" "+time.Now().UTC().Format(time.RFC3339Nano)), 0o600)
+				if os.WriteFile(beat+".next", []byte(strconv.Itoa(os.Getpid())+" "+time.Now().UTC().Format(time.RFC3339Nano)), 0o600) == nil {
+					_ = os.Rename(beat+".next", beat)
+				}
 			}
 		}
 		os.Exit(0)
