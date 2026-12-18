@@ -27,6 +27,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"kairo/internal/imageref"
+	"kairo/internal/incusproject"
 	"kairo/internal/thinpool"
 )
 
@@ -47,7 +48,7 @@ var incusCommand = func(ctx context.Context, stdin []byte, args ...string) ([]by
 	}
 	ctx, cancel := withDefaultTimeout(ctx, limit)
 	defer cancel()
-	cmd := boundCommand(ctx, "incus", args...)
+	cmd := boundCommand(ctx, "incus", incusproject.Args(incusproject.Name, args)...)
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}

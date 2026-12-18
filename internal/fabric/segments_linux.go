@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"kairo/internal/incusproject"
 	"kairo/internal/store"
 )
 
@@ -755,7 +756,7 @@ func (nlLink) attemptLANPorts(ctx context.Context, prefix, names string) (map[st
 	if _, err := exec.LookPath("incus"); err != nil {
 		return map[string]string{}, nil, nil
 	}
-	body, err := incus(ctx, "query", "/1.0/instances?recursion=1&filter="+url.QueryEscape("name eq ^"+regexp.QuoteMeta(prefix)))
+	body, err := incus(ctx, "query", incusproject.Query(incusproject.Name, "/1.0/instances?recursion=1&filter="+url.QueryEscape("name eq ^"+regexp.QuoteMeta(prefix))))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -763,7 +764,7 @@ func (nlLink) attemptLANPorts(ctx context.Context, prefix, names string) (map[st
 	if err != nil || len(bridges) != 0 {
 		return ports, bridges, err
 	}
-	body, err = incus(ctx, "query", "/1.0/profiles/default")
+	body, err = incus(ctx, "query", incusproject.Query(incusproject.Name, "/1.0/profiles/default"))
 	if err != nil {
 		return nil, nil, err
 	}

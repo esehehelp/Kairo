@@ -26,6 +26,7 @@ import (
 	"kairo/internal/dbcheck"
 	"kairo/internal/executor"
 	"kairo/internal/fabric"
+	"kairo/internal/incusproject"
 	"kairo/internal/machine"
 	"kairo/internal/provider"
 	"kairo/internal/store"
@@ -100,6 +101,12 @@ func agentCommand(args []string) error {
 			return err
 		}
 		executor.ContainerPrefix = cfg.ContainerPrefix
+	}
+	if cfg.IncusProject != "" {
+		if err := incusproject.Valid(cfg.IncusProject); err != nil {
+			return err
+		}
+		incusproject.Name = cfg.IncusProject
 	}
 	var fab *fabric.Manager
 	packAddr := cfg.Packs.Addr

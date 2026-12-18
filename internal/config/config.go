@@ -516,6 +516,7 @@ type Agent struct {
 	Packs                      Packs             `toml:"packs"`
 	OwnerUse                   OwnerUse          `toml:"owner_use"`
 	ContainerPrefix            string            `toml:"container_prefix"`
+	IncusProject               string            `toml:"incus_project"`
 	Fabric                     AgentFabric       `toml:"fabric"`
 	DataLinks                  []DataLink        `toml:"data_links"`
 	Secrets                    map[string]string `toml:"secrets"`
