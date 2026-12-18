@@ -21,8 +21,20 @@ type Keeper struct {
 
 	prepare func(iface string) error
 	take    func(ctx context.Context, iface string, addr netip.Addr, up bool) error
+	indexOf func(iface string) int
 
-	said map[string]string
+	said  map[string]string
+	index map[string]int
+}
+
+func (k *Keeper) interfaceIndex(name string) int {
+	if k.indexOf != nil {
+		return k.indexOf(name)
+	}
+	if i, err := net.InterfaceByName(name); err == nil {
+		return i.Index
+	}
+	return 0
 }
 
 func (k *Keeper) logger() *slog.Logger {
@@ -44,18 +56,19 @@ func (k *Keeper) interfaces() []string {
 
 func (k *Keeper) Once(ctx context.Context) {
 	if k.said == nil {
-		k.said = map[string]string{}
+		k.said, k.index = map[string]string{}, map[string]int{}
 	}
 	addr := Address(k.Node)
 	for _, name := range k.interfaces() {
 		state := k.keep(ctx, name, addr)
-		if k.said[name] == state {
+		index := k.interfaceIndex(name)
+		if k.said[name] == state && k.index[name] == index {
 			continue
 		}
-		k.said[name] = state
+		k.said[name], k.index[name] = state, index
 		switch state {
 		case "ready":
-			k.logger().Info("data link: interface ready", "interface", name, "address", addr.String())
+			k.logger().Info("data link: interface ready", "interface", name, "address", addr.String(), "index", index)
 		case "absent":
 			k.logger().Info("data link: no such interface now (its cable is out, or the name is wrong)", "interface", name)
 		case "down":

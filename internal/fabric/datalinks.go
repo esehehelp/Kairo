@@ -65,7 +65,7 @@ func (m *Manager) alignDataLinks(ctx context.Context, links []store.FabricDataLi
 		if err != nil {
 			state = err.Error()
 		}
-		key := iface + " " + strconv.Itoa(mtu)
+		key := iface + " " + strconv.Itoa(f.Index) + " " + strconv.Itoa(mtu)
 		m.mu.Lock()
 		if m.mtuSaid == nil {
 			m.mtuSaid = map[string]string{}
@@ -80,6 +80,6 @@ func (m *Manager) alignDataLinks(ctx context.Context, links []store.FabricDataLi
 			m.logger().Warn("data link: MTU not set to the most both ends allow", "interface", iface, "mtu", mtu, "now", f.MTU, "error", err)
 			continue
 		}
-		m.logger().Info("data link: MTU set to the most both ends allow", "interface", iface, "mtu", mtu, "was", f.MTU)
+		m.logger().Info("data link: MTU set to the most both ends allow", "interface", iface, "index", f.Index, "mtu", mtu, "was", f.MTU)
 	}
 }

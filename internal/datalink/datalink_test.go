@@ -501,3 +501,33 @@ func TestAFailedDialOverALinkLeavesANewerProofAlone(t *testing.T) {
 		t.Fatal("a dial that failed on the current proof did not undo it")
 	}
 }
+
+func TestAnInterfaceMadeAgainUnderTheSameNameIsSaidReadyAgain(t *testing.T) {
+	lo := ""
+	if all, err := net.Interfaces(); err == nil {
+		for _, i := range all {
+			if i.Flags&net.FlagLoopback != 0 && i.Flags&net.FlagUp != 0 && i.Flags&net.FlagRunning != 0 {
+				lo = i.Name
+			}
+		}
+	}
+	if lo == "" {
+		t.Skip("no loopback interface that is up here")
+	}
+	var logged strings.Builder
+	index := 19
+	k := &Keeper{Node: "p14s", Links: []Link{{Peer: "windows-host-1", Interface: lo}}, Logger: slog.New(slog.NewTextHandler(&logged, nil)),
+		prepare: func(string) error { return nil },
+		take:    func(context.Context, string, netip.Addr, bool) error { return nil },
+		indexOf: func(string) int { return index }}
+	k.Once(context.Background())
+	k.Once(context.Background())
+	if n := strings.Count(logged.String(), "interface ready"); n != 1 {
+		t.Fatalf("said ready %d times for one interface, want once:\n%s", n, logged.String())
+	}
+	index = 68
+	k.Once(context.Background())
+	if n := strings.Count(logged.String(), "interface ready"); n != 2 || !strings.Contains(logged.String(), "index=68") {
+		t.Fatalf("an interface made again (index 68) was not said ready again:\n%s", logged.String())
+	}
+}
